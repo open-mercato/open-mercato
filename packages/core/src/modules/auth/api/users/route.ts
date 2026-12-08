@@ -28,6 +28,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
 import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import {
   getSelectedTenantFromRequest,
@@ -316,7 +317,14 @@ export async function GET(req: Request) {
     const searchPattern = `%${escapeLikePattern(trimmedName)}%`
     const displayNameFilters: UserListFilter[] = [{ name: { $ilike: searchPattern } }]
     const nameTokenScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
-    const matchedDisplayNameIds = await findUserIdsBySearchTokens(em, E.auth.user, trimmedName, nameTokenScope, 'name')
+    const matchedDisplayNameIds = await findUserIdsBySearchTokens(
+      em,
+      E.auth.user,
+      trimmedName,
+      nameTokenScope,
+      'name',
+      resolveSearchTokenKeyDepsFromContainer(container),
+    )
     if (matchedDisplayNameIds && matchedDisplayNameIds.length) {
       displayNameFilters.push({ id: { $in: matchedDisplayNameIds } })
     }
@@ -354,7 +362,14 @@ export async function GET(req: Request) {
     const tenantScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
     const searchFilters: any[] = []
 
-    const matchedIds = await findUserIdsBySearchTokens(em, E.auth.user, trimmedSearch, tenantScope)
+    const matchedIds = await findUserIdsBySearchTokens(
+      em,
+      E.auth.user,
+      trimmedSearch,
+      tenantScope,
+      undefined,
+      resolveSearchTokenKeyDepsFromContainer(container),
+    )
     if (matchedIds && matchedIds.length) {
       searchFilters.push({ id: { $in: matchedIds as any } })
     }
@@ -575,6 +590,7 @@ async function findUserIdsBySearchTokens(
   search: string,
   tenantScope: string | null | undefined,
   field?: string,
+  keyDeps?: SearchTokenKeyDeps,
 ): Promise<string[] | null> {
   return findEntityIdsBySearchTokensCompat({
     db: em.getKysely<SearchTokenDatabase>(),
@@ -582,6 +598,7 @@ async function findUserIdsBySearchTokens(
     query: search,
     fields: field ? [field] : undefined,
     scope: { tenantId: tenantScope },
+    keyDeps,
   })
 }
 

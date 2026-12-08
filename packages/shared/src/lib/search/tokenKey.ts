@@ -703,6 +703,29 @@ export function assertSearchTokenKeyConfigured(kms?: KmsService | null): void {
 }
 
 /**
+ * Resolve optional search-token key dependencies (`tenantEncryptionService` and
+ * `kmsService`) from an existing DI container without creating a new container.
+ */
+export function resolveSearchTokenKeyDepsFromContainer(
+  container: { resolve?: <T = unknown>(name: string) => T } | null | undefined,
+): SearchTokenKeyDeps {
+  if (!container || typeof container.resolve !== 'function') return {}
+  let encryptionService: WriteKeyService | null = null
+  try {
+    encryptionService = container.resolve<WriteKeyService>('tenantEncryptionService') ?? null
+  } catch {
+    encryptionService = null
+  }
+  let kmsService: KmsService | null = null
+  try {
+    kmsService = container.resolve<KmsService>('kmsService') ?? null
+  } catch {
+    kmsService = null
+  }
+  return { encryptionService, kmsService }
+}
+
+/**
  * Evict cached derived HMAC keys (for a single tenant, the global instance scope,
  * or all entries when `tenantId` is omitted).
  */

@@ -1,5 +1,7 @@
 import { sql, type QueryExecutorProvider } from 'kysely'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
+import { lookupSearchTokenEntityTypeId } from './dictionary'
+import { withSearchTokenStorageModeRetry } from './storageMode'
 
 export type OrganizationScope = { ids: string[]; includeNull: boolean }
 
@@ -239,25 +241,33 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     entity: string,
     tenantId: string | null,
     orgScope?: OrganizationScope | null,
-  ): Promise<boolean> => withSequentialScansDisabled(deps.getDb(), async (db) => {
-    let query = db
-      .selectFrom('search_tokens')
-      .select(sql<number>`1`.as('one'))
-      .where('entity_type', '=', entity)
-    // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
-    // for a string|null tenant): the latter cannot serve as an index condition, which is
-    // part of why the planner degraded this probe to a seq scan on large tables (#4723).
-    // With plain predicates the probe is a pure prefix seek on
-    // `search_tokens_presence_idx (entity_type, tenant_id, organization_id)`, making the
-    // miss as cheap as the hit.
-    query = tenantId == null
-      ? query.where('tenant_id', 'is', null)
-      : query.where('tenant_id', '=', tenantId)
-    if (orgScope) {
-      query = deps.applyOrganizationScope(query, 'search_tokens.organization_id', orgScope)
+  ): Promise<boolean> => withSearchTokenStorageModeRetry(deps.getDb() as any, async (mode) => {
+    let entityTypeValue: string | number = entity
+    if (mode === 'compact_v2') {
+      const entityTypeId = await lookupSearchTokenEntityTypeId(deps.getDb() as any, entity)
+      if (entityTypeId === null) return false
+      entityTypeValue = entityTypeId
     }
-    const row = await query.limit(1).executeTakeFirst()
-    return !!row
+    return withSequentialScansDisabled(deps.getDb(), async (db) => {
+      let query = db
+        .selectFrom('search_tokens')
+        .select(sql<number>`1`.as('one'))
+        .where('entity_type', '=', entityTypeValue as any)
+      // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
+      // for a string|null tenant): the latter cannot serve as an index condition, which is
+      // part of why the planner degraded this probe to a seq scan on large tables (#4723).
+      // With plain predicates the probe is a pure prefix seek on
+      // `search_tokens_presence_idx (entity_type, tenant_id, organization_id)`, making the
+      // miss as cheap as the hit.
+      query = tenantId == null
+        ? query.where('tenant_id', 'is', null)
+        : query.where('tenant_id', '=', tenantId)
+      if (orgScope) {
+        query = deps.applyOrganizationScope(query, 'search_tokens.organization_id', orgScope)
+      }
+      const row = await query.limit(1).executeTakeFirst()
+      return !!row
+    })
   })
 
   const hasTokens = (

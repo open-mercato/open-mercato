@@ -55,6 +55,16 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
+  buildSearchTokensInPredicate,
+  prepareCompactSearchTokenReadContext,
+  type CompactSearchTokenReadContext,
+} from '@open-mercato/shared/lib/search/tokenLookup'
+import {
+  invalidateAllSearchTokenSchemaCaches,
+  isSearchTokenSchemaMismatchError,
+} from '@open-mercato/shared/lib/search/storageMode'
+import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import {
   createSearchTokenAvailability,
   isSearchFilterOp,
   hasSearchFilter,
@@ -425,6 +435,9 @@ type SearchRuntime = {
   fieldPolicy?: ResolvedEntitySearchFieldPolicy
   /** Per-`query()` alias minter for `search_tokens` subqueries (see #2738). */
   mintAlias: () => string
+  compactContext?: CompactSearchTokenReadContext | null
+  baseIdIsUuid?: boolean
+  sourceIdIsUuid?: ReadonlyMap<string, boolean>
 }
 
 /**
@@ -562,6 +575,22 @@ export class HybridQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  private canRetrySearchTokenSchemaMismatch(): boolean {
+    try {
+      const db = this.getDb() as { isTransaction?: boolean }
+      return db?.isTransaction !== true
+    } catch {
+      return false
+    }
+  }
+
+  private resolveRecordIdIsUuid(recordIdColumn: string, search?: SearchRuntime): boolean {
+    if (!search) return false
+    if (recordIdColumn === 'b.id') return search.baseIdIsUuid === true
+    if (recordIdColumn.endsWith('.entity_id')) return false
+    return search.sourceIdIsUuid?.get(recordIdColumn) === true
+  }
+
   async query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
@@ -616,6 +645,18 @@ export class HybridQueryEngine implements QueryEngine {
       return result
     }
 
+    return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, false)
+  }
+
+  private async queryCore<T = unknown>(
+    entity: EntityId,
+    opts: QueryOptions,
+    profiler: Profiler,
+    finishProfile: (meta?: Record<string, unknown>) => void,
+    applyAfterExtensions: <R>(queryResult: QueryResult<R>) => Promise<QueryResult<R>>,
+    retriedSearchTokenMode: boolean,
+  ): Promise<QueryResult<T>> {
+    let usedSearchTokens = false
     try {
       const debugEnabled = this.isDebugVerbosity()
       if (debugEnabled) this.debug('query:start', { entity })
@@ -625,6 +666,10 @@ export class HybridQueryEngine implements QueryEngine {
         if (debugEnabled) this.debug('query:custom-entity', { entity })
         const section = profiler.section('custom_entity')
         try {
+          const customFilters = normalizeFilters(opts.filters)
+          if (hasSearchFilter(customFilters) || customFilters.some((filter) => filter.op === 'not_ilike')) {
+            usedSearchTokens = true
+          }
           const result = await this.queryCustomEntity<T>(entity, opts)
           section.end({ mode: 'custom_entity' })
           finishProfile({
@@ -807,6 +852,31 @@ export class HybridQueryEngine implements QueryEngine {
         if (targetTable === baseTable) return columns.get(column) ?? null
         return this.getJoinedColumnType(targetTable, column)
       })
+      const baseIdIsUuid = (columns.get('id') ?? '').toLowerCase() === 'uuid'
+      const notIlikeCandidateEntities = Array.from(new Set([
+        String(entity),
+        ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
+        ...Array.from(joinMap.values()).map((join) => join.entityId).filter((id): id is string => Boolean(id)),
+      ]))
+      const notIlikeFields = normalizedFilters
+        .filter((filter) => filter.op === 'not_ilike')
+        .map((filter) => {
+          const raw = String(filter.field)
+          const sep = raw.indexOf('.')
+          return sep > 0 ? raw.slice(sep + 1) : raw
+        })
+      let sharedNotIlikeCompactContext: CompactSearchTokenReadContext | null | undefined
+      const getNotIlikeCompactContext = async (): Promise<CompactSearchTokenReadContext | null> => {
+        if (sharedNotIlikeCompactContext !== undefined) return sharedNotIlikeCompactContext
+        sharedNotIlikeCompactContext = await prepareCompactSearchTokenReadContext({
+          db,
+          tenantId: opts.tenantId ?? null,
+          entityTypes: notIlikeCandidateEntities,
+          fields: notIlikeFields,
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+        })
+        return sharedNotIlikeCompactContext
+      }
       await prepareNotIlikeFilters(normalizedFilters, async (field) => {
         const separator = field.indexOf('.')
         const alias = separator > 0 ? field.slice(0, separator) : null
@@ -823,14 +893,31 @@ export class HybridQueryEngine implements QueryEngine {
         const encryptedFields = field.startsWith('cf:') ? null : service?.getEncryptedFieldNames
           ? await service.getEncryptedFieldNames(targetEntity, opts.tenantId ?? null, null, { ignoreRuntimeHealth: true })
           : isTenantDataEncryptionEnabled() ? null : []
+        const notIlikeSearchEnabled = await this.searchAvailability().staticEnabled()
+        const isPlaintextBase = !field.startsWith('cf:')
+          && encryptedFields !== null
+          && !encryptedFields.some((enc) => fieldNameCandidates(enc).some((candidate) => fieldNameCandidates(targetField).includes(candidate)))
+        const recordIdIsUuid = join
+          ? (await this.getJoinedColumnType(join.table, 'id'))?.toLowerCase() === 'uuid'
+          : baseIdIsUuid
+        let compactCtx: CompactSearchTokenReadContext | null = null
+        if (notIlikeSearchEnabled && !isPlaintextBase) {
+          usedSearchTokens = true
+          compactCtx = await getNotIlikeCompactContext()
+        }
         return {
           entity: String(targetEntity), field: targetField,
           recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
+          recordIdIsUuid,
           organizationIdColumn: join
             ? await this.columnExists(join.table, 'organization_id') ? `${join.alias}.organization_id` : null
             : columns.has('organization_id') ? qualify('organization_id') : null,
           tenantId: opts.tenantId ?? null, organizationScope: orgScope,
-          searchEnabled: await this.searchAvailability().staticEnabled(), searchConfig, encryptedFields,
+          searchEnabled: notIlikeSearchEnabled, searchConfig, encryptedFields,
+          storageMode: compactCtx?.storageMode,
+          entityTypeIds: compactCtx?.entityTypeIds,
+          fieldIds: compactCtx?.fieldIds,
+          readKeys: compactCtx?.readKeys,
         }
       })
       const partitionedFilters = partitionFilters(baseTable, normalizedFilters, joinMap)
@@ -864,6 +951,12 @@ export class HybridQueryEngine implements QueryEngine {
         if (!source.tenantField && !(await this.columnExists(source.table, 'tenant_id'))) tenantlessIndexSources.add(source.indexAlias)
       }
 
+      const sourceIdIsUuid = new Map<string, boolean>([['b.id', baseIdIsUuid]])
+      for (const source of preparedCfSources) {
+        const colType = await this.getJoinedColumnType(source.table, source.recordIdColumn)
+        sourceIdIsUuid.set(`${source.alias}.${source.recordIdColumn}`, colType?.toLowerCase() === 'uuid')
+      }
+
       const searchSources: SearchTokenSource[] = indexSources
         .map((src) => ({ entity: String(src.entityId), recordIdColumn: src.recordIdColumn }))
         .filter((src) => src.recordIdColumn && src.entity)
@@ -884,6 +977,8 @@ export class HybridQueryEngine implements QueryEngine {
         searchSources,
         enabled: searchEnabled && hasSearchTokens,
         fieldPolicy: resolveEntitySearchFieldPolicy(String(entity), searchConfig),
+        baseIdIsUuid,
+        sourceIdIsUuid,
       }
       if (
         searchRuntime.enabled &&
@@ -915,6 +1010,35 @@ export class HybridQueryEngine implements QueryEngine {
         )
         searchRuntime.encryptedCustomFieldKeys = cfMeta.encryptedKeys
         searchRuntime.multilineCustomFieldKeys = cfMeta.multilineKeys
+      }
+      const needsCompactSearchContext = searchRuntime.enabled && sourceSearchFilters.some((filter) => {
+        if (typeof filter.value !== 'string') return false
+        const fieldName = String(filter.field)
+        if (fieldName.startsWith('cf:')) {
+          if (isPlaintextCfPolicyBypass(searchRuntime, fieldName)) return false
+          return tokenizeQueryForField(filter.value, searchConfig, {
+            isLongText: isLongTextRuntimeField(searchRuntime, fieldName),
+          }).tokens.length > 0
+        }
+        const baseField = columns.has(fieldName) ? fieldName : null
+        const effectiveField = baseField ?? fieldName
+        if (isPlaintextBasePolicyBypass(searchRuntime, effectiveField)) return false
+        if (baseField && searchRuntime.encryptedFields != null && !isEncryptedLikeField(searchRuntime.encryptedFields, fieldName)) {
+          return false
+        }
+        return tokenizeQueryForField(filter.value, searchConfig, {
+          isLongText: isLongTextRuntimeField(searchRuntime, effectiveField),
+        }).tokens.length > 0
+      })
+      if (needsCompactSearchContext) {
+        usedSearchTokens = true
+        searchRuntime.compactContext = await prepareCompactSearchTokenReadContext({
+          db,
+          entityTypes: Array.from(new Set([String(entity), ...searchSources.map((src) => src.entity)])),
+          fields: Array.from(new Set(sourceSearchFilters.map((filter) => String(filter.field)))),
+          tenantId: opts.tenantId ?? null,
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+        })
       }
       const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
       if (searchFilters.length) {
@@ -1369,14 +1493,26 @@ export class HybridQueryEngine implements QueryEngine {
             : unchanged
         }
 
+        usedSearchTokens = true
+        const joinedCompactContext = await prepareCompactSearchTokenReadContext({
+          db,
+          entityTypes: [String(join.entityId)],
+          fields: [filter.column],
+          tenantId: opts.tenantId ?? null,
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+        })
+        const joinedIdIsUuid = (await this.getJoinedColumnType(join.table, 'id'))?.toLowerCase() === 'uuid'
         return this.applySearchTokens(target, {
           entity: String(join.entityId),
           field: filter.column,
           hashes: tokens.hashes,
+          tokens: tokens.tokens,
           recordIdColumn: `${join.alias}.id`,
+          recordIdIsUuid: joinedIdIsUuid,
           tenantId: opts.tenantId ?? null,
           organizationScope: orgScope,
           mintAlias: searchRuntime.mintAlias,
+          compactContext: joinedCompactContext,
         })
       }
 
@@ -1809,6 +1945,15 @@ export class HybridQueryEngine implements QueryEngine {
       })
       return result
     } catch (err) {
+      if (
+        !retriedSearchTokenMode
+        && usedSearchTokens
+        && isSearchTokenSchemaMismatchError(err)
+        && this.canRetrySearchTokenSchemaMismatch()
+      ) {
+        invalidateAllSearchTokenSchemaCaches()
+        return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+      }
       finishProfile({ result: 'error', error: err instanceof Error ? err.message : String(err) })
       throw err
     }
@@ -2006,10 +2151,13 @@ export class HybridQueryEngine implements QueryEngine {
       entity: string
       field: string
       hashes: string[]
+      tokens?: readonly string[]
       recordIdColumn: string
+      recordIdIsUuid?: boolean
       tenantId?: string | null
       organizationScope?: { ids: string[]; includeNull: boolean } | null
       mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
     }
   ): { applied: boolean; builder: AnyBuilder } {
     if (!opts.hashes.length) {
@@ -2095,7 +2243,7 @@ export class HybridQueryEngine implements QueryEngine {
         // nothing rather than drop the leaf and return every row (#11748).
         if (!isKnownPlaintextCustomField(search, key)) return sql<boolean>`false`
       } else {
-        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, search)
+        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, tokens.tokens, search)
         this.logSearchDebug('search:cf-filter-across', {
           entity: sources.map((src) => src.entityId),
           field: key, tokens: tokens.tokens, hashes, applied: expression !== null,
@@ -2110,7 +2258,9 @@ export class HybridQueryEngine implements QueryEngine {
       for (const source of [...sources].reverse()) {
         const sourceValue = bindNotIlikeValueSource(value, {
           entity: String(source.entityId), field: key,
-          recordIdColumn: source.recordIdColumn, organizationIdColumn: `${source.alias}.organization_id`,
+          recordIdColumn: source.recordIdColumn,
+          recordIdIsUuid: this.resolveRecordIdIsUuid(source.recordIdColumn, search),
+          organizationIdColumn: `${source.alias}.organization_id`,
         })
         predicate = sql<boolean>`case when ${this.cfTextExprAlias(source.alias, key)} is not null
           then ${buildNotIlikeJsonPredicate(this.jsonbSqlAlias(source.alias, key), sourceValue)}
@@ -2227,6 +2377,7 @@ export class HybridQueryEngine implements QueryEngine {
     sources: IndexDocSource[],
     key: string,
     hashes: string[],
+    tokens: readonly string[],
     search: SearchRuntime,
   ): any | null {
     if (!sources.length || !hashes.length) return null
@@ -2234,64 +2385,50 @@ export class HybridQueryEngine implements QueryEngine {
       sources.map((source) =>
         this.buildSearchTokensPredicate(eb, {
           entity: String(source.entityId),
-          field: key, hashes,
+          field: key,
+          hashes,
+          tokens,
           recordIdColumn: `${source.alias}.entity_id`,
+          recordIdIsUuid: false,
           tenantId: search.tenantId ?? null,
           organizationScope: search.organizationScope ?? null,
           mintAlias: search.mintAlias,
+          compactContext: search.compactContext,
         })
       )
     )
   }
 
-  /** Build an uncorrelated `<recordIdColumn>::text IN (SELECT entity_id ...)` search-token predicate. */
+  /** Build an uncorrelated search-token `IN (SELECT entity_id ...)` predicate (compact v2 or legacy v1). */
   private buildSearchTokensPredicate(
     eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
     opts: {
       entity: string
       field: string
       hashes: string[]
+      tokens?: readonly string[]
       recordIdColumn: string
+      recordIdIsUuid?: boolean
       tenantId?: string | null
       organizationScope?: { ids: string[]; includeNull: boolean } | null
       mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
     }
   ): RawBuilder<boolean> {
-    const sub = this.buildSearchTokensSub(eb, opts)
-    return sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
-  }
-
-  /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
-  private buildSearchTokensSub(
-    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
-    opts: {
-      entity: string
-      field: string
-      hashes: string[]
-      recordIdColumn?: string
-      tenantId?: string | null
-      organizationScope?: { ids: string[]; includeNull: boolean } | null
-      mintAlias: () => string
-    }
-  ) {
-    const alias = opts.mintAlias()
-    let sub = eb
-      .selectFrom(`search_tokens as ${alias}`)
-      .select(`${alias}.entity_id`)
-      .where(`${alias}.entity_type`, '=', opts.entity)
-      .where(`${alias}.field`, '=', opts.field)
-      .where(`${alias}.token_hash`, 'in', opts.hashes)
-      .groupBy(`${alias}.entity_id`)
-      .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${opts.hashes.length}`)
-    if (opts.tenantId !== undefined) {
-      sub = opts.tenantId === null
-        ? sub.where(`${alias}.tenant_id`, 'is', null)
-        : sub.where(`${alias}.tenant_id`, '=', opts.tenantId)
-    }
-    if (opts.organizationScope) {
-      sub = this.applyOrganizationScope(sub, `${alias}.organization_id`, opts.organizationScope)
-    }
-    return sub
+    return buildSearchTokensInPredicate({
+      eb,
+      alias: opts.mintAlias(),
+      entity: opts.entity,
+      field: opts.field,
+      legacyHashes: opts.hashes,
+      tokens: opts.tokens,
+      recordIdColumn: opts.recordIdColumn,
+      recordIdIsUuid: opts.recordIdIsUuid,
+      tenantId: opts.tenantId,
+      organizationScope: opts.organizationScope,
+      compactContext: opts.compactContext,
+      applyOrganizationScope: (sub, column, scope) => this.applyOrganizationScope(sub, column, scope),
+    })
   }
 
   private applyCfFilterFromAlias(
@@ -2312,11 +2449,13 @@ export class HybridQueryEngine implements QueryEngine {
       const hashes = tokens.hashes
       if (hashes.length) {
         const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
-          entity: entityType, field: key, hashes,
+          entity: entityType, field: key, hashes, tokens: tokens.tokens,
           recordIdColumn: `${alias}.entity_id`,
+          recordIdIsUuid: false,
           tenantId: search.tenantId ?? null,
           organizationScope: search.organizationScope ?? null,
           mintAlias: search.mintAlias,
+          compactContext: search.compactContext,
         }))
         this.logSearchDebug('search:cf-filter', {
           entity: entityType, field: key, tokens: tokens.tokens, hashes, applied: true,
@@ -2415,10 +2554,12 @@ export class HybridQueryEngine implements QueryEngine {
       const hashes = tokens.hashes
       if (hashes.length) {
         const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
-          entity: entityType, field: key, hashes, recordIdColumn,
+          entity: entityType, field: key, hashes, tokens: tokens.tokens, recordIdColumn,
+          recordIdIsUuid: this.resolveRecordIdIsUuid(recordIdColumn, search),
           tenantId: search.tenantId ?? null,
           organizationScope: search.organizationScope ?? null,
           mintAlias: search.mintAlias,
+          compactContext: search.compactContext,
         }))
         this.logSearchDebug('search:index-doc-filter', {
           entity: entityType, field: key, tokens: tokens.tokens, hashes, applied: true,
@@ -2522,10 +2663,13 @@ export class HybridQueryEngine implements QueryEngine {
                 entity: src.entity,
                 field: fieldName,
                 hashes: tokens.hashes,
+                tokens: tokens.tokens,
                 recordIdColumn: src.recordIdColumn,
+                recordIdIsUuid: this.resolveRecordIdIsUuid(src.recordIdColumn, searchRuntime),
                 tenantId: searchRuntime.tenantId ?? null,
                 organizationScope: searchRuntime.organizationScope ?? null,
                 mintAlias: searchRuntime.mintAlias,
+                compactContext: searchRuntime.compactContext,
               }),
             ),
           )
@@ -2675,14 +2819,32 @@ export class HybridQueryEngine implements QueryEngine {
       .map((filter) => filter.field)), (field, index) => [field, `__om_ce_filter_${index}`]))
     const searchConfig = resolveSearchConfig()
     const searchEnabled = await this.searchAvailability().staticEnabled()
+    const ceNotIlikeFields = normalizedFilters
+      .filter((filter) => filter.op === 'not_ilike')
+      .map((filter) => String(filter.field))
+    let ceNotIlikeCompactContext: CompactSearchTokenReadContext | null | undefined
     await prepareNotIlikeFilters(normalizedFilters, async (field) => {
       if ((field.startsWith('cf:') && opts.customFieldSources?.length) || opts.joins?.some((join) => field.startsWith(`${join.alias}.`))) {
         throw new TypeError('[internal] QueryEngine: custom-storage text negation requires one document source')
       }
+      if (searchEnabled && ceNotIlikeCompactContext === undefined) {
+        ceNotIlikeCompactContext = await prepareCompactSearchTokenReadContext({
+          db,
+          tenantId: opts.tenantId ?? null,
+          entityTypes: [entity],
+          fields: ceNotIlikeFields,
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+        })
+      }
       return {
-        entity, field, recordIdColumn: `${alias}.entity_id`, organizationIdColumn: `${alias}.organization_id`,
+        entity, field, recordIdColumn: `${alias}.entity_id`, recordIdIsUuid: false,
+        organizationIdColumn: `${alias}.organization_id`,
         tenantId: opts.tenantId ?? null, organizationScope: orgScope,
         searchEnabled, searchConfig, encryptedFields: null, mixedValues: true,
+        storageMode: ceNotIlikeCompactContext?.storageMode,
+        entityTypeIds: ceNotIlikeCompactContext?.entityTypeIds,
+        fieldIds: ceNotIlikeCompactContext?.fieldIds,
+        readKeys: ceNotIlikeCompactContext?.readKeys,
       }
     })
     // Same gate as `query()` (#4723): without a like/ilike filter the probe's answer is never read.
@@ -2700,6 +2862,31 @@ export class HybridQueryEngine implements QueryEngine {
       tenantId: opts.tenantId ?? null,
       mintAlias: createSearchAliasMinter(),
       encryptedCustomFieldKeys: encryptionService ? encryptedKeys : isTenantDataEncryptionEnabled() ? null : new Set(),
+      baseIdIsUuid: false,
+    }
+    if (searchRuntime.enabled) {
+      const ceSearchFilters = normalizedFilters.filter((filter) =>
+        isSearchFilterOp(filter.op)
+        && typeof filter.value === 'string'
+        && !(plaintextFilters && isProtected(filter.field)),
+      )
+      const needsCeCompactContext = ceSearchFilters.some((filter) => {
+        const fieldName = String(filter.field)
+        if (fieldName.startsWith('cf:') && isPlaintextCfPolicyBypass(searchRuntime, fieldName)) return false
+        if (!fieldName.startsWith('cf:') && isPlaintextBasePolicyBypass(searchRuntime, fieldName)) return false
+        return tokenizeQueryForField(String(filter.value), searchConfig, {
+          isLongText: isLongTextRuntimeField(searchRuntime, fieldName),
+        }).tokens.length > 0
+      })
+      if (needsCeCompactContext) {
+        searchRuntime.compactContext = await prepareCompactSearchTokenReadContext({
+          db,
+          entityTypes: [entity],
+          fields: Array.from(new Set(ceSearchFilters.map((filter) => String(filter.field)))),
+          tenantId: opts.tenantId ?? null,
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+        })
+      }
     }
 
     const applyScope = (q: AnyBuilder): AnyBuilder => {
@@ -3658,11 +3845,13 @@ export class HybridQueryEngine implements QueryEngine {
           q = q.where((eb: any) => eb.or(
             sources.map((src) =>
               engine.buildSearchTokensPredicate(eb, {
-                entity: src.entity, field: search.field, hashes,
+                entity: src.entity, field: search.field, hashes, tokens: tokens.tokens,
                 recordIdColumn: src.recordIdColumn,
+                recordIdIsUuid: engine.resolveRecordIdIsUuid(src.recordIdColumn, search),
                 tenantId: search.tenantId ?? null,
                 organizationScope: search.organizationScope ?? null,
                 mintAlias: search.mintAlias,
+                compactContext: search.compactContext,
               }))
           ))
           if (narrowing.length) q = q.where(buildTokenContainmentPredicate(column, narrowing))
