@@ -2517,7 +2517,6 @@ export default function DealsKanbanPage(): React.ReactElement {
           value={dealTypeFilter}
           onApply={setDealTypeFilter}
           loadedTokens={laneState.loadedDealTypes}
-          organizationId={activeOrgId}
         />
       )}
       <PipelineFilterPopover

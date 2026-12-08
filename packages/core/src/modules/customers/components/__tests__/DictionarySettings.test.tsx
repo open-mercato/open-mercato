@@ -285,6 +285,19 @@ describe('DictionarySettings', () => {
     expect(screen.getByRole('button', { name: 'edit-Deal types' })).toBeInTheDocument()
   })
 
+  it('keeps a dictionary read-only when its initial read fails', async () => {
+    readApiResultOrThrowMock.mockImplementation((path: string) => path === '/api/customers/dictionaries/deal_types?labels=base'
+      ? Promise.reject(new Error('Server error'))
+      : Promise.resolve({ items: [] }))
+
+    renderWithProviders(<DictionarySettings />, { dict: en })
+
+    await waitFor(() => expect(screen.queryByText('read-only-Statuses')).not.toBeInTheDocument())
+    await waitFor(() => expect(jest.mocked(flash)).toHaveBeenCalled())
+    expect(screen.getByText('read-only-Deal types')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'edit-Deal types' })).not.toBeInTheDocument()
+  })
+
   it('invalidates cached deal type pickers after deleting an entry', async () => {
     confirmMock.mockResolvedValue(true)
     apiCallOrThrowMock.mockResolvedValue(undefined)

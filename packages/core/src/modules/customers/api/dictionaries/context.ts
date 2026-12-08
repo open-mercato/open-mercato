@@ -159,6 +159,12 @@ export function resolveDictionaryActorId(
   return 'system'
 }
 
+export function isAllOrganizationsScope(
+  scope: { selectedId?: string | null; selectionRejected?: boolean } | null | undefined,
+): boolean {
+  return !scope?.selectedId && scope?.selectionRejected !== true
+}
+
 export function requireDictionaryOrganizationId(
   context: Pick<DictionaryRouteContext, 'organizationId' | 'allOrganizationsSelected' | 'translate'>,
   mappedKind: string,
@@ -274,7 +280,7 @@ export async function resolveDictionaryRouteContext(
     translate,
     em,
     organizationId,
-    allOrganizationsSelected: !scope?.selectedId && !scope?.filterIds,
+    allOrganizationsSelected: isAllOrganizationsScope(scope),
     tenantId,
     readableOrganizationIds: Array.from(readableOrganizationIds),
     cache,

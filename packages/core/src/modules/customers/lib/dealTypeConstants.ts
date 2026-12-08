@@ -8,8 +8,8 @@ export const DEAL_TYPE_SCALAR_FILTER_OPERATORS: ReadonlySet<string> = new Set(['
 export const DEAL_TYPE_DEFAULTS = [
   { value: 'new_business', label: 'New business', color: '#2563eb', icon: 'lucide:sparkles' },
   { value: 'upsell', label: 'Upsell', color: '#16a34a', icon: 'lucide:trending-up' },
-  { value: 'cross_sell', label: 'Cross-sell', color: '#7c3aed', icon: 'lucide:shuffle' },
-  { value: 'renewal', label: 'Renewal', color: '#0f766e', icon: 'lucide:refresh-cw' },
+  { value: 'cross_sell', label: 'Cross-sell', color: '#7c3aed', icon: 'lucide:layers' },
+  { value: 'renewal', label: 'Renewal', color: '#0f766e', icon: 'lucide:calendar-check' },
 ] as const
 
 export type DealTypeTokenResult =

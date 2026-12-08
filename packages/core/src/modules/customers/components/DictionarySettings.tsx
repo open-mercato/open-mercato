@@ -268,6 +268,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       }))
       setEntries(mapped)
       setOrganizationRequired(false)
+      setLoadedScopeVersion(scopeVersion)
     } catch (err) {
       if (isCustomerDictionaryOrganizationRequired(err)) {
         setEntries([])
@@ -278,7 +279,6 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       logger.error('customers.dictionaries.list failed', { err })
       flash(errorLoad, 'error')
     } finally {
-      setLoadedScopeVersion(scopeVersion)
       setLoading(false)
     }
   }, [errorLoad, kind, scopeVersion])

@@ -441,6 +441,19 @@ describe('Deals Kanban', () => {
     expect(resetParams?.has('dealTypeEmpty')).toBe(false)
   })
 
+  it('loads the deal type chip vocabulary from the current scope rather than the chrome organization', async () => {
+    const { rerender } = renderBoard()
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    mockScopeVersion = 1
+    rerender(<DealsKanbanPage />)
+    await waitFor(() => expect(visibleIds()).toHaveLength(25))
+    const dictionaryRequests = mockApiCall.mock.calls
+      .map(([url]) => new URL(String(url), 'http://localhost'))
+      .filter((url) => url.pathname === '/api/customers/dictionaries/deal_types')
+    expect(dictionaryRequests.length).toBeGreaterThan(0)
+    for (const request of dictionaryRequests) expect(request.searchParams.has('organizationId')).toBe(false)
+  })
+
   it('copies the exact stored token when duplicating a card', async () => {
     mockGrantedFeatures = [...viewFeatures, 'customers.deals.manage']
     mockRenderActualLane = true

@@ -84,8 +84,8 @@ function setupRoot() {
     await expect(response.json()).resolves.toMatchObject(setting)
   }
 
-  async function updateEntry(id: string, patch: Record<string, unknown>) {
-    const input = { ...scope, id, kind: 'deal_type', ...patch }
+  async function updateEntry(id: string, patch: Record<string, unknown>, kind = 'deal_type') {
+    const input = { ...scope, id, kind, ...patch }
     return (await commandBus.execute('customers.dictionaryEntries.update', { input, ctx })).result
   }
 
@@ -141,6 +141,36 @@ describe('deal type value renames', () => {
     await expect(updateEntry(entry.id, { value: 'RENEWAL', label: entry.label })).resolves.toMatchObject({ changed: true })
 
     expect(entry).toMatchObject({ value: 'RENEWAL', normalizedValue: 'renewal', label: 'Extension deal_type' })
+  })
+
+  it('keeps an untouched label when Settings sends only the new spelling', async () => {
+    const { rows, createEntry, updateEntry } = setupRoot()
+    await createEntry('deal_type')
+    const entry = rows.find((row): row is CustomerDictionaryEntry => row instanceof CustomerDictionaryEntry)!
+
+    await expect(updateEntry(entry.id, { value: 'RENEWAL' })).resolves.toMatchObject({ changed: true })
+
+    expect(entry).toMatchObject({ value: 'RENEWAL', normalizedValue: 'renewal', label: 'Extension deal_type' })
+  })
+
+  it('still derives the label from a renamed token when the normalized value changes', async () => {
+    const { rows, createEntry, updateEntry } = setupRoot()
+    await createEntry('deal_type')
+    const entry = rows.find((row): row is CustomerDictionaryEntry => row instanceof CustomerDictionaryEntry)!
+
+    await expect(updateEntry(entry.id, { value: 'expansion' })).resolves.toMatchObject({ changed: true })
+
+    expect(entry).toMatchObject({ value: 'expansion', normalizedValue: 'expansion', label: 'expansion' })
+  })
+
+  it('keeps case-only renames a no-op for dictionaries whose values carry fixed meaning', async () => {
+    const { rows, createEntry, updateEntry } = setupRoot()
+    await createEntry('status')
+    const entry = rows.find((row): row is CustomerDictionaryEntry => row instanceof CustomerDictionaryEntry)!
+
+    await expect(updateEntry(entry.id, { value: 'RENEWAL' }, 'status')).resolves.toMatchObject({ changed: false })
+
+    expect(entry).toMatchObject({ value: 'renewal', normalizedValue: 'renewal', label: 'Extension status' })
   })
 
   it('leaves an entry unchanged when the submitted value is identical', async () => {

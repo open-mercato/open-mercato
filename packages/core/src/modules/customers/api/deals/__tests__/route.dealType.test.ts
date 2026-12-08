@@ -58,6 +58,43 @@ function filterTree(root: FilterGroup, scalar: Record<string, unknown> = {}) {
   return buildDealListFilters(dealListQuerySchema.parse({ ...serializeTree({ root }), ...scalar }), ctx)
 }
 
+type SampleDeal = Record<string, string | null>
+
+function matchesCompiled(filter: Record<string, unknown>, record: SampleDeal): boolean {
+  return Object.entries(filter).every(([key, condition]) => {
+    if (key === '$and') return (condition as Record<string, unknown>[]).every((child) => matchesCompiled(child, record))
+    if (key === '$or') return (condition as Record<string, unknown>[]).some((child) => matchesCompiled(child, record))
+    const actual = record[key] ?? null
+    return Object.entries(condition as Record<string, unknown>).every(([operator, expected]) => {
+      switch (operator) {
+        case '$eq': return actual !== null && actual === expected
+        case '$ne': return actual !== null && actual !== expected
+        case '$in': return actual !== null && (expected as unknown[]).includes(actual)
+        case '$nin': return actual !== null && !(expected as unknown[]).includes(actual)
+        case '$exists': return (actual !== null) === expected
+        default: throw new Error(`[internal] Unsupported operator ${operator}`)
+      }
+    })
+  })
+}
+
+function matchesUntypedInclusive(node: FilterGroup | FilterRule, record: SampleDeal): boolean {
+  if (node.type === 'group') {
+    return node.combinator === 'and'
+      ? node.children.every((child) => matchesUntypedInclusive(child, record))
+      : node.children.some((child) => matchesUntypedInclusive(child, record))
+  }
+  const actual = record[node.field] ?? null
+  const values = Array.isArray(node.value) ? node.value : [node.value]
+  switch (node.operator) {
+    case 'is': return actual === node.value
+    case 'is_any_of': return values.includes(actual)
+    case 'is_not': return actual !== node.value
+    case 'is_none_of': return !values.includes(actual)
+    default: throw new Error(`[internal] Unsupported operator ${node.operator}`)
+  }
+}
+
 beforeEach(() => {
   executeCommand.mockReset().mockResolvedValue({ result: { dealId }, logEntry: null })
   fetchIds.mockReset().mockResolvedValue({ items: [{ id: dealId }] })
@@ -149,7 +186,7 @@ describe('deal type list filters', () => {
     }))
   })
 
-  it('merges ANDed exclusions into one untyped-inclusive branch and keeps OR exclusions separate', async () => {
+  it('merges ANDed exclusions into one untyped-inclusive branch and adds a single untyped alternative to an OR', async () => {
     const exclusions = Array.from({ length: 10 }, (_, index) => index % 2
       ? rule('is_not', `type ${index}`)
       : rule('is_none_of', [`type ${index}`, 'shared']))
@@ -163,10 +200,7 @@ describe('deal type list filters', () => {
     }))
     await filterTree(group('or', rule('is_not', 'a'), rule('is_none_of', ['b'])))
     expect(fetchIds).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-      filters: { $or: [
-        { $or: [{ deal_type: { $ne: 'a' } }, { deal_type: { $exists: false } }] },
-        { $or: [{ deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }] },
-      ] },
+      filters: { $or: [{ deal_type: { $ne: 'a' } }, { deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }] },
     }))
   })
 
@@ -181,6 +215,32 @@ describe('deal type list filters', () => {
       { $or: [{ deal_type: { $nin: nested.map((_, index) => `type ${index}`) } }, { deal_type: { $exists: false } }] },
     ] })
     expect(normalizeFilters(filters)).toHaveLength(3)
+  })
+
+  it('keeps exclusions inside ANDed OR groups within the query branch limit', async () => {
+    const groups = Array.from({ length: 7 }, (_, index) => group('or', rule('is_not', `T${index}`), rule('is', `X${index}`, 'title')))
+    await filterTree(group('and', ...groups))
+    const filters = fetchIds.mock.lastCall?.[1]?.filters
+    expect(() => normalizeFilters(filters)).not.toThrow()
+    expect(new Set(normalizeFilters(filters).map((clause) => clause.orGroup)).size).toBe(129)
+  })
+
+  it.each([
+    ['ANDed OR groups', group('and', ...Array.from({ length: 3 }, (_, index) => group('or', rule('is_not', `T${index}`), rule('is', `X${index}`, 'title'))))],
+    ['an OR of a typed and an untyped branch', group('or', group('and', rule('is_not', 'T0'), rule('is', 'X0', 'title')), rule('is', 'X1', 'title'))],
+    ['mixed exclusions beside other conditions', group('and',
+      rule('is_none_of', ['T0', 'T1']), group('or', rule('is_not', 'T2'), rule('is', 'X0', 'title')), rule('is', 'X1', 'title'),
+    )],
+    ['an exclusion beside a positive branch under OR', group('or', rule('is_not', 'T0'), group('and', rule('is_any_of', ['T1']), rule('is', 'X0', 'title')))],
+  ])('matches exactly the deals an untyped-inclusive reading of %s selects', async (_label, tree) => {
+    await filterTree(tree)
+    const filters = fetchIds.mock.lastCall?.[1]?.filters as Record<string, unknown>
+    for (const dealType of [null, 'T0', 'T1', 'T2', 'other']) {
+      for (const title of [null, 'X0', 'X1', 'X2', 'other']) {
+        const record = { deal_type: dealType, title }
+        expect([record, matchesCompiled(filters, record)]).toEqual([record, matchesUntypedInclusive(tree, record)])
+      }
+    }
   })
 
   it('keeps OR branches in the tree and only lifts direct positive AND children', async () => {

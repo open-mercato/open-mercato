@@ -22,7 +22,9 @@ import {
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CustomerDictionaryKind } from '../lib/dictionaries'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { invalidateCustomerDictionary } from './detail/hooks/useCustomerDictionary'
+import { invalidateCustomerDictionary, useCustomerDictionary } from './detail/hooks/useCustomerDictionary'
+import { isCustomerDictionaryOrganizationRequired } from './detail/utils'
+import { DEAL_TYPE_ROUTE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -48,6 +50,8 @@ export function DictionarySortSettings() {
   const [loading, setLoading] = React.useState(true)
   const [savingKind, setSavingKind] = React.useState<CustomerDictionaryKind | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const dealTypeDictionary = useCustomerDictionary(DEAL_TYPE_ROUTE_KIND, scopeVersion)
+  const dealTypesNeedOrganization = isCustomerDictionaryOrganizationRequired(dealTypeDictionary.error)
 
   const sections = React.useMemo<DictionarySortSection[]>(() => [
     {
@@ -196,7 +200,7 @@ export function DictionarySortSettings() {
             {
               method: 'PATCH',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ dictionarySortModes: next }),
+              body: JSON.stringify({ dictionarySortModes: { [kind]: mode } }),
             },
             { errorMessage: t('customers.config.dictionarySorting.errorSave', 'Failed to save dictionary sorting settings.') },
           )
@@ -241,6 +245,7 @@ export function DictionarySortSettings() {
           {sections.map((section) => {
             const value = sortModes[section.kind] ?? DEFAULT_DICTIONARY_ENTRY_SORT_MODE
             const saving = savingKind === section.kind
+            const organizationRequired = section.kind === DEAL_TYPE_ROUTE_KIND && dealTypesNeedOrganization
             return (
               <div key={section.kind} className="rounded border p-3">
                 <div className="mb-3 space-y-1">
@@ -253,7 +258,7 @@ export function DictionarySortSettings() {
                     if (!isDictionaryEntrySortMode(next) || next === value) return
                     handleChange(section.kind, next).catch(() => {})
                   }}
-                  disabled={savingKind !== null}
+                  disabled={savingKind !== null || organizationRequired}
                 >
                   <SelectTrigger>
                     <SelectValue />
@@ -266,6 +271,11 @@ export function DictionarySortSettings() {
                     ))}
                   </SelectContent>
                 </Select>
+                {organizationRequired ? (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {t('customers.config.dictionaries.organizationRequired')}
+                  </p>
+                ) : null}
                 {saving ? (
                   <div className="mt-2 inline-flex items-center gap-2 text-xs text-muted-foreground">
                     <Spinner className="h-3 w-3" />

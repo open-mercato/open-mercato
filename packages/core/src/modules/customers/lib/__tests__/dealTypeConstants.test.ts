@@ -1,3 +1,4 @@
+import { renderDictionaryIcon } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { DEAL_TYPE_DEFAULTS, normalizeDealTypeToken } from '../dealTypeConstants'
 
 describe('normalizeDealTypeToken', () => {
@@ -21,9 +22,13 @@ describe('normalizeDealTypeToken', () => {
     expect(DEAL_TYPE_DEFAULTS.map(({ value, icon }) => [value, icon])).toEqual([
       ['new_business', 'lucide:sparkles'],
       ['upsell', 'lucide:trending-up'],
-      ['cross_sell', 'lucide:shuffle'],
-      ['renewal', 'lucide:refresh-cw'],
+      ['cross_sell', 'lucide:layers'],
+      ['renewal', 'lucide:calendar-check'],
     ])
     for (const { color } of DEAL_TYPE_DEFAULTS) expect(color).toMatch(/^#[a-f0-9]{6}$/i)
+  })
+
+  it.each(DEAL_TYPE_DEFAULTS.map(({ value, icon }) => [value, icon]))('renders the %s default icon %s in dictionary tables', (_value, icon) => {
+    expect(renderDictionaryIcon(icon)).not.toBeNull()
   })
 })

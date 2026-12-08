@@ -3,7 +3,8 @@ import { expect, test as base, type APIRequestContext, type APIResponse } from '
 import { z } from 'zod'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
-  apiRequestWithSelectedOrg, createOrganizationFixture, createUserFixture, deleteOrganizationIfExists, deleteUserIfExists,
+  apiRequestWithSelectedOrg, createOrganizationFixture, createRoleFixture, createUserFixture, deleteOrganizationIfExists,
+  deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
 } from '@open-mercato/core/modules/core/__integration__/helpers/authFixtures'
 import {
   createCompanyFixture, createDealFixture, createPipelineFixture, createPipelineStageFixture, deleteEntityByBody,
@@ -26,6 +27,7 @@ const deals = '/api/customers/deals'
 const dictionaries = '/api/customers/dictionaries'
 const dictionary = `${dictionaries}/deal_types`
 const kindSettings = `${dictionaries}/kind-settings`
+const sortModes = '/api/customers/settings/dictionary-sort-modes'
 const customDictionary = `${dictionaries}/deal-types`
 const upgradeAction = 'customers.seed-deal-types'
 const defaults = ['cross_sell', 'new_business', 'renewal', 'upsell']
@@ -203,6 +205,25 @@ class FixtureScopes {
     const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
     expect(getTokenContext(token)).toEqual(scope)
     return new DealApi(this.request, token, scope, this.cleanup)
+  }
+
+  async splitGrantManager(home: Scope) {
+    const roleIds: string[] = []
+    for (const [features, organizations] of [
+      [['customers.deals.view'], null],
+      [['customers.deals.view', 'customers.settings.manage'], [home.organizationId]],
+    ] as const) {
+      const roleId = await createRoleFixture(this.request, this.root, { name: `dt-${randomUUID()}`, tenantId: home.tenantId })
+      this.cleanup(() => deleteRoleIfExists(this.request, this.root, roleId))
+      await setRoleAclFeatures(this.request, this.root, { roleId, features: [...features], organizations: organizations ? [...organizations] : null })
+      roleIds.push(roleId)
+    }
+    const email = `dt-${randomUUID()}@example.test`
+    const password = `Fixture-${randomUUID()}!7`
+    const userId = await createUserFixture(this.request, this.root, { email, password, organizationId: home.organizationId, roles: roleIds })
+    this.cleanup(() => deleteUserIfExists(this.request, this.root, userId))
+    const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
+    return new DealApi(this.request, token, home, this.cleanup)
   }
 }
 
@@ -490,6 +511,7 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
       await write('POST', dictionary, { value: 'all organizations write', label: 'All organizations write' }),
       await write('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
       await write('DELETE', `${dictionary}/${homeEntry.id}`),
+      await write('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
     ]) {
       expect(await readJsonSafe(await status(rejected, 400))).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
     }
@@ -497,6 +519,33 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
       .toEqual([otherEntry])
     expect((await json(await reader.send('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])
     await status(await read(`${dictionaries}/statuses?labels=base`))
+  })
+
+  test('rejects deal type writes in all organizations when settings management is granted only in the home organization', async ({ scopes }) => {
+    const home = await scopes.organization()
+    const homeEntry = await (await scopes.user(home)).entry('split home')
+    const manager = await scopes.splitGrantManager(home)
+    const inScope = (selectedOrgId: string) => (method: string, path: string, data?: unknown) =>
+      apiRequestWithSelectedOrg(manager.request, method, path, { token: manager.token, selectedOrgId, data })
+    const all = inScope('__all__')
+    const selected = inScope(home.organizationId)
+
+    for (const rejected of [
+      await all('POST', dictionary, { value: 'split all write', label: 'Split all write' }),
+      await all('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
+      await all('DELETE', `${dictionary}/${homeEntry.id}`),
+      await all('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }),
+      await all('GET', `${dictionary}?labels=base`),
+    ]) {
+      expect(await readJsonSafe(await status(rejected, 400))).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    }
+    expect((await json(await selected('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])
+    const created = await json(await selected('POST', dictionary, { value: 'split home write', label: 'Split home write' }), entrySchema, 201)
+    expect(created).toMatchObject({ value: 'split home write', organizationId: home.organizationId })
+    await status(await selected('PATCH', sortModes, { dictionarySortModes: { deal_types: 'label_desc' } }))
+    expect(await json(await selected('GET', `${dictionary}?labels=base`), dictionarySchema)).toEqual({
+      sortMode: 'label_desc', items: [created, homeEntry],
+    })
   })
 })
 
@@ -565,6 +614,19 @@ test.describe('TC-CRM-7700-DT-07 dictionary administration', () => {
     await status(await api.send('DELETE', entryPath))
     expect((await api.dictionary()).items).toEqual([second])
     expect((await api.detail(id)).dealType).toBe('partner')
+  })
+
+  test('renames a deal type token by case alone while keeping its label, and leaves statuses unchanged', async ({ api }) => {
+    const created = await api.entry('retail')
+    const entryPath = `${dictionary}/${created.id}`
+    await status(await api.send('PATCH', entryPath, { label: 'Retail accounts' }))
+    await status(await api.send('PATCH', entryPath, { value: 'RETAIL' }))
+    expect((await api.dictionary()).items).toEqual([{ ...created, value: 'RETAIL', label: 'Retail accounts' }])
+
+    const statuses = `${dictionaries}/statuses`
+    const statusEntry = await api.entry('qualified', statuses)
+    await status(await api.send('PATCH', `${statuses}/${statusEntry.id}`, { value: 'QUALIFIED' }))
+    expect((await api.dictionary(statuses)).items).toContainEqual(statusEntry)
   })
 
   test('permits a deals-only reader to load options and rejects dictionary writes', async ({ api, scopes }) => {

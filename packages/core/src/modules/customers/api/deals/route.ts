@@ -319,15 +319,6 @@ function isDealTypeExclusion(node: FilterGroup | FilterRule): node is FilterRule
   return node.type === 'rule' && node.field === DEAL_TYPE_FILTER_FIELD && (node.operator === 'is_not' || node.operator === 'is_none_of')
 }
 
-function includeUntypedDeals(rule: FilterRule): FilterGroup {
-  return {
-    id: `${rule.id}-including-empty`,
-    type: 'group',
-    combinator: 'or',
-    children: [rule, { ...rule, id: `${rule.id}-empty`, operator: 'is_empty', value: null }],
-  }
-}
-
 function inlineNestedAndGroups(group: FilterGroup): FilterGroup['children'] {
   if (group.combinator !== 'and') return group.children
   return group.children.flatMap((child) =>
@@ -337,17 +328,60 @@ function inlineNestedAndGroups(group: FilterGroup): FilterGroup['children'] {
   )
 }
 
-function includeUntypedDealsInExclusions(group: FilterGroup): FilterGroup['children'] {
+function mergeAndedExclusions(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
   const exclusions = group.children.filter(isDealTypeExclusion)
-  if (!exclusions.length) return group.children
-  if (group.combinator === 'or' || exclusions.length === 1) {
-    return group.children.map((child) => (isDealTypeExclusion(child) ? includeUntypedDeals(child) : child))
-  }
+  if (exclusions.length < 2) return group.children
   const excluded = new Set(exclusions.flatMap((rule) => (Array.isArray(rule.value) ? rule.value : [rule.value])))
-  const merged = includeUntypedDeals({ ...exclusions[0], operator: 'is_none_of', value: [...excluded] })
-  return group.children.flatMap((child) => {
+  const merged: FilterRule = { ...exclusions[0], operator: 'is_none_of', value: [...excluded] }
+  return group.children.flatMap<FilterGroup | FilterRule>((child) => {
     if (child === exclusions[0]) return [merged]
     return isDealTypeExclusion(child) ? [] : [child]
+  })
+}
+
+function containsDealTypeExclusion(node: FilterGroup | FilterRule): boolean {
+  return node.type === 'group' ? node.children.some(containsDealTypeExclusion) : isDealTypeExclusion(node)
+}
+
+function satisfyDealTypeExclusions(node: FilterGroup | FilterRule): FilterGroup | FilterRule | null {
+  if (node.type === 'rule') return isDealTypeExclusion(node) ? null : node
+  const children = node.children.map(satisfyDealTypeExclusions)
+  if (node.combinator === 'or' && children.includes(null)) return null
+  const remaining = children.filter((child): child is FilterGroup | FilterRule => child !== null)
+  if (node.combinator === 'and' && node.children.length > 0 && remaining.length === 0) return null
+  return { ...node, children: remaining }
+}
+
+function includeUntypedDealsInExclusions(root: FilterGroup): void {
+  const affected = root.children.filter(containsDealTypeExclusion)
+  if (!affected.length) return
+  const empty: FilterRule = { id: `${root.id}-empty`, type: 'rule', field: DEAL_TYPE_FILTER_FIELD, operator: 'is_empty', value: null }
+  const satisfied = affected.map(satisfyDealTypeExclusions)
+  if (root.combinator === 'or') {
+    const alternatives = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+    const untyped: FilterGroup | FilterRule = satisfied.includes(null)
+      ? empty
+      : {
+        id: `${root.id}-untyped`,
+        type: 'group',
+        combinator: 'and',
+        children: [empty, { id: `${root.id}-untyped-alternatives`, type: 'group', combinator: 'or', children: alternatives }],
+      }
+    root.children = [...root.children, untyped]
+    return
+  }
+  const remaining = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+  const untyped: FilterGroup | FilterRule = remaining.length
+    ? { id: `${root.id}-untyped`, type: 'group', combinator: 'and', children: [empty, ...remaining] }
+    : empty
+  const typed: FilterGroup | FilterRule = affected.length === 1
+    ? affected[0]
+    : { id: `${root.id}-typed`, type: 'group', combinator: 'and', children: affected }
+  const combined: FilterGroup = { id: `${typed.id}-including-empty`, type: 'group', combinator: 'or', children: [typed, untyped] }
+  root.children = root.children.flatMap<FilterGroup | FilterRule>((child) => {
+    if (child === affected[0]) return [combined]
+    return affected.includes(child) ? [] : [child]
   })
 }
 
@@ -374,7 +408,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
       if (node.type === 'group') {
         node.children = inlineNestedAndGroups(node).map(walk)
-        node.children = includeUntypedDealsInExclusions(node)
+        node.children = mergeAndedExclusions(node)
       } else if (node.field === DEAL_TYPE_FILTER_FIELD) {
         remainingDealTypeRules -= 1
         return normalizeDealTypeRule(node)
@@ -402,6 +436,7 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
       return node
     }
     walk(advancedFilterTree.root)
+    includeUntypedDealsInExclusions(advancedFilterTree.root)
     if (query.dealType === undefined && query.dealTypeEmpty === undefined && advancedFilterTree.root.combinator === 'and') {
       advancedFilterTree.root.children = advancedFilterTree.root.children.filter((node) => {
         if (node.type !== 'rule' || node.field !== DEAL_TYPE_FILTER_FIELD) return true

@@ -24,6 +24,11 @@ const scope = jest.mocked(resolveOrganizationScopeForRequest)
 describe('resolveDictionaryRouteContext all-organizations flag', () => {
   it.each([
     ['an unrestricted all-organizations view', { selectedId: null, filterIds: null, allowedIds: null }, true],
+    [
+      'all organizations narrowed to the organizations where the caller holds the route features',
+      { selectedId: null, filterIds: ['home-org'], allowedIds: ['home-org'] },
+      true,
+    ],
     ['a concrete selection', { selectedId: 'home-org', filterIds: ['home-org'], allowedIds: null }, false],
     [
       'a restricted reader whose requested organization was rejected',
