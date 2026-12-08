@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -26,7 +27,11 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['analytics.view'] },
 }
 
-export async function POST(req: Request) {
+export function POST(req: Request) {
+  return withReadReplica(() => handlePost(req), { source: 'api' })
+}
+
+async function handlePost(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

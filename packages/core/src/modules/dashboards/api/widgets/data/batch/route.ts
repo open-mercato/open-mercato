@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -60,7 +61,11 @@ const widgetDataBatchResponseSchema = z.object({
   ),
 })
 
-export async function POST(req: Request) {
+export function POST(req: Request) {
+  return withReadReplica(() => handlePost(req), { source: 'api' })
+}
+
+async function handlePost(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

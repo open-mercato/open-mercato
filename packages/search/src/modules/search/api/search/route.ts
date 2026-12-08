@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -53,7 +54,11 @@ function parseEntityTypes(value: string | null): string[] | undefined {
   return entityTypes.length > 0 ? entityTypes : undefined
 }
 
-export async function GET(req: Request) {
+export function GET(req: Request) {
+  return withReadReplica(() => handleGet(req), { source: 'api' })
+}
+
+async function handleGet(req: Request) {
   const { t } = await resolveTranslations()
   const url = new URL(req.url)
   const query = (url.searchParams.get('q') || '').trim()
