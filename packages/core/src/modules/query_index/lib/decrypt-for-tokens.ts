@@ -31,8 +31,7 @@ export async function decryptIndexDocForTokens(
   options?: { throwOnEncryptionUnavailable?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
-    // Track 1 adds optional `em?: EntityManager` to IndexDocScope; cast here so Track 3 typechecks independently.
-    return await decryptIndexDocForSearch(entityType, doc, scope as any, service, cache, kinds ?? undefined, status)
+    return await decryptIndexDocForSearch(entityType, doc, scope, service, cache, kinds ?? undefined, status)
   } catch (err) {
     if (!isEncryptionUnavailableError(err)) throw err
     status.readKeyAvailable = false
