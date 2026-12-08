@@ -824,6 +824,29 @@ describe('BasicQueryEngine (Kysely)', () => {
     expect(query).toHaveBeenCalledWith('auth:user', opts)
   })
 
+  test('keeps a prototype decorator installed before Basic engine construction', async () => {
+    const nativeQuery = BasicQueryEngine.prototype.query
+    const decorator = jest.spyOn(BasicQueryEngine.prototype, 'query').mockImplementation(
+      async function (this: BasicQueryEngine, entity, options) {
+        const result = await nativeQuery.call(this, entity, options)
+        return { ...result, total: result.total + 100 }
+      },
+    )
+    try {
+      const fakeDb = createFakeKysely({ users: [{ id: 'visible' }] })
+      const engine = new BasicQueryEngine({} as any, () => fakeDb)
+      const opts = { tenantId: 't1', fields: ['id'], page: { page: 2, pageSize: 1 } }
+
+      expect(await queryExportContinuation(engine, 'auth:user', opts)).toEqual({
+        items: [{ id: 'visible' }], page: 2, pageSize: 1, total: 101,
+      })
+      expect(decorator).toHaveBeenCalledWith('auth:user', opts)
+      expect(decorator.mock.contexts[0]).toBe(engine)
+    } finally {
+      decorator.mockRestore()
+    }
+  })
+
   test('reads a built-in continuation across copies of the shared module', async () => {
     const fakeDb = createFakeKysely({ users: [{ id: 'visible' }] })
     const engine = new BasicQueryEngine({} as any, () => fakeDb)

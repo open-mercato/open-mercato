@@ -90,7 +90,7 @@ describe('GET /api/entities/records export loop', () => {
     const read = jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({
       items: pages[(options.page?.page ?? 1) - 1],
     }))
-    registerExportContinuation(mockQE, read)
+    registerExportContinuation(mockQE, mockQE.query, read)
     const result = await GET(request())
     expect(result.status).toBe(200)
     expect([...result.headers]).toEqual([...baseline.headers])
@@ -118,7 +118,7 @@ describe('GET /api/entities/records export loop', () => {
       pageSize: EXPORT_PAGE_SIZE,
     }))
     const read = jest.fn().mockResolvedValue({ items: fullPage })
-    registerExportContinuation(mockQE, read)
+    registerExportContinuation(mockQE, mockQE.query, read)
     const res = await GET(new Request('http://x/api/entities/records?entityId=example:custom&format=csv'))
     expect(res.status).toBe(500)
     expect(mockQE.query).toHaveBeenCalledTimes(1)

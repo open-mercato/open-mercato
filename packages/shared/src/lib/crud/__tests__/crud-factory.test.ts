@@ -1667,7 +1667,7 @@ describe('CRUD Factory', () => {
         afterList.mockClear()
 
         const read = jest.fn().mockImplementation(async (_entity: string, options: QueryOptions) => ({ items: itemsForPage(options.page?.page ?? 1) }))
-        registerExportContinuation(counted, read)
+        registerExportContinuation(counted, counted.query, read)
         const result = await hookedRoute.GET(request())
         expect(result.status).toBe(200)
         expect([...result.headers]).toEqual([...baseline.headers])

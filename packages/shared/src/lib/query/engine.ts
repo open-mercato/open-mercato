@@ -386,6 +386,8 @@ function computeCustomFieldScore(cfg: Record<string, unknown>, kind: string, ent
  * {@link HybridQueryEngine} when the query index is unavailable or incomplete.
  */
 export class BasicQueryEngine implements QueryEngine {
+  static readonly #originalQuery = BasicQueryEngine.prototype.query
+
   private searchAliasSeq = 0
   private searchAvailabilityInstance: SearchTokenAvailability | null = null
 
@@ -395,7 +397,7 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveEncryptionService?: EncryptionResolver,
   ) {
     if (new.target === BasicQueryEngine) {
-      registerExportContinuation(this, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, BasicQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
     }
   }
 

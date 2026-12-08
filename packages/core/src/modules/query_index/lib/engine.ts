@@ -470,6 +470,8 @@ function createQueryProfiler(entity: string): Profiler {
 }
 
 export class HybridQueryEngine implements QueryEngine {
+  static readonly #originalQuery = HybridQueryEngine.prototype.query
+
   private coverageStatsTtlMs: number
   private customFieldDefsCache = new Map<string, { expiresAt: number; value: CustomFieldDefRow[] }>()
   private customFieldKeysTtlMs: number
@@ -497,7 +499,7 @@ export class HybridQueryEngine implements QueryEngine {
     const cfTtl = Number.parseInt(process.env.QUERY_INDEX_CF_KEYS_CACHE_MS ?? '', 10)
     this.customFieldKeysTtlMs = Number.isFinite(cfTtl) && cfTtl >= 0 ? cfTtl : 5 * 60 * 1000
     if (new.target === HybridQueryEngine) {
-      registerExportContinuation(this, (entity, opts) => this.executeQuery(entity, opts, true))
+      registerExportContinuation(this, HybridQueryEngine.#originalQuery, (entity, opts) => this.executeQuery(entity, opts, true))
     }
   }
 

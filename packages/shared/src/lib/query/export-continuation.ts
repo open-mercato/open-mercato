@@ -15,8 +15,12 @@ const globals = globalThis as typeof globalThis & {
 const continuations = globals[registryKey] ??= new WeakMap<QueryEngine, ExportContinuation>()
 
 /** @internal Registered by built-in engines whose row execution can run independently. */
-export function registerExportContinuation(engine: QueryEngine, read: ReadExportPage): void {
-  continuations.set(engine, { query: engine.query, read })
+export function registerExportContinuation(
+  engine: QueryEngine,
+  originalQuery: QueryEngine['query'],
+  read: ReadExportPage,
+): void {
+  continuations.set(engine, { query: originalQuery, read })
 }
 
 /** @internal Keep page one and extension pipelines on the ordinary query contract. */
