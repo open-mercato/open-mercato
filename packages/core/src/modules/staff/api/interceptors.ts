@@ -1,6 +1,11 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+<<<<<<< HEAD
 import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+=======
+import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
+import { denyMissingStaffMember, scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
@@ -41,6 +46,24 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
   )
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * Self-scope narrowing for callers without `staff.timesheets.manage_all`.
+ *
+ * A user can be staff in several organizations of one tenant, one
+ * `StaffTeamMember` row each, and every lookup below is bound to the trusted
+ * tenant. The time-entries list answers for one organization (the selected one,
+ * else the caller's home organization), so it is narrowed to the caller's staff
+ * members in that organization: every staff record linked to the user there is
+ * their own, so a user with several records in one organization sees the entries
+ * of all of them. With no organization in scope a user whose records span several
+ * organizations is refused rather than narrowed to an arbitrary one of them.
+ * Dashboard widget data aggregates over every organization the request may read,
+ * so it is narrowed to the set of all the caller's own staff members in the
+ * tenant; the widget service bounds that set to the readable organizations.
+ */
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 export async function scopeTimeEntryList(
   query: Record<string, unknown> | undefined,
   context: InterceptorContext,
@@ -80,6 +103,7 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['POST'],
     priority: 70,
     async before(request, context) {
+<<<<<<< HEAD
       const entityType = request.body?.entityType
       if (entityType !== 'staff:staff_time_entries') {
         return { ok: true }
@@ -119,6 +143,9 @@ export const interceptors: ApiInterceptor[] = [
           ],
         },
       }
+=======
+      return (request.body ? await scopeStaffProjectWidget(request.body, context) : null) ?? { ok: true }
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
     },
   },
   {

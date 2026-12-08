@@ -87,7 +87,11 @@ export async function POST(request: NextRequest) {
       locale,
       tenantId,
       organizationId,
+<<<<<<< HEAD
     })
+=======
+    }, { container, skipActions: true })
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 
     // Always return 200 with the validation result
     // The client can check canStart to determine if workflow can proceed

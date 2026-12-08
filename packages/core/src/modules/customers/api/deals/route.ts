@@ -21,7 +21,7 @@ import {
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
@@ -259,8 +259,48 @@ function normalizeUuidList(values: Array<unknown>): string[] {
   return Array.from(set)
 }
 
+<<<<<<< HEAD
 export async function buildDealListFilters(query: DealListQuery, ctx?: import('@open-mercato/shared/lib/crud/factory').CrudCtx) {
   const advancedFilterTree = consumeAdvancedFilterState(query)
+=======
+function expandPipelineStageAliases(values: string[]): string[] {
+  return Array.from(new Set(values.flatMap((value) => {
+    const defaultStage = findDefaultPipelineStage(value)
+    return defaultStage ? [value, defaultStage.value, defaultStage.label] : [value]
+  })))
+}
+
+const dealListFields = [
+  'id',
+  'title',
+  'description',
+  'status',
+  'pipeline_stage',
+  'pipeline_id',
+  'pipeline_stage_id',
+  'value_amount',
+  'value_currency',
+  'probability',
+  'expected_close_at',
+  'owner_user_id',
+  'created_by_user_id',
+  'source',
+  'closure_outcome',
+  'loss_reason_id',
+  'loss_notes',
+  'organization_id',
+  'tenant_id',
+  'created_at',
+  'updated_at',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  dealListFields, undefined,
+  { allowCustomFields: true },
+)
+
+export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
   if (advancedFilterTree) {
     // Expand status aliases in the advanced-filter tree so List (tree path) and
     // Kanban (plain ?status=) share the same canonical vocabulary (#5107). Only
@@ -503,6 +543,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   list: {
     schema: dealListQuerySchema,
     entityId: E.customers.customer_deal,
+<<<<<<< HEAD
     fields: [
       'id',
       'title',
@@ -525,6 +566,9 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       'created_at',
       'updated_at',
     ],
+=======
+    fields: dealListFields,
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
     decorateCustomFields: {
       entityIds: E.customers.customer_deal,
     },

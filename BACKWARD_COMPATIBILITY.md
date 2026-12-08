@@ -736,4 +736,24 @@ STABLE APIs §7 require organization grants and return `403` for explicitly empt
 
 ## CRUD Enrichers Receive the Record Organization (2026-12-04)
 
+<<<<<<< HEAD
 On v0.10, record-scoped CRUD GET requests, including ID-filtered lists, resolve enrichment against the verified record organization. See [the upgrade note](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04).
+=======
+STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not waived: a `getDek`-only `tenantEncryptionService` stays bridged (§9). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+
+## 2026-12-03 — #11603
+
+STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## Workflow milestone browser event (2026-12-07, #11886)
+
+FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
+
+Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.
+
+## Search reindex conflict progress (2026-12-07, #11886)
+
+STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
+
+Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))

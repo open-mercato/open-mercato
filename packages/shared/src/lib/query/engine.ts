@@ -1048,6 +1048,11 @@ export class BasicQueryEngine implements QueryEngine {
           })
           const selectedSources = new Map<string, { source: ResolvedCustomFieldSource; score: number; penalty: number; entityIndex: number }>()
           for (const row of sorted) {
+<<<<<<< HEAD
+=======
+            if (!expandsCustomFieldProjection && !cfKeys.has(row.key)) continue
+            if (opts.authorizedCustomFields && !opts.authorizedCustomFields[row.entityId]?.includes(row.key)) continue
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
             const source = entityIdToSource.get(row.entityId)
             if (!source) continue
             const cfg = row.config || {}
@@ -1081,7 +1086,7 @@ export class BasicQueryEngine implements QueryEngine {
           .execute() as Array<{ key: string; entity_id: string }>
         for (const row of rows) {
           const source = entityIdToSource.get(String(row.entity_id))
-          if (!source) continue
+          if (!source || (opts.authorizedCustomFields && !opts.authorizedCustomFields[String(row.entity_id)]?.includes(row.key))) continue
           if (!keySource.has(row.key)) keySource.set(row.key, source)
         }
       }
@@ -1216,7 +1221,10 @@ export class BasicQueryEngine implements QueryEngine {
         if (!f.field.startsWith('cf:')) continue
         const key = f.field.slice(3)
         const filterSource = keySource.get(key)
-        if (!filterSource) continue
+        if (!filterSource) {
+          if (opts.authorizedCustomFields) q = q.where(sql<boolean>`false`)
+          continue
+        }
         const expr = cfValueExprByKey[key]
         if (!isCountProjection && !expr) continue
         if ((f.op === 'like' || f.op === 'ilike') && searchActive && typeof f.value === 'string') {
@@ -1297,7 +1305,7 @@ export class BasicQueryEngine implements QueryEngine {
       const cfLeafApplicable = (key: string): boolean =>
         isCountProjection ? keySource.has(key) : Boolean(cfValueExprByKey[key])
       const applicableGroupFilters = resolvedGroupFilters
-        .map((group) => group.filter((rf) => rf.kind !== 'cf' || cfLeafApplicable(rf.key)))
+        .map((group) => group.filter((rf) => rf.kind !== 'cf' || opts.authorizedCustomFields || cfLeafApplicable(rf.key)))
         .filter((group) => group.length > 0)
       if (applicableGroupFilters.length > 0) {
         q = q.where((eb: any) => {
@@ -1305,7 +1313,12 @@ export class BasicQueryEngine implements QueryEngine {
             const parts = group.map((rf) => {
               if (rf.kind === 'column') return this.buildColumnOpExpression(eb, rf.qualified, rf.op, rf.value)
               if (rf.kind === 'cf') {
+<<<<<<< HEAD
                 if (isCountProjection) {
+=======
+                if (!cfLeafApplicable(rf.key)) return sql<boolean>`false`
+                if (isCountProjection || cfOpNeedsValueSetPredicate(rf.op)) {
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
                   return this.buildCfValueExistsExpression(eb, {
                     source: keySource.get(rf.key)!,
                     qualify,

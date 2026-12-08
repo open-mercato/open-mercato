@@ -21,6 +21,12 @@ export type InterceptorResponse = {
 export type InterceptorContext = {
   userId: string
   organizationId: string
+<<<<<<< HEAD
+=======
+  /** Organizations in the request read scope. Null means tenant-wide, undefined means not supplied. */
+  organizationIds?: readonly string[] | null
+  /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
   tenantId: string
   em: EntityManager
   container: AwilixContainer

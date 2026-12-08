@@ -81,9 +81,11 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 
 const logger = createLogger('query_index').child({ component: 'engine' })
 
-function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
+function customDocumentValue(row: Record<string, unknown>, field: string, prefixedOnly = false): unknown {
+  if (prefixedOnly && !/^cf[:_]/.test(field)) return row[field]
   const bare = field.replace(/^cf[:_]/, '')
-  return row[field] ?? row[`cf_${bare.replace(/[^a-zA-Z0-9_]/g, '_')}`] ?? row[`cf:${bare}`] ?? row[bare]
+  const prefixed = row[field] ?? row[`cf_${bare.replace(/[^a-zA-Z0-9_]/g, '_')}`] ?? row[`cf:${bare}`]
+  return prefixedOnly ? prefixed : prefixed ?? row[bare]
 }
 
 function assertCustomDocumentPlaintext(actual: unknown): void {
@@ -297,8 +299,12 @@ function resolveDebugVerbosity(): boolean {
 
 type AnyDb = Kysely<any>
 type AnyBuilder = any
+<<<<<<< HEAD
 type NormalizedFilter = { field: string; op: FilterOp; value?: unknown }
 type IndexDocSource = { alias: string; entityId: EntityId; recordIdColumn: string }
+=======
+type IndexDocSource = { alias: string; entityId: EntityId; recordIdColumn: string; authorizedCustomFields?: readonly string[] }
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 type PreparedCustomFieldSource = {
   alias: string
   indexAlias: string
@@ -698,13 +704,23 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       // Prepare index sources for JSONB custom-field access.
-      const indexSources: IndexDocSource[] = [{ alias: 'ei', entityId: entity, recordIdColumn: 'b.id' }]
+      const indexSources: IndexDocSource[] = [{
+        alias: 'ei',
+        entityId: entity,
+        recordIdColumn: 'b.id',
+        authorizedCustomFields: opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined,
+      }]
       let preparedCfSources: PreparedCustomFieldSource[] = []
       const shouldAttachCustomSources = Array.isArray(opts.customFieldSources) && opts.customFieldSources.length > 0 && (wantsCf || searchEnabled)
       if (shouldAttachCustomSources) {
         preparedCfSources = this.prepareCustomFieldSources(opts.customFieldSources ?? [])
         for (const source of preparedCfSources) {
-          indexSources.push({ alias: source.indexAlias, entityId: source.entityId, recordIdColumn: `${source.alias}.${source.recordIdColumn}` })
+          indexSources.push({
+            alias: source.indexAlias,
+            entityId: source.entityId,
+            recordIdColumn: `${source.alias}.${source.recordIdColumn}`,
+            authorizedCustomFields: opts.authorizedCustomFields ? opts.authorizedCustomFields[String(source.entityId)] ?? [] : undefined,
+          })
         }
       }
 
@@ -1866,8 +1882,8 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   /** SQL fragment for `cf:<key>` (or legacy bare key) as JSON across a single alias. */
-  private jsonbSqlAlias(alias: string, key: string): RawBuilder<unknown> {
-    if (key.startsWith('cf:')) {
+  private jsonbSqlAlias(alias: string, key: string, prefixedOnly = false): RawBuilder<unknown> {
+    if (!prefixedOnly && key.startsWith('cf:')) {
       const bare = key.slice(3)
       return sql`coalesce(${sql.ref(alias + '.doc')} -> ${key}, ${sql.ref(alias + '.doc')} -> ${bare})`
     }
@@ -1875,25 +1891,31 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   /** SQL fragment for `cf:<key>` (or legacy bare key) as text across a single alias. */
-  private cfTextExprAlias(alias: string, key: string): RawBuilder<string | null> {
-    if (key.startsWith('cf:')) {
+  private cfTextExprAlias(alias: string, key: string, prefixedOnly = false): RawBuilder<string | null> {
+    if (!prefixedOnly && key.startsWith('cf:')) {
       const bare = key.slice(3)
       return sql<string | null>`coalesce((${sql.ref(alias + '.doc')} ->> ${key}), (${sql.ref(alias + '.doc')} ->> ${bare}))`
     }
     return sql<string | null>`(${sql.ref(alias + '.doc')} ->> ${key})`
   }
 
-  /** Build JSON/text SQL expressions across multiple index alias sources (coalesce over them). */
+  private customFieldSourcesForKey(key: string, sources: IndexDocSource[]): IndexDocSource[] {
+    if (!key.startsWith('cf:')) return sources
+    return sources.filter((source) => !source.authorizedCustomFields || source.authorizedCustomFields.includes(key.slice(3)))
+  }
+
   private buildCfJsonExprSql(key: string, sources: IndexDocSource[]): RawBuilder<unknown> | null {
-    if (!sources.length) return null
-    const parts = sources.map((src) => this.jsonbSqlAlias(src.alias, key))
+    const parts = this.customFieldSourcesForKey(key, sources)
+      .map((source) => this.jsonbSqlAlias(source.alias, key, source.authorizedCustomFields !== undefined))
+    if (parts.length === 0) return null
     if (parts.length === 1) return parts[0]
     return sql`coalesce(${sql.join(parts, sql`, `)})`
   }
 
   private buildCfTextExprSql(key: string, sources: IndexDocSource[]): RawBuilder<string | null> | null {
-    if (!sources.length) return null
-    const parts = sources.map((src) => this.cfTextExprAlias(src.alias, key))
+    const parts = this.customFieldSourcesForKey(key, sources)
+      .map((source) => this.cfTextExprAlias(source.alias, key, source.authorizedCustomFields !== undefined))
+    if (parts.length === 0) return null
     if (parts.length === 1) return parts[0]
     return sql<string | null>`coalesce(${sql.join(parts, sql`, `)})`
   }
@@ -1917,21 +1939,28 @@ export class HybridQueryEngine implements QueryEngine {
     search?: SearchRuntime
   ): any | null {
     if (!sources.length) return null
+<<<<<<< HEAD
     if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
       const tokens = tokenizeText(String(value), search.config)
+=======
+    const usableSources = this.customFieldSourcesForKey(key, sources)
+    if (!usableSources.length) return sql<boolean>`false`
+    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
+      const tokens = tokenizeQueryForField(String(value), search.config, { isLongText: isLongTextRuntimeField(search, key) })
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
       const hashes = tokens.hashes
       if (!hashes.length) {
         this.logSearchDebug('search:cf-skip-empty-hashes', {
-          entity: sources.map((src) => src.entityId), field: key, value,
+          entity: usableSources.map((src) => src.entityId), field: key, value,
         })
         // A term too short to tokenize cannot match through the token index. A custom field known
         // to be plaintext falls through to the ILIKE on its doc value below; any other one matches
         // nothing rather than drop the leaf and return every row (#11748).
         if (!isKnownPlaintextCustomField(search, key)) return sql<boolean>`false`
       } else {
-        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, search)
+        const expression = this.buildMultiSourceSearchExists(eb, usableSources, key, hashes, search)
         this.logSearchDebug('search:cf-filter-across', {
-          entity: sources.map((src) => src.entityId),
+          entity: usableSources.map((src) => src.entityId),
           field: key, tokens: tokens.tokens, hashes, applied: expression !== null,
           tenantId: search.tenantId ?? null, organizationScope: search.organizationScope,
         })
@@ -1939,8 +1968,27 @@ export class HybridQueryEngine implements QueryEngine {
       }
     }
 
+<<<<<<< HEAD
     const textExpr = this.buildCfTextExprSql(key, sources)
     const jsonExpr = this.buildCfJsonExprSql(key, sources)
+=======
+    if (op === 'not_ilike') {
+      let predicate = sql<boolean>`false`
+      for (const source of [...usableSources].reverse()) {
+        const sourceValue = bindNotIlikeValueSource(value, {
+          entity: String(source.entityId), field: key,
+          recordIdColumn: source.recordIdColumn, organizationIdColumn: `${source.alias}.organization_id`,
+        })
+        predicate = sql<boolean>`case when ${this.cfTextExprAlias(source.alias, key, source.authorizedCustomFields !== undefined)} is not null
+          then ${buildNotIlikeJsonPredicate(this.jsonbSqlAlias(source.alias, key, source.authorizedCustomFields !== undefined), sourceValue)}
+          else ${predicate} end`
+      }
+      return predicate
+    }
+
+    const textExpr = this.buildCfTextExprSql(key, usableSources)
+    const jsonExpr = this.buildCfJsonExprSql(key, usableSources)
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
     if (!textExpr || !jsonExpr) return null
 
     const arrContains = (val: unknown) => sql<boolean>`${jsonExpr} @> ${JSON.stringify([val])}::jsonb`
@@ -2096,9 +2144,11 @@ export class HybridQueryEngine implements QueryEngine {
     key: string,
     op: FilterOp,
     value: unknown,
-    search?: SearchRuntime
+    search?: SearchRuntime,
+    authorizedCustomFields?: readonly string[],
   ): AnyBuilder {
-    const textExpr = this.cfTextExprAlias(alias, key)
+    if (authorizedCustomFields && !authorizedCustomFields.includes(key.slice(3))) return q.where(sql<boolean>`false`)
+    const textExpr = this.cfTextExprAlias(alias, key, authorizedCustomFields !== undefined)
     const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
@@ -2165,6 +2215,11 @@ export class HybridQueryEngine implements QueryEngine {
         return q.where(sql<boolean>`${textExpr} like ${value}`)
       case 'ilike':
         return q.where(sql<boolean>`${textExpr} ilike ${value}`)
+<<<<<<< HEAD
+=======
+      case 'not_ilike':
+        return q.where(buildNotIlikeJsonPredicate(this.jsonbSqlAlias(alias, key, authorizedCustomFields !== undefined), value))
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
       case 'exists':
         return value
           ? q.where(sql<boolean>`${textExpr} is not null`)
@@ -2415,6 +2470,7 @@ export class HybridQueryEngine implements QueryEngine {
     const orgScope = this.resolveOrganizationScope(opts)
     if (!opts.tenantId) throw new Error('QueryEngine: tenantId is required')
 
+    const authorizedCustomFields = opts.authorizedCustomFields ? opts.authorizedCustomFields[String(entity)] ?? [] : undefined
     const normalizedFilters = normalizeFilters(opts.filters)
     const encryptionService = resolveDecryptEnabled(opts) ? this.getEncryptionService() : null
     const documentEncryptionService = encryptionService && 'getDek' in encryptionService
@@ -2462,7 +2518,7 @@ export class HybridQueryEngine implements QueryEngine {
       for (const filter of normalizedFilters) {
         if (plaintextFilters && (filter.orGroup || isProtected(filter.field))) continue
         if (filter.field.startsWith('cf:')) {
-          next = this.applyCfFilterFromAlias(next, alias, entity, filter.field, filter.op, filter.value, searchRuntime)
+          next = this.applyCfFilterFromAlias(next, alias, entity, filter.field, filter.op, filter.value, searchRuntime, authorizedCustomFields)
           continue
         }
         const column = this.resolveCustomEntityColumn(alias, String(filter.field))
@@ -2486,6 +2542,31 @@ export class HybridQueryEngine implements QueryEngine {
           ...searchRuntime, entity, field: String(filter.field), recordIdColumn: `${alias}.entity_id`,
         })
       }
+<<<<<<< HEAD
+=======
+      const groups = new Map<string, NormalizedFilter[]>()
+      for (const filter of normalizedFilters) {
+        if (!filter.orGroup) continue
+        const group = groups.get(filter.orGroup) ?? []
+        group.push(filter)
+        groups.set(filter.orGroup, group)
+      }
+      if (groups.size && !plaintextFilters) {
+        next = next.where((expression: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => expression.or(
+          [...groups.values()].map((group) => expression.and(group.map((filter) => {
+            if (filter.field.startsWith('cf:')) {
+              return this.buildCfFilterExpression(expression, filter.field, filter.op, filter.value, [
+                { alias, entityId: entity, recordIdColumn: `${alias}.entity_id`, authorizedCustomFields },
+              ], searchRuntime) ?? sql<boolean>`false`
+            }
+            const column = this.resolveCustomEntityColumn(alias, filter.field)
+            return column
+              ? this.buildColumnFilterExpression(expression, column, filter.op, filter.value)
+              : this.buildIndexDocFilterExpression(expression, alias, entity, filter.field, filter.op, filter.value, `${alias}.entity_id`, searchRuntime)
+          }))),
+        ))
+      }
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
       return next
     }
 
@@ -2531,6 +2612,9 @@ export class HybridQueryEngine implements QueryEngine {
       if (!projectedFields.has(outputKey)) hiddenFields.add(outputKey)
     }
 
+    const selectCustomField = (field: string) => authorizedCustomFields && !authorizedCustomFields.includes(field.slice(3))
+      ? sql`NULL::jsonb`
+      : this.jsonbSqlAlias(alias, field, authorizedCustomFields !== undefined)
     const applySelection = (q: AnyBuilder): AnyBuilder => {
       let next = q
       const requested = Array.from(new Set([...(opts.fields?.length ? opts.fields : ['id']), ...comparisonFields]))
@@ -2538,7 +2622,7 @@ export class HybridQueryEngine implements QueryEngine {
         const f = String(field)
         if (f.startsWith('cf:')) {
           const aliasName = this.sanitize(f)
-          next = next.select(this.jsonbSqlAlias(alias, f).as(aliasName))
+          next = next.select(selectCustomField(f).as(aliasName))
         } else if (this.resolveCustomEntityColumn(alias, f)) {
           next = next.select(`${this.resolveCustomEntityColumn(alias, f)} as ${f}`)
         } else {
@@ -2551,7 +2635,7 @@ export class HybridQueryEngine implements QueryEngine {
       // Ensure CF fields for sort / includeCustomFields are selected
       for (const key of cfKeys) {
         const aliasName = this.sanitize(`cf:${key}`)
-        next = next.select(this.jsonbSqlAlias(alias, `cf:${key}`).as(aliasName))
+        next = next.select(selectCustomField(`cf:${key}`).as(aliasName))
       }
       for (const [field, comparisonAlias] of jsonComparisonAliases) {
         next = next.select(sql<unknown>`(${sql.ref(alias + '.doc')} -> ${field})`.as(comparisonAlias))
@@ -2566,9 +2650,8 @@ export class HybridQueryEngine implements QueryEngine {
       let next = q
       for (const s of opts.sort || []) {
         if (s.field.startsWith('cf:')) {
-          const key = s.field.slice(3)
-          const aliasName = this.sanitize(`cf:${key}`)
-          next = next.orderBy(aliasName, s.dir ?? SortDir.Asc)
+          const column = authorizedCustomFields ? selectCustomField(s.field) : this.sanitize(s.field)
+          next = next.orderBy(column, s.dir ?? SortDir.Asc)
         } else if (s.field === 'id') {
           next = next.orderBy(`${alias}.entity_id`, s.dir ?? SortDir.Asc)
         } else if (s.field === 'created_at' || s.field === 'updated_at' || s.field === 'deleted_at') {
@@ -2619,15 +2702,19 @@ export class HybridQueryEngine implements QueryEngine {
           if (filter.orGroup) groups.set(filter.orGroup, [...(groups.get(filter.orGroup) ?? []), filter])
         }
         const matches = (row: Record<string, unknown>, filter: Filter) => {
+          if (filter.field.startsWith('cf:') && authorizedCustomFields && !authorizedCustomFields.includes(filter.field.slice(3))) return false
           const comparisonAlias = jsonComparisonAliases.get(filter.field)
-          return matchesCustomDocumentFilter(row, filter, comparisonAlias ? row[comparisonAlias] : customDocumentValue(row, filter.field))
+          const value = comparisonAlias
+            ? row[comparisonAlias]
+            : customDocumentValue(row, filter.field, authorizedCustomFields !== undefined)
+          return matchesCustomDocumentFilter(row, filter, value)
         }
         candidates = candidates.filter((row) => common.every((filter) => matches(row, filter))
           && (!groups.size || Array.from(groups.values()).some((group) => group.every((filter) => matches(row, filter)))))
       }
       for (const row of candidates) {
         for (const sort of opts.sort ?? []) {
-          if (isProtected(sort.field)) assertCustomDocumentPlaintext(customDocumentValue(row, sort.field))
+          if (isProtected(sort.field)) assertCustomDocumentPlaintext(customDocumentValue(row, sort.field, authorizedCustomFields !== undefined))
         }
       }
       candidates = sortRowsInMemory(candidates, (opts.sort ?? []).map((sort) => ({ ...sort, field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field })))

@@ -3,8 +3,13 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+<<<<<<< HEAD
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+=======
+import test, { after, before } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 import { buildSync } from 'esbuild'
 import {
   DESIGN_SYSTEM_ACTIVATION_ENTRY,
@@ -198,6 +203,26 @@ after(() => {
   if (!fixtureApp) return
   fs.rmSync(fixtureApp.targetRoot, { recursive: true, force: true })
   fixtureApp = null
+})
+
+test('native Node can load the built Messages process DI registrar', () => {
+  const registrar = pathToFileURL(path.join(
+    fixtureApp.appDir, 'node_modules', '@open-mercato', 'core', 'dist', 'modules', 'messages', 'di.js',
+  )).href
+  const result = spawnSync(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    `import assert from 'node:assert/strict'
+     import { register } from ${JSON.stringify(registrar)}
+     const services = {}
+     register({ register(entries) { Object.assign(services, entries) } })
+     assert.equal(typeof services.externalEmailBudget?.resolve, 'function')`,
+  ], {
+    cwd: fixtureApp.appDir,
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  assert.equal(result.status, 0, result.stderr || result.error?.message)
 })
 
 test('enabling the example module in a generated app registers the Todo surface only', async () => {

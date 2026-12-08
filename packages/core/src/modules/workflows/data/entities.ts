@@ -254,6 +254,12 @@ export interface WorkflowInstanceMetadata {
   labels?: Record<string, string>
   attention?: WorkflowInstanceAttention | null
   errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+<<<<<<< HEAD
+=======
+  subWorkflowAncestors?: readonly string[]
+  /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
+  initialExecutionStarted?: boolean
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
   /**
    * Step-through release token (spec section 8.2). Engine-owned and never
    * user-writable: the start route sets it from a feature-gated flag and the

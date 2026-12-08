@@ -41,6 +41,37 @@ export type AnalyticsEntityConfig = {
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
 }
 
+<<<<<<< HEAD
+=======
+export type AnalyticsExampleScope = {
+  tenantId: string
+  organizationId: string
+}
+
+export type AnalyticsExampleOptions = {
+  months?: number
+  ordersPerMonth?: number
+  customersCount?: number
+  productsCount?: number
+  dealsCount?: number
+}
+
+export type AnalyticsExampleResult = {
+  orders: number
+  customers: number
+  products: number
+  deals: number
+}
+
+export type AnalyticsExampleData = {
+  id: string
+  seed: (em: EntityManager, scope: AnalyticsExampleScope, options: AnalyticsExampleOptions) => Promise<AnalyticsExampleResult>
+  debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }, writeOutput: (...values: unknown[]) => void) => Promise<void>
+}
+
+export const ANALYTICS_WIDGET_SCOPE_FILTER = 'analyticsWidgetScopeFilter'
+
+>>>>>>> 0ffa89b374 (fix(security): enforce server-side authorization and execution boundaries (#11886))
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
 }

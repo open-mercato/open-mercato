@@ -1926,7 +1926,10 @@ describe('doc-field null equality (issue #4841)', () => {
 
   // Custom-field values are doc-backed too, so the cf: filter builders need the
   // same null handling — an unset cf must be findable with `$eq: null`.
-  const runCfFilters = async (filters: Record<string, unknown>) => {
+  const runCfFilters = async (
+    filters: Record<string, unknown>,
+    authorizedCustomFields?: Readonly<Record<string, readonly string[]>>,
+  ) => {
     const db = createFakeKysely({
       baseTable: 'todos',
       hasIndexAny: true,
@@ -1943,6 +1946,7 @@ describe('doc-field null equality (issue #4841)', () => {
       organizationId: 'org1',
       tenantId: 't1',
       filters,
+      authorizedCustomFields,
     })
 
     // Since #5039 every cf leaf is applied as an expression callback so that OR groups
@@ -1975,6 +1979,15 @@ describe('doc-field null equality (issue #4841)', () => {
     // `@> '[null]'::jsonb` cannot match an absent value, so the eq-null branch
     // must not fall back to the array-contains form.
     expect(combined).not.toContain('@>')
+  })
+
+  test('registered custom filters read only the custom-field namespace', async () => {
+    const predicates = await runCfFilters({ 'cf:priority': 'standard' }, { 'example:todo': ['priority'] })
+    const combined = predicates.join('\n')
+
+    expect(combined).toContain('"value":"cf:priority"')
+    expect(combined).toContain('"value":"standard"')
+    expect(combined).not.toContain('"value":"priority"')
   })
 
   test('a set custom field is matched with is not null rather than <> null', async () => {
