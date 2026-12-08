@@ -78,8 +78,8 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 3: Enterprise encryption_keys Module & Shared Cloud Envelope Runtime
 
-- [ ] 3.1 Create Enterprise encryption_keys module, entities, migration/snapshot, pool, and binding guard
-- [ ] 3.2 Implement shared Enterprise envelope KMS runtime with CAS provisioning and PostgreSQL tests
+- [x] 3.1 Create Enterprise encryption_keys module, entities, migration/snapshot, pool, and binding guard — cfc4447757
+- [x] 3.2 Implement shared Enterprise envelope KMS runtime with CAS provisioning and PostgreSQL tests — fa0bb0757a
 
 ### Phase 4: Enterprise Maintenance — Rewrap, Protected Rotation, & Backup/Restore Custody
 
