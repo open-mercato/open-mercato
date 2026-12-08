@@ -1,15 +1,18 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BackupRun } from '../data/entities'
+import { resolveBackupConfig } from '../lib/config'
 import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 import { bytes } from '../lib/engine/streams'
 import type { BackupSource, Entity, Snapshot } from '../lib/engine/types'
 import {
   BackupProgressTracker,
   executeBackupRun,
+  getResumeWorkspaceHint,
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
 } from '../lib/runService'
@@ -240,7 +243,7 @@ describe('backups run worker', () => {
     expect(sourceFactory).toHaveBeenCalledTimes(1)
   })
 
-  it('marks an aborted run as interrupted and resumable, then resumes to completion', async () => {
+  it('resumes an interrupted run only on a worker with its original recovery volume', async () => {
     const em = createInMemoryEm()
     const run = em.create(BackupRun, {
       status: 'pending',
@@ -286,6 +289,41 @@ describe('backups run worker', () => {
     expect(interruptedRow.resumable).toBe(true)
     expect(interruptedRow.engineBackupId).toMatch(/^[a-f0-9-]{36}$/)
 
+    const originalWorkspace = interruptedRow.recoveryWorkspace
+    expect(originalWorkspace).toEqual({ id: expect.any(String), mode: 'partial' })
+    const otherWorkspace = join(tempDir, 'different-worker-volume')
+    const webConfig = await resolveBackupConfig({
+      ...env,
+      OM_BACKUP_WORKSPACE: otherWorkspace,
+      OM_BACKUP_OUTPUT_DIR: join(tempDir, 'web-output'),
+    })
+    await expect(getResumeWorkspaceHint(webConfig, interruptedRow)).resolves.toEqual({
+      available: true,
+      mode: 'partial',
+    })
+
+    interruptedRow.status = 'pending'
+    const wrongWorker = jest.fn(() => createFakeBackupSource())
+    await expect(executeBackupRun(container, { runId: run.id }, {
+      env,
+      sourceFactory: wrongWorker,
+    })).resolves.toEqual({ status: 'skipped', runId: run.id })
+    await expect(executeBackupRun(container, {
+      runId: run.id,
+      resume: true,
+      resumeRequestedAt: '2026-01-01T00:00:00.000Z',
+    }, { env, sourceFactory: wrongWorker })).resolves.toEqual({ status: 'skipped', runId: run.id })
+    expect(interruptedRow.status).toBe('pending')
+
+    await expect(executeBackupRun(container, { runId: run.id, resume: true }, {
+      env: { ...env, OM_BACKUP_WORKSPACE: otherWorkspace },
+      sourceFactory: wrongWorker,
+    })).resolves.toEqual({ status: 'interrupted', runId: run.id })
+    expect(wrongWorker).not.toHaveBeenCalled()
+    expect(interruptedRow.errorCode).toBe('workspace_unavailable')
+    expect(interruptedRow.recoveryWorkspace).toEqual(originalWorkspace)
+    expect(interruptedRow.resumable).toBe(true)
+
     interruptedRow.status = 'pending'
     const resumed = await executeBackupRun(
       container,
@@ -298,6 +336,22 @@ describe('backups run worker', () => {
     expect(resumed.status).toBe('completed')
     expect(em.rows.get(run.id)!.status).toBe('completed')
     expect(em.rows.get(run.id)!.resumable).toBe(false)
+
+    const missingFiles = em.create(BackupRun, {
+      status: 'pending',
+      trigger: 'manual',
+      engineBackupId: '01234567-4321-4123-8123-123456789abc',
+      resumable: true,
+      recoveryWorkspace: originalWorkspace,
+    })
+    em.persist(missingFiles)
+    await expect(executeBackupRun(container, { runId: missingFiles.id, resume: true }, {
+      env,
+      sourceFactory: wrongWorker,
+    })).resolves.toEqual({ status: 'interrupted', runId: missingFiles.id })
+    expect(wrongWorker).not.toHaveBeenCalled()
+    expect(missingFiles.errorCode).toBe('workspace_unavailable')
+    expect(missingFiles.resumable).toBe(false)
   })
 
   it('keeps local sealed artifact when S3 upload fails after engine success, and retries upload only on resume', async () => {
@@ -319,16 +373,21 @@ describe('backups run worker', () => {
       hasRegistration: (key: string) => key === 'em',
     } as unknown as AppContainer
 
-    const uploaded = new Map<string, string>()
+    const uploaded = new Map<string, Buffer>()
     let failOnManifest = true
     const mockStorage: BackupArtifactStorage = {
       kind: 's3',
       storagePrefixForBackup: (id) => `backups/${id}`,
-      async uploadFile(prefix, relPath) {
+      async uploadFile(prefix, relPath, localPath) {
         if (failOnManifest && relPath === 'manifest.json') {
           throw new BackupStorageError('upload_failed', 'simulated S3 outage')
         }
-        uploaded.set(`${prefix}/${relPath}`, relPath)
+        uploaded.set(`${prefix}/${relPath}`, await readFile(localPath))
+      },
+      async verifyUploadedChunk(prefix, relPath, expected) {
+        const actual = uploaded.get(`${prefix}/${relPath}`)
+        return actual !== undefined && String(actual.byteLength) === expected.cipherBytes &&
+          createHash('sha256').update(actual).digest('hex') === expected.sha256
       },
       async listUploadedPaths(prefix) {
         const set = new Set<string>()
@@ -368,16 +427,34 @@ describe('backups run worker', () => {
     expect(em.rows.get(run.id)!.errorCode).toBe('upload_failed')
     expect(em.rows.get(run.id)!.resumable).toBe(true)
 
-    run.status = 'pending'
+    const evictedKey = [...uploaded.keys()].find((key) => key.endsWith('.chunk'))!
+    const evictedChunk = uploaded.get(evictedKey)!
+    uploaded.delete(evictedKey)
     failOnManifest = false
-    const sourceFactorySpy = jest.fn(() => createFakeBackupSource())
-    const second = await executeBackupRun(
+    const source = createFakeBackupSource()
+    const openSource = jest.spyOn(source, 'open')
+
+    run.status = 'pending'
+    const missing = await executeBackupRun(
       container,
       { runId: run.id, trigger: 'manual', resume: true },
-      { env, storage: mockStorage, sourceFactory: sourceFactorySpy },
+      { env, storage: mockStorage, sourceFactory: () => source },
     )
-    expect(second.status).toBe('completed')
-    expect(sourceFactorySpy).not.toHaveBeenCalled()
+    expect(missing.status).toBe('failed')
+    expect(run.errorCode).toBe('backup_seal_integrity_failed')
+    expect([...uploaded.keys()].some((key) => key.endsWith('/manifest.json'))).toBe(false)
+
+    uploaded.set(evictedKey, evictedChunk)
+    run.status = 'pending'
+    const resumed = await executeBackupRun(
+      container,
+      { runId: run.id, trigger: 'manual', resume: true },
+      { env, storage: mockStorage, sourceFactory: () => source },
+    )
+    expect(resumed.status).toBe('completed')
+    expect(openSource).not.toHaveBeenCalled()
+    expect([...uploaded.keys()].some((key) => key.endsWith('/manifest.json'))).toBe(true)
+    expect([...uploaded.keys()].some((key) => /seal\.age|journal\.jsonl|run-key\.age/.test(key))).toBe(false)
     expect(em.rows.get(run.id)!.status).toBe('completed')
   })
 

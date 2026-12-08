@@ -84,6 +84,7 @@ export class BackupRun {
     | 'progress'
     | 'lastHeartbeatAt'
     | 'resumable'
+    | 'recoveryWorkspace'
     | 'verifyStatus'
     | 'verifiedAt'
     | 'retentionExpiresAt'
@@ -150,6 +151,9 @@ export class BackupRun {
 
   @Property({ type: 'boolean', default: false })
   resumable: boolean = false
+
+  @Property({ name: 'recovery_workspace', type: 'jsonb', nullable: true })
+  recoveryWorkspace?: { id: string; mode: 'partial' | 'upload-only' } | null
 
   @Property({ name: 'verify_status', type: 'text', default: 'none' })
   verifyStatus: BackupVerifyStatus = 'none'

@@ -60,6 +60,7 @@ jest.mock('../lib/runService', () => {
   }
 })
 
+import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as postResume } from '../api/runs/[id]/resume/route'
 import { POST as postVerify } from '../api/runs/[id]/verify/route'
 import { enqueueBackupRun, enqueueBackupVerify } from '../lib/runService'
@@ -311,6 +312,23 @@ describe('backups verify worker and resume/verify endpoints', () => {
     )
     expect(okResume.status).toBe(202)
     expect(enqueueBackupRun).toHaveBeenCalledWith(expect.objectContaining({ runId: resumableRun.id, resume: true }))
+
+    resumableRun.status = 'interrupted'
+    Object.assign(resumableRun, {
+      recoveryWorkspace: { id: '12345678-4321-4123-8123-123456789abc', mode: 'partial' },
+    })
+    await rm(workspaceDir, { recursive: true, force: true })
+    const details = await getRun(
+      new Request(`http://localhost/api/backups/runs/${resumableRun.id}`),
+      { params: Promise.resolve({ id: resumableRun.id }) },
+    )
+    expect((await details.json()).run).toMatchObject({ canResume: true, resumeUnavailableReason: null })
+    const remoteResume = await postResume(
+      new Request(`http://localhost/api/backups/runs/${resumableRun.id}/resume`, { method: 'POST' }),
+      { params: Promise.resolve({ id: resumableRun.id }) },
+    )
+    expect(remoteResume.status).toBe(202)
+    expect((await remoteResume.json()).mode).toBe('partial')
 
     // Verify completed run -> 202 queued
     const okVerify = await postVerify(

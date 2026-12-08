@@ -246,6 +246,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "recovery_workspace": {
+          "name": "recovery_workspace",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "resumable": {
           "name": "resumable",
           "type": "boolean",

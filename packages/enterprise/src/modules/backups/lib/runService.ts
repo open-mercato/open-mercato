@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -20,12 +21,14 @@ import {
   resolveBackupRetentionExpiresAt,
   type ResolvedBackupConfig,
 } from './config'
+import { digestFile } from './engine/artifacts'
 import { createBackup, type CreateBackupOptions } from './engine/create'
 import { BackupError } from './engine/errors'
 import { createPostgresSource } from './engine/postgres'
 import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
+import { resolveBackupWorkspaceId } from './workspace'
 import {
   BackupStorageError,
   createBackupArtifactStorage,
@@ -44,6 +47,7 @@ export interface BackupRunJobPayload {
   trigger?: 'manual' | 'schedule'
   scheduleId?: string | null
   resume?: boolean
+  resumeRequestedAt?: string
   verifyAfter?: boolean
   progressJobId?: string | null
   tenantId?: string | null
@@ -227,6 +231,13 @@ export async function hasLocalWorkspaceForRun(
   return { available: false, mode: 'none' }
 }
 
+export function getResumeWorkspaceHint(config: ResolvedBackupConfig, run: BackupRun) {
+  if (run.recoveryWorkspace && run.resumable && run.engineBackupId && config.configured) {
+    return Promise.resolve({ available: true, mode: run.recoveryWorkspace.mode })
+  }
+  return hasLocalWorkspaceForRun(config, run)
+}
+
 function reportBackupSideEffect(code: string, runId: string) {
   return (error: unknown) => {
     logger.warn('Backup side effect failed', { code, runId, err: error })
@@ -303,6 +314,9 @@ export function mapBackupErrorCode(error: unknown, aborted: boolean): { code: st
     return { code: error.code, resumable: error.code === 'upload_failed' }
   }
   if (error instanceof BackupError) {
+    if (error.code === 'BACKUP_CHUNK_UPLOAD_FAILED') {
+      return { code: 'upload_failed', resumable: true }
+    }
     if (error.code === 'BACKUP_DISK_RESERVE' || error.code === 'BACKUP_OUTPUT_LIMIT') {
       return { code: 'workspace_full', resumable: true }
     }
@@ -467,61 +481,40 @@ async function uploadRemainingFiles(params: {
   storage: BackupArtifactStorage
   storagePrefix: string
   localDir: string
-  uploadedSet: Set<string>
+  legacyManifest?: Manifest
   tracker: BackupProgressTracker
   signal?: AbortSignal
 }): Promise<void> {
   const files = await listLocalArtifactFiles(params.localDir)
-  // Upload data & schema chunks first, index next, manifest.json last so manifest marks remote completeness.
-  const ordered = [...files].sort((a, b) => {
-    const rank = (name: string) => {
-      if (name === 'manifest.json') return 3
-      if (name === 'index.age' || name === 'index.json') return 2
-      if (name === 'summary.json') return 1
-      return 0
+  const chunks = params.legacyManifest
+    ? files.filter((path) => path.endsWith('.chunk') && (path.startsWith('data/') || path.startsWith('schema/')))
+    : []
+  const indexPath = files.find((path) => path === 'index.age')
+  if (!indexPath) throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
+  if (params.legacyManifest) {
+    let cipherBytes = 0n
+    for (const path of chunks) {
+      const file = await lstat(join(params.localDir, path))
+      cipherBytes += BigInt(file.size)
     }
-    return rank(a) - rank(b) || a.localeCompare(b)
-  })
-  for (const relPath of ordered) {
-    if (params.uploadedSet.has(relPath)) continue
+    const index = await digestFile(join(params.localDir, indexPath), params.signal)
+    if (
+      chunks.length !== params.legacyManifest.chunkCount ||
+      String(cipherBytes) !== params.legacyManifest.totalCipherBytes ||
+      indexPath !== params.legacyManifest.index.path ||
+      index.sha256 !== params.legacyManifest.index.sha256 ||
+      String(index.bytes) !== params.legacyManifest.index.sizeBytes
+    ) {
+      throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
+    }
+  }
+  const metadataFiles = files.includes('summary.json') ? ['summary.json', indexPath] : [indexPath]
+  for (const relPath of [...chunks, ...metadataFiles, 'manifest.json']) {
     const localPath = join(params.localDir, relPath)
     await params.storage.uploadFile(params.storagePrefix, relPath, localPath, params.signal)
-    params.uploadedSet.add(relPath)
     if (relPath.endsWith('.chunk')) {
       params.tracker.recordUploadedChunk(1)
     }
-  }
-}
-
-function isSealedChunkRelPath(relPath: string): boolean {
-  return (
-    relPath.endsWith('.chunk') &&
-    (relPath.startsWith('data/') || relPath.startsWith('schema/'))
-  )
-}
-
-async function mirrorPartialDirFiles(params: {
-  storage: BackupArtifactStorage
-  storagePrefix: string
-  partialDir: string
-  uploadedSet: Set<string>
-  tracker: BackupProgressTracker
-  signal?: AbortSignal
-}): Promise<void> {
-  const files = await listLocalArtifactFiles(params.partialDir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return []
-    throw error
-  })
-  for (const relPath of files) {
-    // Only mirror finalized chunk files incrementally; manifest.json and index.age are uploaded
-    // strictly after createBackup seals the artifact so remote manifest never precedes chunks,
-    // and internal partial-dir state (prepare.age, run-key.age, seal.age, journal.jsonl, lock) is never leaked.
-    if (!isSealedChunkRelPath(relPath)) continue
-    if (params.uploadedSet.has(relPath)) continue
-    const localPath = join(params.partialDir, relPath)
-    await params.storage.uploadFile(params.storagePrefix, relPath, localPath, params.signal)
-    params.uploadedSet.add(relPath)
-    params.tracker.recordUploadedChunk(1)
   }
 }
 
@@ -594,6 +587,14 @@ export async function executeBackupRun(
     if (existing && existing.status !== 'pending') {
       return { kind: 'already_claimed' as const, runId: existing.id }
     }
+    if (existing) {
+      const isPendingResume = Boolean(existing.engineBackupId && existing.resumable)
+      const isCurrentAttempt = !payload.resumeRequestedAt ||
+        payload.resumeRequestedAt === existing.lastHeartbeatAt?.toISOString()
+      if (Boolean(payload.resume) !== isPendingResume || !isCurrentAttempt) {
+        return { kind: 'already_claimed' as const, runId: existing.id }
+      }
+    }
     const activeRun = await reconcileStaleAndFindActiveRun(
       tx,
       config.heartbeatStaleMs,
@@ -660,23 +661,59 @@ export async function executeBackupRun(
 
   const runId = run.id
   if (!config.configured || !config.target || !config.workspaceDir) {
-    run.status = 'failed'
+    run.status = payload.resume ? 'interrupted' : 'failed'
     run.finishedAt = new Date()
     run.errorCode = 'backup_not_configured'
-    run.resumable = false
+    run.resumable = Boolean(payload.resume && run.resumable)
     await fork.flush()
     if (run.progressJobId && progressService && progressCtx) {
       await progressService
         .failJob(run.progressJobId, { errorMessage: 'Backup configuration incomplete' }, progressCtx)
         .catch(reportBackupSideEffect('progress_fail_failed', runId))
     }
-    await emitBackupEvent('backups.run.failed', {
+    await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
       ...eventAudience,
       runId,
-      status: 'failed',
+      status: run.status,
+      resumable: run.resumable,
       errorCode: 'backup_not_configured',
     }).catch(reportBackupSideEffect('failed_event_failed', runId))
-    return { status: 'failed', runId }
+    return { status: run.status, runId }
+  }
+
+  let workspaceId: string | null = null
+  try {
+    workspaceId = await resolveBackupWorkspaceId(config.workspaceDir, !payload.resume || !run.recoveryWorkspace)
+  } catch (error) {
+    reportBackupSideEffect('workspace_marker_failed', runId)(error)
+  }
+  const matchesWorkspace = Boolean(workspaceId && (!run.recoveryWorkspace || workspaceId === run.recoveryWorkspace.id))
+  const resumeWorkspace = payload.resume && matchesWorkspace
+    ? await hasLocalWorkspaceForRun(config, run)
+    : null
+  if (!matchesWorkspace || (payload.resume && !resumeWorkspace?.available)) {
+    run.status = payload.resume ? 'interrupted' : 'failed'
+    run.finishedAt = new Date()
+    run.lastHeartbeatAt = run.finishedAt
+    run.errorCode = 'workspace_unavailable'
+    if (matchesWorkspace) run.resumable = false
+    await fork.flush()
+    if (run.progressJobId && progressService && progressCtx) {
+      await progressService.failJob(run.progressJobId, { errorMessage: 'workspace_unavailable' }, progressCtx)
+        .catch(reportBackupSideEffect('progress_fail_failed', runId))
+    }
+    await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
+      ...eventAudience,
+      runId,
+      status: run.status,
+      resumable: run.resumable,
+      errorCode: run.errorCode,
+    }).catch(reportBackupSideEffect('failed_event_failed', runId))
+    return { status: run.status, runId }
+  }
+  if (workspaceId) {
+    run.recoveryWorkspace = { id: workspaceId, mode: resumeWorkspace?.mode === 'upload-only' ? 'upload-only' : 'partial' }
+    await fork.flush()
   }
 
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
@@ -693,39 +730,15 @@ export async function executeBackupRun(
   }).catch(reportBackupSideEffect('started_event_failed', runId))
 
   const tracker = new BackupProgressTracker(config.progressThrottleMs)
-  const uploadedSet = new Set<string>()
-  let mirrorInFlight: Promise<void> | null = null
-  let mirrorDirty = false
-  let mirrorError: unknown = null
+  const checkpointedPaths = new Set<string>()
+  const recordCheckpoint = (path: string) => {
+    if (checkpointedPaths.has(path)) return
+    checkpointedPaths.add(path)
+    tracker.recordUploadedChunk(1)
+  }
   let persistChain: Promise<void> = Promise.resolve()
   let engineBackupId: string | null = run.engineBackupId ?? null
   let storagePrefix: string | null = run.storagePrefix ?? (engineBackupId ? storage.storagePrefixForBackup(engineBackupId) : null)
-
-  const scheduleMirrorSweep = (partialDir: string, prefix: string) => {
-    mirrorDirty = true
-    if (mirrorInFlight) return
-    const runLoop = async () => {
-      try {
-        while (mirrorDirty) {
-          mirrorDirty = false
-          await mirrorPartialDirFiles({
-            storage,
-            storagePrefix: prefix,
-            partialDir,
-            uploadedSet,
-            tracker,
-            signal: overrides.signal,
-          })
-        }
-      } catch (err) {
-        mirrorError = err
-        reportBackupSideEffect('partial_mirror_failed', runId)(err)
-      } finally {
-        mirrorInFlight = null
-      }
-    }
-    mirrorInFlight = runLoop()
-  }
 
   const persistProgressSnapshot = (snapshot: BackupRunProgress) => {
     persistChain = persistChain
@@ -787,19 +800,15 @@ export async function executeBackupRun(
     let manifestSha256: string | null = run.manifestSha256 ?? null
     let consistency = run.consistency ?? null
 
-    // Check if upload-only resume applies (S3 target & local sealed artifact already exists)
-    const uploadOnlyResume =
-      isResume &&
-      storage.kind === 's3' &&
-      typeof run.engineBackupId === 'string' &&
-      run.engineBackupId.length > 0 &&
-      (await lstat(join(engineOutputDir, run.engineBackupId, 'manifest.json')).catch(ignoreMissingWorkspacePath))?.isFile()
+    const publishedPath = isResume && run.engineBackupId ? join(engineOutputDir, run.engineBackupId) : null
+    const hasSealedCheckpoint = publishedPath &&
+      (await lstat(join(publishedPath, 'seal.age')).catch(ignoreMissingWorkspacePath))?.isFile()
+    const uploadOnlyResume = storage.kind === 's3' && publishedPath && !hasSealedCheckpoint &&
+      (await lstat(join(publishedPath, 'manifest.json')).catch(ignoreMissingWorkspacePath))?.isFile()
 
     if (uploadOnlyResume && run.engineBackupId) {
       artifactPath = join(engineOutputDir, run.engineBackupId)
       storagePrefix = run.storagePrefix ?? storage.storagePrefixForBackup(run.engineBackupId)
-      const existingRemote = await storage.listUploadedPaths(storagePrefix, overrides.signal)
-      for (const path of existingRemote) uploadedSet.add(path)
     } else {
       const identities = isResume ? (await loadBackupIdentities(config)) ?? undefined : undefined
       const sourceFactory =
@@ -830,6 +839,18 @@ export async function executeBackupRun(
         resume: isResume && run.engineBackupId ? run.engineBackupId : undefined,
         identities,
         signal: overrides.signal,
+        chunkStorage: storage.kind === 's3' ? {
+          upload: async (backupId, chunk, localPath) => {
+            await storage.uploadFile(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, localPath, overrides.signal)
+            recordCheckpoint(chunk.path)
+          },
+          verify: async (backupId, chunk) => {
+            if (!storage.verifyUploadedChunk) throw new BackupStorageError('download_failed', 'S3 checkpoint verification is unavailable')
+            const verified = await storage.verifyUploadedChunk(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, chunk, overrides.signal)
+            if (verified) recordCheckpoint(chunk.path)
+            return verified
+          },
+        } : undefined,
         progress: (event: ProgressEvent) => {
           if (event.runId && !engineBackupId) {
             engineBackupId = event.runId
@@ -839,22 +860,12 @@ export async function executeBackupRun(
           if (shouldFlush) {
             persistProgressSnapshot(snapshot)
           }
-          // Coalesced per-chunk incremental upload for S3 targets while engine runs
-          if (
-            storage.kind === 's3' &&
-            engineBackupId &&
-            storagePrefix &&
-            (event.type === 'entity.progress' || event.type === 'entity.done')
-          ) {
-            const partialDir = join(engineOutputDir, `.${engineBackupId}.partial`)
-            scheduleMirrorSweep(partialDir, storagePrefix)
-          }
         },
       }
 
       const result = await createBackup(createOptions)
       engineBackupId = result.backupId
-      storagePrefix = storage.storagePrefixForBackup(result.backupId)
+      storagePrefix ??= storage.storagePrefixForBackup(result.backupId)
       artifactPath = result.artifactPath
       manifestSha256 = result.manifestSha256
       consistency = result.consistency
@@ -872,31 +883,25 @@ export async function executeBackupRun(
       }
     }
 
-    if (mirrorInFlight) {
-      await mirrorInFlight
-    }
     await persistChain
 
     // Read authoritative manifest metadata from sealed local artifact
     const manifestPath = join(artifactPath!, 'manifest.json')
     const manifestRaw = await readFile(manifestPath, 'utf8')
     const manifest: Manifest = manifestSchema.parse(JSON.parse(manifestRaw))
+    const localManifestSha256 = createHash('sha256').update(manifestRaw).digest('hex')
+    if (manifest.backupId !== engineBackupId || (manifestSha256 && manifestSha256 !== localManifestSha256)) {
+      throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
+    }
+    manifestSha256 = localManifestSha256
 
     // Stage B: Upload sealed artifact to remote target if S3
     if (storage.kind === 's3' && storagePrefix && artifactPath) {
-      if (mirrorError) {
-        // Refresh uploaded set before uploading remaining chunks so we skip already-uploaded chunks
-        const existingRemote = await storage.listUploadedPaths(storagePrefix, overrides.signal).catch((error: unknown) => {
-          reportBackupSideEffect('remote_list_failed', runId)(error)
-          return new Set<string>()
-        })
-        for (const remotePath of existingRemote) uploadedSet.add(remotePath)
-      }
       await uploadRemainingFiles({
         storage,
         storagePrefix,
         localDir: artifactPath,
-        uploadedSet,
+        legacyManifest: uploadOnlyResume ? manifest : undefined,
         tracker,
         signal: overrides.signal,
       })
@@ -929,6 +934,10 @@ export async function executeBackupRun(
     if (storage.kind === 's3' && artifactPath) {
       await rm(artifactPath, { recursive: true, force: true })
         .catch(reportBackupSideEffect('workspace_cleanup_failed', runId))
+      if (engineBackupId) {
+        await rm(join(config.workspaceDir, `${engineBackupId}.identity`), { force: true })
+          .catch(reportBackupSideEffect('workspace_cleanup_failed', runId))
+      }
     }
 
     if (completedRow.progressJobId && progressService && progressCtx) {
@@ -1018,6 +1027,9 @@ export async function executeBackupRun(
         failedRow.storagePrefix = failedRow.storagePrefix ?? storage.storagePrefixForBackup(errorBackupId)
       }
       failedRow.resumable = isResumable
+      if (workspaceId && workspaceCheck.mode !== 'none') {
+        failedRow.recoveryWorkspace = { id: workspaceId, mode: workspaceCheck.mode }
+      }
       failedRow.errorCode = mapped.code
       failedRow.progress = tracker.snapshot(false)
       await failFork.flush()

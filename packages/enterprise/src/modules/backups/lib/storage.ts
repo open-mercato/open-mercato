@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { atomicStream, contained, privateDirectory } from './engine/artifacts'
 import { manifestSchema, type Manifest } from './engine/schemas'
 import { bytes } from './engine/streams'
@@ -15,6 +16,7 @@ export interface BackupArtifactStorage {
   readonly kind: 's3' | 'directory'
   storagePrefixForBackup(engineBackupId: string): string
   uploadFile(storagePrefix: string, relativePath: string, localPath: string, signal?: AbortSignal): Promise<void>
+  verifyUploadedChunk?(storagePrefix: string, relativePath: string, expected: { sha256: string; cipherBytes: string }, signal?: AbortSignal): Promise<boolean>
   listUploadedPaths(storagePrefix: string, signal?: AbortSignal): Promise<Set<string>>
   readManifest(storagePrefix: string, signal?: AbortSignal): Promise<Manifest | null>
   downloadArtifact(storagePrefix: string, stagingDir: string, signal?: AbortSignal): Promise<string>
@@ -390,12 +392,53 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         throw new BackupStorageError('upload_failed', 'S3 did not confirm multipart upload completion')
       }
     } catch (error) {
-      await this.request({
-        method: 'DELETE',
-        key,
-        queryParams: { uploadId },
-      }).catch(() => undefined)
+      try {
+        const aborted = await this.request({
+          method: 'DELETE',
+          key,
+          queryParams: { uploadId },
+          signal: AbortSignal.timeout(5_000),
+        })
+        if (!aborted.ok && aborted.status !== 404) {
+          throw new BackupStorageError('upload_failed', `S3 AbortMultipartUpload failed with status ${aborted.status}`)
+        }
+      } catch (abortError) {
+        reportTelemetryError(abortError, { module: 'backups', code: 'backups.multipart_abort_failed' })
+      }
       throw error
+    }
+  }
+
+  async verifyUploadedChunk(
+    storagePrefix: string,
+    relativePath: string,
+    expected: { sha256: string; cipherBytes: string },
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const key = `${storagePrefix.replace(/\/+$/, '')}/${normalizeRelativePath(relativePath)}`
+    const response = await this.request({ method: 'GET', key, signal })
+    if (!response.ok) {
+      await response.body?.cancel()
+      if (response.status === 404) return false
+      throw new BackupStorageError('download_failed', `S3 GetObject failed with status ${response.status}`)
+    }
+    if (!response.body) return false
+    const reader = response.body.getReader()
+    const expectedBytes = BigInt(expected.cipherBytes)
+    const digest = createHash('sha256')
+    let receivedBytes = 0n
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        receivedBytes += BigInt(value.byteLength)
+        if (receivedBytes > expectedBytes) return false
+        digest.update(value)
+      }
+      return receivedBytes === expectedBytes && digest.digest('hex') === expected.sha256
+    } finally {
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
     }
   }
 

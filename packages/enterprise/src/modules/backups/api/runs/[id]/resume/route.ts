@@ -15,7 +15,7 @@ import {
 import { resolveBackupConfig } from '../../../../lib/config'
 import {
   enqueueBackupRun,
-  hasLocalWorkspaceForRun,
+  getResumeWorkspaceHint,
   reconcileStaleAndFindActiveRun,
   withBackupSingleFlightLock,
   type ProgressServiceLike,
@@ -71,7 +71,7 @@ export async function POST(
     if (!run.resumable || (run.status !== 'failed' && run.status !== 'interrupted')) {
       return { kind: 'not_resumable' as const }
     }
-    const workspace = await hasLocalWorkspaceForRun(config, run)
+    const workspace = await getResumeWorkspaceHint(config, run)
     if (!workspace.available) {
       return { kind: 'workspace_unavailable' as const }
     }
@@ -88,6 +88,7 @@ export async function POST(
       mode: workspace.mode,
       previousStatus,
       previousErrorCode,
+      resumeRequestedAt: run.lastHeartbeatAt.toISOString(),
     }
   })
 
@@ -139,6 +140,7 @@ export async function POST(
       runId: claim.runId,
       trigger: 'manual',
       resume: true,
+      resumeRequestedAt: claim.resumeRequestedAt,
       progressJobId,
       tenantId: ctx.tenantId,
       userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
@@ -150,14 +152,15 @@ export async function POST(
       code: 'backups.enqueue_failed',
       attributes: { runId: claim.runId, resume: true },
     })
-    const rollbackFork = ctx.em.fork()
-    const row = await rollbackFork.findOne(BackupRun, { id: claim.runId })
-    if (row && row.status === 'pending') {
-      row.status = claim.previousStatus
-      row.errorCode = claim.previousErrorCode
-      row.resumable = true
-      await rollbackFork.flush()
-    }
+    await withBackupSingleFlightLock(ctx.em, async (tx) => {
+      const row = await tx.findOne(BackupRun, { id: claim.runId })
+      if (row?.status === 'pending' && row.lastHeartbeatAt?.toISOString() === claim.resumeRequestedAt) {
+        row.status = claim.previousStatus
+        row.errorCode = claim.previousErrorCode
+        row.resumable = true
+        await tx.flush()
+      }
+    })
     return backupsApiError('enqueue_failed', 503)
   }
 
@@ -178,7 +181,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Resume an interrupted or failed resumable backup run',
   methods: {
     POST: {
-      summary: 'Resume a resumable backup run when its local workspace is present',
+      summary: 'Queue resume on the worker recovery volume',
       responses: [
         {
           status: 202,

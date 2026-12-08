@@ -73,7 +73,9 @@ export function BackupHistoryTable({
             <BackupRunStatusBadge status={row.original.status} />
             {row.original.errorCode ? (
               <span className="text-xs text-status-error-text">
-                {t(`backups.ui.errorCodes.${row.original.errorCode}`, row.original.errorCode)}
+                {row.original.errorCode === 'workspace_unavailable'
+                  ? t('backups.errors.workspace_unavailable')
+                  : t(`backups.ui.errorCodes.${row.original.errorCode}`, row.original.errorCode)}
               </span>
             ) : null}
             {row.original.resumable && !row.original.canResume ? (

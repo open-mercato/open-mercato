@@ -16,7 +16,7 @@ import {
 import { resolveBackupConfig } from '../../lib/config'
 import {
   enqueueBackupRun,
-  hasLocalWorkspaceForRun,
+  getResumeWorkspaceHint,
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
   withBackupSingleFlightLock,
@@ -109,7 +109,7 @@ export async function GET(req: Request) {
   const serialized = await Promise.all(
     pageItems.map(async (row) => {
       const workspace = row.resumable
-        ? await hasLocalWorkspaceForRun(config, row)
+        ? await getResumeWorkspaceHint(config, row)
         : { available: false, mode: 'none' as const }
       return serializeBackupRun(row, {
         canResume: workspace.available,

@@ -13,7 +13,7 @@ import {
 } from '../../../lib/authorization'
 import { resolveBackupConfig } from '../../../lib/config'
 import {
-  hasLocalWorkspaceForRun,
+  getResumeWorkspaceHint,
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
 } from '../../../lib/runService'
@@ -58,7 +58,7 @@ export async function GET(
   }
 
   const workspace = run.resumable
-    ? await hasLocalWorkspaceForRun(config, run)
+    ? await getResumeWorkspaceHint(config, run)
     : { available: false, mode: 'none' as const }
 
   return backupsJsonResponse({

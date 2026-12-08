@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -129,6 +130,26 @@ describe('backups artifact storage', () => {
     await storage.deleteArtifact(prefix)
     expect(objects.size).toBe(0)
   })
+  it('verifies streamed remote checkpoints by ciphertext size and digest', async () => {
+    const payload = 'encrypted-chunk'
+    const sha256 = createHash('sha256').update(payload).digest('hex')
+    const expected = { sha256, cipherBytes: String(payload.length) }
+    const fetchS3 = jest.fn()
+      .mockResolvedValueOnce(new Response(payload))
+      .mockResolvedValueOnce(new Response('encrypted-chank'))
+      .mockResolvedValueOnce(new Response(`${payload}-extra`))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
+    const verify = () => storage.verifyUploadedChunk('prod/id', 'data/entity/0.chunk', expected)
+
+    await expect(verify()).resolves.toBe(true)
+    await expect(verify()).resolves.toBe(false)
+    await expect(verify()).resolves.toBe(false)
+    await expect(verify()).resolves.toBe(false)
+    await expect(verify()).rejects.toMatchObject({ code: 'download_failed' })
+  })
+
   it('preserves entity-looking object keys and multipart upload IDs', async () => {
     const fetchS3 = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'DELETE') return new Response(null, { status: 204 })
