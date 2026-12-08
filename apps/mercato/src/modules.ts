@@ -87,7 +87,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'warranty_claims', from: '@open-mercato/core' },
   { id: 'wms', from: '@open-mercato/core' },
   // Availability contract, policy module, and provider registry (Phase 1+2).
-  // Ships with the scaffold but stays commented out in the template until
+  // Not installed by the scaffold and stays commented out in the template until
   // standalone-harness coverage lands: no case in
   // packages/create-app/agentic/shared/ai/harness/cases.json lists
   // .ai/guides/modules/availability/index.md in context.required, so enabling it
