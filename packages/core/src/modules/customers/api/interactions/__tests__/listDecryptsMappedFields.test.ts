@@ -82,6 +82,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   },
 }))
 
+import * as encryptionToggles from '@open-mercato/shared/lib/encryption/toggles'
 import { GET } from '../route'
 
 function ciphertextRow(overrides: Record<string, unknown> = {}) {
@@ -143,6 +144,8 @@ async function listItems() {
   return payload.items as Array<Record<string, unknown>>
 }
 
+afterEach(() => jest.restoreAllMocks())
+
 beforeEach(() => {
   scope = { filterIds: [orgId], selectedId: orgId }
   listRows = [ciphertextRow()]
@@ -189,7 +192,7 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
   })
 
   test('with encryption disabled the response keeps the raw column values', async () => {
-    mockIsEnabled.mockReturnValue(false)
+    jest.spyOn(encryptionToggles, 'isTenantDataEncryptionEnabled').mockReturnValue(false)
     listRows = [ciphertextRow({ title: 'Plain title', body: 'Plain body', location: 'Room 4', duration_minutes: 30 })]
 
     const [item] = await listItems()
@@ -200,6 +203,15 @@ describe('interactions list — decrypts every encryption-map field (#5945)', ()
     expect(item.duration).toBe(30)
     expect(item.durationMinutes).toBe(30)
     expect(mockGetEncryptedFieldNames).not.toHaveBeenCalled()
+  })
+
+  test('an unhealthy KMS still overlays fields returned by the decrypting read', async () => {
+    mockIsEnabled.mockReturnValue(false)
+
+    const [item] = await listItems()
+
+    expect(item.title).toBe('Quarterly review')
+    expect(item.body).toBe('Agenda and notes')
   })
 
   test('a row with no decrypted record falls back to its raw column values', async () => {

@@ -12,7 +12,7 @@ import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-r
 import type { EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
+import { resolveEncryptedFieldNames, resolveEncryptedSortMaxRows } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -779,12 +779,9 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
         : Promise.resolve([]),
       (async () => {
         const byOrganization = new Map<string, readonly string[]>()
-        if (pageOrganizationIds.length === 0 || !encryptionService?.getEncryptedFieldNames || !encryptionService.isEnabled()) {
-          return byOrganization
-        }
         await Promise.all(pageOrganizationIds.map(async (organizationId) => {
-          const fields = await encryptionService.getEncryptedFieldNames(CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId, { ignoreRuntimeHealth: true })
-          byOrganization.set(organizationId, fields)
+          const fields = await resolveEncryptedFieldNames(encryptionService, CUSTOMER_INTERACTION_ENTITY_ID, auth.tenantId, organizationId)
+          if (fields?.length) byOrganization.set(organizationId, fields)
         }))
         return byOrganization
       })(),

@@ -2,7 +2,7 @@
 
 ## Overview
 
-[Issue #6082](https://github.com/open-mercato/open-mercato/issues/6082) asks the customer interactions list to resolve each encrypted field's response key once per page. The route assembles each item with the same keys as the decrypted interaction entity and applies the encryption map for the row's organization. It skips map lookup when tenant encryption is disabled.
+[Issue #6082](https://github.com/open-mercato/open-mercato/issues/6082) asks the customer interactions list to resolve each encrypted field's response key once per page. The route assembles each item with the same keys as the decrypted interaction entity and applies the encryption map for the row's organization. It uses the same policy lookup as encrypted sorting. Disabling tenant encryption skips the lookup. An unhealthy KMS still permits the overlay when the read returns decrypted fields.
 
 ## Migration & Backward Compatibility
 
