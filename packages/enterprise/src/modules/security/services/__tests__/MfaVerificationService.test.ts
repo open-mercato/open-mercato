@@ -1,4 +1,5 @@
 import { ZodError } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { MfaChallenge, MfaVerificationState } from '../../data/entities'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { emitSecurityEvent } from '../../events'
@@ -14,8 +15,10 @@ import { MfaVerificationService } from '../MfaVerificationService'
 import type { MfaEnforcementService } from '../MfaEnforcementService'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (em: EntityManager, entity: never, where: never, options: never) => em.findOne(entity, where, options),
+  findOneWithDecryption: jest.fn((em: EntityManager, entity: never, where: never, options: never) => em.findOne(entity, where, options)),
 }))
+
+const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 
 jest.mock('../../events', () => ({
   emitSecurityEvent: jest.fn().mockResolvedValue(undefined),
@@ -790,6 +793,28 @@ describe('MfaVerificationService', () => {
       expect(await service.verifyChallenge(staff.challengeId, 'totp', {}, undefined, { userId: 'user-1' })).toBe(true)
       expect(states).toHaveLength(2)
       expect(states[1]).toMatchObject({ principalType: 'user', attempts: 0 })
+    })
+
+    test('getChallengeForPrincipal reads through findOneWithDecryption with principal binding and scope', async () => {
+      const { service, em, methods } = createServiceContext()
+      methods.push({ ...methods[0], id: 'customer-method', principalType: 'customer_user', userId: 'customer-1' })
+      const created = await service.createChallenge({ type: 'customer_user', id: 'customer-1' })
+      mockedFindOneWithDecryption.mockClear()
+
+      const found = await service.getChallengeForPrincipal(
+        created.challengeId,
+        { type: 'customer_user', id: 'customer-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+
+      expect(found?.id).toBe(created.challengeId)
+      expect(mockedFindOneWithDecryption).toHaveBeenCalledWith(
+        em,
+        MfaChallenge,
+        { id: created.challengeId, userId: 'customer-1', principalType: 'customer_user' },
+        { refresh: true },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
     })
   })
 })

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { hash } from 'bcryptjs'
 import { MikroORM } from '@mikro-orm/core'
 import { MigrationRunner } from '@mikro-orm/migrations'
 import { Migration20261115235522_security } from '../../migrations/Migration20261115235522_security'
@@ -72,7 +74,7 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
       host: postgres.getHost(), port: postgres.getMappedPort(5432),
       dbName: 'mfa_9153', user: 'mfa_test', password: 'mfa_test',
       entities: [MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, UserMfaMethod],
-      pool: { min: 0, max: 3 },
+      pool: { min: 0, max: 6 },
       onQuery: (sql) => {
         statements.push(sql)
         return sql
@@ -383,5 +385,249 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
     expect((await manager().findOneOrFail(MfaChallenge, { id: challengeId })).verifiedAt).toBeNull()
     expect(emitSecurityEvent).not.toHaveBeenCalled()
     expect(await verify(createService(), challengeId, userId, currentCode())).toBe(true)
+  })
+
+  describe('portal mixed factor vs recovery concurrency on PostgreSQL', () => {
+    const createPortalFixture = async () => {
+      const em = manager()
+      const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      const now = new Date()
+      const method = em.create(UserMfaMethod, {
+        userId: principal.id,
+        principalType: principal.type,
+        tenantId,
+        organizationId,
+        type: 'totp',
+        secret: SECRET,
+        providerMetadata: {},
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      const codeOne = 'ABCD-EFGH'
+      const codeTwo = 'JKLM-NPQR'
+      const recoveryRows = await Promise.all(
+        [codeOne, codeTwo].map(async (plaintext) =>
+          em.create(MfaRecoveryCode, {
+            userId: principal.id,
+            principalType: principal.type,
+            tenantId,
+            codeHash: await hash(plaintext, 4),
+            isUsed: false,
+            createdAt: now,
+          }),
+        ),
+      )
+      em.persist([method, ...recoveryRows])
+      await em.flush()
+      return { principal, tenantId, organizationId, methodId: method.id, recoveryCodes: [codeOne, codeTwo] }
+    }
+
+    const createPortalVerificationService = (
+      em: EntityManager = manager(),
+      provider = new TotpProvider(config, 'test-setup-secret'),
+      mfaServiceOverride?: MfaService,
+    ) => {
+      const registry = new MfaProviderRegistry()
+      registry.register(provider)
+      const mfaService = mfaServiceOverride ?? new MfaService(em, registry, config)
+      return {
+        mfaService,
+        service: new MfaVerificationService(
+          em,
+          registry,
+          mfaService,
+          { getEffectivePolicyForUser: async () => null } as unknown as MfaEnforcementService,
+          config,
+        ),
+      }
+    }
+
+    const waitForBlockedQuery = async () => {
+      const observer = manager()
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const [row] = await observer.execute<Array<{ blocked: boolean }>>(
+          "select exists(select 1 from pg_stat_activity where wait_event_type = 'Lock' and coalesce(array_length(pg_blocking_pids(pid), 1), 0) > 0) as blocked",
+        )
+        if (row?.blocked) return true
+        await delay(20)
+      }
+      return false
+    }
+
+    test('normal TOTP verification winning the race prevents concurrent recovery from completing or consuming a code', async () => {
+      const { principal, tenantId, organizationId, recoveryCodes } = await createPortalFixture()
+      const { service: setupService } = createPortalVerificationService()
+      const { challengeId } = await setupService.createChallenge(principal, { tenantId, organizationId })
+
+      let entered: () => void = () => undefined
+      let release: () => void = () => undefined
+      const reached = new Promise<void>((resolve) => { entered = resolve })
+      const gate = new Promise<void>((resolve) => { release = resolve })
+
+      const provider = new TotpProvider(config, 'test-setup-secret')
+      const originalVerify = provider.verify.bind(provider)
+      jest.spyOn(provider, 'verify').mockImplementation(async (...args) => {
+        entered()
+        await gate
+        return originalVerify(...args)
+      })
+
+      const { service: totpService } = createPortalVerificationService(manager(), provider)
+      const { service: recoveryService } = createPortalVerificationService(manager())
+
+      const totpPromise = totpService.verifyChallenge(
+        challengeId,
+        'totp',
+        { code: currentCode() },
+        undefined,
+        { userId: principal.id, principalType: PrincipalType.CUSTOMER_USER },
+      )
+      let recoveryPromise: Promise<{ status: string; attemptsRemaining?: number }> | undefined
+      try {
+        await reached
+        recoveryPromise = recoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0])
+        expect(await waitForBlockedQuery()).toBe(true)
+      } finally {
+        release()
+      }
+
+      const [totpVerified, recoveryResult] = await Promise.all([totpPromise, recoveryPromise!])
+      expect(totpVerified).toBe(true)
+      expect(recoveryResult).toEqual({ status: 'gone' })
+
+      const persistedChallenge = await manager().findOneOrFail(MfaChallenge, { id: challengeId })
+      expect(persistedChallenge.verifiedAt).toBeInstanceOf(Date)
+      expect(persistedChallenge.methodType).toBe('totp')
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(0)
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: false })).toBe(2)
+      expect(emitSecurityEvent).toHaveBeenCalledWith('security.mfa.verified', expect.objectContaining({
+        userId: principal.id,
+        principalType: PrincipalType.CUSTOMER_USER,
+        challengeId,
+        methodType: 'totp',
+      }))
+      expect(emitSecurityEvent).not.toHaveBeenCalledWith('security.mfa.recovery_used', expect.anything())
+    })
+
+    test('recovery winning the race prevents concurrent TOTP verification from completing or consuming a TOTP step', async () => {
+      const { principal, tenantId, organizationId, methodId, recoveryCodes } = await createPortalFixture()
+      const { service: setupService } = createPortalVerificationService()
+      const { challengeId } = await setupService.createChallenge(principal, { tenantId, organizationId })
+
+      let entered: () => void = () => undefined
+      let release: () => void = () => undefined
+      const reached = new Promise<void>((resolve) => { entered = resolve })
+      const gate = new Promise<void>((resolve) => { release = resolve })
+
+      const recoveryEm = manager()
+      const recoveryRegistry = new MfaProviderRegistry()
+      const recoveryMfaService = new MfaService(recoveryEm, recoveryRegistry, config)
+      const originalClaim = recoveryMfaService.claimRecoveryCode.bind(recoveryMfaService)
+      jest.spyOn(recoveryMfaService, 'claimRecoveryCode').mockImplementation(async (...args) => {
+        const claimed = await originalClaim(...args)
+        entered()
+        await gate
+        return claimed
+      })
+
+      const { service: recoveryService } = createPortalVerificationService(recoveryEm, undefined, recoveryMfaService)
+      const { service: totpService } = createPortalVerificationService(manager())
+
+      const recoveryPromise = recoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0])
+      let totpPromise: Promise<boolean> | undefined
+      try {
+        await reached
+        totpPromise = totpService.verifyChallenge(
+          challengeId,
+          'totp',
+          { code: currentCode() },
+          undefined,
+          { userId: principal.id, principalType: PrincipalType.CUSTOMER_USER },
+        )
+        expect(await waitForBlockedQuery()).toBe(true)
+      } finally {
+        release()
+      }
+
+      const [recoveryResult, totpOutcome] = await Promise.allSettled([recoveryPromise, totpPromise!])
+      expect(recoveryResult).toEqual({ status: 'fulfilled', value: { status: 'verified' } })
+      expect(totpOutcome.status).toBe('rejected')
+      if (totpOutcome.status === 'rejected') {
+        expect(totpOutcome.reason).toMatchObject({ statusCode: 400 })
+      }
+
+      const persistedChallenge = await manager().findOneOrFail(MfaChallenge, { id: challengeId })
+      expect(persistedChallenge.verifiedAt).toBeInstanceOf(Date)
+      expect(persistedChallenge.methodType).toBe('recovery_code')
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(1)
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: false })).toBe(1)
+      expect((await manager().findOneOrFail(UserMfaMethod, { id: methodId })).providerMetadata).toEqual({})
+    })
+
+    test('rolled-back recovery and factor transactions leave zero partial consumption on a portal challenge', async () => {
+      const { principal, tenantId, organizationId, methodId, recoveryCodes } = await createPortalFixture()
+      const { service: setupService } = createPortalVerificationService()
+      const { challengeId } = await setupService.createChallenge(principal, { tenantId, organizationId })
+
+      // 1. Force a failure inside recovery transaction AFTER claimRecoveryCode updates mfa_recovery_codes.
+      const failingRecoveryEm = manager()
+      const originalTransactional = failingRecoveryEm.transactional.bind(failingRecoveryEm)
+      jest.spyOn(failingRecoveryEm, 'transactional').mockImplementation((async (cb: (txEm: EntityManager) => Promise<unknown>) => {
+        return originalTransactional(async (txEm) => {
+          const originalExecute = txEm.execute.bind(txEm)
+          jest.spyOn(txEm, 'execute').mockImplementation((async (query: string, params?: unknown[]) => {
+            if (typeof query === 'string' && query.includes('UPDATE mfa_challenges SET verified_at')) {
+              throw new Error('[internal] Simulated recovery challenge update failure')
+            }
+            return originalExecute(query as never, params as never)
+          }) as typeof txEm.execute)
+          return cb(txEm)
+        })
+      }) as typeof failingRecoveryEm.transactional)
+
+      const { service: failingRecoveryService } = createPortalVerificationService(failingRecoveryEm)
+      await expect(
+        failingRecoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0]),
+      ).rejects.toThrow('Simulated recovery challenge update failure')
+
+      expect((await manager().findOneOrFail(MfaChallenge, { id: challengeId })).verifiedAt).toBeNull()
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(0)
+      expect(emitSecurityEvent).not.toHaveBeenCalled()
+
+      // 2. Force a flush failure inside TOTP verification on the same portal challenge.
+      const failingTotpEm = manager()
+      let failFlush = true
+      failingTotpEm.getEventManager().registerSubscriber({
+        beforeFlush: () => {
+          if (!failFlush) return
+          failFlush = false
+          throw new Error('[internal] Simulated portal TOTP flush failure')
+        },
+      })
+      const { service: failingTotpService } = createPortalVerificationService(failingTotpEm)
+      await expect(
+        failingTotpService.verifyChallenge(
+          challengeId,
+          'totp',
+          { code: currentCode() },
+          undefined,
+          { userId: principal.id, principalType: PrincipalType.CUSTOMER_USER },
+        ),
+      ).rejects.toThrow('Simulated portal TOTP flush failure')
+
+      expect((await manager().findOneOrFail(MfaChallenge, { id: challengeId })).verifiedAt).toBeNull()
+      expect((await manager().findOneOrFail(UserMfaMethod, { id: methodId })).providerMetadata).toEqual({})
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(0)
+
+      // 3. The unconsumed recovery code still completes the challenge cleanly afterward.
+      const { service: freshRecoveryService } = createPortalVerificationService(manager())
+      expect(await freshRecoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0]))
+        .toEqual({ status: 'verified' })
+      expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(1)
+    })
   })
 })

@@ -403,6 +403,7 @@ describe('GET /portal/mfa/challenge', () => {
     expect(harness.mfaVerificationService.getChallengeForPrincipal).toHaveBeenCalledWith(
       CHALLENGE_ID,
       { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(harness.mfaProviderRegistry.listForAudience).toHaveBeenCalledWith('portal')
     expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()

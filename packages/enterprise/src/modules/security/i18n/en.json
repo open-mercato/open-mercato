@@ -70,6 +70,7 @@
   "security.admin.enforcement.errors.invalidId": "Invalid enforcement policy id.",
   "security.admin.enforcement.errors.load": "Failed to load enforcement policies.",
   "security.admin.enforcement.errors.notFound": "Enforcement policy not found.",
+  "security.admin.enforcement.errors.permissions": "Failed to verify enforcement permissions.",
   "security.admin.enforcement.flash.createError": "Failed to create enforcement policy.",
   "security.admin.enforcement.flash.created": "Enforcement policy created.",
   "security.admin.enforcement.flash.deleteError": "Failed to delete enforcement policy.",

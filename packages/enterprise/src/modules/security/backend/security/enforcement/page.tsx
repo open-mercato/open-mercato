@@ -11,7 +11,9 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -57,7 +59,8 @@ export default function SecurityEnforcementPage() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [policies, setPolicies] = React.useState<EnforcementPolicyDto[]>([])
-  const [canManageBackoffice, setCanManageBackoffice] = React.useState(true)
+  const [canManageBackoffice, setCanManageBackoffice] = React.useState(false)
+  const [permissionsError, setPermissionsError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
@@ -99,25 +102,59 @@ export default function SecurityEnforcementPage() {
     void loadPolicies()
   }, [loadPolicies])
 
-  React.useEffect(() => {
-    let cancelled = false
-    apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ features: ['security.admin.manage', 'security.portal_mfa.manage'] }),
-    })
-      .then((res) => {
-        if (cancelled) return
-        const granted = Array.isArray(res.result?.granted) ? res.result.granted : []
-        if (granted.length > 0 && !granted.includes('security.admin.manage') && granted.includes('security.portal_mfa.manage')) {
-          setCanManageBackoffice(false)
-        }
+  const permissionsRequestIdRef = React.useRef(0)
+
+  const loadPermissions = React.useCallback(async () => {
+    const requestId = ++permissionsRequestIdRef.current
+    setPermissionsError(null)
+    try {
+      const res = await apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ features: ['security.admin.manage', 'security.portal_mfa.manage'] }),
       })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+      if (requestId !== permissionsRequestIdRef.current) return
+      if (!res.ok || !Array.isArray(res.result?.granted)) {
+        const lookupError = new Error(
+          `Enforcement audience feature check failed with status ${res.status}`,
+        )
+        reportTelemetryError(lookupError, {
+          module: 'security',
+          code: 'security.enforcement.feature_check_failed',
+        })
+        setCanManageBackoffice(false)
+        setPermissionsError(
+          t(
+            'security.admin.enforcement.errors.permissions',
+            'Failed to verify enforcement permissions.',
+          ),
+        )
+        return
+      }
+      const granted = res.result.granted
+      setCanManageBackoffice(granted.includes('security.admin.manage'))
+    } catch (lookupError) {
+      if (requestId !== permissionsRequestIdRef.current) return
+      reportTelemetryError(lookupError, {
+        module: 'security',
+        code: 'security.enforcement.feature_check_failed',
+      })
+      setCanManageBackoffice(false)
+      setPermissionsError(
+        t(
+          'security.admin.enforcement.errors.permissions',
+          'Failed to verify enforcement permissions.',
+        ),
+      )
     }
-  }, [])
+  }, [t])
+
+  React.useEffect(() => {
+    void loadPermissions()
+    return () => {
+      permissionsRequestIdRef.current += 1
+    }
+  }, [loadPermissions])
 
   const filteredPolicies = React.useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase()
@@ -277,7 +314,17 @@ export default function SecurityEnforcementPage() {
 
   return (
     <Page>
-      <PageBody>
+      <PageBody className="space-y-4">
+        {permissionsError ? (
+          <ErrorMessage
+            label={permissionsError}
+            action={(
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadPermissions()}>
+                {t('ui.actions.retry', 'Retry')}
+              </Button>
+            )}
+          />
+        ) : null}
         <DataTable<EnforcementPolicyDto>
           title={t('security.admin.enforcement.list.title', 'Existing policies')}
           titleHeadingLevel={1}

@@ -410,12 +410,19 @@ export class MfaVerificationService {
   async getChallengeForPrincipal(
     challengeId: string,
     principalInput: string | MfaPrincipal,
+    scope?: { tenantId?: string | null; organizationId?: string | null },
   ): Promise<MfaChallenge | null> {
     const principal = toMfaPrincipal(principalInput)
-    return this.em.findOne(MfaChallenge, {
-      id: challengeId,
-      ...principalFilter(principal),
-    })
+    return findOneWithDecryption(
+      this.em,
+      MfaChallenge,
+      {
+        id: challengeId,
+        ...principalFilter(principal),
+      },
+      { refresh: true },
+      scope ? { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null } : undefined,
+    )
   }
 
   private async getValidChallenge(

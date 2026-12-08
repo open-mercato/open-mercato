@@ -70,6 +70,7 @@
   "security.admin.enforcement.errors.invalidId": "ID de política de cumplimiento no válido.",
   "security.admin.enforcement.errors.load": "No se pudieron cargar las políticas de cumplimiento.",
   "security.admin.enforcement.errors.notFound": "No se encontró la política de cumplimiento.",
+  "security.admin.enforcement.errors.permissions": "No se pudieron verificar los permisos de cumplimiento.",
   "security.admin.enforcement.flash.createError": "No se pudo crear la política de cumplimiento.",
   "security.admin.enforcement.flash.created": "Política de cumplimiento creada.",
   "security.admin.enforcement.flash.deleteError": "No se pudo eliminar la política de cumplimiento.",

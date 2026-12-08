@@ -70,6 +70,7 @@
   "security.admin.enforcement.errors.invalidId": "Ungültige Enforcement-Richtlinien-ID.",
   "security.admin.enforcement.errors.load": "Durchsetzungsrichtlinien konnten nicht geladen werden.",
   "security.admin.enforcement.errors.notFound": "Enforcement-Richtlinie nicht gefunden.",
+  "security.admin.enforcement.errors.permissions": "Durchsetzungsberechtigungen konnten nicht überprüft werden.",
   "security.admin.enforcement.flash.createError": "Durchsetzungsrichtlinie konnte nicht erstellt werden.",
   "security.admin.enforcement.flash.created": "Durchsetzungsrichtlinie erstellt.",
   "security.admin.enforcement.flash.deleteError": "Durchsetzungsrichtlinie konnte nicht gelöscht werden.",

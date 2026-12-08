@@ -70,6 +70,7 @@
   "security.admin.enforcement.errors.invalidId": "Nieprawidłowy identyfikator polityki egzekwowania.",
   "security.admin.enforcement.errors.load": "Nie udało się wczytać polityk egzekwowania.",
   "security.admin.enforcement.errors.notFound": "Nie znaleziono polityki egzekwowania.",
+  "security.admin.enforcement.errors.permissions": "Nie udało się zweryfikować uprawnień egzekwowania.",
   "security.admin.enforcement.flash.createError": "Nie udało się utworzyć polityki egzekwowania.",
   "security.admin.enforcement.flash.created": "Polityka egzekwowania utworzona.",
   "security.admin.enforcement.flash.deleteError": "Nie udało się usunąć polityki egzekwowania.",

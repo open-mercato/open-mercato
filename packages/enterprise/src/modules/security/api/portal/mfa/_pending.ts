@@ -176,6 +176,7 @@ export async function loadPortalPendingChallenge(
   const challenge = await context.mfaVerificationService.getChallengeForPrincipal(
     context.claims.challengeId,
     context.principal,
+    { tenantId: context.tenantId, organizationId: context.organizationId },
   )
   if (!challenge) return portalMfaChallengeGone()
   if (
@@ -193,6 +194,7 @@ export async function readPortalAttemptsRemaining(context: PortalMfaPendingConte
   const challenge = await context.mfaVerificationService.getChallengeForPrincipal(
     context.claims.challengeId,
     context.principal,
+    { tenantId: context.tenantId, organizationId: context.organizationId },
   )
   if (!challenge || isPortalChallengeSpent(challenge)) return 0
   return Math.max(0, portalMfaMaxAttempts() - challenge.attempts)
