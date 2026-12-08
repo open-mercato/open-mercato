@@ -1,5 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
-import { isReadReplicaEligible, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
+import { isReadReplicaEligible, replicaFallbackReason, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
@@ -1856,7 +1856,8 @@ export class HybridQueryEngine implements QueryEngine {
         .limit(1)
         .executeTakeFirst()
       return !!row
-    } catch {
+    } catch (err) {
+      if (replicaFallbackReason(err)) throw err
       return false
     }
   }
@@ -3184,10 +3185,11 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       await refreshCoverageSnapshot(this.em, scope)
-      const refreshed = await readCoverageSnapshot(db as any, scope)
+      const refreshed = await readCoverageSnapshot(this.getDb() as any, scope)
       if (!refreshed) return null
       return { baseCount: refreshed.baseCount, indexedCount: refreshed.indexedCount }
     } catch (err) {
+      if (replicaFallbackReason(err)) throw err
       if (this.isDebugVerbosity()) {
         this.debug('coverage:snapshot:read-error', {
           entity, tenantId, organizationId, withDeleted,

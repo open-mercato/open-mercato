@@ -89,6 +89,17 @@ it('verifies read-replica runtime pools exactly like the primary pool', async ()
   lifecycle.dispose()
 })
 
+it('runs detached work outside the active tenant boundary', async () => {
+  const { createTenantBoundaryAdapter } = await import('../registration')
+  const { currentTenantBoundaryScope, runWithTenantBoundary } = await import('../scope')
+  const adapter = createTenantBoundaryAdapter({ enabled: true, poolMode: 'direct', schema: 'public' }, {}, 'fixture')
+  const tenantId = '11111111-1111-4111-8111-111111111111'
+  runWithTenantBoundary({ kind: 'tenant', tenantId, source: 'worker' }, () => {
+    expect(currentTenantBoundaryScope()?.context.tenantId).toBe(tenantId)
+    expect(adapter.runDetached?.(() => currentTenantBoundaryScope())).toBeUndefined()
+  })
+})
+
 it('leaves neutral declarations to the CLI and registers the enterprise runtime through the bootstrap hook', async () => {
   const { generatorPlugins } = await import('../../../../modules/tenant_boundaries/generators')
   const runtime = generatorPlugins.find((plugin) => plugin.id === 'tenant_boundaries.bootstrap')!

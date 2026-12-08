@@ -61,11 +61,7 @@ const widgetDataBatchResponseSchema = z.object({
   ),
 })
 
-export function POST(req: Request) {
-  return withReadReplica(() => handlePost(req), { source: 'api' })
-}
-
-async function handlePost(req: Request) {
+export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -145,7 +141,7 @@ async function handlePost(req: Request) {
           const message = intercepted.body.error
           throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
         }
-        return service.fetchWidgetData(intercepted.request)
+        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api' })
       },
       describeError: (error) =>
         error instanceof WidgetDataValidationError

@@ -59,6 +59,8 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => container,
 }))
 
+const authEligibility: boolean[] = []
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => {
   const buildAuth = () => ({
     sub: 'user-a',
@@ -68,7 +70,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => {
   })
   return {
     getAuthFromCookies: async () => buildAuth(),
-    getAuthFromRequest: async () => buildAuth(),
+    getAuthFromRequest: async () => {
+      const { isReadReplicaEligible: eligibleNow } = jest.requireActual('@open-mercato/shared/lib/db/read-routing') as typeof import('@open-mercato/shared/lib/db/read-routing')
+      authEligibility.push(eligibleNow())
+      return buildAuth()
+    },
   }
 })
 
@@ -124,6 +130,7 @@ describe('CRUD Factory — read-replica routing', () => {
     store.clear()
     rows = [{ id: 'group-1', name: 'Wholesale' }]
     observedEligibility.length = 0
+    authEligibility.length = 0
     registerApiInterceptors([])
   })
 
@@ -144,6 +151,7 @@ describe('CRUD Factory — read-replica routing', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).items).toEqual([{ id: 'group-1', name: 'Wholesale' }])
     expect(observedEligibility).toEqual([true])
+    expect(authEligibility.every((eligible) => eligible === false)).toBe(true)
   })
 
   it('a list served by a replica is not written to the list cache', async () => {

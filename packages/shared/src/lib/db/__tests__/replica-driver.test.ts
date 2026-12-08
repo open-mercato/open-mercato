@@ -310,6 +310,42 @@ describe('ReplicaHealth', () => {
     expect(health.isAvailable()).toBe(false)
   })
 
+  test('a ping failure of any kind restarts the cooldown instead of disabling the replica', async () => {
+    const clock = { now: 0 }
+    const ping = jest.fn<Promise<void>, []>()
+      .mockRejectedValueOnce(Object.assign(new Error('sorry, too many clients already'), { code: '53300' }))
+      .mockRejectedValueOnce(new Error('[internal] Tenant boundary invocation has completed'))
+      .mockResolvedValueOnce(undefined)
+    const health = new ReplicaHealth('replica:0', 100, () => clock.now, ping)
+    health.reportFailure('connection', connectionError())
+    for (const at of [100, 200]) {
+      clock.now = at
+      health.isAvailable()
+      await flush()
+      expect(health.status).toBe('cooling')
+    }
+    clock.now = 300
+    health.isAvailable()
+    await flush()
+    expect(health.status).toBe('healthy')
+  })
+
+  test('the recovery probe runs outside the request that noticed the cooldown expired', async () => {
+    registerReadReplicaRouter({ allowsSource: () => true, hasHealthyReplica: () => true })
+    const clock = { now: 0 }
+    const seen: string[] = []
+    const health = new ReplicaHealth('replica:0', 100, () => clock.now, async () => {
+      seen.push(resolveReadRoute().reason)
+    })
+    health.reportFailure('connection', connectionError())
+    clock.now = 100
+    await inScope(async () => {
+      health.isAvailable()
+    })
+    await flush()
+    expect(seen).toEqual(['ineligible'])
+  })
+
   test('lag above the limit takes the replica out until it recovers', () => {
     const health = new ReplicaHealth('replica:0', 100, () => 0, async () => undefined)
     health.setLag(50, 100)
@@ -331,6 +367,18 @@ describe('replica lag probe', () => {
     expect(lagging.health.isAvailable()).toBe(false)
     expect(lagging.health.currentLagMs).toBe(5_000)
     expect(fresh.health.isAvailable()).toBe(true)
+  })
+
+  test('an unexpected lag probe error does not disable the lag gate', async () => {
+    const driver = createDriver(1, { now: 0 }, { maxLagMs: 100 })
+    const [replica] = driver.readReplicas()
+    const readLag = jest.spyOn(replica, 'readLagMs')
+      .mockRejectedValueOnce(new Error('[internal] Tenant boundary invocation has completed'))
+      .mockResolvedValueOnce(500)
+    await driver.probeLag(100)
+    await driver.probeLag(100)
+    expect(readLag).toHaveBeenCalledTimes(2)
+    expect(replica.health.isAvailable()).toBe(false)
   })
 
   test('disables itself when the lag functions are unavailable (Aurora)', async () => {

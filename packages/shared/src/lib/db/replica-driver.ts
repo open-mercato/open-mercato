@@ -7,7 +7,7 @@ import {
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
 } from '../telemetry/runtime'
-import { classifyReplicaReadFailure, type ReplicaReadFailure } from './pg-errors'
+import { classifyReplicaReadFailure, readPgSqlState, type ReplicaReadFailure } from './pg-errors'
 import {
   markPrimarySticky,
   noteRoutedRead,
@@ -16,15 +16,27 @@ import {
   unregisterReadReplicaRouter,
   resolveReadRoute,
   runOnPrimary,
+  runOutsideReadRouting,
   tagReplicaFailure,
   type ReadReplicaRouter,
   type ReadRouteReason,
 } from './read-routing'
-import type { DatabaseExecutionSource } from './runtime'
+import { runDetachedFromDatabaseExecutionContext, type DatabaseExecutionSource } from './runtime'
 
 const logger = createLogger('shared').child({ component: 'orm-read-replicas' })
 
 export const REPLICA_LAG_PROBE_INTERVAL_MS = 5_000
+
+/**
+ * Probes and timers may be started from inside a request; they must not keep
+ * that request's tenant scope or replica-routing frame after it completes.
+ */
+function detached<T>(callback: () => T): T {
+  return runOutsideReadRouting(() => runDetachedFromDatabaseExecutionContext(callback))
+}
+
+// undefined_function, feature_not_supported, insufficient_privilege: the lag functions are unusable here (e.g. Aurora).
+const LAG_UNSUPPORTED_SQLSTATES = new Set(['42883', '0A000', '42501'])
 
 const LAG_QUERY = 'select case when pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn() then 0 '
   + 'else extract(epoch from now() - pg_last_xact_replay_timestamp()) * 1000 end as lag_ms'
@@ -77,7 +89,7 @@ export class ReplicaHealth {
   /** True when the replica may serve a read now. May start a background recovery probe. */
   isAvailable(): boolean {
     if (this.state === 'healthy') return !this.lagging
-    if (this.state === 'cooling' && this.now() >= this.coolingUntil) void this.probe()
+    if (this.state === 'cooling' && this.now() >= this.coolingUntil) detached(() => { void this.probe() })
     return false
   }
 
@@ -114,6 +126,11 @@ export class ReplicaHealth {
     else logger.info('Read replica lag back under limit', { replica: this.id, lagMs, maxLagMs })
   }
 
+  private restartCooldown(): void {
+    this.state = 'cooling'
+    this.coolingUntil = this.now() + this.cooldownMs
+  }
+
   private open(error: unknown): void {
     if (this.state === 'disabled') return
     const wasServing = this.state === 'healthy'
@@ -135,21 +152,22 @@ export class ReplicaHealth {
     this.probeInFlight = (async () => {
       try {
         if (this.verifier) {
-          await this.verifier()
+          try {
+            await this.verifier()
+          } catch (error) {
+            if (this.state !== 'probing') return
+            if (classifyReplicaReadFailure(error) === 'connection') this.restartCooldown()
+            else this.disable(error)
+            return
+          }
           this.verifier = undefined
         }
         await this.ping()
         if (this.state !== 'probing') return
         this.state = 'healthy'
         logger.info('Read replica back in rotation', { replica: this.id })
-      } catch (error) {
-        if (this.state !== 'probing') return
-        if (classifyReplicaReadFailure(error) === 'connection') {
-          this.state = 'cooling'
-          this.coolingUntil = this.now() + this.cooldownMs
-          return
-        }
-        this.disable(error)
+      } catch {
+        if (this.state === 'probing') this.restartCooldown()
       } finally {
         this.probeInFlight = undefined
       }
@@ -269,6 +287,17 @@ export class ReplicaPostgreSqlConnection extends PostgreSqlConnection {
       recordDecision('primary', 'unhealthy')
       return runOnPrimary(() => this.primary.execute<T>(query, params, method, ctx, loggerContext))
     }
+  }
+
+  /**
+   * Replaces the replica's pool with a fresh one, so a runtime adapter whose
+   * readiness check failed (and is memoized per pool) verifies it again.
+   */
+  async recycle(): Promise<void> {
+    const options = { ...this.options }
+    await super.close(true)
+    Object.assign(this.options, options)
+    await this.connect()
   }
 
   async ping(): Promise<void> {
@@ -448,7 +477,7 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
     const maxLagMs = this.replicaSettings.maxLagMs
     if (maxLagMs === undefined || this.lagTimer || this.lagProbeDisabled) return
     const interval = this.replicaSettings.lagProbeIntervalMs ?? REPLICA_LAG_PROBE_INTERVAL_MS
-    this.lagTimer = setInterval(() => { void this.probeLag(maxLagMs) }, interval)
+    this.lagTimer = setInterval(() => { detached(() => { void this.probeLag(maxLagMs) }) }, interval)
     this.lagTimer.unref?.()
   }
 
@@ -460,8 +489,8 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
       try {
         replica.health.setLag(await replica.readLagMs(), maxLagMs)
       } catch (error) {
-        if (classifyReplicaReadFailure(error)) return
-        this.disableLagProbe(error)
+        const sqlState = readPgSqlState(error)
+        if (sqlState && LAG_UNSUPPORTED_SQLSTATES.has(sqlState)) this.disableLagProbe(error)
       }
     }))
   }

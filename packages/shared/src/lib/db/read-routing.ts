@@ -141,7 +141,16 @@ export function replicaFallbackReason(error: unknown): ReplicaReadFailure | null
   return classifyReplicaReadFailure(error)
 }
 
-/** @internal Runs `callback` with replica routing disabled for this branch of the scope. */
+/** @internal Runs `callback` outside any `withReadReplica` scope (background work started from a request). */
+export function runOutsideReadRouting<T>(callback: () => T): T {
+  return state().storage.exit(callback)
+}
+
+/**
+ * Runs `callback` with replica routing disabled for this branch of the scope.
+ * Use it for reads whose result outlives the request (e.g. auth, ACL or
+ * organization-scope lookups that fill shared caches).
+ */
 export function runOnPrimary<T>(callback: () => Promise<T>): Promise<T> {
   const current = state()
   const frame = current.storage.getStore()

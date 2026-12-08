@@ -55,11 +55,7 @@ function parseEntityTypes(value: string | null): string[] | undefined {
  * Global search endpoint for Cmd+K.
  * Always uses saved global search settings - does NOT accept strategies from URL.
  */
-export function GET(req: Request) {
-  return withReadReplica(() => handleGet(req), { source: 'api' })
-}
-
-async function handleGet(req: Request) {
+export async function GET(req: Request) {
   const { t } = await resolveTranslations()
   const url = new URL(req.url)
   const query = (url.searchParams.get('q') || '').trim()
@@ -170,7 +166,7 @@ async function handleGet(req: Request) {
       viewer: { auth, container },
     }
 
-    const rawResults = await searchService.search(query, searchOptions)
+    const rawResults = await withReadReplica(() => searchService.search(query, searchOptions), { source: 'api' })
 
     // Defense in depth: a strategy that ignores `entityTypes` must still not leak
     // a presenter title, subtitle or deep link past the per-entity gate.

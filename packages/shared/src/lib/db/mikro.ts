@@ -444,7 +444,6 @@ type ReplicaPoolEntry = {
 type ReplicaPoolRegistry = {
   readonly entries: ReplicaPoolEntry[]
   register(index: number, pool: object): void
-  reconfigure(index: number): Promise<void>
   dispose(): void
 }
 
@@ -466,13 +465,6 @@ function createReplicaPoolRegistry(
       entry.lifecycle?.dispose()
       entry.pool = pool
       entry.lifecycle = configureDatabasePool(pool, descriptor(index))
-    },
-    async reconfigure(index) {
-      const entry = entries[index]
-      if (!entry.pool) throw new Error('[internal] Read replica pool was not created')
-      entry.lifecycle?.dispose()
-      entry.lifecycle = configureDatabasePool(entry.pool, descriptor(index))
-      await entry.lifecycle.ready()
     },
     dispose() {
       for (const entry of entries) {
@@ -496,8 +488,10 @@ async function verifyReplicaReadiness(orm: AppMikroORM, registry: ReplicaPoolReg
   const replicas = driver.readReplicas()
   await Promise.all(replicas.map(async (replica, index) => {
     const reverify = async () => {
-      await replica.ensureConnection()
-      await registry.reconfigure(index)
+      await replica.recycle()
+      const lifecycle = registry.entries[index]?.lifecycle
+      if (!lifecycle) throw new Error('[internal] Read replica pool was not registered')
+      await lifecycle.ready()
     }
     try {
       replica.getClient()

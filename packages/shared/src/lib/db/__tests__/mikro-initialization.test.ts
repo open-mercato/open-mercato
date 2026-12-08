@@ -124,9 +124,14 @@ describe('read replicas', () => {
     const descriptors: Descriptor[] = []
     runtime.registerDatabaseRuntimeAdapter({
       id: 'test-adapter', version: '1', configurationKey: 'test',
-      configurePool: (_pool, descriptor) => {
+      configurePool: (pool, descriptor) => {
         descriptors.push(descriptor as Descriptor)
-        return { ready: () => (options.ready ?? (async () => undefined))(descriptor as Descriptor), dispose: () => undefined }
+        return {
+          ready: () => (options.ready ?? (async () => undefined))(descriptor as Descriptor),
+          dispose: () => {
+            if ((pool as { ended?: boolean }).ended !== true) throw new Error('[internal] Tenant boundary pool must drain and close before disposal')
+          },
+        }
       },
       run: (_context, callback) => callback(),
       currentContext: () => options.maintenance
@@ -138,26 +143,47 @@ describe('read replicas', () => {
     const { getOrm, registerOrmEntities } = await import('../mikro')
     registerOrmEntities([])
     const healths = [0, 1].map((index) => new ReplicaHealth(`replica:${index}`, 1_000, () => 0, async () => undefined))
-    const replicaConnections = healths.map((health) => ({ health, ensureConnection: async () => undefined, getClient: () => ({}) }))
+    const replicaHooks: Array<(pool: unknown) => void> = []
+    const replicaPools: Array<{ ended: boolean }> = []
+    const replicaConnections = healths.map((health, index) => ({
+      health,
+      getClient: () => ({}),
+      recycle: jest.fn(async () => {
+        replicaPools[index].ended = true
+        const pool = createPool()
+        replicaPools[index] = pool
+        replicaHooks[index](pool)
+      }),
+    }))
     const driver = Object.create(ReplicaAwarePostgreSqlDriver.prototype) as InstanceType<typeof ReplicaAwarePostgreSqlDriver>
     Object.defineProperty(driver, 'readReplicas', { value: () => replicaConnections })
-    const createPool = () => Object.assign(new EventEmitter(), { connect: jest.fn(), end: jest.fn(async () => undefined), ended: false, totalCount: 0, idleCount: 0, waitingCount: 0 })
+    const createPool = () => {
+      const pool = Object.assign(new EventEmitter(), { connect: jest.fn(), ended: false, totalCount: 0, idleCount: 0, waitingCount: 0 })
+      return Object.assign(pool, { end: jest.fn(async () => { pool.ended = true }) })
+    }
     const initialize = jest.spyOn(MikroORM, 'init').mockImplementation(async (rawOptions) => {
       const initOptions = rawOptions as unknown as {
         replicas?: Array<{ name: string; clientUrl: string; driverOptions: { onPoolCreated: (pool: unknown) => void; options?: string; max?: number; min?: number } }>
         driverOptions: { onPoolCreated: (pool: unknown) => void }
       }
       initOptions.driverOptions.onPoolCreated(createPool())
-      for (const replica of initOptions.replicas ?? []) replica.driverOptions.onPoolCreated(createPool())
+      for (const [index, replica] of (initOptions.replicas ?? []).entries()) {
+        replicaHooks[index] = replica.driverOptions.onPoolCreated
+        const pool = createPool()
+        replicaPools[index] = pool
+        replica.driverOptions.onPoolCreated(pool)
+      }
       return {
         em: { getKysely: () => ({}) },
         driver,
         config: { get: () => 'public' },
         getMetadata: () => ({ getAll: () => new Map() }),
-        close: jest.fn(async () => undefined),
+        close: jest.fn(async () => {
+          for (const pool of replicaPools) pool.ended = true
+        }),
       } as unknown as AppMikroORM
     })
-    return { getOrm, initialize, descriptors, healths }
+    return { getOrm, initialize, descriptors, healths, replicaConnections }
   }
 
   test('the runtime ORM gets the replica-aware driver and one replica per URL with complete driver options', async () => {
@@ -221,6 +247,22 @@ describe('read replicas', () => {
     await expect(getOrm()).resolves.toBeDefined()
     expect(healths[0].status).toBe('healthy')
     expect(healths[1].status).toBe('cooling')
+  })
+
+  test('a replica unreachable at boot is re-verified on a fresh pool before it serves again', async () => {
+    let reachable = false
+    const { getOrm, healths, replicaConnections, descriptors } = await bootWithAdapter({
+      ready: async (descriptor) => {
+        if (descriptor.id === 'replica:1' && !reachable) throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+      },
+    })
+    await getOrm()
+    expect(healths[1].status).toBe('cooling')
+    reachable = true
+    await healths[1].probe()
+    expect(replicaConnections[1].recycle).toHaveBeenCalledTimes(1)
+    expect(descriptors.filter((descriptor) => descriptor.id === 'replica:1')).toHaveLength(2)
+    expect(healths[1].status).toBe('healthy')
   })
 
   test('a replica that fails readiness for a non-connection reason fails boot', async () => {

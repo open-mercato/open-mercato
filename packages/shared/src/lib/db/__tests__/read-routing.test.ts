@@ -6,6 +6,7 @@ import {
   registerReadReplicaRouter,
   resolveReadRoute,
   runOnPrimary,
+  runOutsideReadRouting,
   runReadWithFallback,
   tagReplicaFailure,
   withReadReplica,
@@ -126,6 +127,14 @@ describe('read routing rules', () => {
       await runOnPrimary(async () => {
         expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'sticky' })
       })
+      expect(resolveReadRoute().target).toBe('replica')
+    }, { source: 'api' })
+  })
+
+  test('runOutsideReadRouting leaves the scope entirely', async () => {
+    installRouter()
+    await withReadReplica(async () => {
+      expect(runOutsideReadRouting(() => resolveReadRoute())).toEqual({ target: 'primary', reason: 'ineligible' })
       expect(resolveReadRoute().target).toBe('replica')
     }, { source: 'api' })
   })

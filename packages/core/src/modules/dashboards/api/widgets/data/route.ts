@@ -27,11 +27,7 @@ export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['analytics.view'] },
 }
 
-export function POST(req: Request) {
-  return withReadReplica(() => handlePost(req), { source: 'api' })
-}
-
-async function handlePost(req: Request) {
+export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -110,7 +106,7 @@ async function handlePost(req: Request) {
       cache,
       resolveOptionalBaseCurrencyResolver(container),
     )
-    const result = await service.fetchWidgetData(requestData)
+    const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })
