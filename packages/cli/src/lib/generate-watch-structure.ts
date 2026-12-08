@@ -28,6 +28,7 @@ export type GenerateWatchStructureOptions = {
   openapiInputs?: string[]
   cacheProviderInputs?: string[]
   kmsDriverInputs?: string[]
+  ocrProviderInputs?: string[]
   queueProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
@@ -674,6 +675,7 @@ export function collectGenerateWatchStructureSnapshot(
   )
   addSpecializedInputs(options.cacheProviderInputs, { category: 'cache-providers' }, 'cache-provider-input', 'membership')
   addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
+  addSpecializedInputs(options.ocrProviderInputs, { category: 'ocr-providers' }, 'ocr-provider-input', 'membership')
   addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))

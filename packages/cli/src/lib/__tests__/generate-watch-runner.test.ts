@@ -16,11 +16,12 @@ jest.mock('../generators', () => ({
   generateWebResearchAdapters: jest.fn(),
   generateCacheProviders: jest.fn(),
   generateKmsDrivers: jest.fn(),
+  generateOcrProviders: jest.fn(),
   generateQueueProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'queue-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -41,6 +42,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateWebResearchAdapters).mockImplementation(async () => { calls.push('web-research-adapters'); return unchanged })
     jest.mocked(generators.generateCacheProviders).mockImplementation(async () => { calls.push('cache-providers'); return unchanged })
     jest.mocked(generators.generateKmsDrivers).mockImplementation(async () => { calls.push('kms-drivers'); return unchanged })
+    jest.mocked(generators.generateOcrProviders).mockImplementation(async () => { calls.push('ocr-providers'); return unchanged })
     jest.mocked(generators.generateQueueProviders).mockImplementation(async () => { calls.push('queue-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
   })
