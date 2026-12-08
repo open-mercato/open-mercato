@@ -117,7 +117,7 @@
   "data_exit.list.columns.partSize": "Maks. rozmiar części",
   "data_exit.list.columns.progress": "Postęp",
   "data_exit.list.columns.scope": "Zakres",
-  "data_exit.list.columns.status": "Stan",
+  "data_exit.list.columns.status": "Stan eksportu",
   "data_exit.list.empty": "Brak eksportów danych. Rozpocznij eksport, aby wyeksportować wszystkie dane tenanta lub organizacji.",
   "data_exit.list.kpi.completed": "Zakończone (30 dni)",
   "data_exit.list.kpi.days": "dni",
