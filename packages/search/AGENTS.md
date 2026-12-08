@@ -338,7 +338,7 @@ interface SearchResultPresenter {
   icon?: string
 
   /**
-   * @deprecated Never rendered by any search UI; slated for removal in 0.11.0.
+   * @deprecated Never rendered by any search UI. earliest-removal=0.11.0
    * Do not populate it. For an entity-type label add a
    * `search.entityType.<module>.<entity>` key in your own module's `i18n/*.json`
    * (dictionaries merge flat, so a `search.*` key resolves from any module), which
@@ -568,6 +568,7 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_MAX_FIELD_CHARS` | When bounding large searchable values | Default: `20000`. Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | When bounding token fan-out for one field | Default: `5000`. Maximum distinct token rows across all values of one field; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | When bounding token fan-out for one record | Default: `20000`. Maximum token rows across all fields in one indexed record; `0` disables the limit. **Token strategy only** |
+| `OM_SEARCH_MAX_QUERY_TERMS` | When bounding the words one `tokens`-strategy query looks up | Default: `10`. Distinct query words looked up by global search, Cmd+K, storefront search and the AI search tools; later words are ignored; `0` disables the limit. List-route lookups (`findEntityIdsBySearchTokens`) are not capped. **Token strategy only** |
 | `OM_SEARCH_TOKEN_PRESENCE_CACHE_MS` | When tuning the query engines' "does this entity have search tokens?" probe | Default: `30000` (ms); `0` disables. Process-level TTL cache in `@open-mercato/shared/lib/search/availability` — bounds how long a token purge or first-index is invisible to like/ilike routing. **Token strategy only** |
 | `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` | When base `customers:customer_entity` rows should stay searchable | Default: `false`. A customer is found through their person/company profile, which carries the detail-page link; the base row adds only a navigation-less duplicate, and one that superadmins saw while nobody else did (#5046). `false` filters the type out of token results; `true` restores the previous behavior, where both rows are returned and the presenter enricher merges the pair. **Read-side only** — the `search_tokens` rows are still written, because `findEntityIdsBySearchTokens` (People/Companies list search) and the query engines' encrypted `like`/`ilike` rewrite resolve ids through them. No reindex needed either way. Policy lives in `packages/core/src/modules/query_index/lib/search-entity-policy.ts`. **Token strategy only** |
 | `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | When you need to keep encrypted fields out of fulltext | Set to `true` to exclude encrypted fields from fulltext index |

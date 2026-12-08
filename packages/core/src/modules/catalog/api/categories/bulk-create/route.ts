@@ -128,7 +128,7 @@ export async function POST(req: Request) {
   )
 
   const { translate } = await resolveTranslations()
-  const queued = await enqueueBulkJob({
+  const enqueueResult = await enqueueBulkJob({
     queueName: CATALOG_CATEGORY_BULK_CREATE_QUEUE,
     getQueue: getCatalogQueue,
     payload: {
@@ -143,12 +143,16 @@ export async function POST(req: Request) {
     progressService,
     progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
     failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+    uncertainFailureMessage: translate(
+      'catalog.bulk.errors.enqueueOutcomeUncertain',
+      'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    ),
   })
-  if (!queued) {
+  if (!enqueueResult.ok) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: progressJob.id,
-      message: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
+      message: enqueueResult.message,
     }), { status: 500 })
   }
 

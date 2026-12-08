@@ -133,6 +133,19 @@ async function readJsonBody(res: Response, signal: AbortSignal): Promise<unknown
   }
 }
 
+/**
+ * Settles with `work()` or rejects with the abort reason as soon as `signal` aborts, whichever
+ * comes first, so a fetch implementation or body stream that ignores the signal cannot outlive it.
+ */
+function untilAborted<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    work().then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 async function discardBody(res: Response): Promise<null> {
   await res.body?.cancel().catch(() => undefined)
   return null
@@ -205,6 +218,8 @@ async function withRequestDeadline<T>(
 
 export class VaultKmsClient {
   private cache = new Map<string, VaultTenantDek>()
+  private missing = new Map<string, { outcome: 'absent' | 'key_deleted'; until: number }>()
+  private pendingReads = new Map<string, Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }>>()
   private readonly vaultAddr: string
   private readonly vaultToken: string
   private readonly mountPath: string
@@ -283,6 +298,64 @@ export class VaultKmsClient {
 
   getCachedTenantDek(tenantId: string): VaultTenantDek | null {
     return this.cacheHit(tenantId)
+  }
+
+  /**
+   * The outcome Vault last gave for a tenant without a usable key (`absent`, or `key_deleted`, D73),
+   * kept for one recovery cooldown so the repeated lookups of a request send no further reads (QA F8,
+   * like D57). The breaker is not involved: these outcomes leave it closed. A create bypasses the
+   * memory (D66) and a remembered key clears it.
+   */
+  private rememberedMissing(tenantId: string): 'absent' | 'key_deleted' | null {
+    const entry = this.missing.get(tenantId)
+    if (!entry) return null
+    if (this.now() < entry.until) return entry.outcome
+    this.missing.delete(tenantId)
+    return null
+  }
+
+  private noteMissing(tenantId: string, outcome: VaultReadOutcome): void {
+    if (this.closed || this.cacheHit(tenantId)) return
+    const missing = outcome.status === 'not_found'
+      ? 'absent'
+      : outcome.status === 'failed' && outcome.error.code === 'key_deleted' ? 'key_deleted' : null
+    if (missing) this.missing.set(tenantId, { outcome: missing, until: this.now() + this.recoveryCooldownMs })
+  }
+
+  /**
+   * One Vault read of the tenant key, shared by every concurrent non-creating lookup of that tenant
+   * on this client (#11821): `getTenantDek` and `resolveTenantWriteDek` without `createIfMissing`.
+   * The read records the breaker transition and the missing-key memory once; each caller reads the
+   * shared outcome under its own contract (lenient `null` or strict `VaultKmsError`). A creating
+   * lookup never joins it and sends its own read (D66). The entry is dropped when the read settles,
+   * on `invalidateDek` and on `close`, so a later lookup starts a new read.
+   */
+  private readTenantKeyOnce(tenantId: string): Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }> {
+    const pending = this.pendingReads.get(tenantId)
+    if (pending) return pending
+    const read = this.readVault(this.buildKeyPath(tenantId)).then((outcome) => {
+      const key = this.storedKey(outcome)
+      const entry = key ? { tenantId, key, fetchedAt: this.now() } : null
+      if (this.pendingReads.get(tenantId) === read) {
+        if (entry) this.remember(entry)
+        else this.noteMissing(tenantId, outcome)
+      }
+      return { outcome, entry }
+    })
+    this.pendingReads.set(tenantId, read)
+    const settle = () => {
+      if (this.pendingReads.get(tenantId) === read) this.pendingReads.delete(tenantId)
+    }
+    read.then(settle, settle)
+    return read
+  }
+
+  private answersRememberedMissing(tenantId: string, strict: boolean): boolean {
+    const remembered = this.rememberedMissing(tenantId)
+    if (remembered === 'key_deleted' && strict) {
+      throw new VaultKmsError('key_deleted', 'The tenant key is deleted or destroyed in Vault.')
+    }
+    return remembered !== null
   }
 
   private logContext(details: Record<string, unknown>, code: string): Record<string, unknown> {
@@ -408,6 +481,8 @@ export class VaultKmsClient {
   }
 
   private remember(entry: VaultTenantDek): VaultTenantDek {
+    if (this.closed) return entry
+    this.missing.delete(entry.tenantId)
     this.cache.set(entry.tenantId, entry)
     return entry
   }
@@ -426,17 +501,30 @@ export class VaultKmsClient {
     return key
   }
 
+  /**
+   * The tenant key: the cached key first, otherwise one read. A strict client sends no request while
+   * its circuit breaker is open and throws `VaultKmsError('unavailable')`; once the cooldown elapses
+   * one read probes Vault again. "No tenant DEK found" is logged only when Vault answered that the
+   * key is absent; a failed read has already logged its own reason. An `absent` or `key_deleted`
+   * answer is remembered for one cooldown and answered again without a request (QA F8). Concurrent
+   * lookups of one tenant share one read.
+   */
   async getTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
     const cached = this.cacheHit(tenantId)
     if (cached) return cached
-    const path = this.buildKeyPath(tenantId)
-    const outcome = await this.readVault(path)
-    const key = this.strict ? this.strictKey(outcome) : this.storedKey(outcome)
-    if (!key) {
-      this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+    if (this.strict && !this.ensureUsable() && !this.isHealthy()) {
+      throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
+    }
+    if (this.answersRememberedMissing(tenantId, this.strict)) return null
+    const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+    if (this.strict) this.strictKey(outcome)
+    if (!entry) {
+      if (outcome.status !== 'failed') {
+        this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path: this.buildKeyPath(tenantId) }, 'VAULT_DEK_OPERATION'))
+      }
       return null
     }
-    return this.remember({ tenantId, key, fetchedAt: this.now() })
+    return entry
   }
 
   async createTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
@@ -466,8 +554,61 @@ export class VaultKmsClient {
     return null
   }
 
+  /**
+   * The one key a write for `tenantId` may use, with every failure classified, whatever this
+   * instance's `strict` flag: the cached key first; while the circuit breaker is open no request and
+   * `VaultKmsError('unavailable')`; otherwise one read, and with `createIfMissing` a create (CAS:0)
+   * only after Vault answered that the key is absent. Returns `null` only for an absent key without
+   * `createIfMissing`. A refused, misrouted, deleted or unreachable key throws `VaultKmsError`
+   * (`denied`, `bad_route`, `key_deleted`, `unavailable`); a client without an address or token
+   * throws `misconfigured`. A key it obtains is cached, so `getCachedTenantDek` sees it. Without
+   * `createIfMissing` a remembered `absent` or `key_deleted` answer (one cooldown) is given again
+   * without a request; `createIfMissing` always sends its own read (D66). Concurrent lookups of one
+   * tenant without `createIfMissing` share one read.
+   */
+  async resolveTenantWriteDek(
+    tenantId: string,
+    options?: { createIfMissing?: boolean },
+  ): Promise<VaultTenantDek | null> {
+    const unusable = this.ensureUsable()
+    if (unusable) throw unusable
+    const cached = this.cacheHit(tenantId)
+    if (cached) return cached
+    if (!this.isHealthy()) {
+      throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
+    }
+    if (options?.createIfMissing !== true) {
+      if (this.answersRememberedMissing(tenantId, true)) return null
+      const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+      this.strictKey(outcome)
+      return entry
+    }
+    const path = this.buildKeyPath(tenantId)
+    const read = await this.readVault(path)
+    this.noteMissing(tenantId, read)
+    const existing = this.strictKey(read)
+    if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
+    const key = generateVaultDek()
+    const outcome = await this.writeVault(path, key, { cas: 0 })
+    if (outcome === 'ok') {
+      this.logger.info('Stored tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+      return this.remember({ tenantId, key, fetchedAt: this.now() })
+    }
+    if (outcome === 'conflict') {
+      const winner = this.strictKey(await this.readVault(path))
+      if (winner) {
+        this.logger.info('Adopted concurrently-created tenant DEK', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+        return this.remember({ tenantId, key: winner, fetchedAt: this.now() })
+      }
+    }
+    this.logger.warn('Failed to store tenant DEK in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+    throw new VaultKmsError('not_provisioned', 'Vault did not confirm the tenant key.')
+  }
+
   invalidateDek(tenantId: string): void {
     this.cache.delete(tenantId)
+    this.missing.delete(tenantId)
+    this.pendingReads.delete(tenantId)
   }
 
   /**
@@ -508,39 +649,39 @@ export class VaultKmsClient {
    * Setup-time check for `mercato init`: Vault is reachable, initialised and unsealed
    * (`sys/health`, standby nodes count as up), the token is accepted (`auth/token/lookup-self`),
    * and the token may `read` and `create` the concrete tenant-key path
-   * (`sys/capabilities-self`). Never reads or writes a key and leaves the circuit breaker as is.
-   * Unlike {@link probe}, which is the driver's readiness check, this reports which check failed.
+   * (`sys/capabilities-self`). Never reads or writes a key and changes no client state (circuit
+   * breaker, health flag, key cache). Each response body is read inside its request deadline and
+   * the whole check runs under one overall deadline of three request timeouts, so a Vault that
+   * stalls cannot leave it pending. Unlike {@link probe}, which is the driver's readiness check,
+   * this reports which check failed.
    */
   async preflight(signal?: AbortSignal): Promise<VaultPreflightResult> {
     const unusable = this.ensureUsable()
     if (unusable) return { ok: false, code: unusable.code, check: 'health' }
     const overallTimeoutMs = this.requestTimeoutMs * PREFLIGHT_REQUEST_COUNT
     return withRequestDeadline(overallTimeoutMs, (overallSignal) => this.runPreflight(overallSignal), signal)
-      .catch((err) => {
-        this.logger.warn('Vault preflight was aborted before it finished', this.logContext({ err, timeoutMs: overallTimeoutMs }, 'VAULT_REQUEST_ERROR'))
-        return { ok: false, code: 'unavailable', check: 'health' } satisfies VaultPreflightResult
-      })
+      .catch((): VaultPreflightResult => ({ ok: false, code: 'unavailable', check: 'health' }))
   }
 
   private async runPreflight(signal: AbortSignal): Promise<VaultPreflightResult> {
-    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, signal, true)
-    if (!health.response) return { ok: false, code: 'unavailable', check: 'health' }
+    const health = await this.preflightRequest('sys/health?standbyok=true&perfstandbyok=true', { method: 'GET' }, 'json', signal)
+    if (!health) return { ok: false, code: 'unavailable', check: 'health' }
     const healthBody = health.body as VaultHealthBody | null
-    if (health.response.status === 503 || healthBody?.sealed === true) {
-      return { ok: false, code: 'unavailable', check: 'sealed', status: health.response.status }
+    if (health.status === 503 || healthBody?.sealed === true) {
+      return { ok: false, code: 'unavailable', check: 'sealed', status: health.status }
     }
-    if (!health.response.ok) return { ok: false, code: 'unavailable', check: 'health', status: health.response.status }
-    const token = await this.preflightRequest('auth/token/lookup-self', { method: 'GET' }, signal)
-    if (!token.response) return { ok: false, code: 'unavailable', check: 'token' }
-    if (!token.response.ok) return this.preflightFailure('token', token.response.status)
+    if (!health.ok) return { ok: false, code: 'unavailable', check: 'health', status: health.status }
+    const token = await this.preflightRequest('auth/token/lookup-self', { method: 'GET' }, 'discard', signal)
+    if (!token) return { ok: false, code: 'unavailable', check: 'token' }
+    if (!token.ok) return this.preflightFailure('token', token.status)
     const path = this.buildKeyPath(PREFLIGHT_PROBE_TENANT_ID)
     const capabilities = await this.preflightRequest('sys/capabilities-self', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths: [path] }),
-    }, signal, true)
-    if (!capabilities.response) return { ok: false, code: 'unavailable', check: 'capabilities' }
-    if (!capabilities.response.ok) return this.preflightFailure('capabilities', capabilities.response.status)
+    }, 'json', signal)
+    if (!capabilities) return { ok: false, code: 'unavailable', check: 'capabilities' }
+    if (!capabilities.ok) return this.preflightFailure('capabilities', capabilities.status)
     const body = capabilities.body as VaultCapabilitiesBody | null
     const granted = readCapabilityList(body?.[path])
       ?? readCapabilityList(body?.data?.[path])
@@ -549,7 +690,7 @@ export class VaultKmsClient {
     if (granted.includes('root')) return { ok: true }
     const missing = PREFLIGHT_REQUIRED_CAPABILITIES.filter((capability) => !granted.includes(capability))
     if (missing.length > 0) {
-      return { ok: false, code: 'denied', check: 'capabilities', status: capabilities.response.status, missingCapabilities: [...missing] }
+      return { ok: false, code: 'denied', check: 'capabilities', status: capabilities.status, missingCapabilities: [...missing] }
     }
     return { ok: true }
   }
@@ -562,28 +703,29 @@ export class VaultKmsClient {
   private async preflightRequest(
     path: string,
     init: { method: 'GET' | 'POST'; headers?: Record<string, string>; body?: string },
+    bodyMode: 'json' | 'discard',
     signal: AbortSignal,
-    readBody = false,
-  ): Promise<{ response: Response | null; body: unknown }> {
+  ): Promise<{ status: number; ok: boolean; body: unknown } | null> {
     try {
-      return await withRequestDeadline(this.requestTimeoutMs, async (requestSignal) => {
+      return await withRequestDeadline(this.requestTimeoutMs, (requestSignal) => untilAborted(requestSignal, async () => {
         const response = await fetch(`${this.vaultAddr}/v1/${path}`, {
           method: init.method,
           headers: { 'X-Vault-Token': this.vaultToken, ...init.headers },
           body: init.body,
           signal: requestSignal,
         })
-        const body = readBody ? await readJsonBody(response, requestSignal) : await discardBody(response)
-        return { response, body }
-      }, signal)
+        const body = bodyMode === 'json' ? await readJsonBody(response, requestSignal) : await discardBody(response)
+        return { status: response.status, ok: response.ok, body }
+      }), signal)
     } catch (err) {
       this.logger.warn('Vault preflight request error', this.logContext({ path, err, timeoutMs: this.requestTimeoutMs }, 'VAULT_REQUEST_ERROR'))
-      return { response: null, body: null }
+      return null
     }
   }
 
   close(): void {
     this.closed = true
     this.cache.clear()
+    this.pendingReads.clear()
   }
 }
