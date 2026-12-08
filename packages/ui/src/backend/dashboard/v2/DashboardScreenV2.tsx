@@ -6,6 +6,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -13,7 +14,7 @@ import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { InjectionSpot } from '../../injection/InjectionSpot'
-import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
+import { loadDashboardWidgetModule } from '../widgetRegistry'
 import { WidgetDataBatchProvider } from '../widgetData'
 import type { DashboardGlobalDateRange, DashboardLayoutItem, DashboardWidgetModule, DashboardWidgetRenderContext, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
 import { DashboardHeader } from './DashboardHeader'
@@ -26,7 +27,7 @@ const logger = createLogger('ui').child({ component: 'DashboardScreenV2' })
 type LayoutPreferences = { dateRange?: Partial<DashboardGlobalDateRange> | null }
 export type DashboardPreset = { id: string; name: string; items: DashboardLayoutItem[]; preferences?: LayoutPreferences | null }
 type LayoutEnvelope = { items?: DashboardLayoutItem[]; preferences?: LayoutPreferences | null; presets?: DashboardPreset[]; activePresetId?: string | null }
-type LayoutResponse = { layout?: LayoutEnvelope | DashboardLayoutItem[]; preferences?: LayoutPreferences | null; widgets?: DashboardWidgetCatalogItem[]; allowedWidgetIds?: string[]; canConfigure?: boolean; context?: DashboardWidgetRenderContext | null }
+type LayoutResponse = { layout?: LayoutEnvelope | DashboardLayoutItem[]; preferences?: LayoutPreferences | null; widgets?: DashboardWidgetCatalogItem[]; allowedWidgetIds?: string[]; canConfigure?: boolean; context?: DashboardWidgetRenderContext | null; meta?: { degraded: boolean } }
 
 export const MAX_DASHBOARD_PRESETS = 12
 type ModuleState = { loading: boolean; module: DashboardWidgetModule<unknown> | null; error: string | null }
@@ -103,15 +104,12 @@ function buildPayload(items: DashboardLayoutItem[], dateRange: DashboardGlobalDa
   return payload
 }
 
-function registeredWidgetCount(): number {
-  try { return getDashboardWidgets().length } catch { return 0 }
-}
-
 export function DashboardScreenV2() {
   const t = useT()
   const organizationScopeVersion = useOrganizationScopeVersion()
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'dashboard.v2.layout', blockedMessage: t('dashboard.v2.saveFailed') })
   const [loading, setLoading] = React.useState(true)
+  const [degraded, setDegraded] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [layout, setLayout] = React.useState<DashboardLayoutItem[]>([])
   const [catalog, setCatalog] = React.useState<DashboardWidgetCatalogItem[]>([])
@@ -170,6 +168,7 @@ export function DashboardScreenV2() {
     try {
       const call = await apiCall<LayoutResponse>('/api/dashboards/layout')
       if (!call.ok || !call.result) throw new Error(`Failed with status ${call.status}`)
+      setDegraded(call.result.meta?.degraded === true)
       const normalized = normalizeLayout(call.result)
       // A background reload (i18n identity change, org-scope tick) must not clobber the
       // layout mid-customization — replacing the items recreates the sortable context and
@@ -195,13 +194,6 @@ export function DashboardScreenV2() {
       }
     } catch (err) {
       logger.error('Failed to load dashboard layout', { err })
-      if (registeredWidgetCount() === 0) {
-        setLayout([])
-        setCatalog([])
-        setCanConfigure(false)
-        setContext(null)
-        return
-      }
       setError(t('dashboard.v2.loadFailed'))
     } finally {
       setLoading(false)
@@ -417,6 +409,11 @@ export function DashboardScreenV2() {
   return (
     <div className="space-y-6">
       <DashboardHeader context={context} dateRange={dateRange} canConfigure={canConfigure} editing={editing} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} onSelectPreset={handleSelectPreset} onSavePreset={handleSavePreset} onDeletePreset={handleDeletePreset} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} onResetLayout={handleResetLayout} onToggleCustomize={() => canConfigure && setEditing((value) => !value)} />
+      {!error && degraded && (
+        <Alert status="warning">
+          <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
+        </Alert>
+      )}
       {error ? <ErrorMessage label={error} /> : null}
       <InjectionSpot spotId="dashboard:before" context={injectionContext} />
       {editing && canConfigure ? <Button type="button" variant="outline" onClick={() => setAddOpen(true)}><Plus className="size-4" />{t('dashboard.v2.addWidget')}</Button> : null}
