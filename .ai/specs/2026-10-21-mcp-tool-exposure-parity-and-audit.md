@@ -473,7 +473,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 
 ### CLI (`mercato ai_assistant ...`)
 
-- `mcp:serve-http`, `mcp:serve`: new optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Existing flags unchanged.
+- `mcp:serve-http`, `mcp:serve`, `mcp:dev`: optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Each supplied flag takes precedence over its corresponding environment setting. An invalid or missing value for `--mutation-mode` prevents startup.
 - `mcp:list-tools`: new `--as-api-key <secret>` and `--effective` to print the exposure-filtered list for a principal (debugging aid).
 
 ## Internationalization (i18n)
@@ -825,3 +825,7 @@ MCP Code Mode execution requires an explicit direct setting. Discovery and typed
 - Fixed two approval gaps in the agent runtime (`lib/agent-tools.ts`). In `approval` mode a `destructive-confirm-required` agent on `mcp` / `tools-api` ran its non-destructive writes directly; every write is now queued (§3.1 "Agent tools in `approval` mode"). The policy ranking is unchanged.
 - Tools called by an agent now receive the run's `channel`, `mutationMode`, `apiKeyId` and `correlationId` in `McpToolContext`. A nested agent tool follows the channel rule instead of falling back to `agent`, and its run shares the outer correlation id. Tools that derive a principal from `apiKeyId` (`search.*`, document sections) now run as the API key inside an agent run, matching a direct call.
 - The runtime mutation-policy prompt lists every write as requiring approval on non-agent channels and no longer mentions the inline approval card there.
+
+### 2026-12-08
+
+- Fixed #11964 by passing the development command's exposure flags to the existing resolver. The default and environment-only paths retain their existing behavior.
