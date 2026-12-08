@@ -129,6 +129,17 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
+      if (key === 'rbacService') {
+        return {
+          loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: [ORG_ID] })),
+          getEffectiveFeatures: jest.fn(async () => [
+            'attachments.view',
+            'attachments.manage',
+            'warranty_claims.claim.view',
+            'warranty_claims.claim.manage',
+          ]),
+        }
+      }
       if (key === 'storageDriverFactory') {
         return { resolveForPartition: jest.fn(async () => ({ delete: mockStorageDelete })) }
       }

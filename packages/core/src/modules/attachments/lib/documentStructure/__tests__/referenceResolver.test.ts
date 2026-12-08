@@ -91,7 +91,9 @@ function createAccessContainer() {
   const rbacService = {
     loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: [ORG_A] })),
     getEffectiveFeatures: jest.fn(async (subject: string) =>
-      subject === USER_ALLOWED || subject === 'api_key:key-allowed' ? ['documents.view'] : []),
+      subject === USER_ALLOWED || subject === 'api_key:key-allowed'
+        ? ['documents.view', 'customers.people.view']
+        : ['customers.people.view']),
   }
   return { container: createContainer().register({ rbacService: asValue(rbacService) }), rbacService }
 }

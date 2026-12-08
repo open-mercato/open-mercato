@@ -75,7 +75,7 @@ const mockEm = {
 const mockContainer = { resolve: (key: string) => ({
   em: mockEm, storageDriverFactory: { resolveForPartition: mockResolveDriver },
   dataEngine: { flushOrmEntityChanges: jest.fn(async () => undefined) }, queryEngine: mockQueryEngine,
-  rbacService: { loadAcl: mockLoadAcl, userHasAllFeatures: async () => false, getEffectiveFeatures: async () => ['documents.edit'] },
+  rbacService: { loadAcl: mockLoadAcl, userHasAllFeatures: async () => false, getEffectiveFeatures: async () => ['documents.edit', 'attachments.view', 'attachments.manage'] },
 })[key] }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => mockAuth }))
@@ -299,8 +299,8 @@ it('keeps synthetic unresolvable assignment metadata opaque in PATCH, detail GET
   mockEm.find.mockResolvedValueOnce([openPartition])
   const assignment = { type: 'auth:user', id: '10000000-0000-4000-8000-000000000003' }
   mockRecords = [
-    { ...makeRecord(), storageMetadata: { assignments: [] } },
-    { ...makeRecord(secondId), storageMetadata: { assignments: [assignment] } },
+    { ...makeRecord(), entityId: 'attachments:library', storageMetadata: { assignments: [] } },
+    { ...makeRecord(secondId), entityId: 'attachments:library', storageMetadata: { assignments: [assignment] } },
   ]
   jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => entity.name === 'AttachmentPartition'
     ? openPartition as never : mockRecords.find((record) => record.id === (where as { id: string }).id) as never)
