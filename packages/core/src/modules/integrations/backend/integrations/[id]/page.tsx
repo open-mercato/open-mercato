@@ -306,9 +306,7 @@ function buildCredentialFields(
   t: ReturnType<typeof useT>,
 ): CrudField[] {
   return credFields.map((field) => {
-    const helpText = field.helpTextKey
-      ? t(field.helpTextKey, field.helpText ?? '')
-      : field.helpText
+    const helpText = field.helpText
     const baseDescription = field.helpDetails ? (
       <div className="space-y-1">
         {helpText ? <div>{helpText}</div> : null}
@@ -325,11 +323,9 @@ function buildCredentialFields(
     ) : baseDescription
     const shared = {
       id: field.key,
-      label: field.labelKey ? t(field.labelKey, field.label) : field.label,
+      label: field.label,
       description,
-      placeholder: field.placeholderKey
-        ? t(field.placeholderKey, field.placeholder ?? '')
-        : field.placeholder,
+      placeholder: field.placeholder,
       required: field.required && !(field.type === 'secret' && secretFieldsConfigured[field.key]),
       visibleWhen: field.visibleWhen,
     }
@@ -355,10 +351,7 @@ function buildCredentialFields(
       return {
         ...shared,
         type: 'select' as const,
-        options: field.options.map((option) => ({
-          ...option,
-          label: option.labelKey ? t(option.labelKey, option.label) : option.label,
-        })),
+        options: field.options,
       }
     }
 
@@ -884,7 +877,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           if (targetValue !== field.visibleWhen.equals) return
         }
         const value = values[field.key]
-        const fieldLabel = field.labelKey ? t(field.labelKey, field.label) : field.label
+        const fieldLabel = field.label
 
         if (field.type === 'boolean') {
           if (value !== undefined && value !== null && typeof value !== 'boolean') {

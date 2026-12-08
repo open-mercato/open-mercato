@@ -1821,10 +1821,11 @@ describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', 
     return { applySearchTokensSpy, wheres, containment }
   }
 
-  test('a plaintext column keeps the token EXISTS and ANDs the folded containment', async () => {
+  test('a plaintext column keeps the uncorrelated token IN subquery and ANDs the folded containment', async () => {
     const { applySearchTokensSpy, wheres, containment } = await run('%2026-08%', async () => ['primary_email'])
     expect(applySearchTokensSpy).toHaveBeenCalled()
-    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(true)
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'expr' && typeof w[1]?.toOperationNode === 'function')).toBe(true)
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(false)
     expect(containment).toHaveLength(1)
     expect(containment[0].sql).toContain('normalize(("customer_entities"."display_name")::text, NFKD)')
     expect(containment[0].sql).toMatch(/ ilike \$\d+$/)
@@ -1838,12 +1839,55 @@ describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', 
     expect(containment[0].parameters).toEqual(expect.arrayContaining(['%warehouse%', '%1757%']))
   })
 
-  test('an encrypted column keeps the token EXISTS alone', async () => {
+  test('an encrypted column keeps the uncorrelated token IN subquery alone', async () => {
     const { applySearchTokensSpy, wheres, containment } = await run('%2026-08%', async () => ['displayName'])
     expect(applySearchTokensSpy).toHaveBeenCalled()
-    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(true)
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'expr' && typeof w[1]?.toOperationNode === 'function')).toBe(true)
+    expect(wheres.some((w) => Array.isArray(w) && w[0] === 'exists')).toBe(false)
     expect(containment).toHaveLength(0)
     expect(wheres.some((w) => Array.isArray(w) && w[1] === 'ilike')).toBe(false)
+  })
+
+  test('compiled BasicQueryEngine.applySearchTokens SQL is uncorrelated and index-friendly (#11862)', () => {
+    const { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } = require('kysely')
+    const kysely = new Kysely({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db: any) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    const engine = new BasicQueryEngine({} as any, () => kysely as any)
+    const base = kysely.selectFrom('customer_entities').select('customer_entities.id')
+    const { applied, builder } = (engine as any).applySearchTokens(base, {
+      entity: 'customers:customer_entity',
+      field: 'primary_email',
+      hashes: ['hash-a', 'hash-b'],
+      recordIdColumn: 'customer_entities.id',
+      tenantId: 'tenant-1',
+      organizationScope: { ids: ['org-1'], includeNull: false },
+    })
+    expect(applied).toBe(true)
+    const compiled = builder.compile()
+    expect(compiled.sql).toContain('"customer_entities"."id"::text in (select "st_0"."entity_id" from "search_tokens" as "st_0"')
+    expect(compiled.sql).not.toContain('exists (')
+    expect(compiled.sql).not.toContain('is not distinct from')
+    expect(compiled.sql).toContain('"st_0"."tenant_id" = $')
+    expect(compiled.sql).toContain('group by "st_0"."entity_id"')
+    expect(compiled.sql).toContain('having count(distinct "st_0"."token_hash") >= $')
+    const subSql = compiled.sql.slice(compiled.sql.indexOf('(select "st_0"."entity_id"'))
+    expect(subSql).not.toContain('"customer_entities"."id"')
+
+    const nullTenant = (engine as any).applySearchTokens(base, {
+      entity: 'customers:customer_entity',
+      field: 'primary_email',
+      hashes: ['hash-a'],
+      recordIdColumn: 'customer_entities.id',
+      tenantId: null,
+    }).builder.compile()
+    expect(nullTenant.sql).toContain('"st_1"."tenant_id" is null')
+    expect(nullTenant.sql).not.toContain('is not distinct from')
   })
 
   test('an unreadable encryption map keeps the legacy token-only predicate', async () => {

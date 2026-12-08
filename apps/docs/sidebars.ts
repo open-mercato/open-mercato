@@ -221,6 +221,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
+        "enterprise/data-exit",
         {
           type: "category",
           label: "Security",
