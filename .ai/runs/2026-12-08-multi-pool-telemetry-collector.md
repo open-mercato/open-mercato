@@ -54,4 +54,4 @@ Prevent `instrumentPrimaryPool()` in `packages/shared/src/lib/db/mikro.ts` from 
 
 ### Phase 3: Full validation gate
 
-- [ ] 3.1 Run full configured validation gate (`validation.commands`)
+- [x] 3.1 Run full configured validation gate (`validation.commands`) — all 9 commands passed (`Runner: local`)
