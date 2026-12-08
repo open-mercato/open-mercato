@@ -95,3 +95,146 @@ test('the primary pool releases disconnected borrowed clients exactly once', asy
   idleClient.emit('error', disconnect)
   expect(releaseIdle).not.toHaveBeenCalled()
 })
+
+describe('read replicas', () => {
+  const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+  const runtimeGlobals = globalThis as unknown as Record<symbol, unknown>
+  const savedEnv = { ...process.env }
+  let savedRuntime: unknown
+
+  type Descriptor = { id: string; purpose: string; tables: unknown; metadata?: () => unknown }
+  type ReadyBehavior = (descriptor: Descriptor) => Promise<void>
+
+  beforeEach(() => {
+    savedRuntime = runtimeGlobals[runtimeKey]
+    runtimeGlobals[runtimeKey] = undefined
+    process.env.DATABASE_READ_URL = 'postgresql://app@replica-0.internal/mercato,postgresql://app@replica-1.internal/mercato'
+  })
+
+  afterEach(() => {
+    runtimeGlobals[runtimeKey] = savedRuntime
+    process.env = { ...savedEnv }
+  })
+
+  async function bootWithAdapter(options: {
+    ready?: ReadyBehavior
+    maintenance?: boolean
+  } = {}) {
+    const runtime = await import('../runtime')
+    const descriptors: Descriptor[] = []
+    runtime.registerDatabaseRuntimeAdapter({
+      id: 'test-adapter', version: '1', configurationKey: 'test',
+      configurePool: (_pool, descriptor) => {
+        descriptors.push(descriptor as Descriptor)
+        return { ready: () => (options.ready ?? (async () => undefined))(descriptor as Descriptor), dispose: () => undefined }
+      },
+      run: (_context, callback) => callback(),
+      currentContext: () => options.maintenance
+        ? { kind: 'maintenance', tenantId: null, source: 'maintenance', operation: 'test' }
+        : undefined,
+    })
+    const { MikroORM } = await import('@mikro-orm/core')
+    const { ReplicaAwarePostgreSqlDriver, ReplicaHealth } = await import('../replica-driver')
+    const { getOrm, registerOrmEntities } = await import('../mikro')
+    registerOrmEntities([])
+    const healths = [0, 1].map((index) => new ReplicaHealth(`replica:${index}`, 1_000, () => 0, async () => undefined))
+    const replicaConnections = healths.map((health) => ({ health, ensureConnection: async () => undefined }))
+    const driver = Object.create(ReplicaAwarePostgreSqlDriver.prototype) as InstanceType<typeof ReplicaAwarePostgreSqlDriver>
+    Object.defineProperty(driver, 'readReplicas', { value: () => replicaConnections })
+    const createPool = () => Object.assign(new EventEmitter(), { connect: jest.fn(), end: jest.fn(async () => undefined), ended: false, totalCount: 0, idleCount: 0, waitingCount: 0 })
+    const initialize = jest.spyOn(MikroORM, 'init').mockImplementation(async (rawOptions) => {
+      const initOptions = rawOptions as unknown as {
+        replicas?: Array<{ name: string; clientUrl: string; driverOptions: { onPoolCreated: (pool: unknown) => void; options?: string; max?: number; min?: number } }>
+        driverOptions: { onPoolCreated: (pool: unknown) => void }
+      }
+      initOptions.driverOptions.onPoolCreated(createPool())
+      for (const replica of initOptions.replicas ?? []) replica.driverOptions.onPoolCreated(createPool())
+      return {
+        em: { getKysely: () => ({}) },
+        driver,
+        config: { get: () => 'public' },
+        getMetadata: () => ({ getAll: () => new Map() }),
+        close: jest.fn(async () => undefined),
+      } as unknown as AppMikroORM
+    })
+    return { getOrm, initialize, descriptors, healths }
+  }
+
+  test('the runtime ORM gets the replica-aware driver and one replica per URL with complete driver options', async () => {
+    const { getOrm, initialize, descriptors } = await bootWithAdapter()
+    await getOrm()
+    const initOptions = initialize.mock.calls[0]?.[0] as unknown as {
+      driver: { prototype: object }
+      preferReadReplicas?: boolean
+      replicas: Array<{ name: string; clientUrl: string; driverOptions: Record<string, unknown> }>
+    }
+    const { ReplicaAwarePostgreSqlDriver } = await import('../replica-driver')
+    expect(initOptions.driver.prototype).toBeInstanceOf(ReplicaAwarePostgreSqlDriver)
+    expect(initOptions.preferReadReplicas).toBe(true)
+    expect(initOptions.replicas.map((replica) => replica.clientUrl)).toEqual([
+      'postgresql://app@replica-0.internal/mercato',
+      'postgresql://app@replica-1.internal/mercato',
+    ])
+    expect(initOptions.replicas[0].driverOptions).toEqual(expect.objectContaining({
+      connectionTimeoutMillis: expect.any(Number),
+      idle_in_transaction_session_timeout: expect.any(Number),
+      min: 0,
+      max: 20,
+      options: expect.stringContaining('default_transaction_read_only=on'),
+    }))
+    expect(descriptors.map((descriptor) => [descriptor.id, descriptor.purpose, descriptor.tables])).toEqual([
+      ['primary', 'runtime', 'primary'],
+      ['replica:0', 'runtime', 'primary'],
+      ['replica:1', 'runtime', 'primary'],
+    ])
+    expect(descriptors.every((descriptor) => typeof descriptor.metadata === 'function')).toBe(true)
+  })
+
+  test('the maintenance ORM never gets replicas', async () => {
+    const { getOrm, initialize } = await bootWithAdapter({ maintenance: true })
+    await getOrm()
+    const initOptions = initialize.mock.calls[0]?.[0] as unknown as { replicas?: unknown; preferReadReplicas?: unknown; driver: unknown }
+    const { PostgreSqlDriver } = await import('@mikro-orm/postgresql')
+    expect(initOptions.replicas).toBeUndefined()
+    expect(initOptions.preferReadReplicas).toBeUndefined()
+    expect(initOptions.driver).toBe(PostgreSqlDriver)
+  })
+
+  test('without DATABASE_READ_URL the ORM is built exactly as before', async () => {
+    delete process.env.DATABASE_READ_URL
+    const { getOrm, initialize, descriptors } = await bootWithAdapter()
+    await getOrm()
+    const initOptions = initialize.mock.calls[0]?.[0] as unknown as Record<string, unknown>
+    const { PostgreSqlDriver } = await import('@mikro-orm/postgresql')
+    expect(initOptions.driver).toBe(PostgreSqlDriver)
+    expect('replicas' in initOptions).toBe(false)
+    expect('preferReadReplicas' in initOptions).toBe(false)
+    expect(descriptors.map((descriptor) => descriptor.id)).toEqual(['primary'])
+  })
+
+  test('an unreachable replica does not fail boot and must re-verify before serving', async () => {
+    const { getOrm, healths } = await bootWithAdapter({
+      ready: async (descriptor) => {
+        if (descriptor.id === 'replica:1') throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+      },
+    })
+    await expect(getOrm()).resolves.toBeDefined()
+    expect(healths[0].status).toBe('healthy')
+    expect(healths[1].status).toBe('cooling')
+  })
+
+  test('a replica that fails readiness for a non-connection reason fails boot', async () => {
+    const { getOrm } = await bootWithAdapter({
+      ready: async (descriptor) => {
+        if (descriptor.id === 'replica:0') throw new Error('[internal] Tenant boundary runtime role is not allowed to bypass RLS')
+      },
+    })
+    await expect(getOrm()).rejects.toThrow('bypass RLS')
+  })
+
+  test('an invalid DATABASE_READ_URL stops startup', async () => {
+    process.env.DATABASE_READ_URL = 'mysql://root:secret@replica/mercato'
+    const { getOrm } = await bootWithAdapter()
+    await expect(getOrm()).rejects.toThrow(/postgres/)
+  })
+})
