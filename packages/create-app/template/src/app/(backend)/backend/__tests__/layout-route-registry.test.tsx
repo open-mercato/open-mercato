@@ -33,6 +33,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
+  resolveSupportedLocalesForServerRender: jest.fn(async () => ['en']),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   I18nProvider: ({ children }: { children: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }))

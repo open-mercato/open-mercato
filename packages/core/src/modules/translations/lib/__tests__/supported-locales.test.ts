@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+const getAuthFromCookies = jest.fn()
 const getStaffAuthForServerRender = jest.fn()
 const createRequestContainer = jest.fn()
 const getValue = jest.fn()
@@ -15,14 +16,20 @@ jest.mock('react', () => ({
   },
 }))
 
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromCookies: () => getAuthFromCookies(),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
-  getStaffAuthForServerRender: (...args: unknown[]) => getStaffAuthForServerRender(...args),
+  getStaffAuthForServerRender: () => getStaffAuthForServerRender(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainer(...args),
 }))
 
+import { getSupportedLocales, registerSupportedLocalesResolver } from '@open-mercato/shared/lib/i18n/locale-registry'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import {
   SUPPORTED_LOCALES_CONFIG_MODULE,
   SUPPORTED_LOCALES_CONFIG_NAME,
@@ -32,10 +39,14 @@ import {
 describe('resolveTenantSupportedLocales', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-1' })
+    getAuthFromCookies.mockReset().mockResolvedValue({ tenantId: 'tenant-1' })
+    getStaffAuthForServerRender.mockReset().mockResolvedValue({ tenantId: 'tenant-1' })
+    registerSupportedLocalesResolver(resolveTenantSupportedLocales)
     createRequestContainer.mockResolvedValue({ resolve: () => ({ getValue }) })
     getValue.mockReset().mockResolvedValue(null)
   })
+
+  afterEach(() => registerSupportedLocalesResolver(null))
 
   it('reads the tenant selection scoped to the signed-in tenant', async () => {
     getValue.mockResolvedValue(['en', 'de'])
@@ -54,17 +65,17 @@ describe('resolveTenantSupportedLocales', () => {
     )
 
     await renderCache.run(new Map(), async () => {
-      await expect(Promise.all([resolveTenantSupportedLocales(), resolveTenantSupportedLocales()]))
-        .resolves.toEqual([['pl'], ['pl']])
+      await expect(Promise.all([resolveSupportedLocalesForServerRender(), resolveSupportedLocalesForServerRender()]))
+        .resolves.toEqual([['en', 'pl'], ['en', 'pl']])
       expect(getValue).toHaveBeenCalledTimes(1)
 
       getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-2' })
-      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
       expect(getValue).toHaveBeenCalledTimes(2)
     })
 
     await renderCache.run(new Map(), async () => {
-      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
       expect(getValue).toHaveBeenCalledTimes(3)
     })
   })
@@ -77,11 +88,11 @@ describe('resolveTenantSupportedLocales', () => {
     getValue.mockResolvedValue(['pl'])
 
     await renderCache.run(new Map(), async () => {
-      const first = resolveTenantSupportedLocales()
-      const follower = resolveTenantSupportedLocales()
+      const first = resolveSupportedLocalesForServerRender()
+      const follower = resolveSupportedLocalesForServerRender()
       await Promise.resolve()
       failFirstRead()
-      await expect(Promise.all([first, follower])).resolves.toEqual([null, ['pl']])
+      await expect(Promise.all([first, follower])).resolves.toEqual([getSupportedLocales(), ['en', 'pl']])
     })
     expect(getValue).toHaveBeenCalledTimes(2)
   })
@@ -91,15 +102,25 @@ describe('resolveTenantSupportedLocales', () => {
     getValue.mockResolvedValue(['de'])
 
     await renderCache.run(new Map(), async () => {
-      await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
-      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(getSupportedLocales())
+      await expect(resolveSupportedLocalesForServerRender()).resolves.toEqual(['en', 'de'])
     })
     expect(getValue).toHaveBeenCalledTimes(1)
   })
 
+  it('leaves the no-argument request resolver on its original auth and lookup path', async () => {
+    getValue.mockResolvedValue(['pl'])
+
+    await expect(Promise.all([resolveTenantSupportedLocales(), resolveTenantSupportedLocales()]))
+      .resolves.toEqual([['pl'], ['pl']])
+    expect(getAuthFromCookies).toHaveBeenCalledTimes(2)
+    expect(getValue).toHaveBeenCalledTimes(2)
+    expect(getStaffAuthForServerRender).not.toHaveBeenCalled()
+  })
+
   describe('returns null — "no opinion", leave the served set alone', () => {
     it('for an anonymous request', async () => {
-      getStaffAuthForServerRender.mockResolvedValue(null)
+      getAuthFromCookies.mockResolvedValue(null)
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
       // No tenant means no reason to pay for a request container in the root
@@ -108,7 +129,7 @@ describe('resolveTenantSupportedLocales', () => {
     })
 
     it('for a session with no tenant', async () => {
-      getStaffAuthForServerRender.mockResolvedValue({ sub: 'user-1' })
+      getAuthFromCookies.mockResolvedValue({ sub: 'user-1' })
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
       expect(createRequestContainer).not.toHaveBeenCalled()
@@ -147,7 +168,7 @@ describe('resolveTenantSupportedLocales', () => {
 
   describe('never throws — it runs in the root layout', () => {
     it('swallows an auth failure', async () => {
-      getStaffAuthForServerRender.mockRejectedValue(new Error('no request context'))
+      getAuthFromCookies.mockRejectedValue(new Error('no request context'))
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
     })
