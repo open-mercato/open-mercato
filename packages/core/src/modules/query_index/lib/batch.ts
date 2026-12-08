@@ -321,11 +321,15 @@ export async function upsertIndexBatch(
         entityType,
         err: cfDefError,
       })
-      reportTelemetryError(cfDefError, {
-        module: 'query_index',
-        code: 'query_index.custom_field_defs_lookup_failed',
-        attributes: { entityType },
-      })
+      try {
+        reportTelemetryError(cfDefError, {
+          module: 'query_index',
+          code: 'query_index.custom_field_defs_lookup_failed',
+          attributes: { entityType },
+        })
+      } catch {
+        // Telemetry failures must not break fail-closed custom_field_defs handling.
+      }
     }
   }
 
@@ -436,11 +440,15 @@ export async function upsertIndexBatch(
         // Only affects the search tokens built below; the indexed document itself is
         // unharmed, so the row still counts as written.
         logger.warn('Failed to decrypt index document for search tokens', { entityType, recordId })
-        reportTelemetryError(decryptError, {
-          module: 'query_index',
-          code: 'query_index.reindex_batch_decrypt_failed',
-          attributes: { entityType },
-        })
+        try {
+          reportTelemetryError(decryptError, {
+            module: 'query_index',
+            code: 'query_index.reindex_batch_decrypt_failed',
+            attributes: { entityType },
+          })
+        } catch {
+          // Telemetry failures must not mask decrypt fallback handling.
+        }
         guardCiphertext = true
         await recordIndexerError(
           { db },

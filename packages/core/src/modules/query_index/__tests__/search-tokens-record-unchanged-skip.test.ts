@@ -1,6 +1,6 @@
 import type { Kysely } from 'kysely'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { clearSearchTokenDictionaryCache, lookupSearchTokenFieldIds } from '@open-mercato/shared/lib/search/dictionary'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { deleteSearchTokensForRecord, replaceSearchTokensForRecord } from '../lib/search-tokens'
@@ -420,6 +420,15 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
     const tokenRows: Array<Record<string, unknown>> = []
     const fieldLookups: Array<{ via: string; names: string[] }> = []
     const entityTypeQueries: Array<{ via: string; op: string }> = []
+    const deleteCalls: Array<{ table: string; via: string; wheres: Array<[string, string, unknown]> }> = []
+
+    const matchWhere = (row: Record<string, unknown>, [col, op, val]: [string, string, unknown]): boolean => {
+      if (op === 'is') return (row[col] ?? null) === val
+      if (op === '=') return String(row[col]) === String(val)
+      if (op === 'in') return (val as unknown[]).map(String).includes(String(row[col]))
+      if (op === 'not in') return !(val as unknown[]).map(String).includes(String(row[col]))
+      return true
+    }
 
     const makeExecutor = (via: string, isTransaction: boolean) => {
       const exec: any = {
@@ -460,12 +469,7 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
                   .map((name) => ({ id: fields.get(name), name }))
               }
               if (table === 'search_tokens' || table === 'search_tokens_v2') {
-                const matched = tokenRows.filter((row) => wheres.every(([col, op, val]) => {
-                  if (op === 'is') return (row[col] ?? null) === val
-                  if (op === '=') return String(row[col]) === String(val)
-                  if (op === 'in') return (val as unknown[]).map(String).includes(String(row[col]))
-                  return true
-                }))
+                const matched = tokenRows.filter((row) => wheres.every((w) => matchWhere(row, w)))
                 if (isCount) return [{ token_count: String(matched.length) }]
                 return matched
               }
@@ -509,12 +513,8 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
             },
             execute: async () => {
               if (table === 'search_tokens' || table === 'search_tokens_v2') {
-                const kept = tokenRows.filter((row) => !wheres.every(([col, op, val]) => {
-                  if (op === 'is') return (row[col] ?? null) === val
-                  if (op === '=') return String(row[col]) === String(val)
-                  if (op === 'in') return (val as unknown[]).map(String).includes(String(row[col]))
-                  return true
-                }))
+                deleteCalls.push({ table, via, wheres: [...wheres] })
+                const kept = tokenRows.filter((row) => !wheres.every((w) => matchWhere(row, w)))
                 tokenRows.length = 0
                 tokenRows.push(...kept)
               }
@@ -538,7 +538,20 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
       }),
     } as unknown as Kysely<any>
 
-    return { db, callerTrx, tokenRows, fieldLookups, entityTypeQueries }
+    return {
+      db,
+      callerTrx,
+      tokenRows,
+      fieldLookups,
+      entityTypeQueries,
+      deleteCalls,
+      fields,
+      entityTypes,
+      ensureField: (name: string) => {
+        if (!fields.has(name)) fields.set(name, nextFieldId++)
+        return fields.get(name)!
+      },
+    }
   }
 
   it('does not query search_token_fields for unconditionally non-indexable columns on live compact writes', async () => {
@@ -666,5 +679,182 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
     )
     expect(store.entityTypeQueries.length).toBeGreaterThan(0)
     expect(store.entityTypeQueries.every((entry) => entry.via === 'caller-trx')).toBe(true)
+  })
+
+  it('C2: preserves non-doc tokens (e.g. l10n:*) on zero-token partial-doc write without ciphertext fields', async () => {
+    const store = createCompactStore()
+
+    // Seed both `title` and `l10n:pl:title` via a full-record write.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget', 'l10n:pl:title': 'polski produkt' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    const titleFieldId = store.fields.get('title')!
+    const l10nFieldId = store.fields.get('l10n:pl:title')!
+    expect(store.tokenRows.some((r) => r.field === titleFieldId)).toBe(true)
+    expect(store.tokenRows.some((r) => r.field === l10nFieldId)).toBe(true)
+
+    // Partial-doc write with 0 tokens and NO ciphertext fields must delete ONLY `title`, keeping `l10n:pl:title`.
+    store.deleteCalls.length = 0
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { title: '' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
+
+    expect(store.tokenRows.some((r) => r.field === titleFieldId)).toBe(false)
+    expect(store.tokenRows.some((r) => r.field === l10nFieldId)).toBe(true)
+    expect(store.deleteCalls).toHaveLength(1)
+    expect(store.deleteCalls[0]!.wheres).toContainEqual(['field', 'in', [titleFieldId]])
+  })
+
+  it('C2: returns early without unscoped DELETE when partial-doc zero-token fields are empty or unknown in dictionary', async () => {
+    const store = createCompactStore()
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { 'l10n:pl:title': 'polski produkt' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+    const countBefore = store.tokenRows.length
+    expect(countBefore).toBeGreaterThan(0)
+
+    store.deleteCalls.length = 0
+    // Empty doc with scopeDeleteToDocFields: true
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: {},
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
+    // Doc whose only field has never been allocated in search_token_fields
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { never_indexed_field: '' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
+
+    expect(store.deleteCalls).toEqual([])
+    expect(store.tokenRows).toHaveLength(countBefore)
+  })
+
+  it('M1: resolves scopeDeleteToDocFields inside the shadow-locked transaction, bypassing the 5s negative cache', async () => {
+    const store = createCompactStore()
+
+    // Seed `title` and `l10n:pl:title`.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget', 'l10n:pl:title': 'polski produkt' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    // Populate the 5s negative cache for `notes` on non-transactional `db` before `notes` exists.
+    const initialLookup = await lookupSearchTokenFieldIds(store.db, ['notes'])
+    expect(initialLookup.size).toBe(0)
+
+    // Simulate a concurrent worker allocating `notes` and inserting a token row for it.
+    const notesFieldId = store.ensureField('notes')
+    const entityTypeId = store.entityTypes.get(ENTITY_TYPE)!
+    store.tokenRows.push({
+      token_hash: '9999',
+      tenant_id: TENANT_UUID,
+      organization_id: ORG_UUID,
+      entity_id: RECORD_UUID,
+      entity_type: entityTypeId,
+      field: notesFieldId,
+      key_version: 1,
+    })
+
+    // Non-empty partial-doc write clearing `notes` must resolve `notes` on `own-trx` (bypassing negative cache)
+    // and delete the stale `notes` token while preserving `l10n:pl:title`.
+    store.fieldLookups.length = 0
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { title: 'beta widget', notes: '' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
+
+    expect(store.fieldLookups.some((entry) => entry.via === 'own-trx' && entry.names.includes('notes'))).toBe(true)
+    expect(store.fieldLookups.some((entry) => entry.via === 'db' && entry.names.includes('notes'))).toBe(false)
+    expect(store.tokenRows.some((r) => r.field === notesFieldId)).toBe(false)
+    expect(store.tokenRows.some((r) => r.field === store.fields.get('l10n:pl:title'))).toBe(true)
+
+    // Repeat the same negative-cache bypass check for a 0-token partial-doc write clearing `summary`.
+    const initialSummaryLookup = await lookupSearchTokenFieldIds(store.db, ['summary'])
+    expect(initialSummaryLookup.size).toBe(0)
+    const summaryFieldId = store.ensureField('summary')
+    store.tokenRows.push({
+      token_hash: '8888',
+      tenant_id: TENANT_UUID,
+      organization_id: ORG_UUID,
+      entity_id: RECORD_UUID,
+      entity_type: entityTypeId,
+      field: summaryFieldId,
+      key_version: 1,
+    })
+
+    store.fieldLookups.length = 0
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { summary: '' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
+
+    expect(store.fieldLookups.some((entry) => entry.via === 'own-trx' && entry.names.includes('summary'))).toBe(true)
+    expect(store.tokenRows.some((r) => r.field === summaryFieldId)).toBe(false)
+    expect(store.tokenRows.some((r) => r.field === store.fields.get('l10n:pl:title'))).toBe(true)
   })
 })

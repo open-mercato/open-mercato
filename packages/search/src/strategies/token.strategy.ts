@@ -904,6 +904,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       entityType: entityId,
       recordId,
       tenantId: scope.tenantGlobalEntityTypes.includes(entityId) ? null : tenantId,
+      anyOrganization: true,
     })
   }
 
@@ -935,7 +936,9 @@ export class TokenSearchStrategy implements SearchStrategy {
       keyDeps: this.keyDeps,
     }))
 
-    if (payloads.length) await replaceSearchTokensForBatch(this.db, payloads)
+    if (payloads.length) {
+      await replaceSearchTokensForBatch(this.db, payloads, { scopeDeleteToDocFields: true })
+    }
   }
 
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {

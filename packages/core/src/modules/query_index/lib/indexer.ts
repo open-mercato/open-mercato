@@ -618,11 +618,15 @@ export async function reindexSearchTokensForRecord(
         entityType: args.entityType,
         err: cfDefError,
       })
-      reportTelemetryError(cfDefError, {
-        module: 'query_index',
-        code: 'query_index.custom_field_defs_lookup_failed',
-        attributes: { entityType: args.entityType },
-      })
+      try {
+        reportTelemetryError(cfDefError, {
+          module: 'query_index',
+          code: 'query_index.custom_field_defs_lookup_failed',
+          attributes: { entityType: args.entityType },
+        })
+      } catch {
+        // Telemetry failures must not break fail-closed custom_field_defs handling.
+      }
       encryptedCustomFields = null
     }
   }
