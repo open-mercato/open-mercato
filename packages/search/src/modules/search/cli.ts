@@ -1,7 +1,7 @@
+import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getRedisUrlOrThrow } from '@open-mercato/shared/lib/redis/connection'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -12,9 +12,11 @@ import type { SearchService } from '../../service'
 import type { SearchIndexer } from '../../indexer/search-indexer'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../queue/vector-indexing'
 import { FULLTEXT_INDEXING_QUEUE_NAME, type FulltextIndexJobPayload } from '../../queue/fulltext-indexing'
-import type { QueuedJob, JobContext } from '@open-mercato/queue'
+import { createSearchWorkerHandler } from './lib/worker-database'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type CliProgressBar = {
   update(completed: number): void
@@ -24,6 +26,17 @@ type CliProgressBar = {
 type ParsedArgs = Record<string, string | boolean>
 
 type PartitionProgressInfo = { processed: number; total: number }
+
+const logger = createLogger('search:cli')
+
+async function disposeCliContainer(container: Awaited<ReturnType<typeof createRequestContainer>>): Promise<void> {
+  try {
+    await container.dispose()
+  } catch (error) {
+    logger.warn('Failed to dispose the CLI request container', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'search', code: 'search.cli_container_dispose_failed' })
+  }
+}
 
 function isIndexerVerbose(): boolean {
   const parsed = parseBooleanToken(process.env.OM_INDEXER_VERBOSE ?? '')
@@ -194,10 +207,7 @@ async function searchCommand(rest: string[]): Promise<void> {
       console.log('')
     }
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -248,10 +258,7 @@ async function statusCommand(): Promise<void> {
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)
     console.log('')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -326,10 +333,7 @@ async function indexCommand(rest: string[]): Promise<void> {
 
     console.log('Record indexed successfully!')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -381,6 +385,7 @@ async function testMeilisearchCommand(): Promise<void> {
 
 const searchCli: ModuleCli = {
   command: 'query',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await searchCommand(rest)
   },
@@ -395,6 +400,7 @@ const statusCli: ModuleCli = {
 
 const indexCli: ModuleCli = {
   command: 'index',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await indexCommand(rest)
   },
@@ -402,6 +408,7 @@ const indexCli: ModuleCli = {
 
 const testMeilisearchCli: ModuleCli = {
   command: 'test-meilisearch',
+  databaseAccess: 'tenant-or-maintenance',
   async run() {
     await testMeilisearchCommand()
   },
@@ -731,6 +738,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
 
 const reindexCli: ModuleCli = {
   command: 'reindex',
+  databaseAccess: 'tenant-or-maintenance',
   async run(rest) {
     await reindexCommand(rest)
   },
@@ -742,9 +750,12 @@ const reindexHelpCli: ModuleCli = {
     console.log('Usage: yarn mercato search reindex [options]')
     console.log('')
     console.log('  Rebuilds the query_index projection (entity_indexes) + the Postgres search_tokens')
-    console.log('  index, and enqueues vector embedding jobs. It does NOT populate the fulltext')
-    console.log('  (Meilisearch) index — to rebuild fulltext use POST /api/search/reindex (feature')
-    console.log('  search.reindex) with a running `yarn mercato search worker fulltext-indexing`.')
+    console.log('  for the entities declared in search.ts, and enqueues vector embedding jobs.')
+    console.log('  List-search tokens of other entities (for example customers:customer_entity, used')
+    console.log('  by the People and Companies list search) come from `yarn mercato query_index reindex`.')
+    console.log('  It does NOT populate the fulltext (Meilisearch) index — to rebuild fulltext use')
+    console.log('  POST /api/search/reindex (feature search.reindex) with a running')
+    console.log('  `yarn mercato search worker fulltext-indexing`.')
     console.log('')
     console.log('  --tenant <id>           Optional tenant scope (required for purge & coverage).')
     console.log('  --org <id>              Optional organization scope (requires tenant).')
@@ -783,45 +794,37 @@ async function workerCommand(rest: string[]): Promise<void> {
   }
 
   // Check if Redis is configured for async queue
-  const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
+  const queueStrategy = resolveQueueStrategySetting()
   if (queueStrategy !== 'async') {
     console.error('\nError: Queue workers require QUEUE_STRATEGY=async')
     console.error('Set QUEUE_STRATEGY=async and configure REDIS_URL in your environment.\n')
     return
   }
 
-  const redisUrl = getRedisUrlOrThrow('QUEUE')
+  const connection = getQueueRedisConnectionOptions()
 
   // Dynamically import runWorker to avoid loading BullMQ unless needed
   const { runWorker } = await import('@open-mercato/queue/worker')
 
   console.log(`\nStarting ${queueName} worker...`)
   console.log(`  Concurrency: ${concurrency}`)
-  console.log(`  Redis: ${redisUrl.replace(/\/\/[^:]+:[^@]+@/, '//<credentials>@')}`)
+  console.log('  Redis connection configured')
   console.log('')
 
   if (queueName === VECTOR_INDEXING_QUEUE_NAME) {
     const { handleVectorIndexJob } = await import('./workers/vector-index.worker')
-    const container = await createRequestContainer()
-
     await runWorker<VectorIndexJobPayload>({
       queueName: VECTOR_INDEXING_QUEUE_NAME,
-      handler: async (job: QueuedJob<VectorIndexJobPayload>, ctx: JobContext) => {
-        await handleVectorIndexJob(job, ctx, { resolve: container.resolve })
-      },
-      connection: { url: redisUrl },
+      handler: createSearchWorkerHandler(handleVectorIndexJob),
+      connection,
       concurrency,
     })
   } else if (queueName === FULLTEXT_INDEXING_QUEUE_NAME) {
     const { handleFulltextIndexJob } = await import('./workers/fulltext-index.worker')
-    const container = await createRequestContainer()
-
     await runWorker<FulltextIndexJobPayload>({
       queueName: FULLTEXT_INDEXING_QUEUE_NAME,
-      handler: async (job: QueuedJob<FulltextIndexJobPayload>, ctx: JobContext) => {
-        await handleFulltextIndexJob(job, ctx, { resolve: container.resolve })
-      },
-      connection: { url: redisUrl },
+      handler: createSearchWorkerHandler(handleFulltextIndexJob),
+      connection,
       concurrency,
     })
   }
@@ -842,8 +845,9 @@ const helpCli: ModuleCli = {
     console.log('  status              Show search module status and available strategies')
     console.log('  query               Execute a search query')
     console.log('  index               Index a specific record')
-    console.log('  reindex             Rebuild query_index projections + search_tokens and enqueue vector embeddings')
-    console.log('                      (does NOT populate the fulltext/Meilisearch index — use POST /api/search/reindex)')
+    console.log('  reindex             Rebuild query_index projections + search_tokens of search.ts entities and enqueue')
+    console.log('                      vector embeddings (list-search tokens need `yarn mercato query_index reindex`;')
+    console.log('                      does NOT populate the fulltext/Meilisearch index — use POST /api/search/reindex)')
     console.log('  reindex-help        Show reindex command options')
     console.log('  test-meilisearch    Test Meilisearch connection')
     console.log('  worker              Start a queue worker for search indexing')

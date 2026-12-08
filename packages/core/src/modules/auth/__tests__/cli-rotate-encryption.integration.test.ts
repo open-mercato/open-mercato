@@ -20,7 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/toggles', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
     isEnabled: () => true,
-    getDek: async (tenantId: string) => ({ tenantId, key: 'current-key', fetchedAt: 0 }),
+    getWriteDek: async (tenantId: string) => ({ tenantId, key: 'current-key', fetchedAt: 0 }),
     encryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => ({
       email: `encrypted:${payload.email}`,
       emailHash: 'replacement-hash',
@@ -36,7 +36,7 @@ describePostgres('auth email maintenance compare-and-swap in PostgreSQL', () => 
   const run = async (rotate = true) => {
     const commands = (await import('../cli')).default
     await commands.find((command) => command.command === 'rotate-encryption-key')!.run([
-      '--tenant', 'tenant-1', '--org', 'org-1', ...(rotate ? ['--old-key', 'test-only-old-key'] : []),
+      '--tenant', 'tenant-1', '--org', 'org-1', ...(rotate ? ['--allow-unsafe-old-key', '--old-key', 'test-only-old-key'] : []),
     ])
   }
 

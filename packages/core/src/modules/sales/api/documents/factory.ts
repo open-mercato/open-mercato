@@ -3,7 +3,6 @@ import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { E } from '#generated/entities.ids.generated'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SalesOrder, SalesQuote } from '../../data/entities'
@@ -27,7 +26,6 @@ import { documentUpdateSchema } from '../../commands/documents'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { readDocumentEmail } from '../../lib/documentEmail'
 
@@ -119,7 +117,9 @@ const listSchema = z
       .optional()
       .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
-    sortField: z.string().optional(),
+    sortField: z.string().optional().describe(
+      'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
+    ),
     sortDir: z.enum(['asc', 'desc']).optional(),
     withDeleted: z.coerce.boolean().optional(),
   })
@@ -196,11 +196,15 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   return filters
 }
 
-function buildSortMap(numberColumn: string) {
+function buildSortMap(numberColumn: string, kind: DocumentKind) {
   return {
     id: 'id',
     number: numberColumn,
     placedAt: 'placed_at',
+    documentDate: {
+      field: 'placed_at',
+      fallbackFields: kind === 'quote' ? ['valid_until', 'created_at'] : ['created_at'],
+    },
     lineItemCount: 'line_item_count',
     grandTotalNetAmount: 'grand_total_net_amount',
     grandTotalGrossAmount: 'grand_total_gross_amount',
@@ -403,24 +407,6 @@ export const attachChannelNames = async (
   })
 }
 
-async function ensureNumberEditPermission(
-  ctx: CrudCtx,
-  translate: (key: string, fallback?: string) => string
-) {
-  const rbac = ctx.container?.resolve?.('rbacService') as RbacService | null
-  const auth = ctx.auth
-  if (!rbac || !auth?.sub) return
-  const ok = await rbac.userHasAllFeatures(auth.sub, ['sales.documents.number.edit'], {
-    tenantId: auth.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
-  })
-  if (!ok) {
-    throw new CrudHttpError(403, {
-      error: translate('sales.documents.errors.number_edit_forbidden', 'You cannot edit document numbers.'),
-    })
-  }
-}
-
 export function buildDocumentCrudOptions(binding: DocumentBinding) {
   const numberColumn = binding.numberField === 'orderNumber' ? 'order_number' : 'quote_number'
   const createSchema = binding.kind === 'order' ? orderCreateSchema : quoteCreateSchema
@@ -527,8 +513,10 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       schema: listSchema,
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
-      sortFieldMap: buildSortMap(numberColumn),
+      sortFieldMap: buildSortMap(numberColumn, binding.kind),
       buildFilters: async (query: any) => buildFilters(query, numberColumn, binding.kind),
+      cacheScope: ({ search }: Pick<ListQuery, 'search'>) =>
+        binding.kind === 'order' && search?.trim() ? null : undefined,
       decorateCustomFields: { entityIds: [binding.entityId] },
       joins: [
         {
@@ -643,13 +631,6 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         mapInput: async ({ raw, ctx }: { raw: unknown; ctx: CrudCtx }) => {
           const { translate } = await resolveTranslations()
           const { base, custom } = splitCustomFieldPayload(raw ?? {})
-          const numberValue =
-            binding.kind === 'order'
-              ? (base as Record<string, unknown>).orderNumber
-              : (base as Record<string, unknown>).quoteNumber
-          if (typeof numberValue === 'string') {
-            await ensureNumberEditPermission(ctx, translate)
-          }
           const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
           return withExactDocumentInput(parseScopedCommandInput(documentUpdateSchema, payload, ctx, translate), payload)
         },

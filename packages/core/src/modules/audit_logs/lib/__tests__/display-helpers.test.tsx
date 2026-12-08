@@ -4,7 +4,9 @@
 import * as React from 'react'
 import { render, screen, within } from '@testing-library/react'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
-import { ChangedFieldsTable } from '../display-helpers'
+import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import authPl from '../../../auth/i18n/pl.json'
+import { ChangedFieldsTable, formatResource, formatResourceKind } from '../display-helpers'
 
 const dict: Record<string, string> = {
   'audit_logs.actions.details.changed_fields': 'Changed fields',
@@ -28,6 +30,23 @@ const changeRows = [
 ]
 
 describe('ChangedFieldsTable', () => {
+  const polish = createTranslator({ ...dict, ...authPl })
+
+  it.each([
+    ['auth.user', 'Użytkownik', 'name', 'Imię i nazwisko'],
+    ['auth.user', 'Użytkownik', 'is_confirmed', 'Potwierdzony'],
+    ['auth.user', 'Użytkownik', 'isConfirmed', 'Potwierdzony'],
+    ['auth.user', 'Użytkownik', 'user.isConfirmed', 'Potwierdzony'],
+    ['auth.role', 'Rola', 'name', 'Nazwa'],
+    ['auth.role', 'Rola', 'cf_name', 'Name'],
+    ['custom.record', 'custom.record', 'someField', 'Some Field'],
+  ])('resolves %s fields through the module dictionary (%s, %s)', (kind, resource, field, label) => {
+    expect(formatResourceKind(kind, polish)).toBe(resource)
+    expect(formatResource({ resourceKind: kind, resourceId: '123' }, '—', polish)).toBe(`${resource} · 123`)
+    render(<ChangedFieldsTable resourceKind={kind} changeRows={[{ field, from: 1, to: 2 }]} noneLabel="—" t={polish} />)
+    expect(screen.getByRole('cell', { name: label })).toBeInTheDocument()
+  })
+
   it('renders the table header from the shared i18n keys', () => {
     render(<ChangedFieldsTable changeRows={changeRows} noneLabel="None" t={t} />)
     const headers = screen.getAllByRole('columnheader').map((cell) => cell.textContent)
@@ -82,6 +101,31 @@ describe('ChangedFieldsTable', () => {
     expect(screen.getAllByText('Incoming')).toHaveLength(1 + changeRows.length)
     expect(screen.getAllByText('Current')).toHaveLength(1 + changeRows.length)
     expect(screen.queryByText('Before')).not.toBeInTheDocument()
+  })
+
+  it('can render three values for a nested record-lock change', () => {
+    render(
+      <ChangedFieldsTable
+        changeRows={[{
+          field: 'snapshot.profile.firstName',
+          label: 'Profile / First Name',
+          base: 'Original Name',
+          from: 'Incoming Name',
+          to: 'My Name',
+        }]}
+        noneLabel="None"
+        t={t}
+        baseLabel="Before"
+        beforeLabel="Incoming"
+        afterLabel="Your value"
+      />,
+    )
+
+    expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual([
+      'Field', 'Before', 'Incoming', 'Your value',
+    ])
+    expect(screen.getAllByRole('row')[1]).toHaveTextContent('Profile / First NameBeforeOriginal NameIncomingIncoming NameYour valueMy Name')
+    expect(screen.queryByText('snapshot.profile.firstName')).not.toBeInTheDocument()
   })
 
   it('falls back to noneLabel for empty values', () => {
