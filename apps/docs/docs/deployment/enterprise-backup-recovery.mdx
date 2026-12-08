@@ -367,4 +367,3 @@ Backups run on three single-concurrency queues (`backups-run`, `backups-verify`,
 - **Single-flight**: `backups:run` updates `backup_runs.last_heartbeat_at` every 5 seconds. A running row with a heartbeat younger than 10 minutes blocks concurrent runs (`409 backup_running`); an older stale running row is automatically marked `interrupted` (`resumable: true`) so crashed workers never wedge scheduled backups indefinitely.
 - **Resume**: Interrupted or failed resumable runs can be resumed from the Backups page on the same worker host while the local workspace state is intact. If an S3 upload fails after local sealing, resume retries only the remaining uploads without re-reading PostgreSQL.
 - **Monitoring**: External uptime monitors can poll `GET /api/backups/status` (`backups.view`) and alert when `freshnessState !== 'ok'`.
-

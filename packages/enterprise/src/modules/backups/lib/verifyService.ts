@@ -46,6 +46,9 @@ export async function executeBackupVerify(
   run.verifyStatus = 'running'
   await fork.flush()
 
+  const reportSideEffect = (code: string) => (error: unknown) =>
+    reportTelemetryError(error, { module: 'backups', code, attributes: { runId: run.id } })
+
   let tempStagingDir: string | null = null
   let tempVerifyWorkspace: string | null = null
 
@@ -111,7 +114,7 @@ export async function executeBackupVerify(
       runId: run.id,
       verifyStatus: 'passed',
       verifiedAt: verifiedAt.toISOString(),
-    }).catch(() => undefined)
+    }).catch(reportSideEffect('backups.verify_completed_event_failed'))
 
     return { status: 'passed', runId: run.id }
   } catch (error) {
@@ -136,7 +139,7 @@ export async function executeBackupVerify(
       runId: run.id,
       verifyStatus: 'failed',
       errorCode,
-    }).catch(() => undefined)
+    }).catch(reportSideEffect('backups.verify_failed_event_failed'))
 
     logger.error('Offline backup verification failed', { runId: run.id, errorCode })
     reportTelemetryError(error, {
@@ -147,10 +150,10 @@ export async function executeBackupVerify(
     return { status: 'failed', runId: run.id, errorCode }
   } finally {
     if (tempStagingDir) {
-      await rm(tempStagingDir, { recursive: true, force: true }).catch(() => undefined)
+      await rm(tempStagingDir, { recursive: true, force: true }).catch(reportSideEffect('backups.verify_artifact_cleanup_failed'))
     }
     if (tempVerifyWorkspace) {
-      await rm(tempVerifyWorkspace, { recursive: true, force: true }).catch(() => undefined)
+      await rm(tempVerifyWorkspace, { recursive: true, force: true }).catch(reportSideEffect('backups.verify_workspace_cleanup_failed'))
     }
   }
 }

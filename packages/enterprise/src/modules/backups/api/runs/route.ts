@@ -207,7 +207,12 @@ export async function POST(req: Request) {
         row.progressJobId = progressJobId
         await jobFork.flush()
       }
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.progress_create_failed',
+        attributes: { runId: claim.runId },
+      })
       progressJobId = null
     }
   }
@@ -243,7 +248,11 @@ export async function POST(req: Request) {
           { errorMessage: 'enqueue_failed' },
           { tenantId: ctx.tenantId, organizationId: null, userId: ctx.auth.isApiKey ? null : ctx.auth.sub },
         )
-        .catch(() => undefined)
+        .catch((error: unknown) => reportTelemetryError(error, {
+          module: 'backups',
+          code: 'backups.progress_enqueue_rollback_failed',
+          attributes: { runId: claim.runId },
+        }))
     }
     return backupsApiError('enqueue_failed', 503)
   }
