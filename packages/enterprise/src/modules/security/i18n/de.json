@@ -288,6 +288,7 @@
   "security.api.errors.tenantContextRequired": "Ein Tenant-Kontext ist erforderlich.",
   "security.api.errors.tenantIdRequired": "Eine Tenant-ID ist erforderlich.",
   "security.api.errors.tenantNotFound": "Tenant nicht gefunden.",
+  "security.api.errors.tenantWideAuthorityRequired": "Mandantenweite Sicherheitseinstellungen erfordern Zugriff auf alle Organisationen.",
   "security.api.errors.totpSetupSessionExpired": "Die TOTP-Einrichtungssitzung ist abgelaufen.",
   "security.api.errors.totpSetupSessionNotFound": "Die TOTP-Einrichtungssitzung wurde nicht gefunden.",
   "security.api.errors.userIdRequired": "Eine Benutzer-ID ist erforderlich.",
@@ -338,6 +339,8 @@
   "security.notifications.mfaEnrolled.title": "MFA-Methode aktiviert",
   "security.notifications.mfaReset.body": "Ein Administrator hat deine MFA-Methoden zurückgesetzt. Grund: {reason}",
   "security.notifications.mfaReset.title": "MFA-Methoden wurden zurückgesetzt",
+  "security.notifications.mfaVerificationLocked.body": "Zu viele fehlgeschlagene MFA-Verifizierungen. Warten Sie einige Minuten, bevor Sie es erneut versuchen. Falls Sie das nicht waren, ändern Sie Ihr Passwort.",
+  "security.notifications.mfaVerificationLocked.title": "MFA-Verifizierung vorübergehend gesperrt",
   "security.notifications.passwordChanged.body": "Das Passwort für dieses Konto wurde aktualisiert.",
   "security.notifications.passwordChanged.title": "Passwort geändert",
   "security.profile.backToList": "Zurück zu den Sicherheitseinstellungen",
@@ -359,6 +362,7 @@
   "security.profile.mfa.generic.start": "Einrichtung starten",
   "security.profile.mfa.generic.verifyCode": "Bestätigungscode (falls erforderlich)",
   "security.profile.mfa.generic.verifyCodePlaceholder": "Bestätigungscode eingeben",
+  "security.profile.mfa.loadError": "Die MFA-Einstellungen konnten nicht geladen werden. Bitte versuche es erneut.",
   "security.profile.mfa.loading": "MFA-Einstellungen werden geladen...",
   "security.profile.mfa.manage": "MFA-Einstellungen verwalten",
   "security.profile.mfa.method.active": "Aktiv",
@@ -488,5 +492,5 @@
   "ui.common.yes": "Yes",
   "ui.filters.all": "All",
   "ui.profileMenu.changePassword": "Sicherheit & MFA",
-  "ui.table.registeredAt": "Registered"
+  "ui.table.registeredAt": "Registriert"
 }

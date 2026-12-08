@@ -8,9 +8,11 @@ import {
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { AGGREGATE_SEARCH_FIELD } from './document'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -102,6 +104,36 @@ function shouldGuardCiphertext(): boolean {
   return resolveEncryptionMode(guardKmsService) !== 'active'
 }
 
+export type CiphertextGuardSource = { isEnabled?: () => boolean } | null | undefined
+
+/**
+ * The guard decision for a document decrypted by `encryption`, read AFTER that decrypt.
+ *
+ * {@link shouldGuardCiphertext} asks a KMS that never fetches a key, so its Vault circuit breaker
+ * never trips: it reports `active` through a real outage while the decrypt that ran just before
+ * got no DEK and handed back ciphertext. `encryption.isEnabled()` is the toggle ANDed with the
+ * health of the KMS whose `getDek` just called Vault, and it is the same signal
+ * `decryptIndexDocForSearch` uses to skip decryption, so the decrypt and the guard cannot disagree.
+ * Callers without a service keep the process-level check.
+ *
+ * When the decrypt filled in `status`, its outcome decides instead: the guard is on whenever the
+ * row had no read key or an encrypted field stayed sealed after every read key (D18). A key in
+ * hand does not mean the field opened: in Vault+fallback mode a cold tenant gets the derived key
+ * during an outage while its Vault-sealed fields stay sealed.
+ *
+ * Accepted trade-off of D18: the status cannot tell a sealed field from an envelope-shaped string a
+ * user typed into a plain custom field, so such a value also turns the guard on for its row. Only
+ * that one field of the user's own record keeps its previous tokens; every other field is indexed.
+ * When that field feeds the `search_text` aggregate, the aggregate keeps its previous tokens too,
+ * for as long as the field stays sealed: until the key returns, or for good when no key ever opens
+ * the value (then clear or re-enter the field to index the record's aggregate again).
+ */
+export function resolveCiphertextGuard(encryption: CiphertextGuardSource, status?: DecryptStatus): boolean {
+  if (typeof status?.readKeyAvailable === 'boolean') return !status.readKeyAvailable
+  if (typeof encryption?.isEnabled !== 'function') return shouldGuardCiphertext()
+  return !encryption.isEnabled()
+}
+
 /**
  * Fields whose value is an AES-GCM envelope rather than the text it is supposed to hold.
  *
@@ -129,6 +161,33 @@ function ciphertextFieldsOf(
     if (values.length && values.some((text) => looksLikeEncryptedPayload(text))) fields.add(field)
   }
   return fields
+}
+
+/**
+ * The fields a guarded write leaves alone: the sealed ones, plus the `search_text` aggregate
+ * whenever one of them would have contributed to it.
+ *
+ * The aggregate is never an envelope itself -- it is the row's indexable values joined together --
+ * so {@link ciphertextFieldsOf} cannot see it. Rebuilt while a contributing field is sealed, it is
+ * either `<ciphertext>\n<other text>` or, with the envelope dropped, the row's text minus that
+ * field. Writing either one replaces the complete `search_text` tokens the last healthy write
+ * stored, so the aggregate is skipped with the field it depends on and rewritten once the field
+ * opens again (D18). A sealed field that never reaches the aggregate (blocklisted, enriched or an
+ * identifier) leaves it untouched and the aggregate is written as usual.
+ */
+function guardedFieldsOf(
+  doc: Record<string, unknown> | null | undefined,
+  ciphertextFields: Set<string>,
+  config: SearchConfig,
+  entityType: string | null,
+): Set<string> {
+  if (!doc || !ciphertextFields.size || !(AGGREGATE_SEARCH_FIELD in doc)) return ciphertextFields
+  for (const field of ciphertextFields) {
+    if (field === AGGREGATE_SEARCH_FIELD) continue
+    if (!shouldIndexField(field, doc[field], config, entityType)) continue
+    return new Set([...ciphertextFields, AGGREGATE_SEARCH_FIELD])
+  }
+  return ciphertextFields
 }
 
 const warnedCiphertextEntities = new Set<string>()
@@ -219,10 +278,11 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
   const fieldLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
   const ciphertextFields = ciphertextFieldsOf(params.doc, params.guardCiphertext ?? shouldGuardCiphertext())
   warnCiphertextSkipped(params.entityType, scope.tenantId, ciphertextFields)
+  const guardedFields = guardedFieldsOf(params.doc, ciphertextFields, config, params.entityType)
 
   for (const [field, rawValue] of Object.entries(params.doc)) {
     if (tokens.length >= recordLimit) break
-    if (ciphertextFields.has(field)) continue
+    if (guardedFields.has(field)) continue
     if (!shouldIndexField(field, rawValue, config, params.entityType)) continue
     const values = collectTextValues(rawValue)
     const seen = new Set<string>()
@@ -361,7 +421,12 @@ export async function replaceSearchTokensForRecord(
   if (!config.enabled) return
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
-  const ciphertextFields = ciphertextFieldsOf(params.doc, guardCiphertext)
+  const ciphertextFields = guardedFieldsOf(
+    params.doc,
+    ciphertextFieldsOf(params.doc, guardCiphertext),
+    config,
+    params.entityType,
+  )
   const fieldPairs = buildFieldPairs(String(params.recordId), params.doc, ciphertextFields)
 
   // An empty pair list normally means the document is gone, and the delete below then purges the
@@ -377,12 +442,26 @@ export async function replaceSearchTokensForRecord(
   // has to be narrowed the same way. Reading wider would let a token row under a field this
   // document does not carry — the `cf_` twin the search module used to write, say — read as a
   // difference forever and defeat the skip on every write.
+  type NullableScopeWhereBuilder<T> = {
+    where(column: 'tenant_id' | 'organization_id', op: 'is', value: null): T
+    where(column: 'tenant_id' | 'organization_id', op: '=', value: string): T
+  }
+  const applyNullableScope = <T extends NullableScopeWhereBuilder<T>>(
+    query: T,
+    column: 'tenant_id' | 'organization_id',
+    value: string | null,
+  ): T => (value === null ? query.where(column, 'is', null) : query.where(column, '=', value))
+
   const scopeTokenQuery = (query: any): any => {
-    let scoped = query
-      .where('entity_type' as any, '=', params.entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-      .where('entity_id' as any, '=', String(params.recordId))
+    let scoped = applyNullableScope(
+      applyNullableScope(
+        query.where('entity_type' as any, '=', params.entityType),
+        'organization_id',
+        organizationId,
+      ),
+      'tenant_id',
+      tenantId,
+    ).where('entity_id' as any, '=', String(params.recordId))
     if (fieldPairs.length) {
       scoped = scoped.where('field' as any, 'in', fieldPairs.map(([, field]) => field))
     }
@@ -419,11 +498,17 @@ export async function replaceSearchTokensForRecord(
   }
 
   const writeTokens = async (executor: SearchTokenExecutor): Promise<void> => {
-    let deleteQuery = executor
-      .deleteFrom('search_tokens' as any)
-      .where('entity_type' as any, '=', params.entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
+    let deleteQuery = applyNullableScope(
+      applyNullableScope(
+        executor
+          .deleteFrom('search_tokens' as any)
+          .where('entity_type' as any, '=', params.entityType),
+        'organization_id',
+        organizationId,
+      ),
+      'tenant_id',
+      tenantId,
+    )
     if (fieldPairs.length) {
       deleteQuery = deleteQuery.where((eb: any) => eb.or(
         fieldPairs.map(([rid, field]) => eb.and([
@@ -458,13 +543,17 @@ export async function deleteSearchTokensForRecord(
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
   const executor = options?.trx ?? db
-  await executor
+  let deleteQuery = executor
     .deleteFrom('search_tokens' as any)
     .where('entity_type' as any, '=', params.entityType)
     .where('entity_id' as any, '=', String(params.recordId))
-    .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-    .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-    .execute()
+  deleteQuery = organizationId === null
+    ? deleteQuery.where('organization_id', 'is', null)
+    : deleteQuery.where('organization_id', '=', organizationId)
+  deleteQuery = tenantId === null
+    ? deleteQuery.where('tenant_id', 'is', null)
+    : deleteQuery.where('tenant_id', '=', tenantId)
+  await deleteQuery.execute()
 }
 
 export async function replaceSearchTokensForBatch(
@@ -496,11 +585,16 @@ export async function replaceSearchTokensForBatch(
   if (excludedBuckets.size) {
     await db.transaction().execute(async (trx) => {
       for (const bucket of excludedBuckets.values()) {
-        await trx
+        let excludedDelete = trx
           .deleteFrom('search_tokens')
           .where('entity_type', '=', bucket.entityType)
-          .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-          .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+        excludedDelete = bucket.organizationId === null
+          ? excludedDelete.where('organization_id', 'is', null)
+          : excludedDelete.where('organization_id', '=', bucket.organizationId)
+        excludedDelete = bucket.tenantId === null
+          ? excludedDelete.where('tenant_id', 'is', null)
+          : excludedDelete.where('tenant_id', '=', bucket.tenantId)
+        await excludedDelete
           .where('entity_id', 'in', Array.from(bucket.ids))
           .execute()
       }
@@ -516,10 +610,12 @@ export async function replaceSearchTokensForBatch(
   // here would still delete the tokens we are trying to protect. Skipping the record leaves every
   // one of its tokens, encrypted-field and plaintext-field alike, exactly as it was. The state is
   // transient by construction: `decrypt-database` followed by a reindex rebuilds all of it.
-  const guardCiphertext = shouldGuardCiphertext()
+  let processGuard: boolean | undefined
+  const guardFor = (payload: BuildTokenOptions): boolean =>
+    payload.guardCiphertext ?? (processGuard ??= shouldGuardCiphertext())
   const preservedRecordIds = new Set<string>()
   const payloads = indexablePayloads.filter((payload) => {
-    const ciphertextFields = ciphertextFieldsOf(payload.doc, guardCiphertext)
+    const ciphertextFields = ciphertextFieldsOf(payload.doc, guardFor(payload))
     if (!ciphertextFields.size) return true
     warnCiphertextSkipped(payload.entityType, payload.tenantId ?? null, ciphertextFields)
     preservedRecordIds.add(String(payload.recordId))
@@ -527,7 +623,7 @@ export async function replaceSearchTokensForBatch(
   })
   if (!payloads.length) return
 
-  const rows = payloads.flatMap((payload) => buildSearchTokenRows({ ...payload, config, guardCiphertext }))
+  const rows = payloads.flatMap((payload) => buildSearchTokenRows({ ...payload, config, guardCiphertext: guardFor(payload) }))
   if (!rows.length) {
     const entityType = payloads[0]?.entityType
     if (!entityType) return
@@ -578,12 +674,17 @@ export async function replaceSearchTokensForBatch(
     // batch size — unlike a bare row read, which would be bounded only by how many token rows the
     // table already holds for these ids, a quantity this function does not control and (per #4681)
     // has no reason to trust.
-    const storedCounts = await db
+    let storedCountsQuery = db
       .selectFrom('search_tokens' as any)
       .select(['entity_id' as any, sql<number>`count(*)`.as('token_count') as any])
       .where('entity_type' as any, '=', payloads[0].entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+    storedCountsQuery = bucket.organizationId === null
+      ? storedCountsQuery.where('organization_id', 'is', null)
+      : storedCountsQuery.where('organization_id', '=', bucket.organizationId)
+    storedCountsQuery = bucket.tenantId === null
+      ? storedCountsQuery.where('tenant_id', 'is', null)
+      : storedCountsQuery.where('tenant_id', '=', bucket.tenantId)
+    const storedCounts = await storedCountsQuery
       .where('entity_id' as any, 'in', ids)
       .groupBy('entity_id' as any)
       .execute()
@@ -606,12 +707,17 @@ export async function replaceSearchTokensForBatch(
 
     if (contentCandidates.length) {
       const rowBudget = contentCandidates.reduce((sum, id) => sum + (builtCountById.get(id) ?? 0), 0)
-      const stored = await db
+      let storedQuery = db
         .selectFrom('search_tokens' as any)
         .select(['entity_id' as any, 'field' as any, 'token_hash' as any, 'token' as any])
         .where('entity_type' as any, '=', payloads[0].entityType)
-        .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-        .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+      storedQuery = bucket.organizationId === null
+        ? storedQuery.where('organization_id', 'is', null)
+        : storedQuery.where('organization_id', '=', bucket.organizationId)
+      storedQuery = bucket.tenantId === null
+        ? storedQuery.where('tenant_id', 'is', null)
+        : storedQuery.where('tenant_id', '=', bucket.tenantId)
+      const stored = await storedQuery
         .where('entity_id' as any, 'in', contentCandidates)
         // Counts already match, so this cannot truncate — it bounds the damage if a concurrent
         // writer inserts between the probe and this read. A truncated read compares as changed,
@@ -644,13 +750,18 @@ export async function replaceSearchTokensForBatch(
       if (!changed?.size) continue
       // Delete by entity_id: a batch replaces all of a record's tokens, and a per-field OR over the
       // whole batch overflows the query compiler's call stack on large batches.
-      const deleteQuery = trx
+      let deleteQuery = trx
         .deleteFrom('search_tokens' as any)
         .where('entity_type' as any, '=', payloads[0].entityType)
-        .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-        .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+      deleteQuery = bucket.organizationId === null
+        ? deleteQuery.where('organization_id', 'is', null)
+        : deleteQuery.where('organization_id', '=', bucket.organizationId)
+      deleteQuery = bucket.tenantId === null
+        ? deleteQuery.where('tenant_id', 'is', null)
+        : deleteQuery.where('tenant_id', '=', bucket.tenantId)
+      await deleteQuery
         .where('entity_id' as any, 'in', Array.from(changed))
-      await deleteQuery.execute()
+        .execute()
     }
     const payloadWithTimestamps = rows
       .filter((row) => changedRecordKeys.has(recordKeyOf(row)))

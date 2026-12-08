@@ -529,7 +529,7 @@ const createPaymentCommand: CommandHandler<
       // recalculates the order totals, so a stale parent must 409 before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
-        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId })
+        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
           await assertOrderCanBeCancelled(tx, order, {
             payment: {
@@ -568,7 +568,7 @@ const createPaymentCommand: CommandHandler<
         tx.persist(order)
       }
       if (input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -580,7 +580,7 @@ const createPaymentCommand: CommandHandler<
         tx.persist(order)
       }
       if (input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -878,21 +878,20 @@ const updatePaymentCommand: CommandHandler<
     )
     ensureSameScope(payment, resolvedOrganizationId, resolvedTenantId)
     const previousOrder = payment.order as SalesOrder | null
-    // Guard the parent order's aggregate version (Gap A): updating a payment
-    // recalculates the order totals, so a stale parent must 409 before mutating.
-    await enforceSalesDocumentOptimisticLock(ctx, previousOrder, SALES_RESOURCE_KIND_ORDER)
+    const previousOrderId = resolveRefId(previousOrder)
     if (input.documentStatusEntryId) {
+      await enforceSalesDocumentOptimisticLock(ctx, previousOrder, SALES_RESOURCE_KIND_ORDER)
       const targetOrder =
         input.orderId && input.orderId !== previousOrder?.id
           ? await findOneWithDecryption(em, SalesOrder, { id: input.orderId }, {}, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
           : previousOrder
-      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId })
+      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
       if (targetOrder && !isCancelledOrderStatus(targetOrder.status) && isCancelledOrderStatus(requestedOrderStatus)) {
         await assertOrderCanBeCancelled(em, targetOrder, {
           payment: {
             id: payment.id,
             status: input.statusEntryId !== undefined
-              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId })
+              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
               : payment.status ?? null,
             amount: input.amount !== undefined ? input.amount : payment.amount,
             capturedAmount: input.capturedAmount !== undefined ? input.capturedAmount : payment.capturedAmount,
@@ -906,22 +905,25 @@ const updatePaymentCommand: CommandHandler<
     // leave the payment and its allocations partially committed (#2336).
     const scope: PaymentScope = { tenantId: payment.tenantId, organizationId: payment.organizationId }
     const { lockedOrders, orderTotals } = await em.transactional(async (tx) => {
+      const lockedOrders = await lockPaymentOrders(
+        tx,
+        payment,
+        [
+          previousOrderId,
+          input.orderId,
+          (input.allocations ?? []).map((allocation) => allocation.orderId),
+        ],
+        scope,
+      )
+      const lockedPreviousOrder = previousOrderId ? lockedOrders.get(previousOrderId) : null
+      await enforceSalesDocumentOptimisticLock(ctx, lockedPreviousOrder, SALES_RESOURCE_KIND_ORDER)
+      const orderVersions = Array.from(lockedOrders.values(), (order) => ({ order, version: order.updatedAt.getTime() }))
       const status = input.statusEntryId !== undefined
         ? await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
         : undefined
       if (input.statusEntryId && !status) {
         throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
       }
-      const lockedOrders = await lockPaymentOrders(
-        tx,
-        payment,
-        [
-          previousOrder?.id,
-          input.orderId,
-          (input.allocations ?? []).map((allocation) => allocation.orderId),
-        ],
-        scope,
-      )
       if (input.orderId !== undefined) {
         if (!input.orderId) {
           payment.order = null
@@ -960,7 +962,7 @@ const updatePaymentCommand: CommandHandler<
         throw new CrudHttpError(400, { error: translate('sales.payments.order_required', 'Order is required for payments.') })
       }
       if (currentOrder && input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -972,7 +974,7 @@ const updatePaymentCommand: CommandHandler<
         tx.persist(currentOrder)
       }
       if (currentOrder && input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -1086,6 +1088,19 @@ const updatePaymentCommand: CommandHandler<
           })
           tx.persist(entity)
         }
+        if (!allocationInputs.length && currentOrder) {
+          const entity = tx.create(SalesPaymentAllocation, {
+            payment,
+            order: currentOrder,
+            invoice: null,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            amount: toNumericString(payment.amount) ?? '0',
+            currencyCode: payment.currencyCode,
+            metadata: null,
+          })
+          tx.persist(entity)
+        }
       } else if (input.amount !== undefined || input.currencyCode !== undefined) {
         // The caller changed the payment amount/currency without managing
         // allocations explicitly. A simple payment carries a single
@@ -1111,6 +1126,12 @@ const updatePaymentCommand: CommandHandler<
         }
       }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)
+      for (const { order, version } of orderVersions) {
+        if (order.updatedAt.getTime() > version) continue
+        await tx.nativeUpdate(SalesOrder, { id: order.id, ...scope }, {
+          updatedAt: new Date(Math.max(Date.now(), version + 1)),
+        })
+      }
       return { lockedOrders, orderTotals }
     })
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)

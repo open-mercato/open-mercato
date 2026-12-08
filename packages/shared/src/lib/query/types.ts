@@ -13,7 +13,7 @@ import type { ResolvedCustomFieldDefinitions } from '../crud/custom-field-defini
  * NULL column never does); an empty value list excludes nothing. Unsupported on `cf:*` keys, where
  * it compiles to `false`.
  */
-export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'exists' | 'overlap' | 'noverlap'
+export type FilterOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'like' | 'ilike' | 'not_ilike' | 'exists' | 'overlap' | 'noverlap'
 
 export enum SortDir {
   Asc = 'asc',
@@ -28,7 +28,12 @@ export type Filter = {
   value?: any
 }
 
-export type Sort = { field: FieldSelector; dir?: SortDir }
+export type Sort = {
+  field: FieldSelector
+  dir?: SortDir
+  /** Sort by the first non-null value from field and these fallback columns, in order. Base-table columns must have compatible SQL types. */
+  fallbackFields?: readonly FieldSelector[]
+}
 
 export type Page = { page?: number; pageSize?: number }
 
@@ -44,6 +49,7 @@ export type WhereOps<T> = {
   $nin?: T[]
   $like?: T extends string ? string : never
   $ilike?: T extends string ? string : never
+  $not?: { $ilike: T extends string ? string : never }
   $exists?: boolean
   $overlap?: T extends readonly (infer Element)[] ? Element[] : T[]
   $noverlap?: T extends readonly (infer Element)[] ? Element[] : T[]
@@ -106,6 +112,8 @@ export type QueryOptions = {
   fields?: FieldSelector[] // base fields and/or 'cf:<key>' for custom fields
   includeExtensions?: boolean | string[] // include all registered extensions or only specific ones by entity id
   includeCustomFields?: boolean | string[] // include all CFs or specific keys
+  /** Restrict custom selectors to active keys by entity and disable legacy unprefixed document reads. */
+  authorizedCustomFields?: Readonly<Record<string, readonly string[]>>
   // Accept classic array syntax or Mongo-style object syntax
   filters?: Filter[] | Where
   sort?: Sort[]
