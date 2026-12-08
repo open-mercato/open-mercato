@@ -15,6 +15,7 @@ Use `@open-mercato/queue` for all background job processing. MUST NOT implement 
 2. **MUST export `metadata`** with `{ queue, id?, concurrency? }` from every worker file
 3. **MUST test with both strategies** — verify workers process correctly with `local` and `async`
 4. **MUST coalesce recompute-from-state jobs** — give the queue a `coalesceBy: (payload) => '<entity>:<id>'` (or pass `{ coalesce: { key } }` per enqueue) for any job that recomputes an aggregate, projection or broadcast, so a burst of triggers runs it once and the last trigger still gets a run that sees it. Prefer `coalesceBy` on the queue: it is declared once and no call site can forget it. MUST NOT hand-roll coalescing inside the worker.
+5. **MUST pass BullMQ options through `bullMQOptions(...)`** (`@open-mercato/queue`) whenever code constructs a `bullmq` `Queue`, `Worker` or `QueueEvents` directly, so `REDIS_KEY_PREFIX` namespaces it. `packages/core/src/__tests__/redis-key-prefix-gate.test.ts` fails a file that imports `bullmq` without it.
 
 ## Ask First
 
