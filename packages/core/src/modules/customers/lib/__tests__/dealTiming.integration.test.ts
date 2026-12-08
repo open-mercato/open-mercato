@@ -24,6 +24,7 @@ describeWithPostgres('deal timing predicates against PostgreSQL', () => {
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
+      .withTmpFs({ '/var/lib/postgresql/data': 'rw' })
       .withEnvironment({ POSTGRES_DB: 'deal_timing', POSTGRES_USER: 'deal_timing', POSTGRES_PASSWORD: 'fixture' })
       .withExposedPorts(5432)
       .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
