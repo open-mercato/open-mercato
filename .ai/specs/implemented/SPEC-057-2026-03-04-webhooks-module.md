@@ -893,7 +893,7 @@ Checkout Pay Links is the reference use case for this rule set:
 
 #### Wildcard producer compatibility
 
-Outbound delivery uses the scope on the event-bus envelope. An organization-scoped producer supplies both identifiers from its persisted record, authorized operation, or a parent subscriber's matching trusted context. The webhook payload and event ID remain the event's public data. Senders that already explicitly publish a tenant-wide event retain their existing contract. A newly migrated producer with only one identifier does not opt into tenant-wide delivery.
+Outbound delivery uses the scope on the event-bus envelope. An organization-scoped producer supplies both identifiers from its persisted record, authorized operation, or a parent subscriber's matching trusted context. The webhook payload and event ID remain the event's public data. Senders that already explicitly publish a tenant-wide event retain their existing contract. A newly migrated producer with only one identifier does not opt into tenant-wide delivery. The event bus preserves the database invocation tenant for other subscribers and queue isolation. Outbound dispatch skips inline and queued events whose tenant came only from the database invocation.
 
 | Shipped producer families | Source of the routing decision |
 | --- | --- |

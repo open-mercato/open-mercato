@@ -20,3 +20,12 @@ export function matchingOrganizationEventScope(
   const matches = source.tenantId === event.tenantId && source.organizationId === event.organizationId
   return organizationEventScope(matches ? source : null)
 }
+
+/** @internal Queue-serializable provenance for a tenant supplied only by the database invocation. */
+export const databaseTenantInferred = { databaseTenantInferred: true } as const
+
+/** @internal Read only from emit options or subscriber context, never the event payload. */
+export function hasDatabaseInferredTenant(envelope: unknown): boolean {
+  return typeof envelope === 'object' && envelope !== null
+    && 'databaseTenantInferred' in envelope && envelope.databaseTenantInferred === true
+}

@@ -9,6 +9,7 @@
  * every subscribed webhook silently stopped firing.
  */
 
+import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 
@@ -305,8 +306,11 @@ describe('outbound dispatch through a real producer', () => {
     )
   })
 
-  it('keeps recipient-only notifications on the browser bridge and delivers organization-scoped webhooks', async () => {
-    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+  it.each([false, true])('preserves notification and webhook audiences with tenant database runtime %s', async (tenantRuntime) => {
+    const scope = { tenantId: '22222222-2222-4222-8222-222222222222', organizationId: 'org-1' }
+    const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const globals = globalThis as Record<symbol, unknown>
+    const previousRuntime = globals[runtimeKey]
     const recipientUserId = 'user-1'
     const bus = setUpIsolatedSubscriptions(scope)
     const tap = jest.fn()
@@ -326,10 +330,20 @@ describe('outbound dispatch through a real producer', () => {
     jest.mocked(getScopedNotificationRecipientUserIds).mockResolvedValue([recipientUserId])
     const input = { type: 'test.notification', title: 'Notice', recipientUserId }
     try {
+      if (tenantRuntime) {
+        delete globals[runtimeKey]
+        registerDatabaseRuntimeAdapter({
+          id: 'notifications-test', version: '1', configurationKey: '1',
+          configurePool: () => ({ ready: async () => undefined, dispose: () => undefined }),
+          currentContext: () => ({ kind: 'tenant', source: 'api', tenantId: scope.tenantId }),
+          run: (_context, callback) => callback(),
+        })
+      }
       await service.create(input, { tenantId: scope.tenantId, organizationId: null })
       expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
         tenantId: scope.tenantId, organizationId: null, recipientUserId,
-      }), undefined)
+      }), tenantRuntime ? { tenantId: scope.tenantId } : undefined)
+      expect(transaction.flush).toHaveBeenCalled()
       expect(createWebhookDelivery).not.toHaveBeenCalled()
 
       await service.create(input, scope)
@@ -340,7 +354,17 @@ describe('outbound dispatch through a real producer', () => {
         delivery.eventId, delivery.webhook.id,
       ])
       expect(deliveries).toEqual([['notifications.created', 'matching'], [NOTIFICATION_SSE_EVENTS.CREATED, 'matching']])
+
+      await bus.emit('test.tenant.announced', {}, { tenantId: scope.tenantId })
+      const tenantWide = jest.mocked(createWebhookDelivery).mock.calls
+        .filter(([delivery]) => delivery.eventId === 'test.tenant.announced')
+        .map(([delivery]) => delivery.webhook.id)
+      expect(tenantWide.sort()).toEqual(['matching', 'other-org'])
     } finally {
+      if (tenantRuntime) {
+        if (previousRuntime === undefined) delete globals[runtimeKey]
+        else globals[runtimeKey] = previousRuntime
+      }
       unsubscribe()
     }
   })

@@ -21,7 +21,7 @@ afterEach(() => { delete (globalThis as Record<symbol, unknown>)[key] })
 test('persists canonical invocation identity even for a server-only event with no options tenant', async () => {
   const bus = createEventBus({ resolve: (() => undefined) as never, queueStrategy: 'local' })
   await runWithDatabaseExecutionContext({ kind: 'tenant', source: 'api', tenantId }, () => bus.emit('extension.record.created', { tenantId: 'ignored-payload' }, { persistent: true }))
-  expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ tenantId }) }))
+  expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ options: expect.objectContaining({ tenantId, databaseTenantInferred: true }) }))
 })
 
 test('rejects conflicting explicit options before delivery or enqueue', async () => {
