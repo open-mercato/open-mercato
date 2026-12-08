@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Optional database read replicas (`DATABASE_READ_URL`)
+
+No database migration. No action needed: with `DATABASE_READ_URL` unset the application connects exactly as before.
+
+- New optional variables `DATABASE_READ_URL`, `DATABASE_READ_SOURCES`, `DB_READ_POOL_MIN`, `DB_READ_POOL_MAX`, `DATABASE_READ_FAILURE_COOLDOWN_MS` and `DATABASE_READ_MAX_LAG_MS`. Setting `DATABASE_READ_URL` routes opted-in reads (CRUD `GET`, the query engines, search, dashboard widget data) to healthy replicas. See [`apps/docs/docs/deployment/read-replicas.mdx`](apps/docs/docs/deployment/read-replicas.mdx).
+- New import path `@open-mercato/shared/lib/db/read-routing` (`withReadReplica`, `isReadReplicaEligible`, `markPrimarySticky`, `runReadWithFallback`, `hasRoutedReadsInScope`) for custom routes that want to opt in.
+- Runtime adapters (`registerDatabaseRuntimeAdapter`) may now see `configurePool` calls with pool ids `replica:<i>` (purpose `runtime`, tables `primary`). Treat unknown ids like `primary`.
+- A stale replica read is never written to the CRUD list cache or the dashboard widget cache.
+
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 
 No database migration.
