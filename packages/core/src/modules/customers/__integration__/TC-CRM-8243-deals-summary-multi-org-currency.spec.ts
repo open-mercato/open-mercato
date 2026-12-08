@@ -10,6 +10,8 @@ import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crm
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers', 'currencies', 'auth', 'directory'] }
+
 /**
  * TC-CRM-8243: deals KPI summary across several organizations (#8243). Extends TC-CRM-082.
  *
