@@ -628,10 +628,12 @@ export async function reindexSearchTokensForRecord(
         }
       }
     } catch (cfDefError) {
+      let savepointRecovered = false
       if (cfDefTrx && savepointCreated) {
         try {
           await sql.raw(`ROLLBACK TO SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
           await sql.raw(`RELEASE SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+          savepointRecovered = true
         } catch (rollbackError) {
           logger.warn('Failed to roll back custom_field_defs savepoint', {
             entityType: args.entityType,
@@ -651,6 +653,9 @@ export async function reindexSearchTokensForRecord(
         })
       } catch {
         // Telemetry failures must not break fail-closed custom_field_defs handling.
+      }
+      if (cfDefTrx && !savepointRecovered) {
+        throw cfDefError
       }
       encryptedCustomFields = null
     }

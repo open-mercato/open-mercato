@@ -646,7 +646,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
               : sql<boolean>`${sql.ref(`m.${tenantColumn}`)} = ${scope.tenantId}`,
           )
         } else {
-          predicates.push(sql<boolean>`${sql.ref(`m.${tenantColumn}`)} = st.tenant_id`)
+          predicates.push(sql<boolean>`${sql.ref(`m.${tenantColumn}`)} is not distinct from st.tenant_id`)
         }
 
         appendOrganizationPredicates(predicates, sql.ref(`m.${organizationColumn}`), scope, orgIds)

@@ -384,7 +384,7 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
     expect(sqlText).toContain('"m"."organization_id" is not distinct from st.organization_id')
   })
 
-  it('Low-7a: binds m.<tenantCol> = st.tenant_id and m.<orgCol> IS NOT DISTINCT FROM st.organization_id on legacy cross-tenant mapToEntityIds', async () => {
+  it('Low-7a: binds m.<tenantCol> IS NOT DISTINCT FROM st.tenant_id and m.<orgCol> IS NOT DISTINCT FROM st.organization_id on legacy cross-tenant mapToEntityIds', async () => {
     const { db, executed } = createCapturingKysely([{ entity_id: 'ent-1' }])
     await findEntityIdsBySearchTokensAcrossSources({
       db,
@@ -407,7 +407,7 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
 
     expect(executed).toHaveLength(1)
     const sqlText = executed[0].sql.toLowerCase()
-    expect(sqlText).toContain('"m"."custom_tenant_id" = st.tenant_id')
+    expect(sqlText).toContain('"m"."custom_tenant_id" is not distinct from st.tenant_id')
     expect(sqlText).toContain('"m"."custom_org_id" is not distinct from st.organization_id')
   })
 
