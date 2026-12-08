@@ -17,6 +17,8 @@ import { resolveBackupWorkspaceId } from './workspace'
 
 const logger = createLogger('backups').child({ component: 'deletionService' })
 const ENGINE_BACKUP_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const MINIMUM_DELETION_TIMEOUT_MS = 10 * 60 * 1000
+const DELETION_TRANSACTION_GRACE_MS = 5000
 
 type DeletionAdmission =
   | { kind: 'claimed'; claim: BackupDeletionClaim }
@@ -145,16 +147,29 @@ export async function executeBackupDeletion(
     if (claim.workerOwned !== options.workerOwned || !matchesDeletionTarget(run, claim, config)) {
       throw new BackupStorageError('delete_failed', 'Backup deletion target or recovery worker changed')
     }
+    const timeoutMs = Math.max(
+      MINIMUM_DELETION_TIMEOUT_MS,
+      config.target?.kind === 's3' ? config.target.timeoutMs ?? 0 : 0,
+    )
+    if (typeof tx.execute === 'function') {
+      await tx.execute("select set_config('idle_in_transaction_session_timeout', ?, true)", [
+        `${timeoutMs + DELETION_TRANSACTION_GRACE_MS}ms`,
+      ])
+    }
+    const signal = AbortSignal.timeout(timeoutMs)
     const cleanup = claim.workerOwned ? await prepareWorkerCleanup(config, run) : null
     try {
+      signal.throwIfAborted()
       if (run.storagePrefix && config.target) {
         const storage = options.storage ?? createBackupArtifactStorage(config.target)
-        await storage.deleteArtifact(run.storagePrefix)
+        await storage.deleteArtifact(run.storagePrefix, signal)
       }
+      signal.throwIfAborted()
       await cleanup?.remove()
     } finally {
       await cleanup?.release?.()
     }
+    signal.throwIfAborted()
     run.status = 'deleted'
     run.resumable = false
     run.recoveryWorkspace = null

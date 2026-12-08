@@ -26,7 +26,7 @@ async function withDeleteFixture(
     entities: [BackupRun],
     metadataProvider: ReflectMetadataProvider,
     schema,
-    driverOptions: { options: `-c search_path=${schema}` },
+    driverOptions: { options: `-c search_path=${schema} -c idle_in_transaction_session_timeout=1000` },
   })
   const tempDir = await mkdtemp(join(tmpdir(), 'om-backups-delete-'))
   try {
@@ -141,6 +141,7 @@ for (const mode of ['partial', 'upload-only'] as const) {
         await expect(claimBackupResume(em.fork(), run.id, config)).resolves.toEqual({ kind: 'not_resumable' })
         await expect(lstat(storageDir)).resolves.toBeDefined()
         await expect(lstat(identityPath)).resolves.toBeDefined()
+        await new Promise<void>((resolve) => setTimeout(resolve, 1100))
       } finally {
         resumeRemoteDelete()
         await deletion

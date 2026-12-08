@@ -124,6 +124,17 @@ it('retries a guard-refused delete without writing before the guard allows it', 
   expect(flashMock).toHaveBeenCalledWith('Backup archive deleted.', 'success')
 })
 
+it('acknowledges queued deletion without reporting that the archive is already deleted', async () => {
+  mockRunList(() => [{ id: 'existing', status: 'failed', updatedAt: '2026-12-07', verifyStatus: 'none' }])
+  writeMock.mockResolvedValueOnce({ ok: true, result: { status: 'deletion_queued' } })
+
+  render(<BackupsPageClient />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete existing' }))
+
+  await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Backup archive deletion queued.', 'success'))
+  expect(flashMock).not.toHaveBeenCalledWith('Backup archive deleted.', 'success')
+})
+
 it('discovers and follows a scheduled backup from an idle page without an SSE event', async () => {
   jest.useFakeTimers()
   let items: TestRun[] = []

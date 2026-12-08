@@ -28,8 +28,9 @@ async function cleanupRun(storage: ReturnType<typeof createBackupArtifactStorage
 }
 
 test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion', () => {
-  test('completes and verifies an encrypted backup through the UI and queue', async ({ browser, page, request }) => {
+  test('completes and verifies an encrypted backup through the UI and queue', async ({ baseURL, browser, page, request }) => {
     test.skip(process.env.OM_BACKUPS_INTEGRATION_FIXTURE !== '1', 'Requires an isolated app, source database, directory target, and test age identity')
+    test.setTimeout(60_000)
     const token = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')
     expect(tokenTenantId(token)).toEqual(expect.any(String))
@@ -45,7 +46,7 @@ test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion
     }
     const storage = createBackupArtifactStorage(config.target)
     const runIds: string[] = []
-    const adminContext = await browser.newContext()
+    const adminContext = await browser.newContext({ baseURL })
     const adminPage = await adminContext.newPage()
     const waitForCompletedRun = async (runId: string) => {
       await drainIntegrationQueue('backups-run')
