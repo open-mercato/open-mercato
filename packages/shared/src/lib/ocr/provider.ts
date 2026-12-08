@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildIsolatedOcrCommand, type OcrCliIsolation } from './cli-isolation'
+import { parseBooleanWithDefault } from '../boolean'
 import { createLogger } from '../logger'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import { safeOutboundFetch, UnsafeOutboundUrlError } from '../url-safety'
@@ -18,6 +19,7 @@ export { isolatedOcrImagePath } from './cli-isolation'
 
 export const OCR_PROVIDER_CONTRACT_VERSION = 1 as const
 export const OCR_PROVIDER_ENV = 'OM_DOCUMENT_OCR_PROVIDER'
+export const ENTERPRISE_OCR_MODULES_ENV = 'OM_ENABLE_ENTERPRISE_MODULES'
 export const OCR_PROVIDER_OFF_VALUE = 'off'
 export const DEFAULT_OCR_PROVIDER_ID = 'open-mercato/openai'
 export const DEFAULT_OCR_MAX_OUTPUT_CHARS = 200_000
@@ -113,6 +115,8 @@ export type OcrProviderHost = {
   signal: AbortSignal
   deadlineMs: number
   logger: OcrProviderLogger
+  /** Resolved Enterprise activation flag for the active environment; defaults to reading OM_ENABLE_ENTERPRISE_MODULES. */
+  enterpriseEnabled?: boolean
 }
 
 /**
@@ -208,6 +212,7 @@ export type OcrProviderManifestLoader = () => Promise<OcrProviderManifest>
 export type OcrDeploymentReasonCode =
   | 'disabled_by_operator'
   | 'missing_openai_key'
+  | 'edition_unavailable'
   | 'not_registered'
   | 'invalid_selection'
   | 'invalid_settings'
@@ -1018,11 +1023,44 @@ async function loadRegistrations(): Promise<OcrProviderRegistration[]> {
   return validated
 }
 
+export function isEnterpriseOcrProviderEnabled(env: OcrProviderEnv = process.env): boolean {
+  return parseBooleanWithDefault(env[ENTERPRISE_OCR_MODULES_ENV], false)
+}
+
+export function createEnterpriseOcrUnavailableError(providerId: string): OcrProviderError {
+  return new OcrProviderError(
+    'edition_unavailable',
+    `[ocr] OCR provider "${providerId}" is an Open Mercato Enterprise provider and requires a valid commercial license with ${ENTERPRISE_OCR_MODULES_ENV}=true across web, workers, and CLI. No fallback provider is used.`,
+  )
+}
+
+/**
+ * Defense-in-depth runtime gate for Enterprise-licensed OCR provider packages.
+ * Call inside `create(settings, host)` in addition to the host-level check before `load()`.
+ */
+export function assertEnterpriseOcrProviderEnabled(
+  providerId: string,
+  hostOrEnv?: Pick<OcrProviderHost, 'enterpriseEnabled'> | OcrProviderEnv,
+): void {
+  if (hostOrEnv && 'enterpriseEnabled' in hostOrEnv && typeof hostOrEnv.enterpriseEnabled === 'boolean') {
+    if (!hostOrEnv.enterpriseEnabled) {
+      throw createEnterpriseOcrUnavailableError(providerId)
+    }
+    return
+  }
+  const env = (hostOrEnv && !('enterpriseEnabled' in hostOrEnv) ? hostOrEnv : process.env) as OcrProviderEnv
+  if (!isEnterpriseOcrProviderEnabled(env)) {
+    throw createEnterpriseOcrUnavailableError(providerId)
+  }
+}
+
 function errorCodeToReason(code: OcrProviderErrorCode, isDefaultOpenAiMissingKey: boolean): OcrDeploymentReasonCode {
   if (isDefaultOpenAiMissingKey) return 'missing_openai_key'
   switch (code) {
     case 'provider_disabled':
       return 'disabled_by_operator'
+    case 'edition_unavailable':
+      return 'edition_unavailable'
     case 'invalid_selection':
       return 'invalid_selection'
     case 'not_registered':
@@ -1046,6 +1084,26 @@ async function instantiateRegistration(
   mode: 'default' | 'explicit',
   env: OcrProviderEnv,
 ): Promise<ResolvedOcrProvider> {
+  const enterpriseEnabled = isEnterpriseOcrProviderEnabled(env)
+  if (registration.edition === 'enterprise' && !enterpriseEnabled) {
+    return {
+      kind: 'unavailable',
+      mode,
+      error: createEnterpriseOcrUnavailableError(registration.id),
+      snapshot: {
+        mode,
+        status: 'unavailable',
+        providerId: registration.id,
+        label: registration.label,
+        packageName: registration.packageName,
+        packageVersion: registration.packageVersion,
+        processingLocation: registration.processingLocation,
+        acceptsPartitionModelOverride: registration.acceptsPartitionModelOverride,
+        reasonCode: 'edition_unavailable',
+      },
+    }
+  }
+
   let definition: OcrProviderDefinition
   try {
     definition = await registration.load()
@@ -1168,6 +1226,7 @@ async function instantiateRegistration(
       signal: controller.signal,
       deadlineMs: DEFAULT_OCR_STARTUP_TIMEOUT_MS,
       logger: createLogger('ocr').child({ provider: registration.id }),
+      enterpriseEnabled,
     })
     const snapshot: OcrDeploymentSnapshot = {
       mode,
@@ -1219,7 +1278,8 @@ function buildCacheKey(selection: OcrProviderSelection, env: OcrProviderEnv): st
   const selectionKey = selection.kind === 'explicit' ? `explicit:${selection.id}` : selection.kind
   // Include key env indicators so unit tests toggling env vars don't get stale default snapshots.
   const openaiPresent = Boolean(env.OPENAI_API_KEY?.trim()) ? '1' : '0'
-  return `${selectionKey}|openai=${openaiPresent}|model=${env.OCR_MODEL ?? ''}|prompt=${env.OCR_DEFAULT_PROMPT ? '1' : '0'}`
+  const enterpriseEnabled = isEnterpriseOcrProviderEnabled(env) ? '1' : '0'
+  return `${selectionKey}|ent=${enterpriseEnabled}|openai=${openaiPresent}|model=${env.OCR_MODEL ?? ''}|prompt=${env.OCR_DEFAULT_PROMPT ? '1' : '0'}`
 }
 
 /**

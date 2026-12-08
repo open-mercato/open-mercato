@@ -187,6 +187,7 @@
   "attachments.partitions.ocrDisclosure.externalTitle": "외부 OCR 처리 ({{provider}})",
   "attachments.partitions.ocrDisclosure.onHostDescription": "스캔된 페이지는 외부 OCR 서비스로 이미지를 전송하지 않고 이 배포에서 로컬로 처리됩니다. 모델 설정은 배포 운영자가 관리합니다.",
   "attachments.partitions.ocrDisclosure.onHostTitle": "온호스트 OCR 처리 ({{provider}})",
+  "attachments.partitions.ocrDisclosure.reason.edition_unavailable": "이 OCR 공급자를 사용하려면 Open Mercato Enterprise 라이선스와 OM_ENABLE_ENTERPRISE_MODULES=true 설정이 필요합니다. 파티션 저장은 가능하지만 Enterprise가 활성화될 때까지 페이지 OCR이 실행되지 않습니다.",
   "attachments.partitions.ocrDisclosure.reason.invalid_selection": "OM_DOCUMENT_OCR_PROVIDER 값이 올바르지 않습니다. 배포 구성을 확인하세요.",
   "attachments.partitions.ocrDisclosure.reason.invalid_settings": "선택한 OCR 공급자에 필요한 배포 설정 또는 자격 증명이 누락되었습니다.",
   "attachments.partitions.ocrDisclosure.reason.load_failed": "구성된 OCR 공급자를 로드하지 못했습니다.",

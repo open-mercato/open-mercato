@@ -559,7 +559,7 @@ export const TEMPLATE_CONTENT_TRANSFORMS: Record<string, (content: string) => st
       )
       .replace(
         /  \/\/ <template-strip:optional-ocr-providers>[\s\S]*?  \/\/ <\/template-strip:optional-ocr-providers>\n/,
-        '  // Optional first-party providers (install package first): @open-mercato/ocr-provider-tesseract,\n  // @open-mercato/ocr-provider-ollama, @open-mercato/ocr-provider-openrouter, @open-mercato/ocr-provider-azure,\n  // @open-mercato/ocr-provider-google, @open-mercato/ocr-provider-claude, @open-mercato/ocr-provider-antigravity,\n  // @open-mercato/ocr-provider-codex.\n',
+        '  // Enterprise first-party OCR providers (commercial license + OM_ENABLE_ENTERPRISE_MODULES=true required;\n  // install from your Enterprise distribution first): @open-mercato/enterprise-ocr-provider-tesseract,\n  // @open-mercato/enterprise-ocr-provider-ollama, @open-mercato/enterprise-ocr-provider-openrouter,\n  // @open-mercato/enterprise-ocr-provider-azure, @open-mercato/enterprise-ocr-provider-google,\n  // @open-mercato/enterprise-ocr-provider-claude, @open-mercato/enterprise-ocr-provider-antigravity,\n  // @open-mercato/enterprise-ocr-provider-codex.\n',
       ),
   // Standalone template has shallower node_modules path than monorepo app.
   'app/globals.css': (content) => content.replaceAll('../../../../node_modules/', '../../node_modules/'),

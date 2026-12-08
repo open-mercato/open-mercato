@@ -187,6 +187,7 @@
   "attachments.partitions.ocrDisclosure.externalTitle": "Zewnętrzne przetwarzanie OCR ({{provider}})",
   "attachments.partitions.ocrDisclosure.onHostDescription": "Kwalifikujące się skany są przetwarzane lokalnie na serwerze wdrożenia bez wysyłania obrazów stron do zewnętrznej usługi OCR. Ustawienia modelu dostawcy są zarządzane przez operatora.",
   "attachments.partitions.ocrDisclosure.onHostTitle": "Lokalne przetwarzanie OCR ({{provider}})",
+  "attachments.partitions.ocrDisclosure.reason.edition_unavailable": "Ten dostawca OCR wymaga licencji Open Mercato Enterprise oraz zmiennej OM_ENABLE_ENTERPRISE_MODULES=true. Zapis partycji jest możliwy, ale OCR stron nie uruchomi się do czasu włączenia Enterprise.",
   "attachments.partitions.ocrDisclosure.reason.invalid_selection": "OM_DOCUMENT_OCR_PROVIDER ma nieprawidłową wartość. Sprawdź konfigurację wdrożenia.",
   "attachments.partitions.ocrDisclosure.reason.invalid_settings": "Wybranemu dostawcy OCR brakuje wymaganych ustawień lub poświadczeń wdrożenia.",
   "attachments.partitions.ocrDisclosure.reason.load_failed": "Nie udało się załadować skonfigurowanego dostawcy OCR w tym wdrożeniu.",

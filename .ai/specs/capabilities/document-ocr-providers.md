@@ -40,9 +40,14 @@ The attachment partition dialog SHALL display the deployment's configured OCR pr
 
 Source: .ai/specs/2026-12-07-document-ocr-providers.md
 
-## Requirement: Multi-driver Ollama, cloud API, and hardened CLI OCR providers
+## Requirement: Multi-driver Ollama, cloud API, and hardened CLI OCR providers (Enterprise-licensed)
 
-First-party npm packages SHALL implement the v1 `@open-mercato/shared/lib/ocr/provider` contract across `@open-mercato/ocr-provider-openai` (default), `@open-mercato/ocr-provider-tesseract`, `@open-mercato/ocr-provider-ollama` (`ollama-chat`, `ollama-generate`, `openai-compatible`; default `qwen4:latest`, `think: false`, dynamic `on-host`/`external`), `@open-mercato/ocr-provider-openrouter`, `@open-mercato/ocr-provider-azure` (`vision-read`, `document-intelligence`, `openai-vision`), `@open-mercato/ocr-provider-google` (`cloud-vision`, `gemini-vision`), `@open-mercato/ocr-provider-claude` (`api` & hardened `cli`), `@open-mercato/ocr-provider-antigravity` (`agy` CLI), and `@open-mercato/ocr-provider-codex` (`codex` CLI), enforcing SSRF/redirect rejection for HTTP transports and explicit env allowlists, shell-free execution, `--` argument separation, tool lockdown, and `0o700` temp directory cleanup for CLI transports.
+First-party npm packages SHALL implement the v1 `@open-mercato/shared/lib/ocr/provider` contract across `@open-mercato/ocr-provider-openai` (the sole OSS MIT default, `edition: "oss"`) and eight commercial Enterprise packages named under `packages/enterprise-*` (`edition: "enterprise"`, `private: true`, `license: "SEE LICENSE IN LICENSE.md"`, gated at runtime by `OM_ENABLE_ENTERPRISE_MODULES=true`): `@open-mercato/enterprise-ocr-provider-tesseract`, `@open-mercato/enterprise-ocr-provider-ollama` (`ollama-chat`, `ollama-generate`, `openai-compatible`; default `qwen4:latest`, `think: false`, dynamic `on-host`/`external`), `@open-mercato/enterprise-ocr-provider-openrouter`, `@open-mercato/enterprise-ocr-provider-azure` (`vision-read`, `document-intelligence`, `openai-vision`), `@open-mercato/enterprise-ocr-provider-google` (`cloud-vision`, `gemini-vision`), `@open-mercato/enterprise-ocr-provider-claude` (`api` & hardened `cli`), `@open-mercato/enterprise-ocr-provider-antigravity` (`agy` CLI), and `@open-mercato/enterprise-ocr-provider-codex` (`codex` CLI), enforcing SSRF/redirect rejection for HTTP transports and explicit env allowlists, shell-free execution, `--` argument separation, tool lockdown, and `0o700` temp directory cleanup for CLI transports.
+
+### Scenario: Enterprise activation gate blocks commercial providers when Enterprise is off
+
+- WHEN `OM_ENABLE_ENTERPRISE_MODULES` is unset or `false` and `OM_DOCUMENT_OCR_PROVIDER` selects any Enterprise OCR provider (e.g. `open-mercato/ollama` or `open-mercato/tesseract`)
+- THEN the host rejects selection before calling `load()` or `settings()` with `OcrProviderError('edition_unavailable')`, never falls back to OpenAI, and the partition settings UI discloses that an Enterprise license and `OM_ENABLE_ENTERPRISE_MODULES=true` are required.
 
 ### Scenario: Conformance and isolation across all first-party OCR packages
 

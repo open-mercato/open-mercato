@@ -2,11 +2,13 @@
 
 import { z } from 'zod'
 import {
+  assertEnterpriseOcrProviderEnabled,
   buildAllowlistedCliEnv,
   closeManagedOcrProvider,
   DEFAULT_OCR_PROVIDER_ID,
   defineOcrProvider,
   defineOcrProviderRegistration,
+  ENTERPRISE_OCR_MODULES_ENV,
   extensionForOcrMediaType,
   getOcrDeploymentSnapshot,
   isLoopbackUrl,
@@ -266,6 +268,78 @@ describe('shared OCR provider contract and runtime', () => {
       expect(imagePath.endsWith('/page.png')).toBe(true)
     })
     expect(fs.existsSync(capturedDir)).toBe(false)
+  })
+
+  it('blocks Enterprise OCR providers before load() and settings() unless OM_ENABLE_ENTERPRISE_MODULES=true', async () => {
+    const loadSpy = jest.fn(async () =>
+      createFakeProviderDef({
+        id: 'open-mercato/enterprise-fake',
+        edition: 'enterprise',
+        create: (settings, host) => {
+          assertEnterpriseOcrProviderEnabled('open-mercato/enterprise-fake', host)
+          return {
+            id: 'open-mercato/enterprise-fake',
+            label: 'Enterprise Fake OCR',
+            processingLocation: 'on-host',
+            acceptsPartitionModelOverride: false,
+            supportedMediaTypes: ['image/png'],
+            async recognizePage() {
+              return { text: `Enterprise:${settings.token}` }
+            },
+          }
+        },
+      }),
+    )
+    const settingsSpy = jest.fn(() => ({ token: 'ent-ok' }))
+    setOcrProviderRegistrations([
+      defineOcrProviderRegistration({
+        packageMetadata: {
+          name: '@open-mercato/ocr-provider-enterprise-fake',
+          version: '0.11.0',
+          openMercato: {
+            ocrProvider: {
+              contractVersion: 1,
+              id: 'open-mercato/enterprise-fake',
+              edition: 'enterprise',
+              label: 'Enterprise Fake OCR',
+              processingLocation: 'on-host',
+              acceptsPartitionModelOverride: false,
+            },
+          },
+        },
+        load: loadSpy,
+        settings: settingsSpy,
+      }),
+    ])
+
+    const denied = await resolveManagedOcrProvider({
+      [OCR_PROVIDER_ENV]: 'open-mercato/enterprise-fake',
+      OPENAI_API_KEY: 'sk-must-not-fallback',
+    })
+    expect(denied.kind).toBe('unavailable')
+    if (denied.kind === 'unavailable') {
+      expect(denied.error.code).toBe('edition_unavailable')
+      expect(denied.snapshot.reasonCode).toBe('edition_unavailable')
+    }
+    expect(loadSpy).not.toHaveBeenCalled()
+    expect(settingsSpy).not.toHaveBeenCalled()
+
+    const allowed = await resolveManagedOcrProvider({
+      [OCR_PROVIDER_ENV]: 'open-mercato/enterprise-fake',
+      [ENTERPRISE_OCR_MODULES_ENV]: 'true',
+    })
+    expect(allowed.kind).toBe('provider')
+    expect(loadSpy).toHaveBeenCalledTimes(1)
+    expect(settingsSpy).toHaveBeenCalledTimes(1)
+
+    const deniedAgain = await resolveManagedOcrProvider({
+      [OCR_PROVIDER_ENV]: 'open-mercato/enterprise-fake',
+      [ENTERPRISE_OCR_MODULES_ENV]: 'false',
+    })
+    expect(deniedAgain.kind).toBe('unavailable')
+    if (deniedAgain.kind === 'unavailable') {
+      expect(deniedAgain.error.code).toBe('edition_unavailable')
+    }
   })
 
   it('passes the shared conformance suite on a conforming provider', async () => {

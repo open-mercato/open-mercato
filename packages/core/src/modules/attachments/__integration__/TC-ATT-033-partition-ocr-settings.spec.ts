@@ -15,9 +15,14 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 const settingsPage = '/backend/config/attachments'
 const partitionsApi = '/api/attachments/partitions'
 const selectedModel = 'GPT-4o Mini (Faster, Lower Cost)'
+const enterpriseEnabled = /^(1|true|yes|y|on|enable|enabled)$/i.test(
+  process.env.OM_ENABLE_ENTERPRISE_MODULES?.trim() ?? '',
+)
 const expectedBySelection = {
   '': { status: /^(external|unavailable)$/, text: /OpenAI/i, modelPicker: true },
-  'open-mercato/tesseract': { status: 'on-host', text: /Tesseract/, modelPicker: false },
+  'open-mercato/tesseract': enterpriseEnabled
+    ? { status: 'on-host', text: /Tesseract/, modelPicker: false }
+    : { status: 'unavailable', text: /OM_ENABLE_ENTERPRISE_MODULES=true/, modelPicker: false },
   off: { status: 'disabled', text: /disabled by deployment/, modelPicker: false },
   'qa/missing-ocr-provider': { status: 'unavailable', text: /not registered/, modelPicker: false },
 } as const

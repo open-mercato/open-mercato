@@ -25,7 +25,7 @@ describe('AttachmentOcrDisclosure', () => {
           status: 'ready',
           providerId: 'open-mercato/ollama',
           label: 'Ollama (qwen4:latest)',
-          packageName: '@open-mercato/ocr-provider-ollama',
+          packageName: '@open-mercato/enterprise-ocr-provider-ollama',
           packageVersion: '0.11.0',
           processingLocation: 'on-host',
           acceptsPartitionModelOverride: false,
@@ -84,7 +84,7 @@ describe('AttachmentOcrDisclosure', () => {
           status: 'unavailable',
           providerId: 'open-mercato/tesseract',
           label: 'Tesseract (On-Host)',
-          packageName: '@open-mercato/ocr-provider-tesseract',
+          packageName: '@open-mercato/enterprise-ocr-provider-tesseract',
           packageVersion: '0.11.0',
           processingLocation: 'on-host',
           acceptsPartitionModelOverride: false,
@@ -94,5 +94,23 @@ describe('AttachmentOcrDisclosure', () => {
     )
     expect(unavailableHtml).toContain('data-ocr-status="unavailable"')
     expect(unavailableHtml).toContain('missing required deployment settings')
+
+    const enterpriseRequiredHtml = renderToStaticMarkup(
+      <AttachmentOcrDisclosure
+        snapshot={{
+          mode: 'explicit',
+          status: 'unavailable',
+          providerId: 'open-mercato/ollama',
+          label: 'Ollama (Qwen / Open-Source VLM)',
+          packageName: '@open-mercato/enterprise-ocr-provider-ollama',
+          packageVersion: '0.11.0',
+          processingLocation: 'on-host',
+          acceptsPartitionModelOverride: false,
+          reasonCode: 'edition_unavailable',
+        }}
+      />,
+    )
+    expect(enterpriseRequiredHtml).toContain('data-ocr-status="unavailable"')
+    expect(enterpriseRequiredHtml).toContain('OM_ENABLE_ENTERPRISE_MODULES=true')
   })
 })

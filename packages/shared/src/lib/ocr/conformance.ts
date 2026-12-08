@@ -37,11 +37,12 @@ export function hasOcrConformanceSandbox(): boolean {
   return result.status === 0
 }
 
-function createSilentHost(deadlineMs = 10_000) {
+function createSilentHost(deadlineMs = 10_000, enterpriseEnabled = false) {
   const controller = new AbortController()
   return {
     signal: controller.signal,
     deadlineMs,
+    enterpriseEnabled,
     logger: {
       debug: () => undefined,
       info: () => undefined,
@@ -72,6 +73,9 @@ export async function verifyOcrProviderConformance<TSettings>(
     if (registration.contractVersion !== OCR_PROVIDER_CONTRACT_VERSION) {
       throw new Error(`Unexpected contractVersion: ${registration.contractVersion}`)
     }
+    if (registration.edition !== ctx.provider.edition) {
+      throw new Error(`Registration edition "${registration.edition}" !== provider edition "${ctx.provider.edition}"`)
+    }
 
     // 2. Invalid settings fail schema validation cleanly
     const badParse = ctx.provider.settingsSchema.safeParse(ctx.invalidSettings)
@@ -88,7 +92,25 @@ export async function verifyOcrProviderConformance<TSettings>(
       )
     }
 
-    instance = await ctx.provider.create(goodParse.data, createSilentHost())
+    // 3b. Enterprise providers MUST fail closed when Enterprise activation is disabled
+    if (ctx.provider.edition === 'enterprise') {
+      let enterpriseGateErr: unknown = null
+      try {
+        await ctx.provider.create(goodParse.data, createSilentHost(10_000, false))
+      } catch (error) {
+        enterpriseGateErr = error
+      }
+      if (!isOcrProviderError(enterpriseGateErr) || enterpriseGateErr.code !== 'edition_unavailable') {
+        throw new Error(
+          `Expected Enterprise provider ${ctx.provider.id} to reject create() with OcrProviderError('edition_unavailable') when Enterprise is disabled, got ${String(enterpriseGateErr)}`,
+        )
+      }
+    }
+
+    instance = await ctx.provider.create(
+      goodParse.data,
+      createSilentHost(10_000, ctx.provider.edition === 'enterprise'),
+    )
     if (instance.id !== ctx.provider.id) {
       throw new Error(`Instance id "${instance.id}" !== definition id "${ctx.provider.id}"`)
     }

@@ -187,6 +187,7 @@
   "attachments.partitions.ocrDisclosure.externalTitle": "Externe OCR-Verarbeitung ({{provider}})",
   "attachments.partitions.ocrDisclosure.onHostDescription": "Gescannte Seiten werden lokal auf diesem Host verarbeitet, ohne Seitenbilder an externe OCR-Dienste zu senden. Modelloptionen werden vom Betreiber verwaltet.",
   "attachments.partitions.ocrDisclosure.onHostTitle": "Lokale OCR-Verarbeitung ({{provider}})",
+  "attachments.partitions.ocrDisclosure.reason.edition_unavailable": "Dieser OCR-Anbieter erfordert eine Open Mercato Enterprise-Lizenz und OM_ENABLE_ENTERPRISE_MODULES=true. Speichern bleibt möglich, aber Seiten-OCR wird erst nach Aktivierung von Enterprise ausgeführt.",
   "attachments.partitions.ocrDisclosure.reason.invalid_selection": "OM_DOCUMENT_OCR_PROVIDER hat einen ungültigen Wert. Prüfen Sie die Deployment-Konfiguration.",
   "attachments.partitions.ocrDisclosure.reason.invalid_settings": "Dem gewählten OCR-Anbieter fehlen erforderliche Einstellungen oder Zugangsdaten.",
   "attachments.partitions.ocrDisclosure.reason.load_failed": "Der konfigurierte OCR-Anbieter konnte nicht geladen werden.",

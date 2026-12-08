@@ -134,15 +134,15 @@ COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
-COPY packages/ocr-provider-antigravity/package.json ./packages/ocr-provider-antigravity/
-COPY packages/ocr-provider-azure/package.json ./packages/ocr-provider-azure/
-COPY packages/ocr-provider-claude/package.json ./packages/ocr-provider-claude/
-COPY packages/ocr-provider-codex/package.json ./packages/ocr-provider-codex/
-COPY packages/ocr-provider-google/package.json ./packages/ocr-provider-google/
-COPY packages/ocr-provider-ollama/package.json ./packages/ocr-provider-ollama/
+COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
+COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
+COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
+COPY packages/enterprise-ocr-provider-codex/package.json ./packages/enterprise-ocr-provider-codex/
+COPY packages/enterprise-ocr-provider-google/package.json ./packages/enterprise-ocr-provider-google/
+COPY packages/enterprise-ocr-provider-ollama/package.json ./packages/enterprise-ocr-provider-ollama/
+COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterprise-ocr-provider-openrouter/
+COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
-COPY packages/ocr-provider-openrouter/package.json ./packages/ocr-provider-openrouter/
-COPY packages/ocr-provider-tesseract/package.json ./packages/ocr-provider-tesseract/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -298,15 +298,15 @@ COPY packages/gateway-stripe/package.json ./packages/gateway-stripe/
 COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
 COPY packages/marketing-automation/package.json ./packages/marketing-automation/
-COPY packages/ocr-provider-antigravity/package.json ./packages/ocr-provider-antigravity/
-COPY packages/ocr-provider-azure/package.json ./packages/ocr-provider-azure/
-COPY packages/ocr-provider-claude/package.json ./packages/ocr-provider-claude/
-COPY packages/ocr-provider-codex/package.json ./packages/ocr-provider-codex/
-COPY packages/ocr-provider-google/package.json ./packages/ocr-provider-google/
-COPY packages/ocr-provider-ollama/package.json ./packages/ocr-provider-ollama/
+COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
+COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
+COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
+COPY packages/enterprise-ocr-provider-codex/package.json ./packages/enterprise-ocr-provider-codex/
+COPY packages/enterprise-ocr-provider-google/package.json ./packages/enterprise-ocr-provider-google/
+COPY packages/enterprise-ocr-provider-ollama/package.json ./packages/enterprise-ocr-provider-ollama/
+COPY packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterprise-ocr-provider-openrouter/
+COPY packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
-COPY packages/ocr-provider-openrouter/package.json ./packages/ocr-provider-openrouter/
-COPY packages/ocr-provider-tesseract/package.json ./packages/ocr-provider-tesseract/
 COPY packages/onboarding/package.json ./packages/onboarding/
 COPY packages/queue/package.json ./packages/queue/
 COPY packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/
@@ -400,15 +400,15 @@ COPY --from=dev-build /app/packages/cache-provider-memory/dist /opt/prebuilt/dis
 COPY --from=dev-build /app/packages/cache-provider-redis-legacy/dist /opt/prebuilt/dist/cache-provider-redis-legacy
 COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dist/cache-provider-sqlite
 COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms-driver-vault
-COPY --from=dev-build /app/packages/ocr-provider-antigravity/dist /opt/prebuilt/dist/ocr-provider-antigravity
-COPY --from=dev-build /app/packages/ocr-provider-azure/dist /opt/prebuilt/dist/ocr-provider-azure
-COPY --from=dev-build /app/packages/ocr-provider-claude/dist /opt/prebuilt/dist/ocr-provider-claude
-COPY --from=dev-build /app/packages/ocr-provider-codex/dist /opt/prebuilt/dist/ocr-provider-codex
-COPY --from=dev-build /app/packages/ocr-provider-google/dist /opt/prebuilt/dist/ocr-provider-google
-COPY --from=dev-build /app/packages/ocr-provider-ollama/dist /opt/prebuilt/dist/ocr-provider-ollama
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-antigravity/dist /opt/prebuilt/dist/enterprise-ocr-provider-antigravity
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-azure/dist /opt/prebuilt/dist/enterprise-ocr-provider-azure
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-claude/dist /opt/prebuilt/dist/enterprise-ocr-provider-claude
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-codex/dist /opt/prebuilt/dist/enterprise-ocr-provider-codex
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-google/dist /opt/prebuilt/dist/enterprise-ocr-provider-google
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-ollama/dist /opt/prebuilt/dist/enterprise-ocr-provider-ollama
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-openrouter/dist /opt/prebuilt/dist/enterprise-ocr-provider-openrouter
+COPY --from=dev-build /app/packages/enterprise-ocr-provider-tesseract/dist /opt/prebuilt/dist/enterprise-ocr-provider-tesseract
 COPY --from=dev-build /app/packages/ocr-provider-openai/dist /opt/prebuilt/dist/ocr-provider-openai
-COPY --from=dev-build /app/packages/ocr-provider-openrouter/dist /opt/prebuilt/dist/ocr-provider-openrouter
-COPY --from=dev-build /app/packages/ocr-provider-tesseract/dist /opt/prebuilt/dist/ocr-provider-tesseract
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
@@ -521,15 +521,15 @@ COPY --from=builder /app/packages/gateway-stripe/package.json ./packages/gateway
 COPY --from=builder /app/packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY --from=builder /app/packages/gus-regon/package.json ./packages/gus-regon/
 COPY --from=builder /app/packages/marketing-automation/package.json ./packages/marketing-automation/
-COPY --from=builder /app/packages/ocr-provider-antigravity/package.json ./packages/ocr-provider-antigravity/
-COPY --from=builder /app/packages/ocr-provider-azure/package.json ./packages/ocr-provider-azure/
-COPY --from=builder /app/packages/ocr-provider-claude/package.json ./packages/ocr-provider-claude/
-COPY --from=builder /app/packages/ocr-provider-codex/package.json ./packages/ocr-provider-codex/
-COPY --from=builder /app/packages/ocr-provider-google/package.json ./packages/ocr-provider-google/
-COPY --from=builder /app/packages/ocr-provider-ollama/package.json ./packages/ocr-provider-ollama/
+COPY --from=builder /app/packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
+COPY --from=builder /app/packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
+COPY --from=builder /app/packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
+COPY --from=builder /app/packages/enterprise-ocr-provider-codex/package.json ./packages/enterprise-ocr-provider-codex/
+COPY --from=builder /app/packages/enterprise-ocr-provider-google/package.json ./packages/enterprise-ocr-provider-google/
+COPY --from=builder /app/packages/enterprise-ocr-provider-ollama/package.json ./packages/enterprise-ocr-provider-ollama/
+COPY --from=builder /app/packages/enterprise-ocr-provider-openrouter/package.json ./packages/enterprise-ocr-provider-openrouter/
+COPY --from=builder /app/packages/enterprise-ocr-provider-tesseract/package.json ./packages/enterprise-ocr-provider-tesseract/
 COPY --from=builder /app/packages/ocr-provider-openai/package.json ./packages/ocr-provider-openai/
-COPY --from=builder /app/packages/ocr-provider-openrouter/package.json ./packages/ocr-provider-openrouter/
-COPY --from=builder /app/packages/ocr-provider-tesseract/package.json ./packages/ocr-provider-tesseract/
 COPY --from=builder /app/packages/onboarding/package.json ./packages/onboarding/
 COPY --from=builder /app/packages/queue/package.json ./packages/queue/
 COPY --from=builder /app/packages/queue-provider-bullmq/package.json ./packages/queue-provider-bullmq/

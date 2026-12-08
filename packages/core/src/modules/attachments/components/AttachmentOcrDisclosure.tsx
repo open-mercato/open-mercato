@@ -16,6 +16,7 @@ export type AttachmentOcrDeploymentSnapshot = {
   reasonCode:
     | 'disabled_by_operator'
     | 'missing_openai_key'
+    | 'edition_unavailable'
     | 'not_registered'
     | 'invalid_selection'
     | 'invalid_settings'
@@ -57,6 +58,10 @@ export function AttachmentOcrDisclosure({ snapshot }: AttachmentOcrDisclosurePro
       missing_openai_key: t(
         'attachments.partitions.ocrDisclosure.reason.missing_openai_key',
         'OPENAI_API_KEY is not configured in this deployment. OCR will not run until credentials or another provider are configured.',
+      ),
+      edition_unavailable: t(
+        'attachments.partitions.ocrDisclosure.reason.edition_unavailable',
+        'This OCR provider requires an Open Mercato Enterprise license and OM_ENABLE_ENTERPRISE_MODULES=true. Saving is allowed, but page OCR will not run until Enterprise is enabled.',
       ),
       not_registered: t(
         'attachments.partitions.ocrDisclosure.reason.not_registered',

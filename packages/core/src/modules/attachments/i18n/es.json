@@ -187,6 +187,7 @@
   "attachments.partitions.ocrDisclosure.externalTitle": "Procesamiento OCR externo ({{provider}})",
   "attachments.partitions.ocrDisclosure.onHostDescription": "Las páginas escaneadas se procesan localmente en este despliegue sin enviar imágenes a servicios externos. El operador gestiona el modelo del proveedor.",
   "attachments.partitions.ocrDisclosure.onHostTitle": "Procesamiento OCR local ({{provider}})",
+  "attachments.partitions.ocrDisclosure.reason.edition_unavailable": "Este proveedor de OCR requiere una licencia de Open Mercato Enterprise y OM_ENABLE_ENTERPRISE_MODULES=true. Puedes guardar, pero el OCR de páginas no se ejecutará hasta habilitar Enterprise.",
   "attachments.partitions.ocrDisclosure.reason.invalid_selection": "OM_DOCUMENT_OCR_PROVIDER tiene un valor no válido. Revisa la configuración del despliegue.",
   "attachments.partitions.ocrDisclosure.reason.invalid_settings": "Al proveedor de OCR seleccionado le faltan ajustes o credenciales obligatorias.",
   "attachments.partitions.ocrDisclosure.reason.load_failed": "Error al cargar el proveedor de OCR configurado en este despliegue.",

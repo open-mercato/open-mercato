@@ -1,13 +1,13 @@
 import openaiMetadata from '@open-mercato/ocr-provider-openai/package.json'
 // <template-strip:optional-ocr-imports>
-import tesseractMetadata from '@open-mercato/ocr-provider-tesseract/package.json'
-import ollamaMetadata from '@open-mercato/ocr-provider-ollama/package.json'
-import openrouterMetadata from '@open-mercato/ocr-provider-openrouter/package.json'
-import azureMetadata from '@open-mercato/ocr-provider-azure/package.json'
-import googleMetadata from '@open-mercato/ocr-provider-google/package.json'
-import claudeMetadata from '@open-mercato/ocr-provider-claude/package.json'
-import antigravityMetadata from '@open-mercato/ocr-provider-antigravity/package.json'
-import codexMetadata from '@open-mercato/ocr-provider-codex/package.json'
+import tesseractMetadata from '@open-mercato/enterprise-ocr-provider-tesseract/package.json'
+import ollamaMetadata from '@open-mercato/enterprise-ocr-provider-ollama/package.json'
+import openrouterMetadata from '@open-mercato/enterprise-ocr-provider-openrouter/package.json'
+import azureMetadata from '@open-mercato/enterprise-ocr-provider-azure/package.json'
+import googleMetadata from '@open-mercato/enterprise-ocr-provider-google/package.json'
+import claudeMetadata from '@open-mercato/enterprise-ocr-provider-claude/package.json'
+import antigravityMetadata from '@open-mercato/enterprise-ocr-provider-antigravity/package.json'
+import codexMetadata from '@open-mercato/enterprise-ocr-provider-codex/package.json'
 // </template-strip:optional-ocr-imports>
 import { defineOcrProviderRegistration } from '@open-mercato/shared/lib/ocr/provider'
 
@@ -35,14 +35,20 @@ function optionalCsvEnv(name: string): string[] | undefined {
 // Registration is static and side-effect free: nothing below is loaded unless selected.
 //
 // Existing deployments keep working unchanged: with OM_DOCUMENT_OCR_PROVIDER unset,
-// @open-mercato/ocr-provider-openai is enabled by default using OPENAI_API_KEY,
+// @open-mercato/ocr-provider-openai (MIT) is enabled by default using OPENAI_API_KEY,
 // OCR_MODEL, and OCR_DEFAULT_PROMPT. Set OM_DOCUMENT_OCR_PROVIDER=off to disable
-// deployment-managed page OCR, or set it to a registered provider id such as
-// open-mercato/ollama or open-mercato/tesseract.
+// deployment-managed page OCR.
+//
+// The 8 additional first-party provider packages below (tesseract, ollama, openrouter,
+// azure, google, claude, antigravity, codex) are commercial Open Mercato Enterprise
+// packages (see each package's LICENSE.md and packages/enterprise/README.md). They are
+// only enabled at runtime when OM_ENABLE_ENTERPRISE_MODULES=true in a licensed
+// Enterprise deployment.
 //
 // To add another provider in a standalone app, install its npm package as a direct
 // dependency, append its defineOcrProviderRegistration() entry below, run
-// `yarn generate`, and set the same OM_DOCUMENT_OCR_PROVIDER on web, workers, and CLI.
+// `yarn generate`, and set the same OM_DOCUMENT_OCR_PROVIDER (and
+// OM_ENABLE_ENTERPRISE_MODULES=true for Enterprise providers) on web, workers, and CLI.
 export const ocrProviders = [
   defineOcrProviderRegistration({
     packageMetadata: openaiMetadata,
@@ -57,7 +63,7 @@ export const ocrProviders = [
   // <template-strip:optional-ocr-providers>
   defineOcrProviderRegistration({
     packageMetadata: tesseractMetadata,
-    load: () => import('@open-mercato/ocr-provider-tesseract').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-tesseract').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       binary: optionalEnv('OM_OCR_TESSERACT_BIN'),
       languages: optionalEnv('OM_OCR_TESSERACT_LANGS'),
@@ -69,7 +75,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: ollamaMetadata,
-    load: () => import('@open-mercato/ocr-provider-ollama').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-ollama').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       baseUrl: optionalEnv('OLLAMA_BASE_URL'),
       apiKey: optionalEnv('OLLAMA_API_KEY'),
@@ -83,7 +89,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: openrouterMetadata,
-    load: () => import('@open-mercato/ocr-provider-openrouter').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-openrouter').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       apiKey: optionalEnv('OPENROUTER_API_KEY'),
       baseUrl: optionalEnv('OPENROUTER_BASE_URL'),
@@ -95,7 +101,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: azureMetadata,
-    load: () => import('@open-mercato/ocr-provider-azure').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-azure').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       mode: optionalEnv('AZURE_OCR_MODE'),
       visionEndpoint: optionalEnv('AZURE_OCR_ENDPOINT'),
@@ -117,7 +123,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: googleMetadata,
-    load: () => import('@open-mercato/ocr-provider-google').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-google').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       mode: optionalEnv('GOOGLE_OCR_MODE'),
       cloudVisionApiKey: optionalEnv('GOOGLE_CLOUD_VISION_API_KEY') ?? optionalEnv('GOOGLE_OCR_API_KEY'),
@@ -130,7 +136,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: claudeMetadata,
-    load: () => import('@open-mercato/ocr-provider-claude').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-claude').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       mode: optionalEnv('CLAUDE_OCR_MODE'),
       apiKey: optionalEnv('ANTHROPIC_API_KEY'),
@@ -144,7 +150,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: antigravityMetadata,
-    load: () => import('@open-mercato/ocr-provider-antigravity').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-antigravity').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       binary: optionalEnv('OM_OCR_ANTIGRAVITY_BIN'),
       model: optionalEnv('OM_OCR_ANTIGRAVITY_MODEL'),
@@ -155,7 +161,7 @@ export const ocrProviders = [
   }),
   defineOcrProviderRegistration({
     packageMetadata: codexMetadata,
-    load: () => import('@open-mercato/ocr-provider-codex').then(({ ocrProvider }) => ocrProvider),
+    load: () => import('@open-mercato/enterprise-ocr-provider-codex').then(({ ocrProvider }) => ocrProvider),
     settings: () => ({
       binary: optionalEnv('OM_OCR_CODEX_BIN'),
       model: optionalEnv('OM_OCR_CODEX_MODEL'),

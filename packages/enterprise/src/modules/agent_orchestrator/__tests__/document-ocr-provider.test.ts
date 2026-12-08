@@ -84,17 +84,18 @@ describe('agent_orchestrator DocumentOcrProvider baseline characterization', () 
 
     const prevProvider = process.env[OCR_PROVIDER_ENV]
     const prevKey = process.env.OPENAI_API_KEY
+    const prevEnterprise = process.env.OM_ENABLE_ENTERPRISE_MODULES
     try {
       setOcrProviderRegistrations([
         defineOcrProviderRegistration({
           packageMetadata: {
-            name: '@open-mercato/ocr-provider-tesseract',
+            name: '@open-mercato/enterprise-ocr-provider-tesseract',
             version: '0.11.0',
             openMercato: {
               ocrProvider: {
                 contractVersion: 1,
                 id: 'open-mercato/tesseract',
-                edition: 'oss',
+                edition: 'enterprise',
                 label: 'Tesseract',
                 processingLocation: 'on-host',
                 acceptsPartitionModelOverride: false,
@@ -105,7 +106,7 @@ describe('agent_orchestrator DocumentOcrProvider baseline characterization', () 
             defineOcrProvider({
               contractVersion: OCR_PROVIDER_CONTRACT_VERSION,
               id: 'open-mercato/tesseract',
-              edition: 'oss',
+              edition: 'enterprise',
               label: 'Tesseract',
               processingLocation: 'on-host',
               acceptsPartitionModelOverride: false,
@@ -135,6 +136,17 @@ describe('agent_orchestrator DocumentOcrProvider baseline characterization', () 
 
       process.env[OCR_PROVIDER_ENV] = 'open-mercato/tesseract'
       process.env.OPENAI_API_KEY = 'sk-ignored'
+      delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+      const blockedProvider = resolveDefaultOcrProvider(emptyContainer)
+      await expect(
+        blockedProvider.extract({
+          buffer: Buffer.from([137, 80, 78, 71]),
+          mimeType: 'image/png',
+          scope: { tenantId: 't-1', organizationId: 'o-1' },
+        }),
+      ).rejects.toThrow(/edition_unavailable/i)
+
+      process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
       const provider = resolveDefaultOcrProvider(emptyContainer)
       const result = await provider.extract({
         buffer: Buffer.from([137, 80, 78, 71]),
@@ -159,6 +171,8 @@ describe('agent_orchestrator DocumentOcrProvider baseline characterization', () 
       else process.env[OCR_PROVIDER_ENV] = prevProvider
       if (prevKey === undefined) delete process.env.OPENAI_API_KEY
       else process.env.OPENAI_API_KEY = prevKey
+      if (prevEnterprise === undefined) delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+      else process.env.OM_ENABLE_ENTERPRISE_MODULES = prevEnterprise
     }
   })
 })

@@ -187,6 +187,7 @@
   "attachments.partitions.ocrDisclosure.externalTitle": "External OCR processing ({{provider}})",
   "attachments.partitions.ocrDisclosure.onHostDescription": "Eligible scanned pages are processed locally on this deployment without sending page images to an external OCR service. Provider model settings are managed by the deployment operator.",
   "attachments.partitions.ocrDisclosure.onHostTitle": "On-host OCR processing ({{provider}})",
+  "attachments.partitions.ocrDisclosure.reason.edition_unavailable": "This OCR provider requires an Open Mercato Enterprise license and OM_ENABLE_ENTERPRISE_MODULES=true. Saving is allowed, but page OCR will not run until Enterprise is enabled.",
   "attachments.partitions.ocrDisclosure.reason.invalid_selection": "OM_DOCUMENT_OCR_PROVIDER has an invalid value. Check deployment configuration.",
   "attachments.partitions.ocrDisclosure.reason.invalid_settings": "The selected OCR provider is missing required deployment settings or credentials.",
   "attachments.partitions.ocrDisclosure.reason.load_failed": "The configured OCR provider failed to load in this deployment.",
