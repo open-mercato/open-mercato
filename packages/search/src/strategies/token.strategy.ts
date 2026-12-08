@@ -141,8 +141,8 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
     if (hashes.length === 0) return []
 
-    const singleHash = hashes.length === 1
-    const matchCount = singleHash ? sql<string>`1::bigint` : sql<string>`count(distinct token_hash)`
+    const groupKeys = ['entity_type', 'entity_id', 'organization_id'] as const
+    const matchCountExpression = sql<string>`count(distinct token_hash)`
     const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
@@ -161,14 +161,8 @@ export class TokenSearchStrategy implements SearchStrategy {
       ? requestedEntityTypes.filter((entityType) => globalTypes.has(entityType))
       : scope.tenantGlobalEntityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
 
-    let queryBuilder = this.db
+    let scopedPostings = this.db
       .selectFrom('search_tokens' as any)
-      .select([
-        'entity_type' as any,
-        'entity_id' as any,
-        'organization_id' as any,
-        matchCount.as('match_count'),
-      ])
       .where('token_hash' as any, 'in', hashes)
       .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
       .where((eb) => (globalEntityTypes.length === 0
@@ -180,23 +174,9 @@ export class TokenSearchStrategy implements SearchStrategy {
             eb('entity_type' as any, 'in', globalEntityTypes),
           ]),
         ])))
-      .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-
-    // With one hash, every group has the same score. The group-key order lets PostgreSQL
-    // stop after reading enough groups for this page.
-    if (!singleHash) queryBuilder = queryBuilder.orderBy(matchCount, 'desc')
-    queryBuilder = queryBuilder
-      .orderBy('entity_type')
-      .orderBy('entity_id')
-      .orderBy('organization_id')
-      .limit(limit)
-
-    if (options.offset !== undefined) {
-      queryBuilder = queryBuilder.offset(options.offset)
-    }
 
     if (scope.blockedEntityTypes.length) {
-      queryBuilder = queryBuilder.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
+      scopedPostings = scopedPostings.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
     }
 
     // A declared catalogue's canonical tokens carry no organization either, so the
@@ -204,7 +184,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     // unscoped row: `SearchService` passes the selected organization even for a superadmin,
     // and an organization-only predicate would drop every catalogue hit.
     if (organizationIds) {
-      queryBuilder = queryBuilder.where((eb) => (globalEntityTypes.length === 0
+      scopedPostings = scopedPostings.where((eb) => (globalEntityTypes.length === 0
         ? eb('organization_id' as any, 'in', organizationIds)
         : eb.or([
           eb('organization_id' as any, 'in', organizationIds),
@@ -217,13 +197,13 @@ export class TokenSearchStrategy implements SearchStrategy {
     }
 
     if (requestedEntityTypes?.length) {
-      queryBuilder = queryBuilder.where('entity_type' as any, 'in', requestedEntityTypes)
+      scopedPostings = scopedPostings.where('entity_type' as any, 'in', requestedEntityTypes)
     } else if (excludedEntityTypes.length) {
-      queryBuilder = queryBuilder.where('entity_type' as any, 'not in', excludedEntityTypes)
+      scopedPostings = scopedPostings.where('entity_type' as any, 'not in', excludedEntityTypes)
     }
 
     if (options.indexDocFilter) {
-      queryBuilder = queryBuilder.where(
+      scopedPostings = scopedPostings.where(
         buildIndexDocFilterExists(options.indexDocFilter, {
           entityTypeRef: 'search_tokens.entity_type',
           recordIdRef: 'search_tokens.entity_id',
@@ -232,6 +212,21 @@ export class TokenSearchStrategy implements SearchStrategy {
         }),
       )
     }
+
+    const grouped = scopedPostings.groupBy(groupKeys)
+    // One hash gives every group the same score. OFFSET 0 keeps the page limit outside
+    // the grouped query, so PostgreSQL can use the tenant/hash index for sparse matches.
+    const ranked = hashes.length === 1
+      ? this.db.selectFrom(grouped.select(groupKeys).offset(0).as('matching_records'))
+        .select([...groupKeys, sql<string>`1::bigint`.as('match_count')])
+      : grouped.select([...groupKeys, matchCountExpression.as('match_count')]).orderBy(matchCountExpression, 'desc')
+
+    let queryBuilder = ranked
+      .orderBy('entity_type')
+      .orderBy('entity_id')
+      .orderBy('organization_id')
+      .limit(limit)
+    if (options.offset !== undefined) queryBuilder = queryBuilder.offset(options.offset)
 
     const rows = await queryBuilder.execute() as Array<{
       entity_type: string

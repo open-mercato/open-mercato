@@ -27,6 +27,8 @@ function createMockDb(rows: unknown[] = []) {
     }),
     orderBy: jest.fn(() => builder),
     limit: jest.fn(() => builder),
+    offset: jest.fn(() => builder),
+    as: jest.fn(() => builder),
     execute: jest.fn().mockResolvedValue(rows),
   }
   const db = { selectFrom: jest.fn(() => builder) }
@@ -59,6 +61,8 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
 
     expect(hashPredicate(wheres)).toEqual([hashToken('lina', config)])
     expect(builder.groupBy).toHaveBeenCalledWith(['entity_type', 'entity_id', 'organization_id'])
+    expect(builder.offset).toHaveBeenCalledWith(0)
+    expect(builder.as).toHaveBeenCalledWith('matching_records')
     expect((builder.orderBy as jest.Mock).mock.calls).toEqual([
       ['entity_type'], ['entity_id'], ['organization_id'],
     ])

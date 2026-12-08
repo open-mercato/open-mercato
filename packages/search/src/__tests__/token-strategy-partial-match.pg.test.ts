@@ -59,6 +59,10 @@ describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL 
       entity_type text not null, entity_id text not null, field text not null, token_hash text not null,
       tenant_id uuid, organization_id uuid
     )`.execute(db)
+    await sql`create table entity_indexes (
+      entity_type text not null, entity_id text not null, tenant_id uuid, organization_id uuid,
+      doc jsonb not null, deleted_at timestamptz
+    )`.execute(db)
     const rows = records.flatMap(([name, fields]) => {
       const id = randomUUID()
       byName.set(id, name)
@@ -146,5 +150,16 @@ describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL 
       { entityId: catalogue, recordId: 'global', organizationId: null, source: 'tokens', score: 1 },
     ])
     await expect(strategy.search('Needle', { ...options, offset: 2 })).resolves.toEqual([])
+
+    await sql`insert into entity_indexes (entity_type, entity_id, tenant_id, organization_id, doc) values
+      (${ENTITY_TYPE}, 'visible', ${TENANT}, ${ORG}, '{"eligible": false}'::jsonb),
+      (${ENTITY_TYPE}, 'visible', ${randomUUID()}, ${ORG}, '{"eligible": true}'::jsonb),
+      (${catalogue}, 'global', null, null, '{"eligible": true}'::jsonb)`.execute(db)
+    await expect(strategy.search('Needle', {
+      ...options,
+      indexDocFilter: { anyOf: [[{ op: 'eq', key: 'eligible', value: true }]] },
+    })).resolves.toEqual([
+      { entityId: catalogue, recordId: 'global', organizationId: null, source: 'tokens', score: 1 },
+    ])
   })
 })
