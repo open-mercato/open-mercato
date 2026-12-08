@@ -40,10 +40,10 @@ Native preparation previously exceeded 300 seconds. Diagnose preparation from it
 ### Phase 2: Browser regression coverage
 
 - [x] 2.1 Prepare and explore the native disposable environment, diagnosing the preparation timeout. — Cold preparation passed in approximately 305 seconds (initialization 58s, package build 14s, generation 13s, rebuild 1s, app build 204s, readiness 14s). Genuine invitation, unlink/delete refusal, valid acceptance and two-actor stale-write paths were exercised in Chromium.
-- [ ] 2.2 Add self-contained invitation scope, lifecycle, authorization, concurrency, and browser state regressions.
-- [ ] 2.3 Run the new scenarios and relevant existing coverage; record exact results and artifacts.
+- [x] 2.2 Add self-contained invitation scope, lifecycle, authorization, concurrency, and browser state regressions. — Commits `49c6fba616` and `a57fe647fa`; eleven scenarios across three specs with isolated fixtures and cleanup.
+- [x] 2.3 Run the new scenarios and relevant existing coverage; record exact results and artifacts. — Native disposable runner: 11 passed, zero skipped or flaky, 59.5s. Existing service/ownership/acceptance-route coverage: 3 suites, 52 tests passed. Browser evidence: https://github.com/open-mercato/open-mercato/pull/11883#issuecomment-7508451844.
 
 ### Phase 3: Verification and publication
 
-- [ ] 3.1 Complete configured validation and review the final diff.
-- [ ] 3.2 Update the existing PR and issue linkage, report evidence, and release owned claims.
+- [x] 3.1 Complete configured validation and review the final diff. — Local runner: all nine configured commands passed in order on `a57fe647fa`; full workspace test gate passed 71 tasks, followed by a successful production app build. Final documentation changes passed `yarn lessons:check` and `git diff --check`.
+- [x] 3.2 Update the existing PR and issue linkage, report evidence, and release owned claims. — The existing PR closes #11918 and carries the browser evidence. The issue claim was handed off and released. The driver retains the PR claim through final independent review and releases it in the final tracker completion transaction; that review and release are reported on the PR.
