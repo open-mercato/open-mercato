@@ -17,6 +17,7 @@ import {
   WarehouseLocation,
   WarehouseZone,
 } from '../../data/entities'
+import { WmsReservationService } from '../../lib/wmsReservationService'
 import '../inventory-actions'
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
@@ -132,6 +133,7 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
 
     const command = commandRegistry.get('wms.inventory.reserve')
     if (!command) throw new Error('[internal] Reserve command is missing')
+    const wmsReservationService = new WmsReservationService()
     // auth: null mirrors the trusted system dispatch the sales-order automation
     // uses (buildCommandContext in salesOrderInventoryAutomation.ts) — this is
     // the actual caller whose race the review flagged.
@@ -139,6 +141,7 @@ describeWithPostgres('wms inventory reserve demand race against real PostgreSQL'
       container: {
         resolve: (token: string) => {
           if (token === 'em') return orm.em
+          if (token === 'wmsReservationService') return wmsReservationService
           throw new Error(`Unexpected resolve: ${token}`)
         },
       } as CommandRuntimeContext['container'],
