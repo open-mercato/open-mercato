@@ -13,6 +13,7 @@ import {
   extractEndpointHost,
   normalizeStoragePrefix,
   requireEnterpriseBackupStorageEnabled,
+  trimTrailingSlashes,
 } from '@open-mercato/enterprise-backup-storage-kit'
 
 export const CLOUDFLARE_R2_PROVIDER_ID = 'open-mercato/cloudflare-r2' as const
@@ -87,7 +88,7 @@ export function readCloudflareR2SettingsFromEnv(
 }
 
 export function resolveCloudflareR2Endpoint(settings: CloudflareR2Settings): string {
-  if (settings.endpoint) return settings.endpoint.replace(/\/+$/, '')
+  if (settings.endpoint) return trimTrailingSlashes(settings.endpoint)
   const acct = settings.accountId.toLowerCase()
   return settings.jurisdiction
     ? `https://${acct}.${settings.jurisdiction}.r2.cloudflarestorage.com`

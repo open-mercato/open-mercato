@@ -204,10 +204,56 @@ export interface BackupStorageProviderManifest {
   readonly backupStorageProviders: readonly BackupStorageProviderRegistration[]
 }
 
+function isUrlSchemeChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 45 || // -
+    code === 46 // .
+  )
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+}
+
+function redactUrlUserinfo(input: string): string {
+  let result = ''
+  let cursor = 0
+  let searchFrom = 0
+  while (searchFrom < input.length) {
+    const sepIndex = input.indexOf('://', searchFrom)
+    if (sepIndex < 0) break
+    let schemeStart = sepIndex
+    while (schemeStart > 0 && isUrlSchemeChar(input.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1
+    }
+    const hasValidScheme = schemeStart < sepIndex && isAsciiLetter(input.charCodeAt(schemeStart))
+    const authorityStart = sepIndex + 3
+    let authorityEnd = authorityStart
+    while (authorityEnd < input.length) {
+      const ch = input.charCodeAt(authorityEnd)
+      if (ch === 47 || ch === 63 || ch === 35 || ch <= 32 || ch === 34 || ch === 39) break
+      authorityEnd += 1
+    }
+    if (hasValidScheme && authorityEnd > authorityStart) {
+      const authority = input.slice(authorityStart, authorityEnd)
+      const atOffset = authority.lastIndexOf('@')
+      if (atOffset > 0) {
+        result += input.slice(cursor, authorityStart) + '[redacted]@' + authority.slice(atOffset + 1)
+        cursor = authorityEnd
+      }
+    }
+    searchFrom = authorityEnd
+  }
+  return cursor === 0 ? input : result + input.slice(cursor)
+}
+
 /** Scrubs URL userinfo (including passwords containing @), SAS sig= query/bare params, and Azure semicolon AccountKey/SharedAccessSignature segments. */
 export function scrubBackupStorageSecrets(message: string): string {
-  return message
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/gi, '$1[redacted]@')
+  return redactUrlUserinfo(message)
     .replace(
       /((?:^|[?&\s'"])(?:sig|signature|se|sp|sv|sr|st|token|access_token|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)=)[^&\s'"]+/gi,
       '$1[redacted]',

@@ -23,6 +23,8 @@ import {
   ensurePrivateDirectory,
   normalizeRelativeArtifactPath,
   requireEnterpriseBackupStorageEnabled,
+  trimBoundarySlashes,
+  trimTrailingSlashes,
   writeStreamToPrivateFile,
 } from '@open-mercato/enterprise-backup-storage-kit'
 import {
@@ -103,7 +105,7 @@ export function readSshSettingsFromEnv(
 
 export function normalizeRemoteDir(dir: string): string {
   const normalized = posixPath.normalize(dir.trim())
-  const trimmed = normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+  const trimmed = normalized.length > 1 ? trimTrailingSlashes(normalized) : normalized
   if (!trimmed.startsWith('/') || trimmed.includes('\0') || trimmed.split('/').includes('..')) {
     throw new BackupStorageDriverError('invalid_settings', 'Remote directory must be an absolute safe POSIX path.')
   }
@@ -151,7 +153,7 @@ function isSftpNotFound(error: unknown): boolean {
 }
 
 function assertSafeBackupSegment(storagePrefix: string): string {
-  const trimmed = storagePrefix.trim().replace(/^\/+|\/+$/g, '')
+  const trimmed = trimBoundarySlashes(storagePrefix.trim())
   if (!trimmed || trimmed.includes('\0') || trimmed.includes('\\')) {
     throw new BackupStorageDriverError('invalid_settings', 'Invalid remote backup storage prefix.')
   }

@@ -689,7 +689,7 @@ export async function uploadLocalArtifactToRemoteStorage(params: {
   const existing = await storage.listUploadedPaths(storagePrefix, signal)
   const ordered = allFiles
     .filter((f) => f !== 'manifest.json' && f !== 'index.age')
-    .sort()
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   if (allFiles.includes('index.age')) ordered.push('index.age')
   if (allFiles.includes('manifest.json')) ordered.push('manifest.json')
 

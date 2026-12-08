@@ -29,8 +29,22 @@ export function requireEnterpriseBackupStorageEnabled(
   }
 }
 
+export function trimTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return value.slice(0, end)
+}
+
+export function trimBoundarySlashes(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) === 47) start += 1
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1
+  return value.slice(start, end)
+}
+
 export function normalizeStoragePrefix(raw: string | null | undefined, fallback = 'backups'): string {
-  const cleaned = (raw ?? fallback).trim().replace(/^\/+|\/+$/g, '')
+  const cleaned = trimBoundarySlashes((raw ?? fallback).trim())
   if (!cleaned) return fallback
   const parts = cleaned.split('/').filter(Boolean)
   for (const part of parts) {
@@ -283,14 +297,14 @@ function buildS3ObjectUrl(
   let url: URL
   let canonicalUri: string
   if (config.endpoint && config.forcePathStyle) {
-    const basePath = base.pathname.replace(/\/+$/, '')
+    const basePath = trimTrailingSlashes(base.pathname)
     const fullPath = `${basePath}/${encodeRfc3986(config.bucket)}${encodedKey ? `/${encodedKey}` : ''}`
     url = new URL(base.origin)
     url.pathname = fullPath
     canonicalUri = fullPath
   } else if (config.endpoint) {
     url = new URL(`${base.protocol}//${config.bucket}.${base.host}`)
-    const basePath = base.pathname.replace(/\/+$/, '')
+    const basePath = trimTrailingSlashes(base.pathname)
     const fullPath = `${basePath}/${encodedKey}`
     url.pathname = fullPath
     canonicalUri = fullPath
@@ -337,7 +351,7 @@ function signSigV4(params: {
     baseHeaders[k.toLowerCase()] = v.trim()
   }
 
-  const sortedHeaderKeys = Object.keys(baseHeaders).sort()
+  const sortedHeaderKeys = Object.keys(baseHeaders).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const canonicalHeaders = sortedHeaderKeys.map((k) => `${k}:${baseHeaders[k]}\n`).join('')
   const signedHeaders = sortedHeaderKeys.join(';')
 
@@ -366,13 +380,16 @@ function signSigV4(params: {
   return { ...baseHeaders, authorization }
 }
 
+const XML_ENTITY_MAP: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+}
+
 function decodeXmlEntities(text: string): string {
-  return text
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
+  return text.replace(/&(?:amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITY_MAP[entity] ?? entity)
 }
 
 function extractXmlTag(xml: string, tag: string): string | null {
@@ -647,7 +664,7 @@ export class SigV4ObjectStorageClient {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const cleanRel = normalizeRelativeArtifactPath(relativePath)
-    const key = `${storagePrefix.replace(/\/+$/, '')}/${cleanRel}`
+    const key = `${trimTrailingSlashes(storagePrefix)}/${cleanRel}`
     const res = await this.request({ method: 'GET', key, signal })
     if (res.status === 404) return false
     if (!res.ok) {
@@ -705,7 +722,7 @@ export class SigV4ObjectStorageClient {
     options: BackupStorageDownloadOptions = {},
   ): Promise<{ bytes: bigint } | null> {
     const cleanRel = normalizeRelativeArtifactPath(relativePath)
-    const key = `${storagePrefix.replace(/\/+$/, '')}/${cleanRel}`
+    const key = `${trimTrailingSlashes(storagePrefix)}/${cleanRel}`
     const res = await this.request({ method: 'GET', key, signal: options.signal })
     if (res.status === 404) return null
     if (!res.ok) {
@@ -752,7 +769,7 @@ export class SigV4ObjectStorageClient {
   }
 
   async deleteArtifact(storagePrefix: string, signal?: AbortSignal): Promise<void> {
-    const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
+    const normalizedPrefix = `${trimTrailingSlashes(storagePrefix)}/`
     const paths = await this.listUploadedPaths(storagePrefix, signal)
     for (const relPath of paths) {
       const res = await this.request({

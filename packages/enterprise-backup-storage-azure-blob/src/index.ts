@@ -23,6 +23,7 @@ import {
   normalizeRelativeArtifactPath,
   normalizeStoragePrefix,
   requireEnterpriseBackupStorageEnabled,
+  trimTrailingSlashes,
   writeStreamToPrivateFile,
 } from '@open-mercato/enterprise-backup-storage-kit'
 
@@ -381,7 +382,7 @@ export const azureBlobBackupStorageDriver = defineBackupStorageDriver<AzureBlobB
       if (settings.connectionString) {
         serviceClient = BlobServiceClient.fromConnectionString(settings.connectionString)
       } else {
-        const baseUrl = (endpoint ?? `https://${accountName}.blob.core.windows.net`).replace(/\/+$/, '')
+        const baseUrl = trimTrailingSlashes(endpoint ?? `https://${accountName}.blob.core.windows.net`)
         if (settings.sasToken) {
           const cleanSas = settings.sasToken.startsWith('?') ? settings.sasToken : `?${settings.sasToken}`
           serviceClient = new BlobServiceClient(`${baseUrl}${cleanSas}`)
