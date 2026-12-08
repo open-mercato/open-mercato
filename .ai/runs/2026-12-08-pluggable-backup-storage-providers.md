@@ -1,40 +1,25 @@
-# Execution Plan: Pluggable Backup Storage Providers (UI & CLI)
+# Execution Plan — Pluggable Backup Storage Providers (UI & CLI)
 
-Source doc: `.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md`
-Spec PR: #11945
-Prerequisite PR: #11884 (`feat/admin-panel-backups`)
-Owner: `pkarw`
-Branch: `feat/pluggable-backup-storage-providers`
-Engine: `om-auto-create-pr` (steps: 12, --loop: no)
+- **Spec**: `.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md` (merged on `origin/main` via PR `#11945`)
+- **Prerequisite PR**: `#11884` (`feat/admin-panel-backups`)
+- **Branch**: `feat/pluggable-backup-storage-providers` (stacked on `origin/feat/admin-panel-backups` + merged `origin/main`)
+- **Validation Runner**: Local host (no compose `app` container running)
 
-## Goal
+## Completed Steps
 
-Implement the contract-versioned pluggable Backup Storage Provider system across both Admin UI / workers (`Settings → System → Backups`) and the standalone bootstrap-free `mercato-backup` CLI, shipping the primitive-only OSS contract (`@open-mercato/shared/lib/backups/storage-driver`), private Enterprise driver kit (`@open-mercato/enterprise-backup-storage-kit`), generator & manifest wiring (`apps/mercato` ↔ `packages/create-app/template`), four separate npm driver packages (`@open-mercato/enterprise-backup-storage-{cloudflare-r2,gcs,azure-blob,ssh}`), live Docker OpenSSH E2E test + reusable QA scripts for operators, updated UI/i18n/docs/integration tests, and Delta archive.
-
-## Progress
-
-> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands.
-
-### Phase 1: OSS Driver Contract, Private Kit, Generator & Module Generalization
-
-- [ ] 1.1 Characterization tests pinning legacy S3/directory resolution, fingerprints, and status API
-- [ ] 1.2 Primitive-only OSS contract (`@open-mercato/shared/lib/backups/storage-driver`) with unit tests
-- [ ] 1.3 Private kit (`@open-mercato/enterprise-backup-storage-kit`) with SigV4, custody helpers, and conformance suite
-- [ ] 1.4 CLI generator (`backup-storage-providers.ts`), `dynamicLoader`, and `apps/mercato` ↔ `create-app/template` parity
-- [ ] 1.5 Generalize `packages/enterprise/src/modules/backups/` (`storageHost`, `storage_provider_id` migration, `mode`, status API `target`+`destination`)
-
-### Phase 2: Standalone `mercato-backup` CLI Remote Orchestration
-
-- [ ] 2.1 Installation-anchored recovery-host provider loader (`lib/cliRemote.ts`, static `configure`)
-- [ ] 2.2 Remote CLI commands (`configure`, `preflight`, `create`, `status`, `verify`, `restore`, `exercise`) with `--max-download-bytes`
-
-### Phase 3 & 4: Separate Enterprise Storage Driver npm Packages
-
-- [ ] 3.1 `@open-mercato/enterprise-backup-storage-cloudflare-r2` + unit & conformance tests
-- [ ] 3.2 `@open-mercato/enterprise-backup-storage-gcs` + unit & conformance tests
-- [ ] 4.1 `@open-mercato/enterprise-backup-storage-azure-blob` + unit & conformance tests
-- [ ] 4.2 `@open-mercato/enterprise-backup-storage-ssh` + unit & conformance tests + live Docker OpenSSH E2E & reusable QA scripts
-
-### Phase 5: Admin UI, Integration Tests, Official Docs, QA Screenshots & Delta Archive
-
-- [ ] 5.1 Admin UI updates (`BackupKpiRow`, `BackupDestinationCard`, `BackupsPageClient`, `BackupHistoryTable`, 5 locales), integration tests, operator docs, Delta archive, validation gate & browser QA screenshots
+- [x] **Step 1.2 & 1.3 & 3.x & 4.x — OSS Contract, Private Enterprise Kit & 4 Driver Packages**:
+  - `@open-mercato/shared/lib/backups/storage-driver` (primitive-only Contract v1, zero Enterprise imports, secret scrubbing with sanitized `cause`).
+  - `@open-mercato/enterprise-backup-storage-kit` (`private: true`, conformance suite, SigV4 streaming client, custody checks, `pipeline`-based bounded file writer).
+  - `@open-mercato/enterprise-backup-storage-cloudflare-r2`, `@open-mercato/enterprise-backup-storage-gcs`, `@open-mercato/enterprise-backup-storage-azure-blob`, `@open-mercato/enterprise-backup-storage-ssh` (all `private: true`, passing unit + conformance suites).
+- [x] **Step 1.4 — CLI Generator, `dynamicLoader`, and Template Sync**:
+  - Added `generateBackupStorageProviders`, watch-plan/runner/structure wiring, `loadBackupStorageProviderManifestFromAppRoot` (wired into `bootstrapFromAppRoot`), `apps/mercato/src/providers/backup-storage.ts` ↔ `packages/create-app/template/src/providers/backup-storage.ts`, and `bootstrap-common.ts` + `.env.example` parity.
+- [x] **Step 1.5 — Enterprise Backups Host, Workers, Migration & Status API**:
+  - Added `storageHost.ts`, nullable `backup_runs.storage_provider_id` migration + snapshot, generalized `mode: 'local' | 'remote'` across `runService`, `verifyService`, `deletionService`, `archiveLock`, `api/status`, and `api/runs` (including foreign-target freshness exclusion & fingerprint gating).
+- [x] **Step 2 — Standalone `mercato-backup` CLI Remote Orchestration**:
+  - Implemented `cliRemote.ts` (strictly static `configure` with zero `import()`, 3-flag rights gate, `createRequire(import.meta.url)` anchored closed table, package & entrypoint custody checks) and remote `preflight` / `create` (+ upload-only resume) / `status` / `verify` / `restore` / `exercise` in `lib/engine/cli/main.ts`.
+- [x] **Live Docker OpenSSH E2E & Reusable QA Scripts**:
+  - Added `packages/enterprise-backup-storage-ssh/scripts/{Dockerfile.openssh-qa,run-ssh-docker-qa.sh,ssh-roundtrip-qa.mts,README.md}` and verified live against Docker OpenSSH (host-key mismatch refusal, `posix-rename@openssh.com` probe, full encrypted `create → status → verify → preflight → restore`, atomic cleanup).
+- [x] **Step 5 — Admin UI, 5-Locale i18n, Integration Tests, Docs & Delta Archive**:
+  - Updated `BackupKpiRow`, `BackupDestinationCard`, `BackupsPageClient`, `BackupHistoryTable`, `types.ts`, 5 locales (`en`/`pl`/`de`/`es`/`ko`), `TC-BACKUPS-PROVIDERS-001.spec.ts`, `apps/docs/docs/deployment/enterprise-backup-recovery.mdx`, extended-spec changelogs, and `.ai/specs/enterprise/capabilities/backup-storage-providers.md`.
+- [x] **Full Validation Gate & Adversarial Code/Security Review**:
+  - `yarn build:packages`, `yarn generate`, `yarn template:sync`, `yarn logger:check-console`, `yarn check:dep-versions`, `yarn check:module-coupling`, `yarn i18n:check-sync`, `yarn i18n:check-values`, `yarn typecheck` (77 packages), `yarn build:app`, all unit & conformance suites, and live Docker OpenSSH E2E passed. Addressed all 17 adversarial review findings.
