@@ -150,6 +150,13 @@ describe('prebuilt integration artifacts', () => {
       },
     )
 
+    it('rejects a prebuilt app compiled without Data Exit when the suite enables it', () => {
+      expect(findPrebuiltBuildEnvironmentMismatches(
+        {},
+        { OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true' },
+      )).toEqual(['OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT'])
+    })
+
     it('does not compare the per-run NEXT_PUBLIC_APP_URL', () => {
       expect(findPrebuiltBuildEnvironmentMismatches(
         { NEXT_PUBLIC_APP_URL: '' },

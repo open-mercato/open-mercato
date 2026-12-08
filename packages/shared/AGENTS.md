@@ -8,7 +8,7 @@ Use `@open-mercato/shared` for cross-cutting utilities, types, DSL helpers, and 
 2. **MUST check for existing utilities** before adding new helpers — avoid duplication
 3. **MUST export narrow interfaces** (e.g., `QueryEngine`) — never pass `any`/`unknown`
 4. **MUST centralize reusable types and constants here** to prevent drift across packages
-5. **New encrypt paths MUST call `requireWriteDek`** (never skip on `isEnabled()` alone) — see `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
+5. **New encrypt paths MUST call `requireWriteDek`** (never skip on `isEnabled()` alone) — see `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
 6. **A caller that runs a command inside its own transaction lifetime MUST hold the write-key pin around it** (`tenantEncryptionService.runWithPinnedWriteDek`)
 
 ## Ask First
@@ -48,7 +48,8 @@ yarn workspace @open-mercato/shared build
 | `custom-fields/` | When handling custom field payloads | `@open-mercato/shared/lib/custom-fields` |
 | `data/` | When you need `DataEngine` or `QueryEngine` types | `@open-mercato/shared/lib/data/engine` |
 | `db/` | When resolving the ORM/connection-pool config (`resolvePoolConfig`, pool/timeout env knobs); when serializing a bounded write across processes under a Postgres transaction advisory lock (`withAdvisoryXactLock` — pass the request EntityManager; `fn` does all DB I/O on `txEm`, flushes its own writes, makes at most one external call, never nests `transactional` or forks; `maxConcurrentHolders` caps holders per process) | `@open-mercato/shared/lib/db/mikro`, `@open-mercato/shared/lib/db/advisoryLock` |
-| `decimal.ts` | When doing ANY money or FX arithmetic - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
+| `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
+| `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
 | `di/` | Wire `src/di.ts`’s `register` in both `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. For `OM_REQUEST_CONTAINER_MEMO` and `fresh`, see [upgrade notes](../../UPGRADE_NOTES.md#request-container-memo-flag-compatibility-2977). Resolve optional peers with `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
 | `encryption/` | When querying encrypted entities (MUST use instead of raw `em.find`) | `@open-mercato/shared/lib/encryption/find` |
@@ -128,6 +129,13 @@ When fallback would compare with ciphertext, both engines retain the existing wa
 
 - `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true` routes plaintext columns to per-word SQL containment; encrypted columns retain token lookup. The flag remains off by default; off, plaintext-column token matches are ANDed with folded containment (`lib/search/tokenContainment`).
 - Direct `…WithDecryption` helpers warn outside production about `$like`/`$ilike`/`$re` in encrypted-field ORM predicates (`lib/encryption/likeFilterWarning`); they decrypt returned rows but cannot repair a ciphertext filter.
+
+### Money Value Objects — MUST use for every new monetary value
+
+- A `Currency` comes only from `await resolveCurrency(container, { code, tenantId, organizationId })` (no ISO fallback). Math is free functions (`addMoney`, `sumMoney`, `divideMoney`, `allocateMoney`, `convertMoney`, ...); rounding is never implicit (`{ decimalPlaces, mode }`); cross-currency math throws `CurrencyMismatchError`.
+- Client input: `moneyInputSchema` + `resolveMoney` (check `fitsCurrencyPrecision` where minor units are required). Trusted messages: `snapshotMoney`/`restoreMoney`; never pass request input to `restoreMoney`.
+- Entities embed one `MoneyColumns` (`lib/db/moneyColumns`) per amount, converted at the command boundary with `moneyToColumns`/`moneyFromColumns`. A `currency_id` FK stays the relational link, never the source of a stored amount's currency. Full recipe: `apps/docs/docs/framework/data-integrity/money-value-objects.mdx`.
+- MUST NOT build a `Currency` by hand, round implicitly, swallow `CurrencyMismatchError`, or import `lib/money/internal`.
 
 ### Boolean Parsing — MUST use instead of ad-hoc parsing
 
