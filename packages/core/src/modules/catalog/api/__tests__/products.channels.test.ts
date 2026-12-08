@@ -39,9 +39,11 @@ type Product = {
 }
 type ListConfig = { hooks: { afterList: (payload: { items: Product[] }, ctx: CrudCtx) => Promise<void> } }
 
-function createRequest({ salesEnabled = true, transactional = false, query = {} } = {}) {
+function createRequest({ salesEnabled = true, transactional = false, query = {}, poolMax = 20, driver = {}, driverOptions = {} } = {}) {
   const has = jest.fn().mockReturnValue(salesEnabled)
   const em = {
+    config: { get: (key: string) => key === 'pool' ? { max: poolMax } : driverOptions },
+    getDriver: () => driver,
     getMetadata: () => ({ has }),
     fork: jest.fn(() => ({ getMetadata: () => ({ has }) })),
   }
@@ -150,15 +152,15 @@ describe('catalog product-list decoration', () => {
         { product: 'product-1', category: { id: 'category-2', name: 'Independent' } },
         { product: 'product-1', category: null },
       ]],
+      [CatalogProductVariant, [{ id: 'variant-1', product: { id: 'product-1' } }]],
+      [CatalogProductCategory, [{ id: 'parent-1', name: 'Parent' }]],
+      [CatalogProductPrice, [price]],
       [CatalogProductTagAssignment, [
         { product: 'product-1', tag: { label: 'First tag' } },
         { product: 'product-1', tag: null },
         { product: 'product-1', tag: { label: 'Second tag' } },
       ]],
       [SalesChannel, [{ id: 'channel-1', name: 'Web store' }]],
-      [CatalogProductCategory, [{ id: 'parent-1', name: 'Parent' }]],
-      [CatalogProductVariant, [{ id: 'variant-1', product: { id: 'product-1' } }]],
-      [CatalogProductPrice, [price]],
       [CatalogProductUnitConversion, [{ product: 'product-1', unitCode: 'BOX', toBaseFactor: '4' }]],
     ] as const
     const gates = new Map(reads.map(([entity, rows]) => [entity, { rows, ...Promise.withResolvers<readonly unknown[]>() }]))
@@ -181,19 +183,22 @@ describe('catalog product-list decoration', () => {
       }
     }
 
-    expect(entities()).toEqual(reads.slice(0, 3).map(([entity]) => entity))
-    expect(new Set(mockFindWithDecryption.mock.calls.map(([manager]) => manager)).size).toBe(3)
-    finish(1, 3)
+    expect(entities()).toEqual(reads.slice(0, 2).map(([entity]) => entity))
+    expect(new Set(mockFindWithDecryption.mock.calls.map(([manager]) => manager)).size).toBe(2)
+    finish(1, 2)
     await afterIoTurn()
-    expect(readCount()).toBe(3)
+    expect(readCount()).toBe(2)
     finish(0, 1)
     await afterIoTurn()
-    expect(entities()).toEqual(reads.slice(0, 6).map(([entity]) => entity))
-    expect(new Set(mockFindWithDecryption.mock.calls.slice(3).map(([manager]) => manager)).size).toBe(3)
-    finish(3, 5)
+    expect(entities()).toEqual(reads.slice(0, 4).map(([entity]) => entity))
+    expect(new Set(mockFindWithDecryption.mock.calls.slice(2).map(([manager]) => manager)).size).toBe(2)
+    finish(3, 4)
     await afterIoTurn()
-    expect(readCount()).toBe(6)
-    finish(5, 6)
+    expect(readCount()).toBe(4)
+    finish(2, 3)
+    await afterIoTurn()
+    expect(entities()).toEqual(reads.slice(0, 6).map(([entity]) => entity))
+    finish(4, 6)
     await afterIoTurn()
     expect(entities()).toEqual(reads.map(([entity]) => entity))
     expect(payload.items).toEqual([
@@ -257,8 +262,14 @@ describe('catalog product-list decoration', () => {
     })
   })
 
-  it('uses one retained fork and the original read order inside a transaction', async () => {
-    const { ctx, fork, em } = createRequest({ transactional: true, query: { quantityUnit: 'box' } })
+  it.each([
+    { reason: 'a transaction is active', transactional: true, poolMax: 20 },
+    { reason: 'the pool is small', transactional: false, poolMax: 4 },
+    { reason: 'the pool size is unknown', transactional: false, poolMax: Number.NaN },
+    { reason: 'the driver overrides the pool size', transactional: false, poolMax: 20, driverOptions: { max: 4 } },
+    { reason: 'the driver uses a custom dialect', transactional: false, poolMax: 20, driverOptions: { createDriver: jest.fn() } },
+  ])('reads serially when $reason', async ({ transactional, poolMax, driverOptions }) => {
+    const { ctx, fork, em } = createRequest({ transactional, poolMax, driverOptions, query: { quantityUnit: 'box' } })
     let active = 0
     let peak = 0
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
@@ -270,7 +281,7 @@ describe('catalog product-list decoration', () => {
       return []
     })
     await afterList({ items: [{ id: 'product-1' }] }, ctx)
-    expect(fork).toHaveBeenCalledWith({ keepTransactionContext: true })
+    expect(fork).toHaveBeenCalledWith({ keepTransactionContext: transactional })
     expect(em.fork).not.toHaveBeenCalled()
     expect(peak).toBe(1)
     expect(mockFindWithDecryption.mock.calls.map((args) => args.slice(0, 2))).toEqual([
@@ -286,10 +297,11 @@ describe('catalog product-list decoration', () => {
   })
 
   it('drains rejected and pending reads before returning the base payload in search order', async () => {
-    const { ctx, resolvePriceMany } = createRequest({ query: { search: 'chair' } })
-    const tagRead = Promise.withResolvers<unknown[]>()
+    const driver = {}
+    const { ctx, resolvePriceMany } = createRequest({ driver, query: { search: 'chair' } })
+    const categoryRead = Promise.withResolvers<unknown[]>()
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
-      if (entity === CatalogProductTagAssignment) return tagRead.promise
+      if (entity === CatalogProductCategoryAssignment) return categoryRead.promise
       throw new Error('Read failed')
     })
     const strong = { id: 'exact', title: 'Chair' }
@@ -299,16 +311,43 @@ describe('catalog product-list decoration', () => {
     const done = afterList(payload, ctx).then(finished)
     await afterIoTurn()
     expect(finished).not.toHaveBeenCalled()
-    tagRead.reject(new Error('Pending read failed'))
+    categoryRead.reject(new Error('Pending read failed'))
     await done
     expect(finished).toHaveBeenCalledTimes(1)
-    expect(mockFindWithDecryption).toHaveBeenCalledTimes(3)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
     expect(resolvePriceMany).not.toHaveBeenCalled()
     expect(attachProductListOmnibusBlocks).not.toHaveBeenCalled()
     expect(payload.items).toEqual([
       { id: 'exact', title: 'Chair' },
       { id: 'prefix', title: 'Chair base' },
     ])
+    mockFindWithDecryption.mockClear().mockResolvedValue([])
+    const retry = afterList({ items: [{ id: 'retry' }] }, createRequest({ driver }).ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    await retry
+  })
+
+  it('lets other requests read serially on the same driver while another driver can overlap', async () => {
+    const driver = {}
+    const first = createRequest({ driver, poolMax: 5 })
+    const second = createRequest({ driver, poolMax: 5 })
+    const separate = createRequest({ poolMax: 5 })
+    const gate = Promise.withResolvers<unknown[]>()
+    mockFindWithDecryption.mockImplementation((_em: unknown, entity: unknown, where: { product?: { $in: string[] } }) =>
+      entity === CatalogOffer && where.product?.$in.includes('first') ? gate.promise : Promise.resolve([]),
+    )
+    const firstDone = afterList({ items: [{ id: 'first' }] }, first.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    const secondDone = afterList({ items: [{ id: 'second' }] }, second.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(3)
+    const separateDone = afterList({ items: [{ id: 'separate' }] }, separate.ctx)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(5)
+
+    await Promise.all([secondDone, separateDone])
+    expect(second.em.fork).not.toHaveBeenCalled()
+    expect(separate.em.fork).toHaveBeenCalledTimes(1)
+    gate.resolve([])
+    await firstDone
   })
 
   it('skips the database entirely on an empty page or a page without product IDs', async () => {

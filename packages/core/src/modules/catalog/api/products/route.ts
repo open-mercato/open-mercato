@@ -61,6 +61,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('catalog')
 const rawBodySchema = z.object({}).passthrough();
+const driversWithParallelProductReads = new WeakSet<object>();
 
 const listSchema = catalogProductFilterQuerySchema;
 
@@ -153,9 +154,19 @@ async function loadProductDecorationReads(
   ctx: CrudCtx,
   requestQuantityUnitKey: string | null,
 ) {
-  // Keep dependent catalog reads on one identity map and avoid concurrent hydration on a fork.
-  const categoryEm = transactional ? em : em.fork();
-  const lookupEm = transactional ? em : em.fork();
+  // Admit at most one extra in-flight read per driver and leave room in small pools.
+  // Other requests continue serially without waiting for admission.
+  const driverOptions = em.config.get("driverOptions");
+  const customConnection = typeof driverOptions === "function" ||
+    typeof driverOptions?.createDriver === "function" ||
+    typeof driverOptions?.executeQuery === "function";
+  const poolMax = customConnection ? undefined : driverOptions?.max ?? em.config.get("pool")?.max;
+  const driver = !transactional && typeof poolMax === "number" && Number.isInteger(poolMax) && poolMax > 4
+    ? em.getDriver()
+    : null;
+  const parallel = driver !== null && !driversWithParallelProductReads.has(driver);
+  // Keep the offer/variant/price graph in one identity map and hydrate on separate forks.
+  const lookupEm = parallel ? em.fork() : em;
   const scope = {
     organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
     tenantId: ctx.auth?.tenantId ?? null,
@@ -180,7 +191,7 @@ async function loadProductDecorationReads(
           ),
       ),
     );
-    if (channelIds.length && isSalesModuleAvailable(lookupEm, SalesChannel)) {
+    if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
       const scopedChannelsWhere = buildScopedWhere(
         { id: { $in: channelIds } },
         {
@@ -191,7 +202,7 @@ async function loadProductDecorationReads(
           tenantId: ctx.auth?.tenantId ?? null,
         },
       );
-      return findWithDecryption(lookupEm, SalesChannel, scopedChannelsWhere, {
+      return findWithDecryption(em, SalesChannel, scopedChannelsWhere, {
         fields: ["id", "name", "code"],
       });
     }
@@ -200,7 +211,7 @@ async function loadProductDecorationReads(
 
   const readCategoryAssignments = async () =>
     findWithDecryption(
-      categoryEm,
+      lookupEm,
       CatalogProductCategoryAssignment,
       { product: { $in: productIds }, ...scope },
       { populate: ["category"], orderBy: { position: "asc" } },
@@ -220,7 +231,7 @@ async function loadProductDecorationReads(
     }
     return parentIds.size
       ? findWithDecryption(
-          categoryEm,
+          lookupEm,
           CatalogProductCategory,
           { id: { $in: Array.from(parentIds) }, ...scope },
           { fields: ["id", "name"] },
@@ -297,8 +308,8 @@ async function loadProductDecorationReads(
     );
   };
 
-  if (transactional) {
-    // A transaction binds all reads to the same connection. Keep their original order.
+  if (!parallel) {
+    // Preserve the original order, including within a transaction's single connection.
     const offers = await readOffers();
     const channels = await readChannels(offers);
     const categoryAssignments = await readCategoryAssignments();
@@ -310,21 +321,28 @@ async function loadProductDecorationReads(
     return { offers, channels, categoryAssignments, parentCategories, tagAssignments, variantToProduct, priceRows, conversionRows };
   }
 
-  const [offers, categoryAssignments, tagAssignments] = await waitForProductReads([
-    readOffers(),
-    readCategoryAssignments(),
-    readTagAssignments(),
-  ]);
-  const [channels, parentCategories, variantToProduct] = await waitForProductReads([
-    readChannels(offers),
-    readParentCategories(categoryAssignments),
-    readVariantToProduct(),
-  ]);
-  const [priceRows, conversionRows] = await waitForProductReads([
-    readPrices(variantToProduct),
-    readConversions(),
-  ]);
-  return { offers, channels, categoryAssignments, parentCategories, tagAssignments, variantToProduct, priceRows, conversionRows };
+  driversWithParallelProductReads.add(driver);
+  try {
+    const [offers, categoryAssignments] = await waitForProductReads([
+      readOffers(),
+      readCategoryAssignments(),
+    ]);
+    const [variantToProduct, parentCategories] = await waitForProductReads([
+      readVariantToProduct(),
+      readParentCategories(categoryAssignments),
+    ]);
+    const [priceRows, tagAssignments] = await waitForProductReads([
+      readPrices(variantToProduct),
+      readTagAssignments(),
+    ]);
+    const [channels, conversionRows] = await waitForProductReads([
+      readChannels(offers),
+      readConversions(),
+    ]);
+    return { offers, channels, categoryAssignments, parentCategories, tagAssignments, variantToProduct, priceRows, conversionRows };
+  } finally {
+    driversWithParallelProductReads.delete(driver);
+  }
 }
 
 async function decorateProductsAfterList(
