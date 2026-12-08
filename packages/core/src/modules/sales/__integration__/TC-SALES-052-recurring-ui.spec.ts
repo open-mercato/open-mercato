@@ -364,16 +364,18 @@ test.describe('TC-SALES-052 recurring billing UI', () => {
       await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByTestId('sales-recurrence-section')).toBeVisible({ timeout: 60_000 })
 
-      // F-05 (#11723): Status inline editor buttons remain inside the Status card at 1200px
-      const statusCard = page.locator('div.rounded-lg.border.bg-card').filter({
+      // F-05 (#11723): Status card preserves accessible name ("Status <value> Edit") and buttons stay inside at 1200px
+      const statusCard = page.getByRole('main').getByRole('button', { name: /^Status .+ Edit$/ })
+      await expect(statusCard).toBeVisible()
+      await statusCard.getByRole('button', { name: 'Edit' }).click()
+      const statusCardContainer = page.locator('div.rounded-lg.border.bg-card').filter({
         has: page.locator('p', { hasText: /^Status$/i }),
       }).first()
-      await statusCard.getByRole('button', { name: 'Edit' }).click()
-      const saveButton = statusCard.getByRole('button', { name: /Save/i })
-      const cancelButton = statusCard.locator('button', { hasText: /^Cancel$/ })
+      const saveButton = statusCardContainer.getByRole('button', { name: /Save/i })
+      const cancelButton = statusCardContainer.locator('button', { hasText: /^Cancel$/ })
       await expect(saveButton).toBeVisible()
       await expect(cancelButton).toBeVisible()
-      const cardBox = await statusCard.boundingBox()
+      const cardBox = await statusCardContainer.boundingBox()
       const saveBox = await saveButton.boundingBox()
       const cancelBox = await cancelButton.boundingBox()
       expect(cardBox).not.toBeNull()
