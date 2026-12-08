@@ -6,19 +6,32 @@ const RETRY_AFTER_SECONDS = '30'
 
 type Translate = (key: string, fallback: string) => string
 
-export function credentialsErrorResponse(error: unknown, t: Translate, tenantId: string): NextResponse {
+type CredentialsErrorOptions = {
+  telemetryCode?: string
+  unavailableCode?: string
+}
+
+export function credentialsErrorResponse(
+  error: unknown,
+  t: Translate,
+  tenantId: string,
+  options: CredentialsErrorOptions = {},
+): NextResponse {
   const { code, reason } = (error ?? {}) as { code?: unknown; reason?: unknown }
   if (code !== CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE || (reason !== 'no-dek' && reason !== 'undecryptable' && reason !== 'sealed-while-disabled')) {
     throw error
   }
   getTelemetryRuntime()?.reportError(error as Error, {
     module: 'storage_s3',
-    code: 'storage_s3.credentials_unavailable',
+    code: options.telemetryCode ?? 'storage_s3.credentials_unavailable',
     attributes: { tenantId, reason },
   })
   if (reason === 'no-dek') {
     return NextResponse.json(
-      { error: t('storage_s3.errors.credentialsUnavailable', 'Stored S3 credentials cannot be read right now. Try again shortly.') },
+      {
+        error: t('storage_s3.errors.credentialsUnavailable', 'Stored S3 credentials cannot be read right now. Try again shortly.'),
+        ...(options.unavailableCode ? { code: options.unavailableCode } : {}),
+      },
       { status: 503, headers: { 'Retry-After': RETRY_AFTER_SECONDS } },
     )
   }
