@@ -88,4 +88,4 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 
 ### Phase 5: Docs
 
-- [ ] 5.1 Deployment docs, env example, template sync, upgrade notes
+- [x] 5.1 Deployment docs, env example, template sync, upgrade notes — f2aa66df7b
