@@ -7,6 +7,7 @@ import { DefaultDataEngine, clearDataEngineTableExistsCache } from '../engine'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../../encryption/aes'
 import { decryptCustomEntityDocument } from '../../encryption/customEntityDoc'
 import type { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 const entityId = 'user:protected_documents'
 const recordId = '11111111-1111-4111-8111-111111111111'
@@ -70,11 +71,13 @@ function buildEngine(options: { previousDoc?: Record<string, unknown>; definitio
   }
   const definitions = options.definitions ?? [definition('secret'), definition('tags', { configJson: { encrypted: true, multi: true } }), definition('title', { configJson: { encrypted: false } })]
   const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => entity === CustomFieldDef ? definitions.filter((row) => matchesWhere(row, where)) : [])
-  const service = {
+  const service = withRequireWriteDek({
     isEnabled: () => options.enabled !== false,
-    getDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getWriteDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getCurrentReadDek: jest.fn(async () => options.missingKey ? null : { tenantId, key, fetchedAt: 0 }),
+    getReadDeks: jest.fn(async () => options.missingKey ? [] : [{ tenantId, key, fetchedAt: 0 }]),
     createDek: jest.fn(async () => options.cannotCreate ? null : { tenantId, key, fetchedAt: 0 }),
-  }
+  })
   const em = { getKysely: () => db, getMetadata: () => ({ find: () => undefined, getAll: () => [] }), find }
   const engine = new DefaultDataEngine(em as never, { resolve: () => service } as never)
   return { engine, writes, find, service: service as unknown as TenantDataEncryptionService }
@@ -140,7 +143,7 @@ describe('DataEngine custom-entity encrypted JSONB storage', () => {
     const { engine, writes } = buildEngine({ missingKey: true, cannotCreate: true })
     const opts = { entityId, recordId, organizationId, tenantId, values: { secret: 'must not persist' } }
     const pending = operation === 'create' ? engine.createCustomEntityRecord(opts) : engine.updateCustomEntityRecord(opts)
-    await expect(pending).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.KMS_UNAVAILABLE })
+    await expect(pending).rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
     expect(writes).toEqual([])
   })
 

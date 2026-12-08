@@ -220,6 +220,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
         "enterprise/database-usage",
+        "enterprise/data-exit",
         {
           type: "category",
           label: "Security",
@@ -511,6 +512,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {
@@ -525,7 +527,10 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Data Integrity",
-          items: ["framework/data-integrity/concurrency-locking"],
+          items: [
+            "framework/data-integrity/concurrency-locking",
+            "framework/data-integrity/money-value-objects",
+          ],
         },
         "framework/pricing-tax-overrides",
         "framework/rbac/overview",

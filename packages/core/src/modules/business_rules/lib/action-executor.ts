@@ -1,3 +1,4 @@
+import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { EvaluationContext } from './expression-evaluator'
 import { getNestedValue, resolveSpecialValue } from './value-resolver'
@@ -577,7 +578,7 @@ async function handleCallOpenMercato(
       if (context.entityType) headers['X-Business-Rule-Entity-Type'] = context.entityType
       if (context.entityId) headers['X-Business-Rule-Entity-Id'] = context.entityId
 
-      const response = await fetch(fullUrl, {
+      const response = await fetchWithApiKeyVerificationRetry(fullUrl, {
         method,
         headers,
         body: requestBody === undefined ? undefined : JSON.stringify(requestBody),
@@ -670,18 +671,22 @@ function buildOpenMercatoApiUrl(endpoint: string): string {
   return `${appUrl}${endpoint}`
 }
 
-function normalizeOpenMercatoRequestBody(value: any, context: ActionContext): any {
+function normalizeOpenMercatoRequestBody(value: unknown, context: ActionContext): unknown {
   if (value === undefined || value === null || value === '') return undefined
-  const interpolated = interpolateActionValue(value, context)
-  if (typeof interpolated !== 'string') return interpolated
-
-  const trimmed = interpolated.trim()
-  if (!trimmed) return undefined
+  if (typeof value !== 'string') return interpolateActionValue(value, context)
 
   try {
-    return JSON.parse(trimmed)
+    const json = value.replace(/"(?:[^"\\]|\\.)*"|\{\{([^}]+)\}\}/g, (token, path: string | undefined) => {
+      if (path === undefined) {
+        return JSON.stringify(interpolateMessage(JSON.parse(token) as string, context))
+      }
+      const resolved: unknown = resolveValue(`{{${path.trim()}}}`, context)
+      return JSON.stringify(resolved) ?? token
+    })
+    return JSON.parse(json)
   } catch {
-    return interpolated
+    const interpolated = interpolateMessage(value, context)
+    return interpolated.trim() ? interpolated : undefined
   }
 }
 

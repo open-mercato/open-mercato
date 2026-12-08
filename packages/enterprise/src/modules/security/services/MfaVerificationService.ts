@@ -10,6 +10,7 @@ import type { MfaMethodRecord, MfaProviderRuntimeContext, MfaVerifyContext } fro
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
+import { mfaVerificationLockKey } from '../lib/mfa-verification-lock'
 
 type AvailableMethod = {
   type: string
@@ -57,18 +58,7 @@ export class MfaVerificationService {
       throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
     }
 
-    const availableMethods = methods
-      .map((method) => {
-        const provider = this.mfaProviderRegistry.get(method.type)
-        if (!provider) return null
-        return {
-          type: provider.type,
-          label: provider.label,
-          icon: provider.icon,
-          ...(provider.components ? { components: provider.components } : {}),
-        }
-      })
-      .filter((item): item is AvailableMethod => item !== null)
+    const availableMethods = this.toAvailableMethods(methods)
     if (availableMethods.length === 0) {
       throw new MfaVerificationServiceError('No registered MFA providers are available for the configured methods', 400)
     }
@@ -87,6 +77,30 @@ export class MfaVerificationService {
       challengeId: challenge.id,
       availableMethods,
     }
+  }
+
+  async describeChallenge(challengeId: string, scope: MfaVerificationAuthScope): Promise<ChallengeCreationResult> {
+    const challenge = await this.getValidChallenge(challengeId, scope)
+    const availableMethods = this.toAvailableMethods(await this.getActiveMethods(scope.userId))
+    if (availableMethods.length === 0) {
+      throw new MfaVerificationServiceError('No MFA methods configured', 400, MFA_NO_METHODS_CONFIGURED_CODE)
+    }
+    return { challengeId: challenge.id, availableMethods }
+  }
+
+  private toAvailableMethods(methods: UserMfaMethod[]): AvailableMethod[] {
+    return methods
+      .map((method) => {
+        const provider = this.mfaProviderRegistry.get(method.type)
+        if (!provider) return null
+        return {
+          type: provider.type,
+          label: provider.label,
+          icon: provider.icon,
+          ...(provider.components ? { components: provider.components } : {}),
+        }
+      })
+      .filter((item): item is AvailableMethod => item !== null)
   }
 
   /**
@@ -174,7 +188,7 @@ export class MfaVerificationService {
     const result = await this.em.transactional(async (transactionalEm) => {
       const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
         'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
-        [`security:mfa:${initialChallenge.tenantId}:${scope.userId}`],
+        [mfaVerificationLockKey(initialChallenge.tenantId, scope.userId)],
       )
       if (!lock?.locked) return { verified: false }
 
