@@ -35,7 +35,7 @@ export async function GET(
 
   const fork = ctx.em.fork()
   const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
-  if (!run || !run.storagePrefix) {
+  if (!run || run.status === 'deleted' || !run.storagePrefix) {
     return backupsApiError('manifest_not_found', 404)
   }
 

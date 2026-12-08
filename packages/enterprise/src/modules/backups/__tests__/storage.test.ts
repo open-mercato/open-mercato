@@ -63,6 +63,7 @@ describe('backups artifact storage', () => {
     await storage.deleteArtifact(prefix)
     const afterDelete = await storage.listUploadedPaths(prefix)
     expect(afterDelete.size).toBe(0)
+    await expect(storage.readManifest(prefix)).resolves.toBeNull()
   })
 
   it('signs SigV4 requests and executes S3 upload/list/download/delete via fetch', async () => {

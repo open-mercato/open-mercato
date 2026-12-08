@@ -56,6 +56,7 @@ jest.mock('../lib/runService', () => {
 
 import { POST as postRun } from '../api/runs/route'
 import { DELETE as deleteRun } from '../api/runs/[id]/route'
+import { GET as getManifest } from '../api/runs/[id]/manifest/route'
 import { GET as getStatus } from '../api/status/route'
 import { enqueueBackupRun } from '../lib/runService'
 
@@ -143,6 +144,23 @@ describe('backups status & runs API', () => {
       },
     }
   }
+
+  it('returns 404 for a deleted manifest even after the storage target is removed', async () => {
+    delete process.env.OM_BACKUP_OUTPUT_DIR
+    delete process.env.OM_BACKUP_S3_BUCKET
+    const id = '11111111-1111-4111-8111-111111111111'
+    wireContainer(buildMockEm([Object.assign(new BackupRun(), {
+      id,
+      status: 'deleted',
+      storagePrefix: id,
+    })]))
+
+    const response = await getManifest(new Request(`http://localhost/api/backups/runs/${id}/manifest`), {
+      params: { id },
+    })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toMatchObject({ code: 'manifest_not_found' })
+  })
 
   it('returns 412 when unconfigured on POST /api/backups/runs', async () => {
     delete process.env.OM_BACKUP_RECIPIENTS_FILE

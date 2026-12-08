@@ -615,11 +615,16 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
   }
 
   async readManifest(storagePrefix: string): Promise<Manifest | null> {
-    const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
-    const manifestPath = await contained(artifactRoot, 'manifest.json')
-    const info = await lstat(manifestPath).catch(() => null)
-    if (!info || !info.isFile()) return null
-    const raw = await readFile(manifestPath, 'utf8')
+    let raw: string
+    try {
+      const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
+      const manifestPath = await contained(artifactRoot, 'manifest.json')
+      if (!(await lstat(manifestPath)).isFile()) return null
+      raw = await readFile(manifestPath, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
     if (Buffer.byteLength(raw, 'utf8') > MAX_MANIFEST_BYTES) {
       throw new BackupStorageError('manifest_too_large', 'Backup manifest exceeds size limit')
     }
