@@ -30,9 +30,9 @@ export type TelemetryEnv = {
   /** OTLP endpoint (provider reads standard OTEL vars; surfaced here for diagnostics). */
   otlpEndpoint?: string
   /** OTLP metric export interval in ms (`OTEL_METRIC_EXPORT_INTERVAL`, default 60000, min 1000). */
-  metricExportIntervalMs: number
+  metricExportIntervalMs?: number
   /** OTLP metric export timeout in ms (`OTEL_METRIC_EXPORT_TIMEOUT`, default 30000, clamped <= interval). */
-  metricExportTimeoutMs: number
+  metricExportTimeoutMs?: number
 }
 
 function parseBackend(raw: string | undefined): TelemetryBackendName {
@@ -67,9 +67,14 @@ function parsePositiveMillis(
   return Math.min(MAX_TIMER_DELAY_MS, Math.max(min, parsed))
 }
 
-let cached: TelemetryEnv | undefined
+type ResolvedTelemetryEnv = TelemetryEnv & {
+  metricExportIntervalMs: number
+  metricExportTimeoutMs: number
+}
 
-export function readTelemetryEnv(): TelemetryEnv {
+let cached: ResolvedTelemetryEnv | undefined
+
+export function readTelemetryEnv(): ResolvedTelemetryEnv {
   if (cached) return cached
   const isProd = process.env.NODE_ENV === 'production'
   const backend = parseBackend(process.env.TELEMETRY_BACKEND)
