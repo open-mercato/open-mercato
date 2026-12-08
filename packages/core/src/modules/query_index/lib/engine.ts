@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from '@open-mercato/shared/lib/query/not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, FilterOp, Filter, QueryCustomFieldSource, PartialIndexWarning, QueryExtensionsConfig, Sort } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
@@ -507,7 +508,9 @@ export class HybridQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     const emAny = this.em as any
-    if (typeof emAny.getKysely === 'function') return emAny.getKysely() as AnyDb
+    if (typeof emAny.getKysely === 'function') {
+      return (isReadReplicaEligible() ? emAny.getKysely({ type: 'read' }) : emAny.getKysely()) as AnyDb
+    }
     throw new Error('HybridQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -527,7 +530,15 @@ export class HybridQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   async query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return runReadWithFallback(() => this.runQuery<T>(entity, opts))
+  }
+
+  private async runQuery<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
     const noopDi = { resolve: <R = unknown>(_name: string): R => { throw new Error('No DI context') } }

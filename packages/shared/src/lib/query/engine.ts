@@ -1,4 +1,5 @@
 import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredicate, prepareNotIlikeFilters } from './not-ilike'
+import { isReadReplicaEligible, runReadWithFallback } from '../db/read-routing'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -405,7 +406,9 @@ export class BasicQueryEngine implements QueryEngine {
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
     const emAny = this.em as any
-    if (typeof emAny?.getKysely === 'function') return emAny.getKysely() as AnyDb
+    if (typeof emAny?.getKysely === 'function') {
+      return (isReadReplicaEligible() ? emAny.getKysely({ type: 'read' }) : emAny.getKysely()) as AnyDb
+    }
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -425,7 +428,15 @@ export class BasicQueryEngine implements QueryEngine {
     return this.searchAvailabilityInstance
   }
 
+  /**
+   * Reads may be served by a read replica inside a `withReadReplica` scope; a
+   * replica failure re-runs the query once on the primary.
+   */
   async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    return runReadWithFallback(() => this.runQuery<T>(entity, opts))
+  }
+
+  private async runQuery<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts
