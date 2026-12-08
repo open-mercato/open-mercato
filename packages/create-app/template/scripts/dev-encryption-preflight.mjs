@@ -17,6 +17,7 @@ const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
 const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
 const OPAQUE_BINARY_COLUMNS = new Set(['document_contents.yjs_state', 'document_versions.yjs_snapshot'])
+const SEARCH_TOKEN_TABLES = new Set(['search_tokens', 'search_tokens_v2', 'search_tokens_legacy'])
 const SCALAR_TEXT_TYPES = new Set(['text', 'varchar', 'bpchar'])
 const SCALAR_NON_ENVELOPE_TYPES = new Set(['uuid', 'timestamp', 'timestamptz', 'date', 'int2', 'int4', 'int8', 'bool'])
 const MAX_BYTES = 64 * 1024 * 1024
@@ -34,7 +35,7 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
-const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER']
 
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
@@ -123,7 +124,7 @@ function byteBuffer(value) {
   return Buffer.from(value.slice(2), 'hex')
 }
 
-export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   let rowsRead = 0
   let bytesRead = 0
   let ciphertexts = 0
@@ -192,6 +193,7 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       const { rows: presence } = await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`)
       if (!presence[0]?.populated) continue
       if (!metadata.name.startsWith('mikro_orm_migrations')) applicationRows += 1
+      if (SEARCH_TOKEN_TABLES.has(metadata.name)) continue
       if (metadata.columns.includes('tenant_id') && metadata.name !== 'onboarding_requests') {
         const scopesQuery = metadata.types.get('tenant_id') === 'uuid'
           ? `SELECT tenant_id::text AS scope FROM (SELECT DISTINCT tenant_id FROM ${table} WHERE tenant_id IS NOT NULL) AS distinct_scopes`
@@ -249,6 +251,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       }
       await client.query('CLOSE encryption_preflight')
     }
+    if (applicationRows && searchEnabled && typeof assertSearchTokenKeyConfigured === 'function') {
+      assertSearchTokenKeyConfigured(kms)
+    }
     if (applicationRows && encryptionEnabled) {
       for (const scope of scopes) {
         if (!keys.has(scope) && !await kms.getTenantDek(scope)) throw new Error(FAILURE)
@@ -281,8 +286,12 @@ async function probe(projectDir) {
     const { decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
     const { resolveEncryptionKeyId } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
     const { isTenantDataEncryptionEnabled } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/toggles')
+    const { parseBooleanWithDefault } = await importFrom(projectDir, '@open-mercato/shared/lib/boolean')
+    const { assertSearchTokenKeyConfigured } = await importFrom(projectDir, '@open-mercato/shared/lib/search/tokenKey')
     return await inspectEncryptionCompatibility({
       encryptionEnabled: isTenantDataEncryptionEnabled(),
+      searchEnabled: parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true),
+      assertSearchTokenKeyConfigured,
       timeoutMs,
       client, kms: createKmsService(), decrypt: decryptWithAesGcm, resolveKeyId: resolveEncryptionKeyId,
       loadForms: async () => {
