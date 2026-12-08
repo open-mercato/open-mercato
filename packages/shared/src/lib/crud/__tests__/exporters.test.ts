@@ -128,4 +128,12 @@ describe('CRUD export serializers', () => {
       expect(xmlBody).toContain('<foo_bar_2>second</foo_bar_2>')
     })
   })
+  it('quotes semicolons in headers and values without changing safe ordinary text', () => {
+    const serialized = serializeExport({
+      columns: [{ field: 'name', header: 'Name; Region' }, { field: 'quantity', header: 'Quantity' }],
+      rows: [{ name: 'Acme; North', quantity: -2 }],
+    }, 'csv')
+    expect(serialized.body).toBe('"Name; Region",Quantity\n"Acme; North",-2')
+  })
+
 })
