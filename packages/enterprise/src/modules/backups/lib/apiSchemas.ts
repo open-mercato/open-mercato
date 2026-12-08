@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BACKUP_STORAGE_KINDS } from '@open-mercato/shared/lib/backups/storage-driver'
 import {
   backupConsistencySchema,
   backupRunStatusSchema,
@@ -6,6 +7,22 @@ import {
   backupSchedulePresetSchema,
   backupVerifyStatusSchema,
 } from '../data/validators'
+
+export const backupStorageKindSchema = z.enum(BACKUP_STORAGE_KINDS)
+export const backupStorageModeSchema = z.enum(['local', 'remote'])
+
+export const backupStorageCapabilitiesSchema = z.object({
+  multipartUpload: z.boolean(),
+  chunkVerification: z.boolean(),
+  orphanedUploadCleanup: z.boolean(),
+  atomicManifestPublish: z.boolean(),
+})
+
+export const backupStorageEnvHintSchema = z.object({
+  envVar: z.string(),
+  hintKey: z.string().optional(),
+  defaultHint: z.string(),
+})
 
 export const backupsErrorSchema = z.object({
   error: z.string(),
@@ -76,6 +93,8 @@ export const backupRunDtoSchema = z.object({
   verifiedAt: z.string().nullable(),
   retentionExpiresAt: z.string().nullable(),
   errorCode: z.string().nullable(),
+  storageProviderId: z.string().nullable().optional(),
+  matchesActiveTarget: z.boolean().optional(),
   isNewestCompleted: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -96,15 +115,22 @@ export const backupStatusResponseSchema = z.object({
   recipientCount: z.number().int(),
   target: z
     .object({
-      kind: z.enum(['s3', 'directory']),
+      kind: backupStorageKindSchema,
+      providerId: z.string().optional(),
+      mode: backupStorageModeSchema.optional(),
       label: z.string(),
+      capabilities: backupStorageCapabilitiesSchema.optional(),
     })
     .nullable(),
   destination: z
     .object({
-      kind: z.enum(['s3', 'directory']).nullable(),
+      kind: backupStorageKindSchema.nullable(),
+      providerId: z.string().nullable().optional(),
+      mode: backupStorageModeSchema.nullable().optional(),
       label: z.string().nullable(),
       bucket: z.string().nullable(),
+      container: z.string().nullable().optional(),
+      host: z.string().nullable().optional(),
       region: z.string().nullable(),
       prefix: z.string().nullable(),
       endpointHost: z.string().nullable(),
@@ -116,8 +142,10 @@ export const backupStatusResponseSchema = z.object({
       sourceServiceConfigured: z.boolean(),
     })
     .optional(),
+  foreignArchiveCount: z.number().int().optional(),
   configured: z.boolean(),
   missing: z.array(z.string()),
+  missingHints: z.array(backupStorageEnvHintSchema).optional(),
   schedulerAvailable: z.boolean(),
   requireVerifiedForFreshness: z.boolean(),
   permissions: z.object({

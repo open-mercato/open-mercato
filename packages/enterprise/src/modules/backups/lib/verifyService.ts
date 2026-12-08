@@ -15,7 +15,7 @@ import type { ByteStream } from './engine/types'
 import { verifyBackup } from './engine/verify'
 import type { BackupVerifyJobPayload } from './runService'
 import { reserveBackupVerification } from './verifyAttempt'
-import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
+import { createBackupArtifactStorage, isRemoteBackupStorage, type BackupArtifactStorage } from './storage'
 
 const logger = createLogger('backups').child({ component: 'verifyService' })
 
@@ -101,7 +101,7 @@ export async function executeBackupVerify(
     }
 
     let artifactPath: string
-    if (storage.kind === 's3') {
+    if (isRemoteBackupStorage(storage)) {
       if (!workspaceRoot) {
         throw new BackupError('BACKUP_WORKSPACE_UNCONFIGURED', 3)
       }
