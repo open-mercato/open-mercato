@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { MfaVerificationState } from '../../data/entities'
+import { MfaRecoveryCode, MfaVerificationState, UserMfaMethod } from '../../data/entities'
 import { emitSecurityEvent } from '../../events'
 import { MfaAdminService, MfaAdminServiceError } from '../MfaAdminService'
 
@@ -625,6 +625,9 @@ describe('MfaAdminService', () => {
     test('deactivates only the customer principal factors and invalidates its open challenges', async () => {
       const { service, em, methods, recoveryCodes } = createContext()
       seedSharedIdFactors(methods, recoveryCodes)
+      const readFactors = (_manager: EntityManager, entity: unknown, where: object) =>
+        em.find(entity, { ...where })
+      mockedFindWithDecryption.mockImplementationOnce(readFactors).mockImplementationOnce(readFactors)
 
       const result = await service.resetPrincipalMfa(customerPrincipal, {
         reason: ' lost device ',
@@ -634,6 +637,15 @@ describe('MfaAdminService', () => {
       })
 
       expect(result).toEqual({ methodCount: 1, recoveryCodesInvalidated: 1, challengesInvalidated: 2 })
+      const principalFilter = { userId: 'shared-id', principalType: 'customer_user', tenantId: 'tenant-1' }
+      const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+      expect(mockedFindWithDecryption).toHaveBeenCalledTimes(2)
+      expect(mockedFindWithDecryption).toHaveBeenCalledWith(
+        em, UserMfaMethod, { ...principalFilter, isActive: true, deletedAt: null }, undefined, scope,
+      )
+      expect(mockedFindWithDecryption).toHaveBeenCalledWith(
+        em, MfaRecoveryCode, { ...principalFilter, isUsed: false }, undefined, scope,
+      )
       expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(false)
       expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(true)
       expect(recoveryCodes.find((code) => code.principalType === 'user')?.isUsed).toBe(false)

@@ -198,7 +198,7 @@ export class MfaAdminService {
       const deactivated = await this.deactivatePrincipalFactors(
         em,
         principal,
-        options.tenantId,
+        { tenantId: options.tenantId, organizationId: options.organizationId ?? null },
         now,
       )
       const invalidatedChallenges = await em.nativeUpdate(
@@ -368,21 +368,22 @@ export class MfaAdminService {
   private async deactivatePrincipalFactors(
     em: EntityManager,
     principal: MfaPrincipal,
-    tenantId?: string,
-    now: Date = new Date(),
+    scope: { tenantId: string; organizationId: string | null },
+    now: Date,
   ): Promise<{ methodCount: number; recoveryCodesInvalidated: number }> {
-    const tenantFilter = tenantId ? { tenantId } : {}
-    const activeMethods = await em.find(UserMfaMethod, {
+    const principalScope = {
       ...principalFilter(principal),
-      ...tenantFilter,
+      tenantId: scope.tenantId,
+    }
+    const activeMethods = await findWithDecryption(em, UserMfaMethod, {
+      ...principalScope,
       isActive: true,
       deletedAt: null,
-    })
-    const activeRecoveryCodes = await em.find(MfaRecoveryCode, {
-      ...principalFilter(principal),
-      ...tenantFilter,
+    }, undefined, scope)
+    const activeRecoveryCodes = await findWithDecryption(em, MfaRecoveryCode, {
+      ...principalScope,
       isUsed: false,
-    })
+    }, undefined, scope)
 
     for (const method of activeMethods) {
       method.isActive = false
