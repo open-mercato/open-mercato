@@ -13,7 +13,7 @@ import {
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resolveSearchConfig, resolveSearchLongTextPartials } from '@open-mercato/shared/lib/search/config'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import {
   ensureSearchTokenEntityTypeId,
   ensureSearchTokenFieldIds,
@@ -47,7 +47,6 @@ import {
   replaceSearchTokensForBatch,
   resolveEncryptedFieldsForTokenPolicy,
   type CompactSearchTokenRow,
-  type ReplaceSearchTokensBatchItem,
 } from './search-tokens'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import { isTenantGlobalEntityType } from './tenant-global'
@@ -581,7 +580,22 @@ async function loadBackfillDocsForChunk(params: {
     const organizationId = target.isGlobal || row.organization_id == null ? null : String(row.organization_id)
     const cfValues = cfByRecord.get(recordId) ?? []
     const translations = translationsByRecord.get(recordId)
-    const baseDoc = buildIndexDocument(row as Record<string, unknown>, cfValues, translations ? { translations } : undefined)
+    const baseDoc = buildIndexDocument(
+      row as Record<string, unknown>,
+      cfValues,
+      { organizationId, tenantId },
+      { entityType: target.entityType },
+    )
+    if (translations) {
+      for (const [locale, fields] of Object.entries(translations)) {
+        if (!fields || typeof fields !== 'object') continue
+        for (const [fieldKey, fieldValue] of Object.entries(fields)) {
+          if (typeof fieldValue === 'string' && fieldValue.length > 0) {
+            baseDoc[`l10n:${locale}:${fieldKey}`] = fieldValue
+          }
+        }
+      }
+    }
 
     let decryptedDoc: Record<string, unknown> = baseDoc
     let guardCiphertext = false
@@ -676,8 +690,6 @@ async function writeBackfillBatchToShadowTable(params: {
 
   const config = resolveSearchConfig()
   if (!config.enabled) return { written: 0, skippedLiveWrite: 0 }
-  const policy = resolveEntitySearchFieldPolicy(entityType, config)
-  const longTextPartials = resolveSearchLongTextPartials(config)
 
   const entityTypeId = await ensureSearchTokenEntityTypeId(db, entityType)
 
@@ -693,10 +705,11 @@ async function writeBackfillBatchToShadowTable(params: {
   for (const item of items) {
     const tokens = collectNormalizedSearchTokens({
       entityType,
+      recordId: item.recordId,
+      tenantId: item.tenantId,
+      organizationId: item.organizationId,
       doc: item.doc,
       config,
-      policy,
-      longTextPartials,
       guardCiphertext: item.guardCiphertext,
       encryptedFields: item.encryptedFields,
       multilineCustomFields: item.multilineCustomFields,
@@ -722,7 +735,7 @@ async function writeBackfillBatchToShadowTable(params: {
     }
   }
 
-  const allEntityIds = Array.from(new Set(collectedByItem.map((item) => item.recordId))).sort()
+  const allEntityIds = Array.from(new Set(collectedByItem.map((item) => item.recordId))).sort((a, b) => a.localeCompare(b))
   const useShadowLock = targetTable === 'search_tokens_v2'
 
   return await db.transaction().execute(async (trx) => {
@@ -1572,7 +1585,7 @@ export async function rekeySearchTokens(
           gateQueryEngine,
         })
 
-        const payloads: ReplaceSearchTokensBatchItem[] = prepared.map((item) => ({
+        const payloads: Parameters<typeof replaceSearchTokensForBatch>[1] = prepared.map((item) => ({
           entityType: target.entityType,
           recordId: item.recordId,
           tenantId: item.tenantId,

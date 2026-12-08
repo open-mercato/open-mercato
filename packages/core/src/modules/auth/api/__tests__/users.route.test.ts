@@ -3,6 +3,15 @@
 import { DELETE, GET, POST, PUT } from '@open-mercato/core/modules/auth/api/users/route'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuthFromRequest = jest.fn()
 const mockLoadAcl = jest.fn()

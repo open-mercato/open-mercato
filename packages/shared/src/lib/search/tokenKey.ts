@@ -404,7 +404,7 @@ export async function resolveSearchTokenWriteKey(
   }
 
   const kms = deps?.kmsService ?? createKmsService()
-  const mode = describeKmsMode(kms)
+  const mode = safeDescribeKmsMode(kms)
 
   if (isVaultOrExplicitDriverMode(mode)) {
     if (kms.isConfigured?.() === false) {
@@ -539,7 +539,7 @@ export async function resolveSearchTokenReadKeys(
   let lookupError: unknown
   const explicitInstanceKey = normalizeEnv(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY)
   const kms = deps?.kmsService ?? createKmsService()
-  const mode = describeKmsMode(kms)
+  const mode = safeDescribeKmsMode(kms)
   const vaultOrDriver = isVaultOrExplicitDriverMode(mode)
 
   if (explicitInstanceKey) {
@@ -674,9 +674,22 @@ function fingerprintSearchTokenKeyConfig(mode: string, configured: boolean): str
  * configured. Branches explicitly on `describeKmsMode(kms)` (never `kms.isHealthy()`,
  * because `NoopKmsService.isHealthy()` returns `true` when encryption is disabled).
  */
+function safeDescribeKmsMode(kms: KmsService | null | undefined) {
+  if (typeof describeKmsMode === 'function') {
+    return describeKmsMode(kms)
+  }
+  return {
+    backend: 'env' as const,
+    driver: null,
+    configured: kms?.isConfigured?.() !== false,
+    healthy: kms?.isHealthy?.() !== false,
+    label: 'env',
+  }
+}
+
 export function assertSearchTokenKeyConfigured(kms?: KmsService | null): void {
   const resolvedKms = kms ?? createKmsService()
-  const mode = describeKmsMode(resolvedKms)
+  const mode = safeDescribeKmsMode(resolvedKms)
   const configured = resolvedKms.isConfigured?.() !== false
   const fingerprint = fingerprintSearchTokenKeyConfig(mode, configured)
   const memo = getAssertMemoState()

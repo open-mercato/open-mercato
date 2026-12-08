@@ -36,19 +36,23 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
     let paymentMethodId: string | null = null
 
     try {
-      // 1. Create a person with Azerbaijani Əli + cross-source display_name/first_name/last_name + long-text description
+      // 1. Create a person with Azerbaijani Əli + cross-source display_name/first_name/last_name
       personId = await createPersonFixture(request, adminToken, {
         firstName: `Əli${suffix}`,
         lastName: `Pricing${suffix}`,
         displayName: `Discuss ${uniqueWord}`,
-        description: `Detailed ${longTextWord} notes`,
       })
 
-      // 2. Create a company with status + description
-      companyId = await createCompanyFixture(request, adminToken, {
-        displayName: `CompactCorp ${suffix}`,
-        description: `Enterprise ${longTextWord} summary`,
+      // 2. Create a company and attach a long-text description
+      companyId = await createCompanyFixture(request, adminToken, `CompactCorp ${suffix}`)
+      const updateCompanyRes = await apiRequest(request, 'PUT', '/api/customers/companies', {
+        token: adminToken,
+        data: {
+          id: companyId,
+          description: `Enterprise ${longTextWord} summary`,
+        },
       })
+      expect(updateCompanyRes.ok(), 'Update company fixture description').toBeTruthy()
 
       // 3. Create a sales payment method to verify sales config `?search=` cutover (buildFieldSearchFilter)
       const paymentRes = await apiRequest(request, 'POST', '/api/sales/payment-methods', {

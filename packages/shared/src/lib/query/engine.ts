@@ -43,6 +43,7 @@ import { fieldNameCandidates } from './encrypted-sort'
 import { buildArrayBoundListPredicate } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
+import type { WriteKeyService } from '../encryption/serviceKeys'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
 import {
@@ -569,7 +570,7 @@ export class BasicQueryEngine implements QueryEngine {
         tenantId: opts.tenantId ?? null,
         entityTypes: notIlikeCandidateEntities,
         fields: notIlikeFields,
-        keyDeps: { encryptionService: this.getEncryptionService() },
+        keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
       return sharedNotIlikeCompactContext
     }
@@ -741,7 +742,7 @@ export class BasicQueryEngine implements QueryEngine {
             ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
           ])),
           fields: searchFilters.map((filter) => String(filter.field)),
-          keyDeps: { encryptionService: this.getEncryptionService() },
+          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
       : null
     const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
@@ -939,7 +940,7 @@ export class BasicQueryEngine implements QueryEngine {
         tenantId: opts.tenantId ?? null,
         entityTypes: [join.entityId],
         fields: [filter.column],
-        keyDeps: { encryptionService: this.getEncryptionService() },
+        keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
       const joinedIdIsUuid = (await this.getColumnType(join.table, 'id')) === 'uuid'
       const result = this.applySearchTokens(builder, {
