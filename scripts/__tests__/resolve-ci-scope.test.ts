@@ -1566,9 +1566,9 @@ test('resolveJobScope widens to the packages and modules of ci-area:* labels', (
   assert.deepEqual(commerce['core-timezone'].packages, ['@open-mercato/core'])
   assert.deepEqual(commerce['documents-multi-instance'].packages, ['@open-mercato/core', '@open-mercato/checkout'])
 
-  const crm = directJobScope({ changedFiles: ['README.md'], areaModules: ['messages'], areaPackages: ['@open-mercato/core'] })
+  const crm = directJobScope({ changedFiles: ['README.md'], areaModules: ['phone_calls'], areaPackages: ['@open-mercato/core'] })
   assert.equal(crm['core-timezone'].run, true)
-  assert.equal(crm['documents-multi-instance'].run, false, 'messages has no Postgres suite there')
+  assert.equal(crm['documents-multi-instance'].run, false, 'phone_calls has no Postgres suite there')
 })
 
 test('resolveJobScope falls back to turbo affected packages when workspaces are unknown', () => {
@@ -1660,15 +1660,15 @@ test('the job-scope step reads workspace names from the base commit, not the PR 
 
 test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host those modules', () => {
   const workspacePackages = { 'packages/core': '@open-mercato/core', 'packages/checkout': '@open-mercato/checkout', 'packages/documents': '@open-mercato/documents' }
-  const workspaceModules = { 'packages/core': ['sales', 'messages'], 'packages/checkout': ['checkout'] }
+  const workspaceModules = { 'packages/core': ['sales', 'phone_calls'], 'packages/checkout': ['checkout'] }
   const commerce = runJobScopeStep({ areaModules: ['sales', 'checkout'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(commerce.status, 0, commerce.stderr)
   assert.equal(commerce.values.core_timezone_packages, '@open-mercato/core')
   assert.equal(commerce.values.documents_multi_instance_packages, '@open-mercato/core,@open-mercato/checkout')
 
-  const crm = runJobScopeStep({ areaModules: ['messages'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  const crm = runJobScopeStep({ areaModules: ['phone_calls'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(crm.values.run_core_timezone, 'true')
-  assert.equal(crm.values.run_documents_multi_instance, 'false', 'messages is not in the core Postgres suite')
+  assert.equal(crm.values.run_documents_multi_instance, 'false', 'phone_calls is not in the core Postgres suite')
 
   const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(unhosted.values.run_core_timezone, 'false')
