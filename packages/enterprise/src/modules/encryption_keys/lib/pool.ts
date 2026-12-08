@@ -1,0 +1,146 @@
+import { Pool, type PoolConfig, type QueryResultRow } from 'pg'
+import {
+  probeOptionalKmsDatabaseBinding,
+  registerKmsDatabaseBindingChecker,
+  type KmsDatabaseBindingChecker,
+  type KmsDatabaseBindingQueryRow,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
+
+export const KMS_KEYSTORE_POOL_MAX_ENV = 'OM_KMS_KEYSTORE_POOL_MAX'
+export const KMS_KEYSTORE_QUERY_TIMEOUT_ENV = 'OM_KMS_KEYSTORE_QUERY_TIMEOUT_MS'
+export const DEFAULT_KMS_KEYSTORE_POOL_MAX = 3
+export const MAX_KMS_KEYSTORE_POOL_MAX = 10
+export const DEFAULT_KMS_KEYSTORE_QUERY_TIMEOUT_MS = 5_000
+
+export type KeyStoreSqlClient = {
+  query<Row extends QueryResultRow = QueryResultRow>(
+    sql: string,
+    params?: readonly unknown[],
+  ): Promise<{ rows: Row[]; rowCount: number | null }>
+}
+
+export type KeyStoreTransactionClient = KeyStoreSqlClient
+
+export type KeyStorePoolHandle = {
+  query<Row extends QueryResultRow = QueryResultRow>(
+    sql: string,
+    params?: readonly unknown[],
+  ): Promise<{ rows: Row[]; rowCount: number | null }>
+  withTransaction<T>(fn: (client: KeyStoreTransactionClient) => Promise<T>): Promise<T>
+  close(): Promise<void>
+}
+
+function readBoundedPoolMax(env: Record<string, string | undefined>): number {
+  const raw = env[KMS_KEYSTORE_POOL_MAX_ENV]
+  if (!raw?.trim()) return DEFAULT_KMS_KEYSTORE_POOL_MAX
+  const parsed = Number.parseInt(raw.trim(), 10)
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_KMS_KEYSTORE_POOL_MAX
+  return Math.min(parsed, MAX_KMS_KEYSTORE_POOL_MAX)
+}
+
+function readQueryTimeoutMs(env: Record<string, string | undefined>): number {
+  const raw = env[KMS_KEYSTORE_QUERY_TIMEOUT_ENV]
+  if (!raw?.trim()) return DEFAULT_KMS_KEYSTORE_QUERY_TIMEOUT_MS
+  const parsed = Number.parseInt(raw.trim(), 10)
+  return Number.isFinite(parsed) && parsed >= 250 ? parsed : DEFAULT_KMS_KEYSTORE_QUERY_TIMEOUT_MS
+}
+
+/**
+ * Create a narrow, dedicated `pg.Pool` for the Enterprise KMS envelope key store, completely
+ * separate from the application's MikroORM pool so encryption calls during an ORM flush never
+ * deadlock waiting on a second connection from the application pool.
+ */
+export function createEnterpriseKeyStorePool(options: {
+  connectionString?: string
+  pool?: Pool
+  max?: number
+  queryTimeoutMs?: number
+  env?: Record<string, string | undefined>
+} = {}): KeyStorePoolHandle {
+  const env = options.env ?? process.env
+  const ownsPool = !options.pool
+  const max = options.max ?? readBoundedPoolMax(env)
+  const queryTimeoutMs = options.queryTimeoutMs ?? readQueryTimeoutMs(env)
+  const connectionString = options.connectionString ?? env.DATABASE_URL
+  const poolConfig: PoolConfig = {
+    connectionString,
+    max: Math.max(1, Math.min(max, MAX_KMS_KEYSTORE_POOL_MAX)),
+    idleTimeoutMillis: 15_000,
+    connectionTimeoutMillis: queryTimeoutMs,
+    statement_timeout: queryTimeoutMs,
+    application_name: 'open-mercato-enterprise-kms-store',
+  }
+  const pool = options.pool ?? new Pool(poolConfig)
+
+  return {
+    async query<Row extends QueryResultRow = QueryResultRow>(
+      sql: string,
+      params?: readonly unknown[],
+    ): Promise<{ rows: Row[]; rowCount: number | null }> {
+      const result = await pool.query<Row>(sql, params ? [...params] : undefined)
+      return { rows: result.rows, rowCount: result.rowCount }
+    },
+    async withTransaction<T>(fn: (client: KeyStoreTransactionClient) => Promise<T>): Promise<T> {
+      const client = await pool.connect()
+      try {
+        await client.query('BEGIN')
+        const value = await fn({
+          async query<Row extends QueryResultRow = QueryResultRow>(
+            sql: string,
+            params?: readonly unknown[],
+          ): Promise<{ rows: Row[]; rowCount: number | null }> {
+            const result = await client.query<Row>(sql, params ? [...params] : undefined)
+            return { rows: result.rows, rowCount: result.rowCount }
+          },
+        })
+        await client.query('COMMIT')
+        return value
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined)
+        throw error
+      } finally {
+        client.release()
+      }
+    },
+    async close(): Promise<void> {
+      if (ownsPool) {
+        await pool.end()
+      }
+    },
+  }
+}
+
+/**
+ * Create a provider-neutral database binding checker backed by PostgreSQL using a narrow,
+ * bounded connection. Safely returns `{ status: 'absent' }` if `enterprise_kms_bindings`
+ * has not been migrated yet.
+ */
+export function createPostgresKmsBindingChecker(options: {
+  connectionString?: string
+  pool?: KeyStorePoolHandle
+} = {}): KmsDatabaseBindingChecker {
+  return async ({ env }) => {
+    const conn = options.connectionString ?? env.DATABASE_URL
+    if (!options.pool && !conn) {
+      return { status: 'absent' }
+    }
+    const handle = options.pool ?? createEnterpriseKeyStorePool({ connectionString: conn, max: 1, env })
+    try {
+      return await probeOptionalKmsDatabaseBinding(async (sql, params) => {
+        const result = await handle.query<KmsDatabaseBindingQueryRow>(sql, params)
+        return result.rows
+      })
+    } finally {
+      if (!options.pool) {
+        await handle.close()
+      }
+    }
+  }
+}
+
+export function registerEnterprisePostgresBindingChecker(options: {
+  connectionString?: string
+  pool?: KeyStorePoolHandle
+} = {}): void {
+  registerKmsDatabaseBindingChecker(createPostgresKmsBindingChecker(options))
+}
