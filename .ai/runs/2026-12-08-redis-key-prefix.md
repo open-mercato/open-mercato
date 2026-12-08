@@ -76,5 +76,5 @@ Ship the optional `REDIS_KEY_PREFIX` so several environments or apps can share o
 
 ### Phase 3: Operability and docs
 
-- [ ] 3.1 Worker prefix mismatch warning
-- [ ] 3.2 Docs, env example, upgrade notes
+- [x] 3.1 Worker prefix mismatch warning — 7705fb5dfc
+- [x] 3.2 Docs, env example, upgrade notes — 2a22674d81
