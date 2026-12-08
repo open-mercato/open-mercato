@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { findRouteManifestMatch, getBackendRouteManifests, registerBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { backendRouteFacades } from '@/.mercato/generated/backend-route-shards.generated'
 import { bootstrap } from '@/bootstrap'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { ApplyBreadcrumb } from '@open-mercato/ui/backend/AppShell'
 import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
@@ -75,7 +75,7 @@ async function renderBackendCatchAll(props: BackendParams) {
     return container
   }
   if (match.route.requireAuth) {
-    auth = await getAuthFromCookies()
+    auth = await getStaffAuthForServerRender()
     if (!auth) redirect('/api/auth/session/refresh?redirect=' + encodeURIComponent(pathname))
     const required = match.route.requireRoles || []
     if (required.length) {

@@ -1,5 +1,5 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 
@@ -20,7 +20,7 @@ export const SUPPORTED_LOCALES_CONFIG_NAME = 'supported_locales'
  */
 export async function resolveTenantSupportedLocales(): Promise<readonly string[] | null> {
   try {
-    const auth = await getAuthFromCookies()
+    const auth = await getStaffAuthForServerRender()
     if (!auth?.tenantId) return null
 
     const container = await createRequestContainer()

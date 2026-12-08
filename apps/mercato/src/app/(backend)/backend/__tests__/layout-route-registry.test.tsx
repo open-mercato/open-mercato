@@ -21,8 +21,8 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: jest.fn(),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: jest.fn(),
 }))
 
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({

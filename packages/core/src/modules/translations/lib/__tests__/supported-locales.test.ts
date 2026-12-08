@@ -1,9 +1,9 @@
-const getAuthFromCookies = jest.fn()
+const getStaffAuthForServerRender = jest.fn()
 const createRequestContainer = jest.fn()
 const getValue = jest.fn()
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: (...args: unknown[]) => getAuthFromCookies(...args),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: (...args: unknown[]) => getStaffAuthForServerRender(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -19,7 +19,7 @@ import {
 describe('resolveTenantSupportedLocales', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    getAuthFromCookies.mockResolvedValue({ tenantId: 'tenant-1' })
+    getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-1' })
     createRequestContainer.mockResolvedValue({ resolve: () => ({ getValue }) })
     getValue.mockResolvedValue(null)
   })
@@ -37,7 +37,7 @@ describe('resolveTenantSupportedLocales', () => {
 
   describe('returns null — "no opinion", leave the served set alone', () => {
     it('for an anonymous request', async () => {
-      getAuthFromCookies.mockResolvedValue(null)
+      getStaffAuthForServerRender.mockResolvedValue(null)
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
       // No tenant means no reason to pay for a request container in the root
@@ -46,7 +46,7 @@ describe('resolveTenantSupportedLocales', () => {
     })
 
     it('for a session with no tenant', async () => {
-      getAuthFromCookies.mockResolvedValue({ sub: 'user-1' })
+      getStaffAuthForServerRender.mockResolvedValue({ sub: 'user-1' })
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
       expect(createRequestContainer).not.toHaveBeenCalled()
@@ -85,7 +85,7 @@ describe('resolveTenantSupportedLocales', () => {
 
   describe('never throws — it runs in the root layout', () => {
     it('swallows an auth failure', async () => {
-      getAuthFromCookies.mockRejectedValue(new Error('no request context'))
+      getStaffAuthForServerRender.mockRejectedValue(new Error('no request context'))
 
       await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
     })

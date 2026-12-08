@@ -78,8 +78,8 @@ jest.mock('@/.mercato/generated/backend-middleware.generated', () => ({
 }))
 
 // Mock auth cookie reader
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: jest.fn(),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: jest.fn(),
 }))
 
 // Mock DI container
@@ -123,11 +123,11 @@ jest.mock('@open-mercato/ui/backend/detail', () => ({
 // Mock next/link
 jest.mock('next/link', () => (props: any) => React.createElement('a', { href: props.href }, props.children))
 
-type GetAuthFromCookies = typeof import('@open-mercato/shared/lib/auth/server')['getAuthFromCookies']
+type GetStaffAuthForServerRender = typeof import('@open-mercato/shared/lib/auth/server-render')['getStaffAuthForServerRender']
 
-async function setAuthMock(value: Awaited<ReturnType<GetAuthFromCookies>>) {
-  const authModule = await import('@open-mercato/shared/lib/auth/server')
-  const mocked = authModule.getAuthFromCookies as jest.MockedFunction<GetAuthFromCookies>
+async function setAuthMock(value: Awaited<ReturnType<GetStaffAuthForServerRender>>) {
+  const authModule = await import('@open-mercato/shared/lib/auth/server-render')
+  const mocked = authModule.getStaffAuthForServerRender as jest.MockedFunction<GetStaffAuthForServerRender>
   mocked.mockResolvedValue(value)
 }
 
