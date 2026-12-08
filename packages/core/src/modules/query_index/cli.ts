@@ -164,11 +164,13 @@ function toNonNegativeInt(value: number | undefined, fallback = 0): number {
   return n
 }
 
+const PG_INT2_MAX = 32_767
 const PG_INT4_MAX = 2_147_483_647
 
 function parseExplicitPositiveIntOption(
   args: ParsedArgs,
   flagLabel: string,
+  maxValue: number,
   ...keys: string[]
 ): { ok: true; value: number | undefined } | { ok: false; error: string } {
   for (const key of keys) {
@@ -176,12 +178,12 @@ function parseExplicitPositiveIntOption(
     const raw = args[key]
     if (raw === undefined) continue
     if (typeof raw !== 'string' || raw.trim().length === 0) {
-      return { ok: false, error: `Invalid ${flagLabel}: expected a positive integer.` }
+      return { ok: false, error: `Invalid ${flagLabel}: expected a positive integer (1..${maxValue}).` }
     }
     const trimmed = raw.trim()
     const parsed = Number(trimmed)
-    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed <= 0 || parsed > PG_INT4_MAX) {
-      return { ok: false, error: `Invalid ${flagLabel} "${trimmed}": expected a positive integer.` }
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed <= 0 || parsed > maxValue) {
+      return { ok: false, error: `Invalid ${flagLabel} "${trimmed}": expected a positive integer (1..${maxValue}).` }
     }
     return { ok: true, value: parsed }
   }
@@ -1356,6 +1358,12 @@ const searchTokensStatus: ModuleCli = {
       } else {
         console.log('Key versions: (no compact token rows)')
       }
+      if (report.keyVersionCollisionWithOldKey) {
+        console.log(
+          'WARNING: 15-bit key_version collision detected between the active write key and an older read key. ' +
+          'Run search-tokens:rekey --force before retiring the previous key.',
+        )
+      }
     } finally {
       if (typeof (container as any)?.dispose === 'function') {
         await (container as any).dispose()
@@ -1391,13 +1399,13 @@ const searchTokensBackfill: ModuleCli = {
       process.exitCode = 1
       return
     }
-    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', 'partitions', 'p')
+    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', PG_INT2_MAX, 'partitions', 'p')
     if (!parsedPartitions.ok) {
       console.error(parsedPartitions.error)
       process.exitCode = 1
       return
     }
-    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize', 'batch-size')
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', PG_INT4_MAX, 'batch', 'batchSize', 'batch-size')
     if (!parsedBatch.ok) {
       console.error(parsedBatch.error)
       process.exitCode = 1
@@ -1497,13 +1505,13 @@ const searchTokensSwap: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const dropLegacy = flagEnabled(args, 'drop-legacy', 'dropLegacy')
-    const parsedLockTimeoutMs = parseExplicitPositiveIntOption(args, '--lock-timeout-ms', 'lock-timeout-ms', 'lockTimeoutMs')
+    const parsedLockTimeoutMs = parseExplicitPositiveIntOption(args, '--lock-timeout-ms', PG_INT4_MAX, 'lock-timeout-ms', 'lockTimeoutMs')
     if (!parsedLockTimeoutMs.ok) {
       console.error(parsedLockTimeoutMs.error)
       process.exitCode = 1
       return
     }
-    const parsedRetries = parseExplicitPositiveIntOption(args, '--retries', 'retries')
+    const parsedRetries = parseExplicitPositiveIntOption(args, '--retries', PG_INT4_MAX, 'retries')
     if (!parsedRetries.ok) {
       console.error(parsedRetries.error)
       process.exitCode = 1
@@ -1600,13 +1608,13 @@ const searchTokensRekey: ModuleCli = {
       process.exitCode = 1
       return
     }
-    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize', 'batch-size')
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', PG_INT4_MAX, 'batch', 'batchSize', 'batch-size')
     if (!parsedBatch.ok) {
       console.error(parsedBatch.error)
       process.exitCode = 1
       return
     }
-    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', 'partitions', 'p')
+    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', PG_INT2_MAX, 'partitions', 'p')
     if (!parsedPartitions.ok) {
       console.error(parsedPartitions.error)
       process.exitCode = 1
@@ -1614,6 +1622,7 @@ const searchTokensRekey: ModuleCli = {
     }
     const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
     const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const resume = args.resume !== undefined ? flagEnabled(args, 'resume') : true
     const force = flagEnabled(args, 'force')
 
     const container = await createRequestContainer()
@@ -1642,6 +1651,7 @@ const searchTokensRekey: ModuleCli = {
         entityType,
         batchSize,
         partitions,
+        resume,
         force,
         kmsService,
         encryptionService: encryptionService ?? undefined,
@@ -1653,10 +1663,13 @@ const searchTokensRekey: ModuleCli = {
         return
       }
       if (result.remainingStaleRows > 0) {
+        const staleTypesInfo = result.remainingStaleEntityTypes.length > 0
+          ? `, staleEntityTypes=[${result.remainingStaleEntityTypes.join(', ')}]`
+          : ''
         console.error(
           `Search tokens rekey incomplete: ${result.remainingStaleRows} stale row(s) still on old key_version ` +
           `(tenant=${result.tenantId ?? '<global>'}, targetKeyVersion=${result.targetKeyVersion}, ` +
-          `entities=${result.entitiesScanned}, scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}). ` +
+          `entities=${result.entitiesScanned}, scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}${staleTypesInfo}). ` +
           `Re-run search-tokens:rekey before retiring the previous key.`,
         )
         process.exitCode = 1

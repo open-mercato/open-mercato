@@ -63,6 +63,7 @@ const logger = createLogger('query_index').child({ component: 'search-tokens-bac
 export const SEARCH_TOKENS_MIGRATION_SENTINEL = '__migration__'
 export const SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH = 500
 export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 5
+export const SEARCH_TOKENS_MAX_PARTITIONS = 32_767
 export const SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS = 5_000
 export const SEARCH_TOKENS_DEFAULT_SWAP_RETRIES = 3
 
@@ -196,6 +197,7 @@ export type RekeySearchTokensOptions = {
   entityType?: string | null
   batchSize?: number
   partitions?: number
+  resume?: boolean
   force?: boolean
   kmsService?: KmsService | null
   encryptionService?: WriteKeyService | null
@@ -208,9 +210,10 @@ export type RekeySearchTokensOptions = {
   }) => Promise<void> | void
 }
 
-function clampPositiveInt(value: number | undefined, fallback: number, min = 1): number {
+function clampPositiveInt(value: number | undefined, fallback: number, min = 1, max?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return Math.max(min, Math.floor(value))
+  const clamped = Math.max(min, Math.floor(value))
+  return max !== undefined ? Math.min(max, clamped) : clamped
 }
 
 function docHasEncryptedPayload(doc: Record<string, unknown>): boolean {
@@ -230,6 +233,7 @@ export type RekeySearchTokensResult = {
   recordsScanned: number
   recordsRekeyed: number
   remainingStaleRows: number
+  remainingStaleEntityTypes: string[]
 }
 
 type SourceTarget = {
@@ -756,7 +760,11 @@ async function loadBackfillDocsForChunk(params: {
     let decryptedDoc: Record<string, unknown> = baseDoc
     let guardCiphertext = false
     try {
-      const decrypted = await decryptDoc(target.entityType, baseDoc, { tenantId, organizationId })
+      const decrypted = await decryptDoc(target.entityType, baseDoc, {
+        tenantId,
+        organizationId,
+        em: params.em,
+      })
       if (decrypted && typeof decrypted === 'object') decryptedDoc = decrypted
       guardCiphertext = ciphertextGuard()
     } catch (error) {
@@ -768,11 +776,15 @@ async function loadBackfillDocsForChunk(params: {
         recordId,
         err: error,
       })
-      reportTelemetryError(error, {
-        module: 'query_index',
-        code: 'query_index.backfill_decrypt_failed',
-        attributes: { entityType: target.entityType },
-      })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.backfill_decrypt_failed',
+          attributes: { entityType: target.entityType },
+        })
+      } catch {
+        // Telemetry faults must not disrupt backfill error handling.
+      }
       guardCiphertext = true
     }
 
@@ -783,6 +795,7 @@ async function loadBackfillDocsForChunk(params: {
         tenantId,
         organizationId,
         queryEngine: gateQueryEngine,
+        executor: db,
       })
       if (!allowed) continue
     }
@@ -860,7 +873,6 @@ async function backfillLockedCandidateBatch(params: {
   encryption: ReturnType<typeof resolveTenantEncryptionService>
   decryptDoc: ReturnType<typeof createTokenDocDecryptor>['decryptDoc']
   ciphertextGuard: ReturnType<typeof createTokenDocDecryptor>['ciphertextGuard']
-  gateQueryEngine: ReturnType<typeof createSearchTokenGateQueryEngine>
   keyDeps: SearchTokenKeyDeps
 }): Promise<{ written: number; cleared: number }> {
   const {
@@ -874,7 +886,6 @@ async function backfillLockedCandidateBatch(params: {
     encryption,
     decryptDoc,
     ciphertextGuard,
-    gateQueryEngine,
     keyDeps,
   } = params
 
@@ -969,18 +980,38 @@ async function backfillLockedCandidateBatch(params: {
       // Defer write-key errors until inside trx when tokens are actually written for this tenant.
     }
   }
+  // Fork a batch-scoped EntityManager so policyMemo.ts memoizes pre-warmed encryption policies
+  // per batch outside request scope and automatically drops them when the batch finishes.
+  const batchEm: EntityManager = typeof (em as { fork?: () => EntityManager })?.fork === 'function'
+    ? (em as { fork: () => EntityManager }).fork()
+    : em
+
   if (encryption && typeof encryption.getEncryptedFieldNames === 'function') {
     const isCustomerProfile =
       target.entityType === 'customers:customer_person_profile'
       || target.entityType === 'customers:customer_company_profile'
-    for (const { tenantId, organizationId } of prewarmScopes.values()) {
+    const isDocumentSection = target.entityType === 'attachments:attachment_document_section'
+    const prewarmPolicy = async (entityId: string, tenantId: string | null, organizationId: string | null) => {
       try {
-        await encryption.getEncryptedFieldNames(target.entityType, tenantId, organizationId)
-        if (isCustomerProfile) {
-          await encryption.getEncryptedFieldNames('customers:customer_entity', tenantId, organizationId)
-        }
+        await encryption.getEncryptedFieldNames(entityId, tenantId, organizationId, {
+          em: batchEm,
+          ignoreRuntimeHealth: true,
+        })
       } catch {
         // Policy lookup errors are handled fail-closed during decryptDoc / policy resolution.
+      }
+    }
+    for (const { tenantId, organizationId } of prewarmScopes.values()) {
+      await prewarmPolicy(target.entityType, tenantId, organizationId)
+      if (isCustomerProfile) {
+        await prewarmPolicy('customers:customer_entity', tenantId, organizationId)
+      }
+      if (isDocumentSection) {
+        await prewarmPolicy('attachments:attachment_document_extraction', tenantId, organizationId)
+        await prewarmPolicy('attachments:attachment_partition', tenantId, organizationId)
+        if (organizationId !== null) {
+          await prewarmPolicy('attachments:attachment_partition', tenantId, null)
+        }
       }
     }
   }
@@ -1005,11 +1036,12 @@ async function backfillLockedCandidateBatch(params: {
       }
       const freshRows = await baseQuery.execute() as Array<Record<string, unknown>>
 
-      // Bind gateQueryEngine to `trx` so shouldIndex gates (e.g. attachment document sections)
-      // never check out a second pool connection while holding advisory locks.
-      const trxGateQueryEngine = createSearchTokenGateQueryEngine(em, trx)
+      // Bind gateQueryEngine to `batchEm` + `trx` so shouldIndex gates (e.g. attachment document
+      // sections) hit the pre-warmed per-batch policy memo and never check out a second pool
+      // connection while holding advisory locks.
+      const trxGateQueryEngine = createSearchTokenGateQueryEngine(batchEm, trx, encryption)
       const prepared = await loadBackfillDocsForChunk({
-        em,
+        em: batchEm,
         db: trx,
         target,
         rows: freshRows,
@@ -1432,7 +1464,7 @@ export async function backfillSearchTokens(
     }
   }
 
-  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1)
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
@@ -1477,7 +1509,6 @@ export async function backfillSearchTokens(
   const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache, {
     throwOnEncryptionUnavailable: true,
   })
-  const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   // Pre-check optional metadata tables ONCE before entering READ COMMITTED transactions so
   // missing tables (e.g. isolated test schemas without entity_translations) never trigger PG 25P02.
   const optionalTables = await detectOptionalBackfillTables(db)
@@ -1603,7 +1634,6 @@ export async function backfillSearchTokens(
             encryption,
             decryptDoc,
             ciphertextGuard,
-            gateQueryEngine,
             keyDeps,
           })
 
@@ -1731,7 +1761,6 @@ export async function backfillSearchTokens(
           encryption,
           decryptDoc,
           ciphertextGuard,
-          gateQueryEngine,
           keyDeps,
         })
         rowsWritten += writeResult.written
@@ -2023,7 +2052,7 @@ export async function swapSearchTokensTables(
               (
                 select string_agg(
                   case when role_oid = 0 then 'PUBLIC' else coalesce(r.rolname, role_oid::text) end,
-                  ',' order by 1
+                  ',' order by case when role_oid = 0 then 'PUBLIC' else coalesce(r.rolname, role_oid::text) end
                 )
                 from unnest(p.polroles) as role_oid
                 left join pg_catalog.pg_roles r on r.oid = role_oid
@@ -2349,17 +2378,30 @@ export async function rekeySearchTokens(
   }
 
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
-  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1)
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
+  const resume = options.resume !== false
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
     tenantId: options.tenantId,
   })
 
+  if (!resume && targets.length > 0) {
+    let resetQuery = db
+      .deleteFrom('search_token_backfill_state' as any)
+      .where('scope_key' as any, 'like', 'rekey:%')
+      .where('entity_type' as any, 'in', targets.map((t) => t.entityType))
+    if (typeof options.tenantId === 'string') {
+      resetQuery = resetQuery.where('tenant_id' as any, '=', options.tenantId)
+    } else {
+      resetQuery = resetQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    await resetQuery.execute()
+  }
+
   const dekKeyCache = new Map<string | null, string | null>()
   const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache, {
     throwOnEncryptionUnavailable: true,
   })
-  const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   const optionalTables = await detectOptionalBackfillTables(db)
 
   let recordsScanned = 0
@@ -2376,101 +2418,140 @@ export async function rekeySearchTokens(
       let cursorId: string | null = null
       let partitionProcessed = 0
       let isFirstCheckpointWrite = true
-      if (target.idIsUuid) {
+      if (resume && target.idIsUuid) {
         const checkpoint = await db
           .selectFrom('search_token_backfill_state' as any)
-          .select(['last_entity_id' as any, 'records_processed' as any])
+          .select(['last_entity_id' as any, 'records_processed' as any, 'phase' as any])
           .where('scope_key' as any, '=', scopeKey)
           .where('target_key_version' as any, '=', targetKeyVersion)
-          .executeTakeFirst() as { last_entity_id: string | null; records_processed: number | string | null } | undefined
+          .executeTakeFirst() as {
+            last_entity_id: string | null
+            records_processed: number | string | null
+            phase: string | null
+          } | undefined
         if (checkpoint) {
-          cursorId = checkpoint.last_entity_id ?? null
-          partitionProcessed = Number(checkpoint.records_processed ?? 0)
-          isFirstCheckpointWrite = false
-        }
-      }
-      while (true) {
-        let query = db
-          .selectFrom(qualifiedTable as any)
-          .select('id')
-          .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
-          .limit(batchSize)
-
-        if (cursorId !== null) {
-          query = target.idIsUuid
-            ? query.where('id' as any, '>', cursorId)
-            : query.where(sql<boolean>`"id"::text > ${cursorId}`)
-        }
-        if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
-          query = query.where('tenant_id' as any, '=', options.tenantId)
-        } else if (options.tenantId === null && target.hasTenantColumn) {
-          query = query.where('tenant_id' as any, 'is', null as any)
-        }
-        if (target.hasDeletedColumn) {
-          query = query.where('deleted_at' as any, 'is', null as any)
-        }
-        if (partitions > 1) {
-          query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${partitionIndex}`)
-        }
-
-        const rows = await query.execute() as Array<{ id: unknown }>
-        if (!rows.length) break
-        const batchLastId = String(rows[rows.length - 1]!.id)
-        recordsScanned += rows.length
-
-        let rowsToRewrite = rows
-        if (!effectiveForce && entityTypeId !== null) {
-          const uuidIds = rows
-            .map((row) => normalizeSearchTokenUuid(String(row.id)))
-            .filter((id) => isSearchTokenUuid(id))
-          if (uuidIds.length === 0) {
-            rowsToRewrite = []
+          if (checkpoint.phase === 'completed') {
+            if (effectiveForce) {
+              // Re-running --force (or after a 15-bit key_version collision) must re-scan
+              // completed partitions from the start instead of scanning 0 rows, while still
+              // resuming 'running'/'failed' partitions after crash/OOM.
+              cursorId = null
+              partitionProcessed = 0
+              isFirstCheckpointWrite = true
+            } else {
+              continue
+            }
           } else {
-            const tenantPredicate = options.tenantId === null
-              ? sql<boolean>`tenant_id is null`
-              : sql<boolean>`tenant_id = ${options.tenantId}`
-            const staleResult = await sql<{ entity_id: string }>`
-              select distinct entity_id::text as entity_id
-              from "search_tokens"
-              where entity_type = ${entityTypeId}
-                and ${tenantPredicate}
-                and entity_id = any(${sql.val(uuidIds)}::uuid[])
-                and key_version <> ${targetKeyVersion}
-            `.execute(db)
-            const staleSet = new Set(staleResult.rows.map((row) => normalizeSearchTokenUuid(row.entity_id)))
-            rowsToRewrite = rows.filter((row) => staleSet.has(normalizeSearchTokenUuid(String(row.id))))
+            cursorId = checkpoint.last_entity_id ?? null
+            partitionProcessed = Number(checkpoint.records_processed ?? 0)
+            isFirstCheckpointWrite = false
           }
         }
+      }
+      try {
+        while (true) {
+          let query = db
+            .selectFrom(qualifiedTable as any)
+            .select('id')
+            .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
+            .limit(batchSize)
 
-        const candidateIds = rowsToRewrite.map((row) => normalizeSearchTokenUuid(String(row.id)))
-        if (options.onCandidatesEnumerated) {
-          await options.onCandidatesEnumerated({
-            entityType: target.entityType,
-            partitionIndex,
-            candidateIds,
-          })
+          if (cursorId !== null) {
+            query = target.idIsUuid
+              ? query.where('id' as any, '>', cursorId)
+              : query.where(sql<boolean>`"id"::text > ${cursorId}`)
+          }
+          if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
+            query = query.where('tenant_id' as any, '=', options.tenantId)
+          } else if (options.tenantId === null && target.hasTenantColumn) {
+            query = query.where('tenant_id' as any, 'is', null as any)
+          }
+          if (target.hasDeletedColumn) {
+            query = query.where('deleted_at' as any, 'is', null as any)
+          }
+          if (partitions > 1) {
+            query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${partitionIndex}`)
+          }
+
+          const rows = await query.execute() as Array<{ id: unknown }>
+          if (!rows.length) break
+          const batchLastId = String(rows[rows.length - 1]!.id)
+          recordsScanned += rows.length
+
+          let rowsToRewrite = rows
+          if (!effectiveForce && entityTypeId !== null) {
+            const uuidIds = rows
+              .map((row) => normalizeSearchTokenUuid(String(row.id)))
+              .filter((id) => isSearchTokenUuid(id))
+            if (uuidIds.length === 0) {
+              rowsToRewrite = []
+            } else {
+              const tenantPredicate = options.tenantId === null
+                ? sql<boolean>`tenant_id is null`
+                : sql<boolean>`tenant_id = ${options.tenantId}`
+              const staleResult = await sql<{ entity_id: string }>`
+                select distinct entity_id::text as entity_id
+                from "search_tokens"
+                where entity_type = ${entityTypeId}
+                  and ${tenantPredicate}
+                  and entity_id = any(${sql.val(uuidIds)}::uuid[])
+                  and key_version <> ${targetKeyVersion}
+              `.execute(db)
+              const staleSet = new Set(staleResult.rows.map((row) => normalizeSearchTokenUuid(row.entity_id)))
+              rowsToRewrite = rows.filter((row) => staleSet.has(normalizeSearchTokenUuid(String(row.id))))
+            }
+          }
+
+          const candidateIds = rowsToRewrite.map((row) => normalizeSearchTokenUuid(String(row.id)))
+          if (options.onCandidatesEnumerated) {
+            await options.onCandidatesEnumerated({
+              entityType: target.entityType,
+              partitionIndex,
+              candidateIds,
+            })
+          }
+
+          if (candidateIds.length > 0) {
+            const result = await backfillLockedCandidateBatch({
+              em,
+              db,
+              targetTable: 'search_tokens',
+              target,
+              candidateIds,
+              tenantFilter: options.tenantId,
+              optionalTables,
+              encryption,
+              decryptDoc,
+              ciphertextGuard,
+              keyDeps,
+            })
+            recordsRekeyed += result.written + result.cleared
+          }
+
+          cursorId = batchLastId
+          partitionProcessed += rows.length
+
+          if (target.idIsUuid) {
+            await upsertBackfillStateRow(db, {
+              scopeKey,
+              entityType: target.entityType,
+              tenantId: options.tenantId,
+              partitionIndex,
+              partitionCount: partitions,
+              targetKeyVersion,
+              lastEntityId: cursorId,
+              processedRows: partitionProcessed,
+              status: 'running',
+              completedAt: null,
+              lastError: null,
+              resetCursor: isFirstCheckpointWrite,
+              updateStartedAt: isFirstCheckpointWrite,
+            })
+            isFirstCheckpointWrite = false
+          }
+
+          if (rows.length < batchSize) break
         }
-
-        if (candidateIds.length > 0) {
-          const result = await backfillLockedCandidateBatch({
-            em,
-            db,
-            targetTable: 'search_tokens',
-            target,
-            candidateIds,
-            tenantFilter: options.tenantId,
-            optionalTables,
-            encryption,
-            decryptDoc,
-            ciphertextGuard,
-            gateQueryEngine,
-            keyDeps,
-          })
-          recordsRekeyed += result.written + result.cleared
-        }
-
-        cursorId = batchLastId
-        partitionProcessed += rows.length
 
         if (target.idIsUuid) {
           await upsertBackfillStateRow(db, {
@@ -2482,13 +2563,33 @@ export async function rekeySearchTokens(
             targetKeyVersion,
             lastEntityId: cursorId,
             processedRows: partitionProcessed,
+            status: 'completed',
+            completedAt: 'now',
+            lastError: null,
             resetCursor: isFirstCheckpointWrite,
             updateStartedAt: isFirstCheckpointWrite,
           })
-          isFirstCheckpointWrite = false
         }
-
-        if (rows.length < batchSize) break
+      } catch (error) {
+        if (target.idIsUuid) {
+          const message = error instanceof Error ? error.message : String(error)
+          await upsertBackfillStateRow(db, {
+            scopeKey,
+            entityType: target.entityType,
+            tenantId: options.tenantId,
+            partitionIndex,
+            partitionCount: partitions,
+            targetKeyVersion,
+            lastEntityId: cursorId,
+            processedRows: partitionProcessed,
+            status: 'failed',
+            completedAt: null,
+            lastError: message.slice(0, 1000),
+            resetCursor: isFirstCheckpointWrite,
+            updateStartedAt: isFirstCheckpointWrite,
+          }).catch(() => undefined)
+        }
+        throw error
       }
     }
   }
@@ -2546,7 +2647,6 @@ export async function rekeySearchTokens(
           encryption,
           decryptDoc,
           ciphertextGuard,
-          gateQueryEngine,
           keyDeps,
         })
         const changed = catchUpResult.written + catchUpResult.cleared
@@ -2560,7 +2660,12 @@ export async function rekeySearchTokens(
     }
   }
 
+  const tenantScopePredicateQualified = options.tenantId === null
+    ? sql<boolean>`st.tenant_id is null`
+    : sql<boolean>`st.tenant_id = ${options.tenantId}::uuid`
+
   let remainingStaleRows = 0
+  let remainingStaleEntityTypes: string[] = []
   if (!options.entityType) {
     const remainingRes = await sql<{ count: string | number }>`
       select count(*)::bigint as count
@@ -2569,6 +2674,17 @@ export async function rekeySearchTokens(
         and key_version <> ${targetKeyVersion}
     `.execute(db)
     remainingStaleRows = Number(remainingRes.rows[0]?.count ?? 0)
+    if (remainingStaleRows > 0) {
+      const staleTypesRes = await sql<{ name: string }>`
+        select distinct et.name
+        from "search_tokens" st
+        join "search_token_entity_types" et on et.id = st.entity_type
+        where ${tenantScopePredicateQualified}
+          and st.key_version <> ${targetKeyVersion}
+        order by et.name asc
+      `.execute(db)
+      remainingStaleEntityTypes = staleTypesRes.rows.map((row) => row.name)
+    }
   } else if (resolvedEntityTypeIds.length > 0) {
     const remainingRes = await sql<{ count: string | number }>`
       select count(*)::bigint as count
@@ -2578,6 +2694,18 @@ export async function rekeySearchTokens(
         and key_version <> ${targetKeyVersion}
     `.execute(db)
     remainingStaleRows = Number(remainingRes.rows[0]?.count ?? 0)
+    if (remainingStaleRows > 0) {
+      const staleTypesRes = await sql<{ name: string }>`
+        select distinct et.name
+        from "search_tokens" st
+        join "search_token_entity_types" et on et.id = st.entity_type
+        where st.entity_type = any(${sql.val(resolvedEntityTypeIds)}::smallint[])
+          and ${tenantScopePredicateQualified}
+          and st.key_version <> ${targetKeyVersion}
+        order by et.name asc
+      `.execute(db)
+      remainingStaleEntityTypes = staleTypesRes.rows.map((row) => row.name)
+    }
   }
 
   if (remainingStaleRows > 0) {
@@ -2588,6 +2716,7 @@ export async function rekeySearchTokens(
         entityType: options.entityType ?? null,
         targetKeyVersion,
         remainingStaleRows,
+        remainingStaleEntityTypes,
       },
     )
   } else if (targets.length > 0) {
@@ -2633,5 +2762,6 @@ export async function rekeySearchTokens(
     recordsScanned,
     recordsRekeyed,
     remainingStaleRows,
+    remainingStaleEntityTypes,
   }
 }
