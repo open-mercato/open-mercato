@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { asValue, createContainer } from 'awilix'
+import { runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { withSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 
 const getAuthFromCookies = jest.fn()
 const getStaffAuthForServerRender = jest.fn()
@@ -57,6 +60,26 @@ describe('resolveTenantSupportedLocales', () => {
       SUPPORTED_LOCALES_CONFIG_NAME,
       { defaultValue: null, scope: { tenantId: 'tenant-1' } },
     )
+  })
+
+  it('uses the verified API tenant and its existing request container without reading cookie auth', async () => {
+    getAuthFromCookies.mockResolvedValue({ tenantId: 'cookie-tenant' })
+    getValue.mockResolvedValue(['de'])
+    const container = createContainer().register({ moduleConfigService: asValue({ getValue }) })
+
+    const result = await withSupportedLocalesRenderContext({
+      getTenantId: async () => 'header-tenant',
+      readTenantSelection: (_tenantId, load) => runWithRequestScopeContainer(container, load),
+    }, resolveTenantSupportedLocales)
+
+    expect(result).toEqual(['de'])
+    expect(getValue).toHaveBeenCalledWith(
+      SUPPORTED_LOCALES_CONFIG_MODULE,
+      SUPPORTED_LOCALES_CONFIG_NAME,
+      { defaultValue: null, scope: { tenantId: 'header-tenant' } },
+    )
+    expect(getAuthFromCookies).not.toHaveBeenCalled()
+    expect(createRequestContainer).not.toHaveBeenCalled()
   })
 
   it('shares successful reads inside one render without sharing across tenants or renders', async () => {

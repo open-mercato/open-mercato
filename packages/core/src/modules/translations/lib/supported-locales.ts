@@ -1,4 +1,5 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getRequestScopeContainer, type RequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
 import { getSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -10,8 +11,8 @@ export const SUPPORTED_LOCALES_CONFIG_MODULE = 'translations'
 export const SUPPORTED_LOCALES_CONFIG_NAME = 'supported_locales'
 
 async function loadTenantLocaleSelection(tenantId: string): Promise<readonly string[] | null> {
-  const container = await createRequestContainer()
-  const configService = container.resolve('moduleConfigService') as ModuleConfigService
+  const container: RequestScopeContainer = getRequestScopeContainer() ?? await createRequestContainer()
+  const configService = container.resolve<ModuleConfigService>('moduleConfigService')
   const configured = await configService.getValue<string[]>(
     SUPPORTED_LOCALES_CONFIG_MODULE,
     SUPPORTED_LOCALES_CONFIG_NAME,

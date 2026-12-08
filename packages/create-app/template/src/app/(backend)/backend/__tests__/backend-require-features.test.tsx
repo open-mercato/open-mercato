@@ -110,9 +110,18 @@ jest.mock('next/navigation', () => ({
   notFound: () => notFound(),
 }))
 
+const mockResolveSupportedLocales = jest.fn(async () => ['en', 'de'])
+const mockResolveTranslations = jest.fn(async (_options: { supportedLocales: readonly string[] }) => ({
+  translate: (_key: string, fallback: string) => fallback,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
+  resolveSupportedLocalesForServerRender: () => mockResolveSupportedLocales(),
+}))
+
 // Mock i18n translations used by renderAccessDenied
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_k: string, fallback: string) => fallback }),
+  resolveTranslations: (options: { supportedLocales: readonly string[] }) => mockResolveTranslations(options),
 }))
 
 // Mock AccessDeniedMessage component
@@ -163,6 +172,8 @@ describe('Backend requireFeatures guard', () => {
 
     const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) })
     expect(el).toBeTruthy()
+    expect(mockResolveSupportedLocales).toHaveBeenCalledTimes(1)
+    expect(mockResolveTranslations).toHaveBeenCalledWith({ supportedLocales: ['en', 'de'] })
     expect(redirect).not.toHaveBeenCalled()
   })
 

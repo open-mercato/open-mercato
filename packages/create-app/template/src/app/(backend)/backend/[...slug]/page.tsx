@@ -12,6 +12,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { ComponentReplacementHandles, resolveRegisteredComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import type { Metadata } from 'next'
@@ -29,7 +30,8 @@ type Awaitable<T> = T | Promise<T>
 type BackendParams = { params: Awaitable<{ slug?: string[] }> }
 
 async function renderAccessDenied() {
-  const { translate } = await resolveTranslations()
+  const supportedLocales = await resolveSupportedLocalesForServerRender()
+  const { translate } = await resolveTranslations({ supportedLocales })
   return (
     <AccessDeniedMessage
       label={translate('auth.accessDenied.title', 'Access Denied')}

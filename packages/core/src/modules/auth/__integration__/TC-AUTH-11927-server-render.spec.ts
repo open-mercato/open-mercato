@@ -155,6 +155,22 @@ test('TC-AUTH-11927: backoffice renders isolate tenants, permissions and revoked
   expect(renderA.html).toContain(USERS_PAGE_HANDLE)
   expect(renderB.html).toContain(USERS_PAGE_HANDLE)
 
+  await withCredentialIsolatedRequest(async (isolated) => {
+    const response = await isolated.get('/api/auth/admin/nav', {
+      headers: { 'Accept-Language': LANGUAGE_PREFERENCES, Cookie: `auth_token=${tokenB}` },
+    })
+    expect(response.status()).toBe(200)
+    const navigation = await response.text()
+    expect(navigation).toContain('Benutzer')
+    expect(navigation).not.toContain('Użytkownicy')
+  })
+
+  const deniedGerman = await renderUsers(deniedToken)
+  expect(deniedGerman.status).toBe(200)
+  expect(deniedGerman.html).toMatch(/<p[^>]*>Zugriff verweigert<\/p>/)
+  expect(deniedGerman.html).not.toContain('Brak dostępu')
+  expect(deniedGerman.html).not.toContain(USERS_PAGE_HANDLE)
+
   const denied = await renderUsers(deniedToken, 'en')
   expect(denied.status).toBe(200)
   expect(denied.html).toMatch(/<p[^>]*>Access Denied<\/p>/)
