@@ -65,7 +65,7 @@ export type SearchTokenCrossSourceSpec = {
 }
 
 export type FindEntityIdsBySearchTokensAcrossSourcesInput = {
-  db: Kysely<any>
+  db: Kysely<SearchTokenDatabase>
   sources: readonly SearchTokenCrossSourceSpec[]
   query: string
   scope?: SearchTokenScope
@@ -184,6 +184,7 @@ export async function findEntityIdsBySearchTokensAcrossSources({
   query,
   scope,
   config,
+  keyDeps,
 }: FindEntityIdsBySearchTokensAcrossSourcesInput): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
@@ -199,12 +200,13 @@ export async function findEntityIdsBySearchTokensAcrossSources({
 
   if (sources.length === 1 && !sources[0].mapToEntityIds) {
     return findEntityIdsBySearchTokens({
-      db: db as Kysely<SearchTokenDatabase>,
+      db,
       entityType: sources[0].entityType,
       query: trimmed,
       fields: sources[0].fields,
       scope,
       config: searchConfig,
+      keyDeps,
     })
   }
 

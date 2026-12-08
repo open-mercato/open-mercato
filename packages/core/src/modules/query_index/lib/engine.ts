@@ -2695,6 +2695,7 @@ export class HybridQueryEngine implements QueryEngine {
     const searchRuntime: SearchRuntime = {
       enabled: searchEnabled && hasSearchTokens,
       config: searchConfig,
+      fieldPolicy: resolveEntitySearchFieldPolicy(String(entity), searchConfig),
       organizationScope: orgScope,
       tenantId: opts.tenantId ?? null,
       mintAlias: createSearchAliasMinter(),

@@ -467,4 +467,32 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       resolveSearchTokenWriteKey({ tenantId: 'tenant-iso' }, { kmsService: kms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
+
+  it('evicts warm null-tenant (__instance__) cache when SEARCH_TOKEN_SYSTEM_KEY_ID is invalidated', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    let systemFail = false
+    const systemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x77)
+    const systemKms: KmsService = {
+      isHealthy: () => !systemFail,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async () => {
+        if (systemFail) throw new Error('vault system key down')
+        return systemDek
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const warmSystemKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms })
+    systemFail = true
+
+    const cachedSystemKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms })
+    expect(cachedSystemKey.key.equals(warmSystemKey.key)).toBe(true)
+
+    notifyDekInvalidated(SEARCH_TOKEN_SYSTEM_KEY_ID)
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
 })

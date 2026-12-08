@@ -442,11 +442,15 @@ export async function replaceSearchTokensForRecord(
   // has to be narrowed the same way. Reading wider would let a token row under a field this
   // document does not carry — the `cf_` twin the search module used to write, say — read as a
   // difference forever and defeat the skip on every write.
-  const applyNullableScope = <T extends { where: (...args: any[]) => T }>(
+  type NullableScopeWhereBuilder<T> = {
+    where(column: 'tenant_id' | 'organization_id', op: 'is', value: null): T
+    where(column: 'tenant_id' | 'organization_id', op: '=', value: string): T
+  }
+  const applyNullableScope = <T extends NullableScopeWhereBuilder<T>>(
     query: T,
     column: 'tenant_id' | 'organization_id',
     value: string | null,
-  ): T => (value === null ? query.where(column as any, 'is', null) : query.where(column as any, '=', value))
+  ): T => (value === null ? query.where(column, 'is', null) : query.where(column, '=', value))
 
   const scopeTokenQuery = (query: any): any => {
     let scoped = applyNullableScope(
@@ -544,11 +548,11 @@ export async function deleteSearchTokensForRecord(
     .where('entity_type' as any, '=', params.entityType)
     .where('entity_id' as any, '=', String(params.recordId))
   deleteQuery = organizationId === null
-    ? deleteQuery.where('organization_id' as any, 'is', null)
-    : deleteQuery.where('organization_id' as any, '=', organizationId)
+    ? deleteQuery.where('organization_id', 'is', null)
+    : deleteQuery.where('organization_id', '=', organizationId)
   deleteQuery = tenantId === null
-    ? deleteQuery.where('tenant_id' as any, 'is', null)
-    : deleteQuery.where('tenant_id' as any, '=', tenantId)
+    ? deleteQuery.where('tenant_id', 'is', null)
+    : deleteQuery.where('tenant_id', '=', tenantId)
   await deleteQuery.execute()
 }
 
@@ -675,11 +679,11 @@ export async function replaceSearchTokensForBatch(
       .select(['entity_id' as any, sql<number>`count(*)`.as('token_count') as any])
       .where('entity_type' as any, '=', payloads[0].entityType)
     storedCountsQuery = bucket.organizationId === null
-      ? storedCountsQuery.where('organization_id' as any, 'is', null)
-      : storedCountsQuery.where('organization_id' as any, '=', bucket.organizationId)
+      ? storedCountsQuery.where('organization_id', 'is', null)
+      : storedCountsQuery.where('organization_id', '=', bucket.organizationId)
     storedCountsQuery = bucket.tenantId === null
-      ? storedCountsQuery.where('tenant_id' as any, 'is', null)
-      : storedCountsQuery.where('tenant_id' as any, '=', bucket.tenantId)
+      ? storedCountsQuery.where('tenant_id', 'is', null)
+      : storedCountsQuery.where('tenant_id', '=', bucket.tenantId)
     const storedCounts = await storedCountsQuery
       .where('entity_id' as any, 'in', ids)
       .groupBy('entity_id' as any)
@@ -708,11 +712,11 @@ export async function replaceSearchTokensForBatch(
         .select(['entity_id' as any, 'field' as any, 'token_hash' as any, 'token' as any])
         .where('entity_type' as any, '=', payloads[0].entityType)
       storedQuery = bucket.organizationId === null
-        ? storedQuery.where('organization_id' as any, 'is', null)
-        : storedQuery.where('organization_id' as any, '=', bucket.organizationId)
+        ? storedQuery.where('organization_id', 'is', null)
+        : storedQuery.where('organization_id', '=', bucket.organizationId)
       storedQuery = bucket.tenantId === null
-        ? storedQuery.where('tenant_id' as any, 'is', null)
-        : storedQuery.where('tenant_id' as any, '=', bucket.tenantId)
+        ? storedQuery.where('tenant_id', 'is', null)
+        : storedQuery.where('tenant_id', '=', bucket.tenantId)
       const stored = await storedQuery
         .where('entity_id' as any, 'in', contentCandidates)
         // Counts already match, so this cannot truncate — it bounds the damage if a concurrent
@@ -750,11 +754,11 @@ export async function replaceSearchTokensForBatch(
         .deleteFrom('search_tokens' as any)
         .where('entity_type' as any, '=', payloads[0].entityType)
       deleteQuery = bucket.organizationId === null
-        ? deleteQuery.where('organization_id' as any, 'is', null)
-        : deleteQuery.where('organization_id' as any, '=', bucket.organizationId)
+        ? deleteQuery.where('organization_id', 'is', null)
+        : deleteQuery.where('organization_id', '=', bucket.organizationId)
       deleteQuery = bucket.tenantId === null
-        ? deleteQuery.where('tenant_id' as any, 'is', null)
-        : deleteQuery.where('tenant_id' as any, '=', bucket.tenantId)
+        ? deleteQuery.where('tenant_id', 'is', null)
+        : deleteQuery.where('tenant_id', '=', bucket.tenantId)
       await deleteQuery
         .where('entity_id' as any, 'in', Array.from(changed))
         .execute()

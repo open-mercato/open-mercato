@@ -34,6 +34,7 @@ import { fieldNameCandidates } from './encrypted-sort'
 import { buildArrayBoundListPredicate } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
 import {
   buildCustomFieldDefinitionIndexFromRows,
@@ -2153,26 +2154,36 @@ export class BasicQueryEngine implements QueryEngine {
     if (!uniqueEntityIds.length) {
       return { encryptedKeys: new Set(), multilineKeys: new Set() }
     }
+    type CustomFieldDefsMetaDatabase = {
+      custom_field_defs: {
+        key: string
+        kind: string
+        config_json: unknown
+        entity_id: string
+        is_active: boolean
+        tenant_id: string | null
+      }
+    }
     try {
-      const db = (this.em as any).getKysely() as Kysely<any>
+      const db = this.getDb() as unknown as Kysely<CustomFieldDefsMetaDatabase>
       let query = db
-        .selectFrom('custom_field_defs' as any)
-        .select(['key' as any, 'kind' as any, 'config_json' as any])
-        .where('entity_id' as any, 'in', uniqueEntityIds)
-        .where('is_active' as any, '=', true)
+        .selectFrom('custom_field_defs')
+        .select(['key', 'kind', 'config_json'])
+        .where('entity_id', 'in', uniqueEntityIds)
+        .where('is_active', '=', true)
       if (tenantId != null) {
-        query = query.where((eb: any) => eb.or([
-          eb('tenant_id' as any, '=', tenantId),
-          eb('tenant_id' as any, 'is', null),
+        query = query.where((eb) => eb.or([
+          eb('tenant_id', '=', tenantId),
+          eb('tenant_id', 'is', null),
         ]))
       } else {
-        query = query.where('tenant_id' as any, 'is', null)
+        query = query.where('tenant_id', 'is', null)
       }
-      const rows = await query.execute() as Array<{ key?: unknown; kind?: unknown; config_json?: unknown }>
+      const rows = await query.execute()
       const encryptedKeys = new Set<string>()
       const multilineKeys = new Set<string>()
       for (const row of rows) {
-        const rawKey = typeof row.key === 'string' ? row.key.trim() : row.key == null ? '' : String(row.key).trim()
+        const rawKey = typeof row.key === 'string' ? row.key.trim() : ''
         if (!rawKey) continue
         if (String(row.kind ?? '').toLowerCase() === 'multiline') {
           multilineKeys.add(rawKey)
@@ -2200,6 +2211,14 @@ export class BasicQueryEngine implements QueryEngine {
         entity: uniqueEntityIds,
         error: err instanceof Error ? err.message : String(err),
       })
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'query',
+          code: 'query.custom_field_defs_lookup_failed',
+        })
+      } catch {
+        // Telemetry reporting must not disrupt fail-closed query execution.
+      }
       return {
         encryptedKeys: encryptionEnabled ? null : new Set(),
         multilineKeys: new Set(),

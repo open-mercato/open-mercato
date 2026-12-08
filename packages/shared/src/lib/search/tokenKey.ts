@@ -23,6 +23,7 @@ import {
   type WriteKeyService,
 } from '../encryption/serviceKeys'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 export const SEARCH_TOKEN_KEY_CACHE_TTL_MS = 15 * 60 * 1000
 export const SEARCH_TOKEN_HKDF_INFO = 'om-search-token-v1'
@@ -229,6 +230,18 @@ function normalizeUnavailableError(err: unknown): EncryptionUnavailableError {
   })
 }
 
+function reportKmsWarmCacheFallback(err: unknown, isNullTenant: boolean): void {
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'encryption',
+      code: 'encryption.search_token_key_kms_fallback',
+      attributes: { isNullTenant },
+    })
+  } catch {
+    // Telemetry reporting must never interfere with warm-cache fallback.
+  }
+}
+
 function dedupeKeyMaterials(materials: readonly SearchTokenKeyMaterial[]): SearchTokenKeyMaterial[] {
   const result: SearchTokenKeyMaterial[] = []
   for (const candidate of materials) {
@@ -360,7 +373,10 @@ export async function resolveSearchTokenWriteKey(
       } catch (err) {
         if (kmsConfigured) {
           const cached = readWarmScopeKey(scope.tenantId)
-          if (cached) return cached
+          if (cached) {
+            reportKmsWarmCacheFallback(err, false)
+            return cached
+          }
         }
         throw normalizeUnavailableError(err)
       }
@@ -395,7 +411,10 @@ export async function resolveSearchTokenWriteKey(
       dek = await resolveWriteDek(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
     } catch (err) {
       const cached = readWarmScopeKey(null)
-      if (cached) return cached
+      if (cached) {
+        reportKmsWarmCacheFallback(err, true)
+        return cached
+      }
       throw normalizeUnavailableError(err)
     }
     if (!dek?.key) {
@@ -417,7 +436,10 @@ export async function resolveSearchTokenWriteKey(
       }
     } catch (err) {
       const cached = readWarmScopeKey(null)
-      if (cached) return cached
+      if (cached) {
+        reportKmsWarmCacheFallback(err, true)
+        return cached
+      }
       throw normalizeUnavailableError(err)
     }
   }
@@ -459,7 +481,10 @@ export async function resolveSearchTokenReadKeys(
 
       if (!materials.length && kmsConfigured) {
         const cached = readWarmScopeKey(scope.tenantId)
-        if (cached) materials.push(cached)
+        if (cached) {
+          if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, false)
+          materials.push(cached)
+        }
       }
 
       if (!materials.length) {
@@ -536,7 +561,10 @@ export async function resolveSearchTokenReadKeys(
     }
     if (!materials.length && kms.isConfigured?.() !== false) {
       const cached = readWarmScopeKey(null)
-      if (cached) materials.push(cached)
+      if (cached) {
+        if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
+        materials.push(cached)
+      }
     }
   } else {
     const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
@@ -564,7 +592,10 @@ export async function resolveSearchTokenReadKeys(
       }
       if (!materials.length) {
         const cached = readWarmScopeKey(null)
-        if (cached) materials.push(cached)
+        if (cached) {
+          if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
+          materials.push(cached)
+        }
       }
     }
   }
@@ -680,11 +711,13 @@ export function clearSearchTokenKeyCache(tenantId?: string | null): void {
     memo.lastOkFingerprint = null
     return
   }
-  const prefix = `${scopeCacheKey(tenantId)}:`
+  const normalizedScope = tenantId === SEARCH_TOKEN_SYSTEM_KEY_ID ? null : tenantId
+  const scopeKey = scopeCacheKey(normalizedScope)
+  const prefix = `${scopeKey}:`
   for (const key of Array.from(state.byDekFingerprint.keys())) {
     if (key.startsWith(prefix)) state.byDekFingerprint.delete(key)
   }
-  state.byScope.delete(scopeCacheKey(tenantId))
+  state.byScope.delete(scopeKey)
 }
 
 function ensureDekInvalidationHookRegistered(): void {
@@ -692,7 +725,7 @@ function ensureDekInvalidationHookRegistered(): void {
   if (g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY]) return
   g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY] = true
   registerDekInvalidationListener((tenantId) => {
-    clearSearchTokenKeyCache(tenantId)
+    clearSearchTokenKeyCache(tenantId === SEARCH_TOKEN_SYSTEM_KEY_ID ? null : tenantId)
   })
 }
 

@@ -134,7 +134,7 @@ async function lookupSearchTokensAcrossSources({
   const enrichedSources = await enrichSearchSourcesWithCustomFieldTokens(ctx, sources)
   const em = ctx.container.resolve('em') as EntityManager
   return findEntityIdsBySearchTokensAcrossSources({
-    db: em.getKysely<any>(),
+    db: em.getKysely<SearchTokenDatabase>(),
     sources: enrichedSources,
     query: trimmed,
     scope: {

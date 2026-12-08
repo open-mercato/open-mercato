@@ -13,6 +13,7 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -375,6 +376,14 @@ export function notifyDekInvalidated(tenantId: string): void {
       listener(tenantId)
     } catch (err) {
       logger.warn('DEK invalidation listener failed', { err })
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'encryption',
+          code: 'encryption.dek_invalidation_listener_failed',
+        })
+      } catch {
+        // Telemetry reporting must not break DEK invalidation propagation.
+      }
     }
   }
 }
