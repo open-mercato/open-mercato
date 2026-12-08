@@ -7,6 +7,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   EnterpriseKeyStore,
   EnterpriseKmsError,
+  assertAdoptionCoversTenantInventory,
   createEnterpriseKeyStorePool,
   discardKmsMaintenanceCheckpoint,
   getKmsMaintenanceStatus,
@@ -92,6 +93,7 @@ const cli: ModuleCli[] = [
             .split(',')
             .map((entry) => entry.trim())
             .filter(Boolean)
+          await assertAdoptionCoversTenantInventory(pool, scopeIds)
           if (sourceProfile === 'derived') {
             const secret = (process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? process.env.TENANT_DATA_ENCRYPTION_KEY ?? '').trim()
             if (!secret) {

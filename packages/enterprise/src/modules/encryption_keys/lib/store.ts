@@ -264,12 +264,15 @@ export class EnterpriseKeyStore {
            maintenance_fence_reason = $2,
            maintenance_checkpoint_id = $3,
            updated_at = now()
-       where singleton_key = 'default' and epoch = $1
+       where singleton_key = 'default' and epoch = $1 and status in ('active', 'unadopted')
        returning *`,
       [input.expectedEpoch, input.reason, input.checkpointId],
     )
     if (!result.rows[0]) {
-      throw new EnterpriseKmsError('epoch_mismatch', '[internal] Deployment KMS binding epoch changed before fencing.')
+      throw new EnterpriseKmsError(
+        'epoch_mismatch',
+        '[internal] Deployment KMS binding epoch changed or another maintenance run fenced it first.',
+      )
     }
     return mapBinding(result.rows[0])
   }
@@ -331,6 +334,117 @@ export class EnterpriseKeyStore {
       throw new EnterpriseKmsError('checkpoint_conflict', '[internal] Cannot release maintenance fence: binding or checkpoint changed.')
     }
     return mapBinding(result.rows[0])
+  }
+
+  /**
+   * Greenfield adoption: create the singleton binding directly in the fenced state at epoch 1 so
+   * no serving process can observe an active binding before every target wrapper is verified.
+   */
+  async initializeFencedBinding(input: {
+    deploymentNamespace: string
+    driverId: string
+    profileId: string
+    settingsRevision: string
+    allowedKekRefs: string[]
+    reason: string
+    checkpointId: string
+  }): Promise<BindingRecord> {
+    const result = await this.pool.query(
+      `insert into enterprise_kms_bindings (
+        id, singleton_key, status, deployment_namespace, driver_id, edition,
+        profile_id, settings_revision, allowed_kek_refs, epoch,
+        maintenance_fence_reason, maintenance_checkpoint_id, created_at, updated_at
+      ) values ($1, 'default', 'fenced', $2, $3, 'enterprise', $4, $5, $6::jsonb, 1, $7, $8, now(), now())
+      on conflict (singleton_key) do nothing
+      returning *`,
+      [
+        crypto.randomUUID(),
+        input.deploymentNamespace,
+        input.driverId,
+        input.profileId,
+        input.settingsRevision,
+        JSON.stringify([...new Set(input.allowedKekRefs)]),
+        input.reason,
+        input.checkpointId,
+      ],
+    )
+    if (result.rows[0]) return mapBinding(result.rows[0])
+    const existing = await this.getBinding()
+    if (existing?.status === 'fenced' && existing.maintenanceCheckpointId === input.checkpointId) return existing
+    throw new EnterpriseKmsError(
+      'epoch_mismatch',
+      '[internal] A deployment KMS binding was created concurrently before adoption could fence it.',
+    )
+  }
+
+  /** Abandon an unactivated adoption: return the database to stock (legacy) selection. */
+  async releaseFenceToUnadopted(expectedEpoch: number, checkpointId: string): Promise<BindingRecord> {
+    const result = await this.pool.query(
+      `update enterprise_kms_bindings
+       set status = 'unadopted',
+           maintenance_fence_reason = null,
+           maintenance_checkpoint_id = null,
+           updated_at = now()
+       where singleton_key = 'default'
+         and epoch = $1
+         and status = 'fenced'
+         and maintenance_checkpoint_id = $2
+       returning *`,
+      [expectedEpoch, checkpointId],
+    )
+    if (!result.rows[0]) {
+      throw new EnterpriseKmsError('checkpoint_conflict', '[internal] Cannot release maintenance fence: binding or checkpoint changed.')
+    }
+    return mapBinding(result.rows[0])
+  }
+
+  /** Remove `never_issued` slots an abandoned run registered so they never authorize fresh provisioning. */
+  async removeUnissuedScopes(deploymentNamespace: string, logicalKeyIds: ReadonlyArray<string>): Promise<number> {
+    if (logicalKeyIds.length === 0) return 0
+    const result = await this.pool.query(
+      `delete from enterprise_kms_scopes s
+       where s.deployment_namespace = $1
+         and s.logical_key_id = any($2::text[])
+         and s.status = 'never_issued'
+         and not exists (
+           select 1 from enterprise_kms_dek_envelopes e
+           where e.scope_id = s.id and e.status <> 'discarded'
+         )`,
+      [deploymentNamespace, [...logicalKeyIds]],
+    )
+    return result.rowCount ?? 0
+  }
+
+  /** The staged wrapper a resumed run already wrote for this slot and binding epoch, if any. */
+  async findStagedEnvelope(input: {
+    deploymentNamespace: string
+    logicalKeyId: string
+    generation: number
+    bindingEpoch: number
+  }): Promise<EnvelopeRecord | null> {
+    const result = await this.pool.query(
+      `select * from enterprise_kms_dek_envelopes
+       where deployment_namespace = $1
+         and logical_key_id = $2
+         and generation = $3
+         and binding_epoch = $4
+         and status = 'staged'
+       order by wrapper_revision desc
+       limit 1`,
+      [input.deploymentNamespace, input.logicalKeyId, input.generation, input.bindingEpoch],
+    )
+    return result.rows[0] ? mapEnvelope(result.rows[0]) : null
+  }
+
+  /** Next unused wrapper revision for a slot, skipping revisions held by historical or discarded wrappers. */
+  async nextWrapperRevision(deploymentNamespace: string, logicalKeyId: string, generation: number): Promise<number> {
+    const result = await this.pool.query<{ max_revision: number | string | null }>(
+      `select max(wrapper_revision) as max_revision from enterprise_kms_dek_envelopes
+       where deployment_namespace = $1 and logical_key_id = $2 and generation = $3`,
+      [deploymentNamespace, logicalKeyId, generation],
+    )
+    const current = result.rows[0]?.max_revision
+    return current == null ? 1 : Number(current) + 1
   }
 
   async registerScope(input: {
@@ -607,6 +721,23 @@ export class EnterpriseKeyStore {
       if (!current || current.epoch !== input.expectedEpoch) {
         throw new EnterpriseKmsError('epoch_mismatch', '[internal] Binding epoch changed before activation.')
       }
+      if (current.status !== 'fenced' || current.maintenanceCheckpointId !== input.checkpointId) {
+        throw new EnterpriseKmsError(
+          'checkpoint_conflict',
+          '[internal] Binding is not fenced by this maintenance checkpoint; refusing activation.',
+        )
+      }
+      const checkpointRes = await tx.query(
+        `select status from enterprise_kms_maintenance_checkpoints where id = $1 for update`,
+        [input.checkpointId],
+      )
+      const checkpointStatus = checkpointRes.rows[0]?.status
+      if (checkpointStatus !== 'staged' && checkpointStatus !== 'verifying') {
+        throw new EnterpriseKmsError(
+          'checkpoint_conflict',
+          '[internal] Maintenance checkpoint is no longer activatable.',
+        )
+      }
 
       for (const envelopeId of input.stagedEnvelopeIds) {
         const envRes = await tx.query(
@@ -616,6 +747,12 @@ export class EnterpriseKeyStore {
         const staged = envRes.rows[0] ? mapEnvelope(envRes.rows[0]) : null
         if (!staged) {
           throw new EnterpriseKmsError('envelope_missing', '[internal] Expected staged DEK envelope is missing.')
+        }
+        if (staged.bindingEpoch !== input.targetEpoch || staged.deploymentNamespace !== input.deploymentNamespace) {
+          throw new EnterpriseKmsError(
+            'checkpoint_conflict',
+            '[internal] Staged DEK envelope does not belong to this maintenance target epoch or namespace.',
+          )
         }
         await tx.query(
           `update enterprise_kms_dek_envelopes
@@ -664,6 +801,9 @@ export class EnterpriseKeyStore {
           JSON.stringify([...new Set(input.allowedKekRefs)]),
         ],
       )
+      if (!updatedBinding.rows[0]) {
+        throw new EnterpriseKmsError('epoch_mismatch', '[internal] Binding epoch CAS failed during activation.')
+      }
       await tx.query(
         `update enterprise_kms_maintenance_checkpoints
          set status = 'activated', updated_at = now()

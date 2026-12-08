@@ -197,6 +197,7 @@ The OSS seam stays provider-neutral. Enterprise packages own cloud SDKs, protect
 - 2026-11-26 · Aligned cloud driver registration with the common `src/providers/` convention and documented the default Vault package dependency.
 
 - 2026-12-02 · Aligned with the initial OSS Vault delivery and the implemented Enterprise backup, rotation and alternate read-key caching behavior.
+- 2026-12-08 · Review hardening: provider-neutral binding probe registered by Core bootstrap (memoized per process), greenfield adoption fenced at creation and discarded back to `unadopted`, activation bound to the fencing checkpoint, wrapper slots re-staged after discard, adoption tenant-inventory coverage check, and provider-managed key-version rollover accepted through an adapter `isKekRefAllowed` predicate.
 
 ## Implementation Plan
 

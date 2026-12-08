@@ -6,6 +6,7 @@ import { manifestSchema, kmsCustodyInventorySchema } from '../../backups/lib/eng
 import {
   EnterpriseEnvelopeKmsService,
   EnterpriseKeyStore,
+  assertAdoptionCoversTenantInventory,
   buildBackupKmsCustodyInventory,
   createEnterpriseKeyStorePool,
   discardKmsMaintenanceCheckpoint,
@@ -379,5 +380,173 @@ describe('Enterprise KMS rewrap, adoption, discard rules, and backup custody qua
         adaptersByDriver: new Map([['open-mercato/azure-key-vault', azureDrAdapter]]),
       }),
     ).rejects.toMatchObject({ code: 'custody_unverified' })
+  })
+
+  it('resumes or discards an interrupted greenfield adoption without reopening an unverified binding', async () => {
+    const tenantA = crypto.randomUUID()
+    const tenantB = crypto.randomUUID()
+    const legacyKms = createDerivedKeyKmsService('derived-root-secret-for-interrupted-adoption!!')
+    const legacySource = {
+      kind: 'legacy-kms' as const,
+      profileName: 'derived' as const,
+      driverId: 'legacy/derived',
+      service: legacyKms,
+      scopeIds: [tenantA, tenantB],
+    }
+    const awsSecret = crypto.randomBytes(32)
+    const healthy = createAdapter({
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'prod-aws',
+      settingsRevision: 'aws-rev-1',
+      deploymentNamespace: 'prod-eu',
+      kekRef: 'arn:aws:kms:eu-central-1:111122223333:key/aws-1',
+      secret: awsSecret,
+    })
+    let wrapsBeforeOutage = 1
+    const flaky: EnterpriseEnvelopeAdapter = {
+      ...healthy,
+      async wrap(input) {
+        if (wrapsBeforeOutage <= 0) throw new Error('simulated KMS outage')
+        wrapsBeforeOutage -= 1
+        return healthy.wrap(input)
+      },
+      unwrap: (input) => healthy.unwrap(input),
+    }
+
+    await expect(
+      runKmsRewrap({ store, source: legacySource, targetProfileName: 'prod-aws', targetAdapter: flaky, ackOfflineFence: true }),
+    ).rejects.toThrow()
+    const fenced = (await store.getBinding())!
+    expect(fenced.status).toBe('fenced')
+    expect(fenced.epoch).toBe(1)
+    const checkpointId = fenced.maintenanceCheckpointId!
+    const checkpoint = (await store.getCheckpoint(checkpointId))!
+    expect(checkpoint.baseEpoch).toBe(1)
+    expect(checkpoint.targetEpoch).toBe(2)
+
+    await expect(
+      runKmsRewrap({ store, source: legacySource, targetProfileName: 'prod-aws', targetAdapter: healthy, ackOfflineFence: true }),
+    ).rejects.toMatchObject({ code: 'maintenance_fenced' })
+
+    await expect(
+      store.fenceBinding({ expectedEpoch: 1, reason: 'rewrap-in-progress', checkpointId: crypto.randomUUID() }),
+    ).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    await expect(
+      store.activateStagedEnvelopesAndBinding({
+        checkpointId: crypto.randomUUID(),
+        expectedEpoch: 1,
+        targetEpoch: 2,
+        deploymentNamespace: 'prod-eu',
+        driverId: 'open-mercato/aws-kms',
+        profileId: 'prod-aws',
+        settingsRevision: 'aws-rev-1',
+        allowedKekRefs: [],
+        stagedEnvelopeIds: [],
+      }),
+    ).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+
+    const discarded = await discardKmsMaintenanceCheckpoint(store, checkpointId)
+    expect(discarded.discardedEnvelopes).toBe(1)
+    expect((await store.getBinding())?.status).toBe('unadopted')
+    expect(await store.listScopes('prod-eu')).toHaveLength(0)
+
+    wrapsBeforeOutage = 1
+    await expect(
+      runKmsRewrap({ store, source: legacySource, targetProfileName: 'prod-aws', targetAdapter: flaky, ackOfflineFence: true }),
+    ).rejects.toThrow()
+    const secondRun = (await store.getBinding())!
+    expect(secondRun.status).toBe('fenced')
+    const resumed = await runKmsRewrap({
+      store,
+      source: legacySource,
+      targetProfileName: 'prod-aws',
+      targetAdapter: healthy,
+      ackOfflineFence: true,
+      resumeCheckpointId: secondRun.maintenanceCheckpointId!,
+    })
+    expect(resumed.status).toBe('activated')
+    expect(resumed.targetEpoch).toBe(secondRun.epoch + 1)
+
+    const serving = new EnterpriseEnvelopeKmsService({ adapter: healthy, store })
+    expect((await serving.getTenantDek(tenantA))?.key).toBe((await legacyKms.getTenantDek(tenantA))?.key)
+    expect((await serving.getTenantDek(tenantB))?.key).toBe((await legacyKms.getTenantDek(tenantB))?.key)
+  })
+
+  it('retries a same-namespace rewrap after a discarded run instead of colliding with the discarded wrapper slot', async () => {
+    const tenantId = crypto.randomUUID()
+    const sourceAdapter = createAdapter({
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'prod-aws',
+      settingsRevision: 'rev-1',
+      deploymentNamespace: 'prod-eu',
+      kekRef: 'arn:aws:kms:eu-central-1:111122223333:key/old-kek',
+    })
+    await store.initializeBinding({
+      deploymentNamespace: 'prod-eu',
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'prod-aws',
+      settingsRevision: 'rev-1',
+      allowedKekRefs: [...sourceAdapter.allowedKekRefs],
+    })
+    await store.registerScope({ deploymentNamespace: 'prod-eu', scopeKind: 'tenant', logicalKeyId: tenantId })
+    const original = (await new EnterpriseEnvelopeKmsService({ adapter: sourceAdapter, store }).createTenantDek(tenantId))!
+
+    const targetAdapter = createAdapter({
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'prod-aws-new-kek',
+      settingsRevision: 'rev-2',
+      deploymentNamespace: 'prod-eu',
+      kekRef: 'arn:aws:kms:eu-central-1:111122223333:key/new-kek',
+    })
+    const failingVerify: EnterpriseEnvelopeAdapter = {
+      ...targetAdapter,
+      wrap: (input) => targetAdapter.wrap(input),
+      async unwrap() {
+        throw new Error('simulated verification outage')
+      },
+    }
+    await expect(
+      runKmsRewrap({
+        store,
+        source: { kind: 'envelope-adapter', profileName: 'prod-aws', adapter: sourceAdapter },
+        targetProfileName: 'prod-aws-new-kek',
+        targetAdapter: failingVerify,
+        ackOfflineFence: true,
+      }),
+    ).rejects.toThrow()
+    const fenced = (await store.getBinding())!
+    await discardKmsMaintenanceCheckpoint(store, fenced.maintenanceCheckpointId!)
+    expect((await store.getBinding())?.status).toBe('active')
+    expect((await store.getActiveEnvelope('prod-eu', tenantId))?.scope.status).toBe('active')
+
+    const retried = await runKmsRewrap({
+      store,
+      source: { kind: 'envelope-adapter', profileName: 'prod-aws', adapter: sourceAdapter },
+      targetProfileName: 'prod-aws-new-kek',
+      targetAdapter,
+      ackOfflineFence: true,
+    })
+    expect(retried.status).toBe('activated')
+    const active = (await store.getActiveEnvelope('prod-eu', tenantId))!
+    expect(active.envelope?.wrapperRevision).toBe(3)
+    expect(active.envelope?.kekRef).toBe('arn:aws:kms:eu-central-1:111122223333:key/new-kek')
+    const rewrappedServing = new EnterpriseEnvelopeKmsService({ adapter: targetAdapter, store })
+    expect((await rewrappedServing.getTenantDek(tenantId))?.key).toBe(original.key)
+  })
+
+  it('refuses a legacy adoption scope list that omits any tenant in the application inventory', async () => {
+    const covered = crypto.randomUUID()
+    const omitted = crypto.randomUUID()
+    const pool = createEnterpriseKeyStorePool({ pool: scopedPool })
+    await scopedPool.query('create table tenants (id uuid primary key)')
+    try {
+      await scopedPool.query('insert into tenants (id) values ($1), ($2)', [covered, omitted])
+      await expect(assertAdoptionCoversTenantInventory(pool, [covered, 'system:auth:user'])).rejects.toMatchObject({
+        code: 'custody_unverified',
+      })
+      await expect(assertAdoptionCoversTenantInventory(pool, [covered, omitted])).resolves.toBeUndefined()
+    } finally {
+      await scopedPool.query('drop table tenants')
+    }
   })
 })
