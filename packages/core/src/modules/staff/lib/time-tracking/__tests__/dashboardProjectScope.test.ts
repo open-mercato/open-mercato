@@ -133,3 +133,18 @@ it('refuses time-entry self-scope for a caller without a linked staff member', a
   })
   expect(getStaffMembersByUserId).toHaveBeenCalledWith(state.em, userId, tenantId, null)
 })
+
+it('replaces client-supplied staff member filters with server-side ownership for self-only entries', async () => {
+  const entityType = 'staff:staff_time_entries'
+  const entryFilter = { field: 'id', operator: 'eq', value: 'entry' }
+  const filters = [entryFilter, { field: 'staffMemberId', operator: 'eq', value: 'another-staff' }]
+  const state = context([organizationId], (required) => !required.includes('staff.timesheets.manage_all'))
+
+  await expect(scopeStaffProjectWidget({ entityType, filters }, state)).resolves.toMatchObject({
+    body: { entityType, filters: [entryFilter] },
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: {
+      sql: expect.stringContaining('AND staff_member_id = ANY(?::uuid[])'),
+      params: [organizationId, '{visible-project}', '{own-staff}', '{own-staff}'],
+    } },
+  })
+})

@@ -119,8 +119,9 @@ export async function scopeStaffProjectWidget(
       params.push(scope.organizationId, projectIds)
     }
   }
+  const selfScopedEntries = isEntry && !scopes.some(({ canManageAllEntries }) => canManageAllEntries)
   if (predicates.length === 0) {
-    if (isEntry && !scopes.some(({ canManageAllEntries }) => canManageAllEntries)) {
+    if (selfScopedEntries) {
       const memberships = await getStaffMembersByUserId(em, userId, tenantId, null)
       if (memberships.length === 0) return denyMissingStaffMember()
     }
@@ -128,6 +129,13 @@ export async function scopeStaffProjectWidget(
   }
   return {
     ok: true,
+    ...(selfScopedEntries && Array.isArray(body.filters) ? {
+      body: {
+        ...body,
+        filters: body.filters.filter((filter: unknown) =>
+          !(filter && typeof filter === 'object' && 'field' in filter && filter.field === 'staffMemberId')),
+      },
+    } : {}),
     metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { sql: predicates.join(' OR '), params } },
   }
 }

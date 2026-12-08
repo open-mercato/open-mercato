@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
 import { STAFF_TIME_PROJECT_ENTITY_ID } from '../lib/recordLinks'
 import { createTestTimeProject } from './fixtures'
 import { addProjectMember, Cleanup, createStaffPerson } from './support/fixtures'
@@ -144,12 +145,15 @@ test('project membership scopes search, dashboard counts and report operations',
         [own, tenantId, organizationId, historyPrefix, projectA.id])
       })
 
-      const listParams = new URLSearchParams({ customerId: projectA.customer.id, page: '2', pageSize: '10' })
+      const listParams = new URLSearchParams({ customerId: projectA.customer.id, page: '2001', pageSize: '10' })
       const list = await apiRequest(request, 'GET', `${reportsPath}?${listParams}`, { token: member.token })
       expect(list.status()).toBe(200)
-      const listBody = await readJsonSafe<{ items: { id: string }[]; total: number }>(list)
-      expect(listBody?.total).toBe(20_002)
-      expect(listBody?.items).toHaveLength(10)
+      const listBody = await readJsonSafe<{ items: { id: string }[]; total: number; totalIsCapped?: boolean }>(list)
+      const expectedTotal = 20_002
+      const countCap = resolveListCountCap() ?? expectedTotal
+      expect(listBody?.total).toBe(Math.min(expectedTotal, countCap))
+      expect(Boolean(listBody?.totalIsCapped)).toBe(expectedTotal > countCap)
+      expect(listBody?.items).toHaveLength(2)
       expect(listBody?.items.map(({ id }) => id)).not.toContain(mixed)
 
       const projectsWidget = widget('staff:staff_time_projects', [projectA.id, projectB.id])
