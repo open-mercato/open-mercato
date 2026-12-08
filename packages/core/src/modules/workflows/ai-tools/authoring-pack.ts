@@ -83,28 +83,41 @@ const INSTANCES_VIEW = 'workflows.instances.view'
 const INSTANCES_CREATE = 'workflows.instances.create'
 const TEST_RUN_FEATURES = [INSTANCES_VIEW, INSTANCES_CREATE, DEFINITIONS_TEST_RUN]
 const DEFINITION_ENTITY_TYPE = 'workflows:workflow_definition'
+const PREVIEW_GRAPH_LIMIT = 25
 
 function resolveEm(ctx: WorkflowsToolContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em')
 }
 
+function hasTransitionCondition(transition: WorkflowDefinitionData['transitions'][number]) {
+  return transition?.condition != null ||
+    (transition?.preConditions?.length ?? 0) > 0 ||
+    (transition?.postConditions?.length ?? 0) > 0
+}
+
 function summarizeDefinition(definition: WorkflowDefinitionData) {
   const steps = Array.isArray(definition.steps) ? definition.steps : []
   const transitions = Array.isArray(definition.transitions) ? definition.transitions : []
-  const stepTypes: Partial<Record<z.infer<typeof workflowStepTypeSchema>, number>> = {}
-  for (const step of steps) {
+  const stepNumbers = new Map<string, number>()
+  const stepSequence = steps.slice(0, PREVIEW_GRAPH_LIMIT).flatMap((step, index) => {
     const type = workflowStepTypeSchema.safeParse(step?.stepType)
-    if (type.success) stepTypes[type.data] = (stepTypes[type.data] ?? 0) + 1
-  }
+    if (!type.success || typeof step?.stepId !== 'string') return []
+    const number = index + 1
+    stepNumbers.set(step.stepId, number)
+    return [{ step: number, type: type.data }]
+  })
+  const connections = transitions.slice(0, PREVIEW_GRAPH_LIMIT).flatMap((transition) => {
+    const from = stepNumbers.get(transition?.fromStepId)
+    const to = stepNumbers.get(transition?.toStepId)
+    if (from === undefined || to === undefined) return []
+    return [{ from, to, conditional: hasTransitionCondition(transition) }]
+  })
   return {
     stepCount: steps.length,
-    stepTypes,
+    stepSequence,
     transitionCount: transitions.length,
-    conditionalTransitionCount: transitions.filter((transition) =>
-      transition?.condition != null ||
-      transition?.preConditions?.length > 0 ||
-      transition?.postConditions?.length > 0,
-    ).length,
+    connections,
+    conditionalTransitionCount: transitions.filter(hasTransitionCondition).length,
     activityCount: [...steps, ...transitions].reduce(
       (count, entry) => count + (Array.isArray(entry?.activities) ? entry.activities.length : 0),
       0,
