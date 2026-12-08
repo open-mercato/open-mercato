@@ -1,3 +1,4 @@
+import { registerDekInvalidationListener } from '../dekInvalidation'
 import { z } from 'zod'
 import {
   closeKmsDriver,
@@ -210,6 +211,23 @@ describe('prepareKmsDriver', () => {
     await expect(service.getTenantDek('tenant-1')).resolves.toMatchObject({ tenantId: 'tenant-1', key: DEK_B })
     await expect(service.getTenantDek('tenant-2')).resolves.toBeNull()
     await expect(service.createTenantDek('tenant-2')).resolves.toMatchObject({ key: DEK_A })
+  })
+
+  it('publishes key invalidation from the selected driver', async () => {
+    const invalidateDek = jest.fn()
+    const service = createFakeService(new Map(), { invalidateDek })
+    setKmsDriverRegistrations([register('example/a', fakeDriver('example/a', { service }))])
+    process.env.OM_KMS_DRIVER = 'example/a'
+    await prepareKmsDriver()
+    const listener = jest.fn()
+    const unsubscribe = registerDekInvalidationListener(listener)
+    try {
+      getSelectedKmsDriverService()?.invalidateDek?.('tenant-1')
+      expect(invalidateDek).toHaveBeenCalledWith('tenant-1')
+      expect(listener).toHaveBeenCalledWith('tenant-1')
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('initializes once per process even with concurrent callers', async () => {

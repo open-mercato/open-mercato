@@ -14,7 +14,7 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
@@ -59,6 +59,25 @@ function isCacheSingletonEnabled(): boolean {
   const normalized = raw.trim().toLowerCase()
   if (!normalized.length) return true
   return !(normalized === '0' || normalized === 'off' || normalized === 'false' || normalized === 'no')
+}
+
+const kmsServicesWarnedUnhealthy = new WeakSet<KmsService>()
+
+/**
+ * `bootstrap()` runs per request under default settings and the KMS is one instance per process
+ * (#11821), so the unhealthy warning is logged once per outage of an instance, not per request.
+ */
+function warnUnhealthyKmsOnce(kmsService: KmsService): void {
+  if (kmsService.isHealthy()) {
+    kmsServicesWarnedUnhealthy.delete(kmsService)
+    return
+  }
+  if (kmsServicesWarnedUnhealthy.has(kmsService)) return
+  kmsServicesWarnedUnhealthy.add(kmsService)
+  logger.warn(
+    'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
+    { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
+  )
 }
 
 /**
@@ -275,12 +294,7 @@ export async function bootstrap(container: AwilixContainer) {
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
       }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
-          { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
-        )
-      }
+      warnUnhealthyKmsOnce(kmsService)
     }
   } catch (err) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
@@ -330,7 +344,6 @@ export async function bootstrap(container: AwilixContainer) {
   }
 }
 
-const KMS_GLOBAL_KEY = Symbol.for('@open-mercato/core/process-kms')
 const processEventSetupBuses = new WeakMap<AwilixContainer, EventBus>()
 
 /** @internal Completes generation-local setup after module and app registration. */
@@ -367,21 +380,13 @@ async function prepareSelectedKmsDriver(): Promise<void> {
   }
 }
 
-function getProcessKmsService(): KmsService {
-  const selected = getSelectedKmsDriverService()
-  if (selected) return selected
-  const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
-  if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
-  return state[KMS_GLOBAL_KEY]
-}
-
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
-  const kmsService = getProcessKmsService()
+  const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()

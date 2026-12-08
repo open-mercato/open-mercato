@@ -1,0 +1,736 @@
+import crypto from 'node:crypto'
+import { parseBooleanToken } from '../boolean'
+import { parseNumberWithDefault } from '../number'
+import {
+  createKmsService,
+  deriveTenantDekWithSecret,
+  describeKmsMode,
+  isVaultAddressConfigured,
+  registerDekInvalidationListener,
+  resolveEncryptionRetryAfterSeconds,
+  resolveReadDeks,
+  resolveWriteDek,
+  type KmsService,
+  type TenantDek,
+} from '../encryption/kms'
+import {
+  EncryptionUnavailableError,
+  isEncryptionUnavailableError,
+} from '../encryption/encryptionUnavailableError'
+import {
+  requireServiceWriteDek,
+  resolveServiceReadDeks,
+  type WriteKeyService,
+} from '../encryption/serviceKeys'
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { getTelemetryRuntime } from '../telemetry/runtime'
+
+export const SEARCH_TOKEN_KEY_CACHE_TTL_MS = 15 * 60 * 1000
+export const SEARCH_TOKEN_HKDF_INFO = 'om-search-token-v1'
+export const SEARCH_TOKEN_SYSTEM_KEY_ID = 'system:query_index:search_token'
+
+const SEARCH_TOKEN_KEY_VERSION_LABEL = 'om-search-token-key-version-v1'
+const SEARCH_TOKEN_KEY_VERSION_MODULUS = 32767
+const SEARCH_TOKEN_INSTANCE_SCOPE_KEY = '__instance__'
+const DEV_DEFAULT_DERIVED_SECRET = 'om-dev-tenant-encryption'
+const DEFAULT_KEY_CACHE_MAX_ENTRIES = 1_000
+
+const SEARCH_TOKEN_KEY_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-key-cache')
+const SEARCH_TOKEN_KEY_ASSERT_MEMO_KEY = Symbol.for('@open-mercato/shared/search-token-key-assert-memo')
+const SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY = Symbol.for(
+  '@open-mercato/shared/search-token-key-invalidation-registered',
+)
+
+export type SearchTokenKeyMaterial = {
+  key: Buffer
+  keyVersion: number
+  scope: 'tenant' | 'instance'
+}
+
+export type KeyedSearchTokenHash = {
+  hash: string
+  keyVersion: number
+}
+
+export type SearchTokenKeyDeps = {
+  encryptionService?: WriteKeyService | null
+  kmsService?: KmsService | null
+}
+
+export class SearchTokenKeyConfigurationError extends Error {
+  readonly code = 'SEARCH_TOKEN_KEY_MISSING'
+
+  constructor(
+    message = '[internal] Search token hashing requires a configured encryption or search-token key source',
+  ) {
+    super(message)
+    this.name = 'SearchTokenKeyConfigurationError'
+  }
+}
+
+type CacheEntry = {
+  material: SearchTokenKeyMaterial
+  expiresAt: number
+}
+
+type GlobalSearchTokenKeyCacheState = {
+  byDekFingerprint: Map<string, CacheEntry>
+  byScope: Map<string, CacheEntry>
+  fingerprintKey: Buffer
+}
+
+type GlobalAssertMemoState = {
+  fingerprintKey: Buffer
+  lastOkFingerprint: string | null
+}
+
+function normalizeEnv(value: string | undefined): string {
+  if (!value) return ''
+  return value.trim().replace(/(?:^['"]|['"]$)/g, '')
+}
+
+function resolveKeyCacheMaxEntries(): number {
+  return parseNumberWithDefault(
+    process.env.OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES,
+    DEFAULT_KEY_CACHE_MAX_ENTRIES,
+    { integer: true, min: 1 },
+  )
+}
+
+function getKeyCacheState(): GlobalSearchTokenKeyCacheState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_TOKEN_KEY_CACHE_KEY] as GlobalSearchTokenKeyCacheState | undefined
+  if (!state) {
+    state = {
+      byDekFingerprint: new Map<string, CacheEntry>(),
+      byScope: new Map<string, CacheEntry>(),
+      fingerprintKey: crypto.randomBytes(32),
+    }
+    g[SEARCH_TOKEN_KEY_CACHE_KEY] = state
+  }
+  return state
+}
+
+function getAssertMemoState(): GlobalAssertMemoState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_TOKEN_KEY_ASSERT_MEMO_KEY] as GlobalAssertMemoState | undefined
+  if (!state) {
+    state = {
+      fingerprintKey: crypto.randomBytes(32),
+      lastOkFingerprint: null,
+    }
+    g[SEARCH_TOKEN_KEY_ASSERT_MEMO_KEY] = state
+  }
+  return state
+}
+
+function scopeCacheKey(tenantId: string | null): string {
+  return tenantId ?? SEARCH_TOKEN_INSTANCE_SCOPE_KEY
+}
+
+function fingerprintBuffer(key: Buffer, value: Buffer): string {
+  return crypto.createHmac('sha256', key).update(value).digest('hex')
+}
+
+function evictExpiredAndCap(map: Map<string, CacheEntry>, maxEntries: number, now: number): void {
+  if (map.size < maxEntries) return
+  for (const [entryKey, entry] of map) {
+    if (entry.expiresAt <= now) map.delete(entryKey)
+  }
+  while (map.size >= maxEntries) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function copyKeyMaterial(material: SearchTokenKeyMaterial): SearchTokenKeyMaterial {
+  return { ...material, key: Buffer.from(material.key) }
+}
+
+function readWarmScopeKey(tenantId: string | null): SearchTokenKeyMaterial | null {
+  const state = getKeyCacheState()
+  const entry = state.byScope.get(scopeCacheKey(tenantId))
+  if (!entry) return null
+  if (entry.expiresAt <= Date.now()) {
+    state.byScope.delete(scopeCacheKey(tenantId))
+    return null
+  }
+  return copyKeyMaterial(entry.material)
+}
+
+function deriveAndCacheSearchTokenKey(
+  dekBytes: Buffer,
+  scope: { tenantId: string | null },
+  options?: { updateScopeWarmCache?: boolean },
+): SearchTokenKeyMaterial {
+  const state = getKeyCacheState()
+  const now = Date.now()
+  const sKey = scopeCacheKey(scope.tenantId)
+  const dekFp = fingerprintBuffer(state.fingerprintKey, dekBytes)
+  const cacheKey = `${sKey}:${dekFp}`
+  const hit = state.byDekFingerprint.get(cacheKey)
+  if (hit && hit.expiresAt > now) {
+    if (options?.updateScopeWarmCache !== false) {
+      evictExpiredAndCap(state.byScope, resolveKeyCacheMaxEntries(), now)
+      state.byScope.set(sKey, { material: hit.material, expiresAt: hit.expiresAt })
+    }
+    return copyKeyMaterial(hit.material)
+  }
+
+  const material = deriveSearchTokenKey(dekBytes, scope)
+  const expiresAt = now + SEARCH_TOKEN_KEY_CACHE_TTL_MS
+  const maxEntries = resolveKeyCacheMaxEntries()
+  evictExpiredAndCap(state.byDekFingerprint, maxEntries, now)
+  state.byDekFingerprint.set(cacheKey, { material, expiresAt })
+  if (options?.updateScopeWarmCache !== false) {
+    evictExpiredAndCap(state.byScope, maxEntries, now)
+    state.byScope.set(sKey, { material, expiresAt })
+  }
+  return copyKeyMaterial(material)
+}
+
+function decodeDekBytes(dek: TenantDek): Buffer {
+  const raw = typeof dek.key === 'string' ? dek.key.trim() : ''
+  if (!raw) {
+    throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+  }
+  const bytes = Buffer.from(raw, 'base64')
+  if (!bytes.length) {
+    throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+  }
+  return bytes
+}
+
+function normalizeSecretToIkm(secret: string): Buffer {
+  return crypto.createHash('sha256').update(secret, 'utf8').digest()
+}
+
+function resolveEnvInstanceSecret(options?: { includeExplicitInstanceKey?: boolean }): string | null {
+  const candidates = [
+    ...(options?.includeExplicitInstanceKey ? [process.env.OM_SEARCH_TOKEN_INSTANCE_KEY] : []),
+    process.env.LOOKUP_HASH_PEPPER,
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY,
+    process.env.TENANT_DATA_ENCRYPTION_KEY,
+  ]
+  for (const raw of candidates) {
+    const normalized = normalizeEnv(raw)
+    if (normalized) return normalized
+  }
+  if (
+    process.env.NODE_ENV !== 'production'
+    && parseBooleanToken(process.env.ALLOW_DERIVED_KMS_FALLBACK) === true
+  ) {
+    return DEV_DEFAULT_DERIVED_SECRET
+  }
+  return null
+}
+
+function normalizeUnavailableError(err: unknown): EncryptionUnavailableError {
+  if (isEncryptionUnavailableError(err)) return err
+  return new EncryptionUnavailableError({
+    cause: err,
+    retryAfterSeconds: resolveEncryptionRetryAfterSeconds(),
+  })
+}
+
+function reportKmsWarmCacheFallback(err: unknown, isNullTenant: boolean): void {
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'encryption',
+      code: 'encryption.search_token_key_kms_fallback',
+      attributes: { isNullTenant },
+    })
+  } catch {
+    // Telemetry reporting must never interfere with warm-cache fallback.
+  }
+}
+
+function dedupeKeyMaterials(materials: readonly SearchTokenKeyMaterial[]): SearchTokenKeyMaterial[] {
+  const result: SearchTokenKeyMaterial[] = []
+  for (const candidate of materials) {
+    if (result.some((existing) => existing.key.equals(candidate.key))) continue
+    result.push(candidate)
+  }
+  return result
+}
+
+function isVaultOrExplicitDriverMode(mode: string): boolean {
+  return (
+    mode === 'vault'
+    || mode === 'vault+env-fallback'
+    || mode.startsWith('driver:')
+    || isVaultAddressConfigured()
+  )
+}
+
+/**
+ * Deterministic positive 15-bit key version (`1..32767`; `0` is reserved as an
+ * unversioned sentinel).
+ */
+export function deriveSearchTokenKeyVersion(derivedKey: Buffer): number {
+  if (!derivedKey.length) {
+    throw new Error('[internal] Cannot derive search token key version from an empty key')
+  }
+  const digest = crypto
+    .createHmac('sha256', derivedKey)
+    .update(SEARCH_TOKEN_KEY_VERSION_LABEL, 'utf8')
+    .digest()
+  return (digest.readUInt16BE(0) % SEARCH_TOKEN_KEY_VERSION_MODULUS) + 1
+}
+
+/**
+ * Derive a dedicated 32-byte HMAC key via HKDF-SHA256 with explicit domain and
+ * tenant separation (`info = 'om-search-token-v1'`, `salt = 'tenant:<id>'` or
+ * `'instance:global'`). Never reuses the raw AES-GCM DEK directly as the HMAC key.
+ */
+export function deriveSearchTokenKey(
+  dek: Buffer,
+  scope: { tenantId: string | null },
+): SearchTokenKeyMaterial {
+  if (!dek.length) {
+    throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+  }
+  const salt = scope.tenantId
+    ? Buffer.from(`tenant:${scope.tenantId}`, 'utf8')
+    : Buffer.from('instance:global', 'utf8')
+  const info = Buffer.from(SEARCH_TOKEN_HKDF_INFO, 'utf8')
+  const key = Buffer.from(crypto.hkdfSync('sha256', dek, salt, info, 32))
+  const keyVersion = deriveSearchTokenKeyVersion(key)
+  return {
+    key,
+    keyVersion,
+    scope: scope.tenantId ? 'tenant' : 'instance',
+  }
+}
+
+/**
+ * Compute the keyed 64-bit signed integer (`int8`) token hash as a canonical
+ * decimal string (never JS `number`, which truncates past 2^53).
+ */
+export function hashSearchToken(
+  normalizedToken: string,
+  keyMaterial: SearchTokenKeyMaterial,
+): KeyedSearchTokenHash {
+  const digest = crypto
+    .createHmac('sha256', keyMaterial.key)
+    .update(normalizedToken, 'utf8')
+    .digest()
+  return {
+    hash: digest.readBigInt64BE(0).toString(),
+    keyVersion: keyMaterial.keyVersion,
+  }
+}
+
+/**
+ * Hash a sequence of normalized query words under one or more candidate read keys
+ * (current key + rotation keys), returning deduplicated per-word hash sets and the
+ * flattened union for `ANY($hashes::bigint[])` lookups.
+ */
+export function hashSearchTokenCandidates(
+  normalizedTokens: readonly string[],
+  readKeys: readonly SearchTokenKeyMaterial[],
+): { allHashes: string[]; hashesByWord: string[][] } {
+  const allSeen = new Set<string>()
+  const allHashes: string[] = []
+  const hashesByWord: string[][] = []
+
+  for (const token of normalizedTokens) {
+    const wordSeen = new Set<string>()
+    const wordHashes: string[] = []
+    for (const keyMaterial of readKeys) {
+      const { hash } = hashSearchToken(token, keyMaterial)
+      if (!wordSeen.has(hash)) {
+        wordSeen.add(hash)
+        wordHashes.push(hash)
+      }
+      if (!allSeen.has(hash)) {
+        allSeen.add(hash)
+        allHashes.push(hash)
+      }
+    }
+    hashesByWord.push(wordHashes)
+  }
+
+  return { allHashes, hashesByWord }
+}
+
+/**
+ * Resolve the authoritative current HMAC write key for a tenant (`tenantId !== null`)
+ * or global (`tenantId === null`) scope. Fails closed with `EncryptionUnavailableError`
+ * whenever key material is missing or unavailable — `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`
+ * can never disable keyed hashing.
+ */
+export async function resolveSearchTokenWriteKey(
+  scope: { tenantId: string | null },
+  deps?: SearchTokenKeyDeps,
+): Promise<SearchTokenKeyMaterial> {
+  if (scope.tenantId !== null) {
+    if (isTenantDataEncryptionEnabled()) {
+      const kms = deps?.kmsService ?? (!deps?.encryptionService ? createKmsService() : null)
+      const kmsConfigured = kms?.isConfigured?.() !== false
+      let dek: TenantDek | null = null
+      try {
+        dek = deps?.encryptionService
+          ? await requireServiceWriteDek(deps.encryptionService, scope.tenantId, { secret: true })
+          : await resolveWriteDek(kms!, scope.tenantId, { createIfMissing: true })
+      } catch (err) {
+        if (kmsConfigured) {
+          const cached = readWarmScopeKey(scope.tenantId)
+          if (cached) {
+            reportKmsWarmCacheFallback(err, false)
+            return cached
+          }
+        }
+        throw normalizeUnavailableError(err)
+      }
+      if (!dek?.key) {
+        throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+      }
+      return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope)
+    }
+
+    const secret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: true })
+    if (!secret) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: null })
+    }
+    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(secret), scope)
+  }
+
+  // Null-tenant scope (`tenantId === null`, e.g. tenant-global catalogues)
+  const explicitInstanceKey = normalizeEnv(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY)
+  if (explicitInstanceKey) {
+    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(explicitInstanceKey), scope)
+  }
+
+  const kms = deps?.kmsService ?? createKmsService()
+  const mode = describeKmsMode(kms)
+
+  if (isVaultOrExplicitDriverMode(mode)) {
+    if (kms.isConfigured?.() === false) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+    }
+    let dek: TenantDek | null = null
+    try {
+      dek = await resolveWriteDek(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
+    } catch (err) {
+      const cached = readWarmScopeKey(null)
+      if (cached) {
+        reportKmsWarmCacheFallback(err, true)
+        return cached
+      }
+      throw normalizeUnavailableError(err)
+    }
+    if (!dek?.key) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+    }
+    return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope)
+  }
+
+  const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
+  if (envSecret) {
+    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(envSecret), scope)
+  }
+
+  if (mode === 'custom') {
+    try {
+      const dek = await resolveWriteDek(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
+      if (dek?.key) {
+        return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope)
+      }
+    } catch (err) {
+      const cached = readWarmScopeKey(null)
+      if (cached) {
+        reportKmsWarmCacheFallback(err, true)
+        return cached
+      }
+      throw normalizeUnavailableError(err)
+    }
+  }
+
+  throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+}
+
+/**
+ * Resolve all valid read keys (current key first, followed by any configured rotation
+ * fallback / old keys) for dual-read search during key rotation.
+ */
+export async function resolveSearchTokenReadKeys(
+  scope: { tenantId: string | null },
+  deps?: SearchTokenKeyDeps,
+): Promise<SearchTokenKeyMaterial[]> {
+  if (scope.tenantId !== null) {
+    if (isTenantDataEncryptionEnabled()) {
+      const kms = deps?.kmsService ?? (!deps?.encryptionService ? createKmsService() : null)
+      const kmsConfigured = kms?.isConfigured?.() !== false
+      const materials: SearchTokenKeyMaterial[] = []
+      let lookupError: unknown
+
+      try {
+        const deks = deps?.encryptionService
+          ? await resolveServiceReadDeks(deps.encryptionService, scope.tenantId)
+          : await resolveReadDeks(kms!, scope.tenantId)
+        for (let index = 0; index < deks.length; index += 1) {
+          const dek = deks[index]
+          if (!dek?.key) continue
+          materials.push(
+            deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope, {
+              updateScopeWarmCache: index === 0,
+            }),
+          )
+        }
+      } catch (err) {
+        lookupError = err
+      }
+
+      if (!materials.length && kmsConfigured) {
+        const cached = readWarmScopeKey(scope.tenantId)
+        if (cached) {
+          if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, false)
+          materials.push(cached)
+        }
+      }
+
+      if (!materials.length) {
+        throw lookupError !== undefined
+          ? normalizeUnavailableError(lookupError)
+          : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+      }
+
+      const oldKeySecret = normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY)
+      if (oldKeySecret) {
+        const oldDek = await deriveTenantDekWithSecret(oldKeySecret, scope.tenantId)
+        if (oldDek?.key) {
+          materials.push(
+            deriveAndCacheSearchTokenKey(decodeDekBytes(oldDek), scope, {
+              updateScopeWarmCache: false,
+            }),
+          )
+        }
+      }
+
+      return dedupeKeyMaterials(materials)
+    }
+
+    const materials: SearchTokenKeyMaterial[] = []
+    const currentSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: true })
+    if (!currentSecret) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: null })
+    }
+    materials.push(deriveAndCacheSearchTokenKey(normalizeSecretToIkm(currentSecret), scope))
+    const oldSecrets = [
+      normalizeEnv(process.env.OM_SEARCH_TOKEN_OLD_INSTANCE_KEY),
+      normalizeEnv(process.env.LOOKUP_HASH_OLD_PEPPER),
+      normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY),
+    ].filter((value) => value.length > 0)
+    for (const oldSecret of oldSecrets) {
+      materials.push(
+        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldSecret), scope, {
+          updateScopeWarmCache: false,
+        }),
+      )
+    }
+
+    return dedupeKeyMaterials(materials)
+  }
+
+  // Null-tenant scope (`tenantId === null`)
+  const materials: SearchTokenKeyMaterial[] = []
+  let lookupError: unknown
+  const explicitInstanceKey = normalizeEnv(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY)
+  const kms = deps?.kmsService ?? createKmsService()
+  const mode = describeKmsMode(kms)
+  const vaultOrDriver = isVaultOrExplicitDriverMode(mode)
+
+  if (explicitInstanceKey) {
+    materials.push(deriveAndCacheSearchTokenKey(normalizeSecretToIkm(explicitInstanceKey), scope))
+  }
+
+  if (vaultOrDriver) {
+    if (kms.isConfigured?.() !== false) {
+      try {
+        const systemDeks = await resolveReadDeks(kms, SEARCH_TOKEN_SYSTEM_KEY_ID)
+        for (let index = 0; index < systemDeks.length; index += 1) {
+          const dek = systemDeks[index]
+          if (!dek?.key) continue
+          materials.push(
+            deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope, {
+              updateScopeWarmCache: !explicitInstanceKey && index === 0,
+            }),
+          )
+        }
+      } catch (err) {
+        lookupError = err
+      }
+    }
+    if (!materials.length && kms.isConfigured?.() !== false) {
+      const cached = readWarmScopeKey(null)
+      if (cached) {
+        if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
+        materials.push(cached)
+      }
+    }
+  } else {
+    const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
+    if (envSecret) {
+      materials.push(
+        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(envSecret), scope, {
+          updateScopeWarmCache: !explicitInstanceKey,
+        }),
+      )
+    }
+    if (mode === 'custom') {
+      try {
+        const systemDeks = await resolveReadDeks(kms, SEARCH_TOKEN_SYSTEM_KEY_ID)
+        for (let index = 0; index < systemDeks.length; index += 1) {
+          const dek = systemDeks[index]
+          if (!dek?.key) continue
+          materials.push(
+            deriveAndCacheSearchTokenKey(decodeDekBytes(dek), scope, {
+              updateScopeWarmCache: !explicitInstanceKey && !envSecret && index === 0,
+            }),
+          )
+        }
+      } catch (err) {
+        lookupError = err
+      }
+      if (!materials.length) {
+        const cached = readWarmScopeKey(null)
+        if (cached) {
+          if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
+          materials.push(cached)
+        }
+      }
+    }
+  }
+
+  if (!materials.length) {
+    throw lookupError !== undefined
+      ? normalizeUnavailableError(lookupError)
+      : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+  }
+
+  const oldInstanceSecrets = [
+    normalizeEnv(process.env.OM_SEARCH_TOKEN_OLD_INSTANCE_KEY),
+    normalizeEnv(process.env.LOOKUP_HASH_OLD_PEPPER),
+  ].filter((value) => value.length > 0)
+  for (const oldSecret of oldInstanceSecrets) {
+    materials.push(
+      deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldSecret), scope, {
+        updateScopeWarmCache: false,
+      }),
+    )
+  }
+
+  const oldEncryptionKey = normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY)
+  if (oldEncryptionKey) {
+    if (!vaultOrDriver) {
+      materials.push(
+        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldEncryptionKey), scope, {
+          updateScopeWarmCache: false,
+        }),
+      )
+    }
+    const derivedOldSystemDek = await deriveTenantDekWithSecret(oldEncryptionKey, SEARCH_TOKEN_SYSTEM_KEY_ID)
+    if (derivedOldSystemDek?.key) {
+      materials.push(
+        deriveAndCacheSearchTokenKey(decodeDekBytes(derivedOldSystemDek), scope, {
+          updateScopeWarmCache: false,
+        }),
+      )
+    }
+  }
+
+  const deduped = dedupeKeyMaterials(materials)
+  if (!deduped.length) {
+    throw lookupError !== undefined
+      ? normalizeUnavailableError(lookupError)
+      : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
+  }
+  return deduped
+}
+
+function fingerprintSearchTokenKeyConfig(mode: string, configured: boolean): string {
+  const memo = getAssertMemoState()
+  const hashSecret = (raw: string | undefined): string => {
+    const normalized = normalizeEnv(raw)
+    if (!normalized) return ''
+    return crypto.createHmac('sha256', memo.fingerprintKey).update(normalized).digest('hex')
+  }
+  return JSON.stringify([
+    mode,
+    configured,
+    process.env.NODE_ENV ?? '',
+    process.env.ALLOW_DERIVED_KMS_FALLBACK ?? '',
+    hashSecret(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY),
+    hashSecret(process.env.LOOKUP_HASH_PEPPER),
+    hashSecret(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY),
+    hashSecret(process.env.TENANT_DATA_ENCRYPTION_KEY),
+  ])
+}
+
+/**
+ * Fail-fast startup assertion verifying that a valid search-token key source is
+ * configured. Branches explicitly on `describeKmsMode(kms)` (never `kms.isHealthy()`,
+ * because `NoopKmsService.isHealthy()` returns `true` when encryption is disabled).
+ */
+export function assertSearchTokenKeyConfigured(kms?: KmsService | null): void {
+  const resolvedKms = kms ?? createKmsService()
+  const mode = describeKmsMode(resolvedKms)
+  const configured = resolvedKms.isConfigured?.() !== false
+  const fingerprint = fingerprintSearchTokenKeyConfig(mode, configured)
+  const memo = getAssertMemoState()
+  if (memo.lastOkFingerprint === fingerprint) return
+
+  if (mode === 'disabled') {
+    const secret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: true })
+    if (!secret) {
+      throw new SearchTokenKeyConfigurationError(
+        '[internal] Search token hashing requires OM_SEARCH_TOKEN_INSTANCE_KEY, LOOKUP_HASH_PEPPER, TENANT_DATA_ENCRYPTION_FALLBACK_KEY, or TENANT_DATA_ENCRYPTION_KEY when TENANT_DATA_ENCRYPTION is disabled',
+      )
+    }
+    memo.lastOkFingerprint = fingerprint
+    return
+  }
+
+  if (mode === 'none' || !configured) {
+    throw new SearchTokenKeyConfigurationError(
+      '[internal] Search token hashing requires a configured KMS key source (VAULT_ADDR/VAULT_TOKEN, OM_KMS_DRIVER, TENANT_DATA_ENCRYPTION_FALLBACK_KEY, or TENANT_DATA_ENCRYPTION_KEY)',
+    )
+  }
+
+  memo.lastOkFingerprint = fingerprint
+}
+
+/**
+ * Evict cached derived HMAC keys (for a single tenant, the global instance scope,
+ * or all entries when `tenantId` is omitted).
+ */
+export function clearSearchTokenKeyCache(tenantId?: string | null): void {
+  const state = getKeyCacheState()
+  if (tenantId === undefined) {
+    state.byDekFingerprint.clear()
+    state.byScope.clear()
+    const memo = getAssertMemoState()
+    memo.lastOkFingerprint = null
+    return
+  }
+  const normalizedScope = tenantId === SEARCH_TOKEN_SYSTEM_KEY_ID ? null : tenantId
+  const scopeKey = scopeCacheKey(normalizedScope)
+  const prefix = `${scopeKey}:`
+  for (const key of Array.from(state.byDekFingerprint.keys())) {
+    if (key.startsWith(prefix)) state.byDekFingerprint.delete(key)
+  }
+  state.byScope.delete(scopeKey)
+}
+
+function ensureDekInvalidationHookRegistered(): void {
+  const g = globalThis as Record<symbol, unknown>
+  if (g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY]) return
+  g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY] = true
+  registerDekInvalidationListener((tenantId) => {
+    clearSearchTokenKeyCache(tenantId === SEARCH_TOKEN_SYSTEM_KEY_ID ? null : tenantId)
+  })
+}
+
+ensureDekInvalidationHookRegistered()

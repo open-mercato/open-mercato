@@ -1117,6 +1117,10 @@ export function GET() {
       JSON.stringify({ customers: { people: { list: { title: 'People' } } } }),
     )
     touchFile(
+      path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'i18n', 'pl.json'),
+      JSON.stringify({ 'customers.credentials.token.label': 'Token dostępu' }),
+    )
+    touchFile(
       path.join(tmpDir, 'node_modules', 'pkg', 'src', 'modules', 'customers', 'translations.ts'),
       'export const translatableFields = {}\n',
     )
@@ -1143,6 +1147,11 @@ export function GET() {
 
     expect(output).toContain('@open-mercato/core/modules/customers/i18n/en.json')
     expect(output).toMatch(/['"]en['"]:/)
+
+    const appResult = await generateModuleRegistryApp({ resolver, quiet: true, outputGroups: ['i18n'] })
+    expect(appResult.errors).toEqual([])
+    const shard = fs.readFileSync(path.join(resolver.getOutputDir(), 'modules.i18n.pl.generated.ts'), 'utf8')
+    expect(shard).toContain('@open-mercato/core/modules/customers/i18n/pl.json')
   })
 })
 
@@ -1253,7 +1262,7 @@ export default async function handle(): Promise<void> {}
     expect(second.filesWritten).not.toContain(manifestPath)
   })
 
-  it('runs bootstrap registrations before dev supervisor probes for any enabled plugin owner', async () => {
+  it('keeps lightweight dev supervisor enabled when a module declares a bootstrapRegistration generator plugin', async () => {
     scaffoldModule(tmpDir, 'custom_runtime', 'pkg', ['generators.ts'])
     touchFile(
       path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'custom_runtime', 'generators.ts'),
@@ -1266,7 +1275,60 @@ export default async function handle(): Promise<void> {}
     const result = await generateModuleRegistryCli({ resolver, quiet: true })
     expect(result.errors).toEqual([])
     const manifestPath = path.join(tmpDir, 'output', 'generated', 'dev-supervisor.generated.json')
-    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).requiresFullBootstrap).toBe(true)
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).requiresFullBootstrap).toBe(false)
+  })
+
+  it('recognizes scheduler start command through command-preserving .map() wrappers and rejects unsafe transforms', async () => {
+    scaffoldModule(tmpDir, 'scheduler', 'pkg', ['cli.ts'])
+    const cliPath = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'scheduler', 'cli.ts')
+    const manifestPath = path.join(tmpDir, 'output', 'generated', 'dev-supervisor.generated.json')
+    const resolver = createMockResolver(tmpDir, [{ id: 'scheduler', from: '@open-mercato/core' }])
+
+    touchFile(
+      cliPath,
+      [
+        `const listCommand = { command: 'list', async run() {} }`,
+        `const startCommand = { command: 'start', async run() {} }`,
+        `export default [listCommand, startCommand].map((command) => ({`,
+        `  ...command,`,
+        `  async run(rest: string[]) { return command.run(rest) },`,
+        `}))`,
+      ].join('\n'),
+    )
+    await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+      schedulerStartStatus: 'ok',
+      requiresFullBootstrap: false,
+    })
+
+    touchFile(
+      cliPath,
+      [
+        `const startCommand = { command: 'start', async run() {} }`,
+        `var cli_default = [startCommand].map((command) => ({ ...command, async run(rest: string[]) { return command.run(rest) } }))`,
+        `export { cli_default as default }`,
+      ].join('\n'),
+    )
+    await generateModuleRegistryCli({ resolver, quiet: true })
+    expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+      schedulerStartStatus: 'ok',
+      requiresFullBootstrap: false,
+    })
+
+    for (const unsafeSource of [
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(async (command) => ({ ...command }))\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map(function* (command) { return command })\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, command: 'other' }))\n`,
+      `const key = 'command'\nconst startCommand = { command: 'start', run() {} }\nexport default [startCommand].map((command) => ({ ...command, [key]: 'other' }))\n`,
+      `const startCommand = { command: 'start', run() {} }\nexport default [startCommand].filter((command) => command.command !== 'start')\n`,
+    ]) {
+      touchFile(cliPath, unsafeSource)
+      await generateModuleRegistryCli({ resolver, quiet: true })
+      expect(JSON.parse(fs.readFileSync(manifestPath, 'utf8'))).toMatchObject({
+        schedulerStartStatus: 'missing-command',
+        requiresFullBootstrap: true,
+      })
+    }
   })
 
   it('falls back to full bootstrap for worker overrides and computed scheduler commands', async () => {

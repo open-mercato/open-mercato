@@ -117,8 +117,7 @@ export function hashToken(token: string, config?: SearchConfig): string {
   return crypto.createHash(cfg.hashAlgorithm).update(token).digest('hex')
 }
 
-export function tokenizeText(text: string, config?: SearchConfig): TokenizationResult {
-  const cfg = config ?? resolveSearchConfig()
+function collectIndexTokens(text: string, cfg: SearchConfig): string[] {
   const limits = resolveSearchTokenLimits(cfg)
   const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
   const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
@@ -130,6 +129,84 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
     appendExpandedToken(token, cfg, seen, tokens, tokenLimit)
   }
 
+  return tokens
+}
+
+export function tokenizeText(text: string, config?: SearchConfig): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  const tokens = collectIndexTokens(text, cfg)
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
+export function tokenizeIndexField(
+  text: string,
+  config?: SearchConfig,
+  options?: { enablePartials?: boolean },
+): TokenizationResult {
+  const baseCfg = config ?? resolveSearchConfig()
+  const cfg = options?.enablePartials === undefined || options.enablePartials === baseCfg.enablePartials
+    ? baseCfg
+    : { ...baseCfg, enablePartials: options.enablePartials }
+  const tokens = collectIndexTokens(text, cfg)
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
+export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
+  const expanded = collectIndexTokens(text, cfg)
+  // Under the legacy prefix budget, the longest selected token may be a truncated word.
+  const sorted = cfg.enablePartials ? [...expanded].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : []
+  const redundant = new Set(sorted.filter((token, index) => sorted[index + 1]?.startsWith(token)))
+  const tokens = expanded.filter((token) => !redundant.has(token))
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
+/**
+ * Tokenize a search QUERY into one token per distinct word, without prefix expansion.
+ *
+ * `tokenizeText` is the index-side tokenizer: with partials enabled it emits every prefix of a
+ * word (`lin`, `lina`). Every indexed word carries all of its own prefixes, so a record holding
+ * the hash of the full query word `lina` necessarily also holds `lin`. Looking up the shorter
+ * prefixes therefore never narrows a require-all match; it only reads more postings, and a short
+ * prefix such as `lin` (every `linkedin…` URL) can touch nearly every record of a tenant (#11484).
+ *
+ * The returned words still match indexed words they prefix (`smi` matches `Smith`), because the
+ * index holds `smi` as a prefix of `smith`. Normalization, the minimum token length and the
+ * field/token limits are the same as `tokenizeText`, so a query word is reachable exactly when
+ * its full spelling is. `options.maxTerms` keeps only the first N distinct words (`0` or unset: no
+ * extra limit); the `tokens` search strategy passes `resolveSearchMaxQueryTerms(config)`.
+ */
+export function tokenizeQuery(
+  text: string,
+  config?: SearchConfig,
+  options?: { maxTerms?: number },
+): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  const limits = resolveSearchTokenLimits(cfg)
+  const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
+  const fieldLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const termLimit = options?.maxTerms && options.maxTerms > 0 ? options.maxTerms : Number.POSITIVE_INFINITY
+  const tokenLimit = Math.min(fieldLimit, termLimit)
+  const tokens = Array.from(new Set(splitTokens(boundedText, cfg.minTokenLength))).slice(0, tokenLimit)
   const hashes = tokens.map((token) => hashToken(token, cfg))
   return { tokens, hashes }
+}
+
+/**
+ * Full-word query tokenization for search-token readers.
+ *
+ * Short/prefix-indexed fields use `tokenizeStrictQuery` (which prunes redundant prefixes
+ * under the legacy prefix budget), whereas long-text / multiline fields use non-prefix-pruning
+ * `tokenizeQuery` so multi-word queries like `"anna annabelle"` keep both `"anna"` and
+ * `"annabelle"` when only whole words are indexed.
+ */
+export function tokenizeQueryForField(
+  text: string,
+  config?: SearchConfig,
+  options?: { isLongText?: boolean; maxTerms?: number },
+): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  if (options?.isLongText) {
+    return tokenizeQuery(text, cfg, options.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined)
+  }
+  return tokenizeStrictQuery(text, cfg)
 }

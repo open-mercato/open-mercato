@@ -1,9 +1,8 @@
-# Gated AI Integration Tests
+# Gated Integration Tests
 
-Some AI integration specs run only when the app under test has a provider key or was started in a
-non-default mode. Without that, they **skip**, and a skipped spec passes silently. CI provides
-none of these settings except `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`, so these specs protect
-nothing unless someone runs them locally.
+Some integration specs require a provider key, a non-default app mode, or a disposable identity
+provider. Standard CI enables the enterprise agents module, while the other prerequisites below
+require an explicit test run. Check the report for skipped cases.
 
 **When you change a path in the "Run when you change" column, run that group locally before you
 push and report the pass/skip counts in the PR.** A run where the specs skipped does not count as
@@ -41,6 +40,7 @@ Check the Playwright report for `skipped`. Each spec states its skip reason, for
 | OTel content export | OTel export + `OM_AGENT_OTEL_EXPORT_CONTENT=allow`. No key: runs are seeded through signed ingest | TC-AGENT-OTEL-003 | The OTel export paths, plus content redaction |
 | OTel tenant endpoints | OTel export + `OM_AGENT_OTEL_EXPORT_TENANT_ENDPOINTS=allow`, `OM_AGENT_OTEL_EXPORT_PRIVATE_HOSTS=127.0.0.1` | TC-AGENT-OTEL-004 | The OTel export paths, plus endpoint validation |
 | Decision-model fixture | `OM_DECISION_PROVIDER=fixture`, `OM_DECISION_MODEL=fixture`, `OM_DECISION_FIXTURE_ENABLED=1` (discovery skips the folder otherwise). The fixture adapter is refused in production | `catalog/__integration__/ai-categorization/` TC-CAT-043, -048, -049, -050 | `ai_assistant/lib/decision-model-*.ts`, catalog AI categorization |
+| Real OIDC, MFA and SCIM sign-in | Run `bash packages/enterprise/src/modules/sso/__integration__/helpers/run-keycloak-tests.sh` from the repository root. In a fresh checkout, run `yarn install`, `yarn build:packages`, `yarn generate`, then `yarn build:packages` before the launcher. Requires Docker, OpenSSL, curl, Chromium and NSS `certutil`. The launcher starts a loopback HTTPS Keycloak with temporary CA trust and a fresh ephemeral app. | `sso` TC-SSO-UI-002 | OIDC callback and assurance, staff MFA verification, SCIM deactivation, configured staff autologin |
 
 The exact variables for each spec are in its header comment. Read it when this table and the spec
 disagree, then fix the table.

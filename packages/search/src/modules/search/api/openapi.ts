@@ -29,6 +29,10 @@ export const searchResultSchema = z.object({
   url: z.string().optional(),
   links: z.array(searchResultLinkSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  partialMatch: z
+    .boolean()
+    .optional()
+    .describe('True when no record held every query word and this one matched only some of them'),
 })
 
 export const errorResponseSchema = z.object({

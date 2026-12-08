@@ -1,5 +1,6 @@
 'use client'
 
+import { formatResource } from '../lib/display-helpers'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/audit_logs/extension-points'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -178,7 +179,7 @@ export function AuditLogsActions({
       cell: (info) => {
         const item = info.row.original
         const name = auditRecordName(item)
-        const resource = formatResource(item, noneLabel)
+        const resource = formatResource(item, noneLabel, t)
         return (
           <div className="max-w-72">
             {name ? <div className="truncate font-medium" title={name}>{name}</div> : null}
@@ -313,11 +314,6 @@ export function AuditLogsActions({
       ) : null}
     </>
   )
-}
-
-function formatResource(item: { resourceKind?: string | null; resourceId?: string | null }, fallback: string) {
-  if (!item.resourceKind && !item.resourceId) return fallback
-  return [item.resourceKind, item.resourceId].filter(Boolean).join(' · ')
 }
 
 function buildResourceKey(item: { resourceKind?: string | null; resourceId?: string | null }) {

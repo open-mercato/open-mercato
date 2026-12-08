@@ -442,12 +442,26 @@ export async function replaceSearchTokensForRecord(
   // has to be narrowed the same way. Reading wider would let a token row under a field this
   // document does not carry — the `cf_` twin the search module used to write, say — read as a
   // difference forever and defeat the skip on every write.
+  type NullableScopeWhereBuilder<T> = {
+    where(column: 'tenant_id' | 'organization_id', op: 'is', value: null): T
+    where(column: 'tenant_id' | 'organization_id', op: '=', value: string): T
+  }
+  const applyNullableScope = <T extends NullableScopeWhereBuilder<T>>(
+    query: T,
+    column: 'tenant_id' | 'organization_id',
+    value: string | null,
+  ): T => (value === null ? query.where(column, 'is', null) : query.where(column, '=', value))
+
   const scopeTokenQuery = (query: any): any => {
-    let scoped = query
-      .where('entity_type' as any, '=', params.entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-      .where('entity_id' as any, '=', String(params.recordId))
+    let scoped = applyNullableScope(
+      applyNullableScope(
+        query.where('entity_type' as any, '=', params.entityType),
+        'organization_id',
+        organizationId,
+      ),
+      'tenant_id',
+      tenantId,
+    ).where('entity_id' as any, '=', String(params.recordId))
     if (fieldPairs.length) {
       scoped = scoped.where('field' as any, 'in', fieldPairs.map(([, field]) => field))
     }
@@ -484,11 +498,17 @@ export async function replaceSearchTokensForRecord(
   }
 
   const writeTokens = async (executor: SearchTokenExecutor): Promise<void> => {
-    let deleteQuery = executor
-      .deleteFrom('search_tokens' as any)
-      .where('entity_type' as any, '=', params.entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
+    let deleteQuery = applyNullableScope(
+      applyNullableScope(
+        executor
+          .deleteFrom('search_tokens' as any)
+          .where('entity_type' as any, '=', params.entityType),
+        'organization_id',
+        organizationId,
+      ),
+      'tenant_id',
+      tenantId,
+    )
     if (fieldPairs.length) {
       deleteQuery = deleteQuery.where((eb: any) => eb.or(
         fieldPairs.map(([rid, field]) => eb.and([
@@ -523,13 +543,17 @@ export async function deleteSearchTokensForRecord(
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
   const executor = options?.trx ?? db
-  await executor
+  let deleteQuery = executor
     .deleteFrom('search_tokens' as any)
     .where('entity_type' as any, '=', params.entityType)
     .where('entity_id' as any, '=', String(params.recordId))
-    .where(sql<boolean>`organization_id is not distinct from ${organizationId}`)
-    .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-    .execute()
+  deleteQuery = organizationId === null
+    ? deleteQuery.where('organization_id', 'is', null)
+    : deleteQuery.where('organization_id', '=', organizationId)
+  deleteQuery = tenantId === null
+    ? deleteQuery.where('tenant_id', 'is', null)
+    : deleteQuery.where('tenant_id', '=', tenantId)
+  await deleteQuery.execute()
 }
 
 export async function replaceSearchTokensForBatch(
@@ -561,11 +585,16 @@ export async function replaceSearchTokensForBatch(
   if (excludedBuckets.size) {
     await db.transaction().execute(async (trx) => {
       for (const bucket of excludedBuckets.values()) {
-        await trx
+        let excludedDelete = trx
           .deleteFrom('search_tokens')
           .where('entity_type', '=', bucket.entityType)
-          .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-          .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+        excludedDelete = bucket.organizationId === null
+          ? excludedDelete.where('organization_id', 'is', null)
+          : excludedDelete.where('organization_id', '=', bucket.organizationId)
+        excludedDelete = bucket.tenantId === null
+          ? excludedDelete.where('tenant_id', 'is', null)
+          : excludedDelete.where('tenant_id', '=', bucket.tenantId)
+        await excludedDelete
           .where('entity_id', 'in', Array.from(bucket.ids))
           .execute()
       }
@@ -645,12 +674,17 @@ export async function replaceSearchTokensForBatch(
     // batch size — unlike a bare row read, which would be bounded only by how many token rows the
     // table already holds for these ids, a quantity this function does not control and (per #4681)
     // has no reason to trust.
-    const storedCounts = await db
+    let storedCountsQuery = db
       .selectFrom('search_tokens' as any)
       .select(['entity_id' as any, sql<number>`count(*)`.as('token_count') as any])
       .where('entity_type' as any, '=', payloads[0].entityType)
-      .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-      .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+    storedCountsQuery = bucket.organizationId === null
+      ? storedCountsQuery.where('organization_id', 'is', null)
+      : storedCountsQuery.where('organization_id', '=', bucket.organizationId)
+    storedCountsQuery = bucket.tenantId === null
+      ? storedCountsQuery.where('tenant_id', 'is', null)
+      : storedCountsQuery.where('tenant_id', '=', bucket.tenantId)
+    const storedCounts = await storedCountsQuery
       .where('entity_id' as any, 'in', ids)
       .groupBy('entity_id' as any)
       .execute()
@@ -673,12 +707,17 @@ export async function replaceSearchTokensForBatch(
 
     if (contentCandidates.length) {
       const rowBudget = contentCandidates.reduce((sum, id) => sum + (builtCountById.get(id) ?? 0), 0)
-      const stored = await db
+      let storedQuery = db
         .selectFrom('search_tokens' as any)
         .select(['entity_id' as any, 'field' as any, 'token_hash' as any, 'token' as any])
         .where('entity_type' as any, '=', payloads[0].entityType)
-        .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-        .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+      storedQuery = bucket.organizationId === null
+        ? storedQuery.where('organization_id', 'is', null)
+        : storedQuery.where('organization_id', '=', bucket.organizationId)
+      storedQuery = bucket.tenantId === null
+        ? storedQuery.where('tenant_id', 'is', null)
+        : storedQuery.where('tenant_id', '=', bucket.tenantId)
+      const stored = await storedQuery
         .where('entity_id' as any, 'in', contentCandidates)
         // Counts already match, so this cannot truncate — it bounds the damage if a concurrent
         // writer inserts between the probe and this read. A truncated read compares as changed,
@@ -711,13 +750,18 @@ export async function replaceSearchTokensForBatch(
       if (!changed?.size) continue
       // Delete by entity_id: a batch replaces all of a record's tokens, and a per-field OR over the
       // whole batch overflows the query compiler's call stack on large batches.
-      const deleteQuery = trx
+      let deleteQuery = trx
         .deleteFrom('search_tokens' as any)
         .where('entity_type' as any, '=', payloads[0].entityType)
-        .where(sql<boolean>`organization_id is not distinct from ${bucket.organizationId}`)
-        .where(sql<boolean>`tenant_id is not distinct from ${bucket.tenantId}`)
+      deleteQuery = bucket.organizationId === null
+        ? deleteQuery.where('organization_id', 'is', null)
+        : deleteQuery.where('organization_id', '=', bucket.organizationId)
+      deleteQuery = bucket.tenantId === null
+        ? deleteQuery.where('tenant_id', 'is', null)
+        : deleteQuery.where('tenant_id', '=', bucket.tenantId)
+      await deleteQuery
         .where('entity_id' as any, 'in', Array.from(changed))
-      await deleteQuery.execute()
+        .execute()
     }
     const payloadWithTimestamps = rows
       .filter((row) => changedRecordKeys.has(recordKeyOf(row)))

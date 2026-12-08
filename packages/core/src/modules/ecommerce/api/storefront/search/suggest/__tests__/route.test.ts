@@ -93,6 +93,7 @@ function suggestResponse(price = '€10.00'): StorefrontSearchSuggestResponse {
     categories: [{ id: '66666666-6666-4666-8666-666666666666', name: 'Dresses', slug: 'dresses' }],
     suggestions: [],
     effectiveLocale: 'en',
+    partialMatch: false,
   }
 }
 
@@ -164,7 +165,7 @@ describe('GET /api/ecommerce/storefront/search/suggest', () => {
     suggestMock.mockImplementation(jest.requireActual('../../../../../lib/storefrontSearch').suggestStorefrontSearch)
     const response = await GET(request('?q=a'))
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en' })
+    expect(await response.json()).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en', partialMatch: false })
   })
 
   it('rejects a missing q and grammar errors with 400 before resolving the store', async () => {

@@ -66,7 +66,7 @@ test('disposable PostgreSQL: preflight reads the whole row when a column is name
   }
 })
 
-test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 180_000 }, async () => {
+test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 240_000 }, async () => {
   const container = await new GenericContainer('postgres:16-alpine')
     .withEnvironment({ POSTGRES_PASSWORD: 'disposable-fixture', POSTGRES_DB: 'fixture' })
     .withExposedPorts({ container: 5432, host: 0 })
@@ -128,9 +128,17 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     await client.query('BEGIN')
     try {
       await client.query('LOCK TABLE scalar_fixture IN ACCESS EXCLUSIVE MODE')
-      await assert.rejects(run(), /timed out or its database query was canceled/)
+      await assert.rejects(run({ OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: '2000' }), /timed out or its database query was canceled/)
     } finally {
       await client.query('ROLLBACK')
+    }
+    await client.query('BEGIN')
+    await client.query('LOCK TABLE scalar_fixture IN ACCESS EXCLUSIVE MODE')
+    const released = new Promise(resolve => setTimeout(resolve, 17_000)).then(() => client.query('ROLLBACK'))
+    try {
+      assert.equal((await run()).status, 'verified', 'a statement slower than the former 10s and 15s limits must pass by default')
+    } finally {
+      await released
     }
     await client.query('DROP TABLE scalar_fixture')
 

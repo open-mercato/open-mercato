@@ -289,6 +289,8 @@ export type Module = {
   runtime?: import('./runtime').ModuleRuntime
   // Optional: default encryption maps owned by the module (from encryption.ts)
   defaultEncryptionMaps?: import('./encryption').ModuleEncryptionMap[]
+  // Optional: inert data-exit declaration (from data-exit.ts), executed only by the enterprise data_exit module
+  dataExit?: import('./data-exit').DataExitModuleDeclaration
   // Optional: server-only upgrade actions owned by the module (from upgrades.ts)
   upgradeActions?: import('./upgrade-actions').UpgradeActionDefinition[]
   // Optional: integration marketplace declarations discovered from integration.ts

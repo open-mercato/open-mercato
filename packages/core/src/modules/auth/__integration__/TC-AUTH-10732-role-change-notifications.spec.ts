@@ -241,7 +241,7 @@ for (const locale of ['en', 'pl'] as const) {
       })
       expect(concurrent.status()).toBe(200)
       await changeRoles(page, locale, scenario)
-      expect((await submitUser(page, messages[locale].save, 'PUT')).status()).toBe(409)
+      await page.getByRole('button', { name: messages[locale].save, exact: true }).first().click()
       await expectConflictBanner(page)
       expect(await readUser(request, scenario.adminToken, recipient.id)).toMatchObject({
         name: concurrentName, roleIds: [scenario.firstRole.id],

@@ -67,7 +67,7 @@ async function provisionTenantDek(container: AwilixContainer, tenantId: string):
     }
     throw new EncryptionUnavailableError()
   }
-  const dek = await requireServiceWriteDek(service, tenantId)
+  const dek = await requireServiceWriteDek(service, tenantId, { provisionFirst: true })
   if (dek) logger.info('Created tenant DEK', { tenantId })
 }
 type SerializedTenant = ReturnType<typeof serializeTenant>

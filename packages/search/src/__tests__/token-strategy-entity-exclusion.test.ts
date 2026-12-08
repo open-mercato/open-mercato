@@ -29,6 +29,7 @@ function createMockDb() {
     having: jest.fn(() => builder),
     orderBy: jest.fn(() => builder),
     limit: jest.fn(() => builder),
+    offset: jest.fn(() => builder),
     execute: jest.fn().mockResolvedValue([]),
   }
   const db = { selectFrom: jest.fn(() => builder) }
@@ -95,6 +96,23 @@ describe('TokenSearchStrategy excludes base customer entities by default', () =>
       entityTypes: [CUSTOMER_ENTITY, PERSON_PROFILE],
     })
     expect(entityTypePredicates(wheres)).toEqual([['entity_type', 'in', [CUSTOMER_ENTITY, PERSON_PROFILE]]])
+  })
+})
+
+describe('TokenSearchStrategy pagination', () => {
+  it('applies the offset with consistent tie-breakers for both pages', async () => {
+    const { db, builder } = createMockDb()
+    const strategy = new TokenSearchStrategy(db as never)
+
+    await strategy.search('ada lovelace', { tenantId: 'tenant-1', limit: 10 })
+    await strategy.search('ada lovelace', { tenantId: 'tenant-1', limit: 100, offset: 10 })
+
+    expect(builder.orderBy).toHaveBeenCalledTimes(8)
+    for (const column of ['entity_type', 'entity_id', 'organization_id']) {
+      expect((builder.orderBy as jest.Mock).mock.calls.filter(([field]) => field === column)).toHaveLength(2)
+    }
+    expect(builder.offset).toHaveBeenCalledTimes(1)
+    expect(builder.offset).toHaveBeenCalledWith(10)
   })
 })
 

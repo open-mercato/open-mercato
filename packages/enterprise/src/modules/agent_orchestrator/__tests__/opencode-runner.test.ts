@@ -5,6 +5,7 @@ import { captureLogs } from './support/captureLogs'
 import * as attachmentStager from '../lib/runtime/attachmentStager'
 
 const createSessionApiKeyMock = jest.fn()
+const tenantEncryptionService = { requireWriteDek: async () => null }
 const deleteSessionApiKeyMock = jest.fn()
 jest.mock('../lib/guardrails/guardrailService', () => {
   const actual = jest.requireActual('../lib/guardrails/guardrailService')
@@ -131,7 +132,7 @@ function makeHarness() {
   // completes it, and the runner polls it back.
   const agentRunSessionStore = new InMemoryAgentRunSessionStore()
 
-  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore }
+  const registrations: Record<string, unknown> = { rbacService, em, agentRunSessionStore, tenantEncryptionService }
   const container = {
     resolve(name: string) {
       if (name in registrations) return registrations[name]
@@ -293,6 +294,7 @@ describe('OpenCodeAgentRunner (integration, fake client)', () => {
     expect(sessionInput.userRoles).toEqual(['role-caller'])
     expect(sessionInput.ttlMinutes).toBe(120)
     expect(sessionInput.sessionToken).toMatch(/^sess_/)
+    expect(createSessionApiKeyMock.mock.calls[0][2]).toEqual({ encryptionService: tenantEncryptionService })
 
     // The run was created and completed (status ok), and a proposal was created.
     const ids = calls.map((c) => c.id)

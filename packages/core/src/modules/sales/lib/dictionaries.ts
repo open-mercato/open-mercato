@@ -176,12 +176,14 @@ export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIc
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. The deal loss-reason dictionary is
  * owned by `customers`; import `backfillDealLossReasonDictionary` from
  * `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
 export const backfillDealLossReasonDictionary = backfillDealLossReasonDictionaryFromCustomers
 
 /**
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. Import
  * `BackfillDealLossReasonDictionaryResult` from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
 export type BackfillDealLossReasonDictionaryResult = CustomersBackfillDealLossReasonDictionaryResult
 

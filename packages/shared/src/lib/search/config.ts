@@ -2,6 +2,13 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 
+export type ScopedFieldOverrides = {
+  includeGlobal: string[]
+  excludeGlobal: string[]
+  includeByEntity: Record<string, string[]>
+  excludeByEntity: Record<string, string[]>
+}
+
 export type SearchConfig = {
   enabled: boolean
   minTokenLength: number
@@ -42,6 +49,9 @@ export type SearchConfig = {
   useIlikeForNonEncryptedFields?: boolean
   blocklistedFields: string[]
   entityBlocklistedFields?: Record<string, string[]>
+  enumFieldOverrides?: ScopedFieldOverrides
+  literalSearchFieldOverrides?: ScopedFieldOverrides
+  longTextFieldOverrides?: ScopedFieldOverrides
   maxFieldChars?: number
   maxTokensPerField?: number
   /**
@@ -52,12 +62,19 @@ export type SearchConfig = {
    * from a document that did not come straight from the indexer.
    */
   maxTokensPerRecord?: number
+  /**
+   * Ceiling on distinct words the `tokens` search strategy looks up for one query; `0` disables it.
+   * Each word is one posting-list read, so a pasted paragraph would otherwise read hundreds of them.
+   * Words past the limit are ignored, which can only widen the result.
+   */
+  maxQueryTerms?: number
 }
 
 export const DEFAULT_SEARCH_MIN_TOKEN_LENGTH = 3
 export const DEFAULT_SEARCH_MAX_FIELD_CHARS = 20_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD = 5_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD = 20_000
+export const DEFAULT_SEARCH_MAX_QUERY_TERMS = 10
 
 export type SearchTokenLimits = {
   maxFieldChars: number
@@ -88,6 +105,12 @@ export function resolveSearchTokenLimits(config: SearchConfig): SearchTokenLimit
     maxTokensPerField: resolveLimit(config.maxTokensPerField, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD),
     maxTokensPerRecord: resolveLimit(config.maxTokensPerRecord, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD),
   }
+}
+
+export function resolveSearchMaxQueryTerms(config: SearchConfig): number {
+  const value = config.maxQueryTerms
+  if (value === undefined || !Number.isFinite(value) || value < 0) return DEFAULT_SEARCH_MAX_QUERY_TERMS
+  return Math.trunc(value)
 }
 
 function parseHashAlgorithm(raw: string | undefined): 'sha256' | 'sha1' | 'md5' {
@@ -143,6 +166,55 @@ function parseFieldBlocklist(raw: string | undefined): {
   return { global, byEntity: scopedBlocklist }
 }
 
+/**
+ * Parses comma-separated exact-match field policy overrides supporting:
+ * - `field` (global include)
+ * - `-field` (global opt-out)
+ * - `entityType@field` (entity-scoped include)
+ * - `-entityType@field` (entity-scoped opt-out)
+ */
+export function parseScopedFieldList(raw: string | undefined): ScopedFieldOverrides {
+  const includeGlobal: string[] = []
+  const excludeGlobal: string[] = []
+  const includeByEntityMap = new Map<string, string[]>()
+  const excludeByEntityMap = new Map<string, string[]>()
+
+  for (const rawEntry of parseCommaSeparatedList(raw)) {
+    const normalized = rawEntry.toLowerCase()
+    const isExclude = normalized.startsWith('-')
+    const body = (isExclude ? normalized.slice(1) : normalized).trim()
+    if (!body.length) continue
+
+    const separatorIndex = body.indexOf(ENTITY_BLOCKLIST_SEPARATOR)
+    if (separatorIndex >= 0) {
+      const entityType = body.slice(0, separatorIndex).trim()
+      const field = body.slice(separatorIndex + 1).trim()
+      if (!entityType.length || !field.length) continue
+      const targetMap = isExclude ? excludeByEntityMap : includeByEntityMap
+      const list = targetMap.get(entityType) ?? []
+      if (!list.includes(field)) list.push(field)
+      targetMap.set(entityType, list)
+      continue
+    }
+
+    const targetList = isExclude ? excludeGlobal : includeGlobal
+    if (!targetList.includes(body)) targetList.push(body)
+  }
+
+  const includeByEntity = Object.create(null) as Record<string, string[]>
+  for (const [entityType, fields] of includeByEntityMap) includeByEntity[entityType] = fields
+
+  const excludeByEntity = Object.create(null) as Record<string, string[]>
+  for (const [entityType, fields] of excludeByEntityMap) excludeByEntity[entityType] = fields
+
+  return {
+    includeGlobal,
+    excludeGlobal,
+    includeByEntity,
+    excludeByEntity,
+  }
+}
+
 export function resolveSearchConfig(): SearchConfig {
   const blocklist = parseFieldBlocklist(process.env.OM_SEARCH_FIELD_BLOCKLIST)
   return {
@@ -154,9 +226,12 @@ export function resolveSearchConfig(): SearchConfig {
     useIlikeForNonEncryptedFields: parseBoolean(process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS, false),
     blocklistedFields: blocklist.global,
     entityBlocklistedFields: blocklist.byEntity,
+    enumFieldOverrides: parseScopedFieldList(process.env.OM_SEARCH_ENUM_FIELDS),
+    literalSearchFieldOverrides: parseScopedFieldList(process.env.OM_SEARCH_LITERAL_SEARCH_FIELDS),
     maxFieldChars: parseNumber(process.env.OM_SEARCH_MAX_FIELD_CHARS, DEFAULT_SEARCH_MAX_FIELD_CHARS, 0),
     maxTokensPerField: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_FIELD, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD, 0),
     maxTokensPerRecord: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_RECORD, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD, 0),
+    maxQueryTerms: parseNumber(process.env.OM_SEARCH_MAX_QUERY_TERMS, DEFAULT_SEARCH_MAX_QUERY_TERMS, 0),
   }
 }
 

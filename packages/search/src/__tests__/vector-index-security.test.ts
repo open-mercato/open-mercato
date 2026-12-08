@@ -515,10 +515,13 @@ describe('Customer vector privacy at provider and storage boundaries (issue #782
       const previousToggle = process.env.TENANT_DATA_ENCRYPTION
       try {
         process.env.TENANT_DATA_ENCRYPTION = 'true'
-        const execute = jest.fn(async (_sql: string, params?: readonly unknown[]) => [{
-          entity_id: params?.[0], tenant_id: 'tenant-privacy', organization_id: 'org-privacy',
-          fields_json: [{ field: params?.[0] === 'customers:customer_company_profile' ? 'size_bucket' : 'status' }],
-        }])
+        const policyRow = (entityId: string) => ({
+          entity_id: entityId, tenant_id: 'tenant-privacy', organization_id: 'org-privacy',
+          fields_json: [{ field: entityId === 'customers:customer_company_profile' ? 'size_bucket' : 'status' }],
+        })
+        const execute = jest.fn(async (sql: string, params?: readonly unknown[]) => /entity_id = \?/.test(sql)
+          ? [policyRow(String(params?.[0]))]
+          : ['customers:customer_company_profile', 'customers:customer_entity'].map(policyRow))
         const encryptionService = new TenantDataEncryptionService({ execute } as unknown as EntityManager, {
           kms: { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null },
         })

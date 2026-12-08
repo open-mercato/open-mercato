@@ -102,6 +102,10 @@ async function main(): Promise<number> {
     ? (requiresDatabaseRuntimeForMigration() ? 'full' : 'none')
     : requestedBootstrapMode
 
+  if (bootstrapMode === 'dev-supervisor' && requiresDatabaseRuntimeForMigration()) {
+    bootstrapMode = 'full'
+  }
+
   let serverStartServices: ServerStartServices | undefined
   if (bootstrapMode === 'server-start') {
     if (discoveryChild || requiresDatabaseRuntimeForMigration()) {

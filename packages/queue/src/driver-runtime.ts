@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
 import {
@@ -23,6 +24,7 @@ import { validateEnqueueOptions } from './publication'
 import { attachTraceMetadata, runJobInTrace } from './tracing'
 import type { EnqueueOptions, JobHandler, QueueOptions, QueueStrategyType } from './types'
 
+const logger = createLogger('queue').child({ component: 'external-worker' })
 const defaultTimeoutMs = 10_000
 const timerLimitMs = 2_147_483_647
 const packageNameSchema = z.string().max(214).regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)
@@ -479,6 +481,24 @@ function decodeQueueEnvelope(encoded: string, name: string, maxBytes: number): Q
   return parsed.data
 }
 
+function toLoggableError(error: unknown): Error & { code?: string | number } {
+  try {
+    if (!(error instanceof Error)) return new Error(String(error))
+    const chain: Array<Error & { code?: unknown }> = []
+    for (let current: unknown = error; current instanceof Error && !chain.includes(current); current = current.cause) {
+      chain.push(current)
+    }
+    const loggable: Error & { code?: string | number } = new Error(chain.map((entry) => entry.message).join(': '))
+    loggable.name = error.name === 'Error' ? error.constructor.name : error.name
+    loggable.stack = chain.map((entry) => entry.stack ?? entry.message).join('\ncaused by: ')
+    const code = chain.map((entry) => entry.code).find((value) => typeof value === 'string' || typeof value === 'number')
+    if (code !== undefined) loggable.code = code
+    return loggable
+  } catch {
+    return new Error('Handler threw a value that could not be formatted')
+  }
+}
+
 export function createExternalQueueProducer<Payload = unknown>(name: string): {
   name: string
   enqueue(payload: Payload, options?: EnqueueOptions): Promise<string>
@@ -538,8 +558,15 @@ export async function startExternalQueueWorker<Payload = unknown>(
   let inflight = 0
   const deliver = async (encoded: string, attempt: number): Promise<QueueDriverDisposition> => {
     const envelope = decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)
-    if (!envelope || !Number.isSafeInteger(attempt) || attempt < 1) return 'quarantine'
-    if (!accepting || inflight >= concurrency) return 'retry'
+    const delivery = { ...context, jobId: envelope?.id, attemptNumber: attempt }
+    if (!envelope || !Number.isSafeInteger(attempt) || attempt < 1) {
+      logger.warn('Job quarantined', { ...delivery, disposition: 'quarantine' })
+      return 'quarantine'
+    }
+    if (!accepting || inflight >= concurrency) {
+      logger.debug('Job delivery refused', { ...delivery, disposition: 'retry' })
+      return 'retry'
+    }
     inflight += 1
     const { id, payload, createdAt, metadata } = envelope
     try {
@@ -548,11 +575,17 @@ export async function startExternalQueueWorker<Payload = unknown>(
         attemptNumber: attempt,
         queueName: name,
       }))
+      logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
-    } catch {
-      getTelemetryRuntime()?.reportError(new QueueDriverError('unavailable', context), {
-        module: 'queue', code: 'queue.external_job_failed', attributes: context,
-      })
+    } catch (error) {
+      logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'queue', code: 'queue.external_job_failed', attributes: context,
+        })
+      } catch {
+        logger.warn('Job error reporting failed', delivery)
+      }
       return 'retry'
     } finally {
       inflight -= 1

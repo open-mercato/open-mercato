@@ -75,7 +75,8 @@ export type WriteKeyService = TenantKeyService & {
 /**
  * The key a write for `keyId` seals under, with the answer of `requireWriteDek`: the service's own
  * `requireWriteDek` when it has one; otherwise `getWriteDek`/`getDek`, then `createDek` when that
- * found nothing and provisioning is allowed (not a preview). A throw counts as no key.
+ * found nothing and provisioning is allowed (not a preview). A throw counts as no key. Without
+ * `requireWriteDek`, `provisionFirst` changes nothing: `createDek` still runs only after the lookup.
  * With no usable key: `null` for a preview (`createIfMissing: false`), `EncryptionUnavailableError`
  * under `reject` (or for a secret, or a selected KMS driver), `null` with the warning under `plaintext`.
  */

@@ -3,6 +3,7 @@ import type { KmsService, TenantDek } from '../kms'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { registerEntityIds } from '../entityIds'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -65,10 +66,9 @@ function kmsWith(keys: Record<string, string>): KmsService {
 
 function em() {
   return {
-    execute: async (_sql: string, params: unknown[]) => {
-      if (params[0] === PLAIN_ENTITY_ID) return []
-      return [{ entity_id: params[0], tenant_id: null, organization_id: null, fields_json: [{ field: 'secretNote' }] }]
-    },
+    execute: createEncryptionMapsExecutor(() => [{
+      entity_id: ENTITY_ID, tenant_id: null, organization_id: null, fields_json: [{ field: 'secretNote' }],
+    }]),
     getComparator: () => undefined,
     getMetadata: () => undefined,
   }

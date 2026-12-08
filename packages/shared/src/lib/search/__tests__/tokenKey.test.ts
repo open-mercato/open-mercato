@@ -1,0 +1,520 @@
+import crypto from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import {
+  assertSearchTokenKeyConfigured,
+  clearSearchTokenKeyCache,
+  deriveSearchTokenKey,
+  deriveSearchTokenKeyVersion,
+  hashSearchToken,
+  hashSearchTokenCandidates,
+  resolveSearchTokenReadKeys,
+  resolveSearchTokenWriteKey,
+  SEARCH_TOKEN_KEY_CACHE_TTL_MS,
+  SEARCH_TOKEN_SYSTEM_KEY_ID,
+  SearchTokenKeyConfigurationError,
+} from '../tokenKey'
+import {
+  deriveTenantDekWithSecret,
+  NoopKmsService,
+  notifyDekInvalidated,
+  resetKmsServiceForTests,
+  type KmsService,
+  type TenantDek,
+} from '../../encryption/kms'
+import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
+import { hashToken } from '../tokenize'
+import { resolveSearchConfig } from '../config'
+
+const INT64_MIN = -(1n << 63n)
+const INT64_MAX = (1n << 63n) - 1n
+
+const ENV_KEYS = [
+  'TENANT_DATA_ENCRYPTION',
+  'TENANT_DATA_ENCRYPTION_KEY',
+  'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+  'TENANT_DATA_ENCRYPTION_OLD_KEY',
+  'OM_ENCRYPTION_UNAVAILABLE_POLICY',
+  'OM_SEARCH_TOKEN_INSTANCE_KEY',
+  'OM_SEARCH_TOKEN_OLD_INSTANCE_KEY',
+  'LOOKUP_HASH_PEPPER',
+  'LOOKUP_HASH_OLD_PEPPER',
+  'ALLOW_DERIVED_KMS_FALLBACK',
+  'VAULT_ADDR',
+  'VAULT_TOKEN',
+  'OM_KMS_DRIVER',
+] as const
+
+const savedEnv: Record<string, string | undefined> = {}
+
+function makeDek(tenantId: string, byteFill: number): TenantDek {
+  return {
+    tenantId,
+    key: Buffer.alloc(32, byteFill).toString('base64'),
+    fetchedAt: Date.now(),
+  }
+}
+
+beforeEach(() => {
+  for (const key of ENV_KEYS) {
+    savedEnv[key] = process.env[key]
+    delete process.env[key]
+  }
+  clearSearchTokenKeyCache()
+  resetKmsServiceForTests()
+})
+
+afterEach(() => {
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = savedEnv[key]
+  }
+  clearSearchTokenKeyCache()
+  resetKmsServiceForTests()
+})
+
+describe('search tokenKey cryptographic primitives', () => {
+  it('derives dedicated HKDF keys distinct from raw DEK and isolates tenants and global scope', () => {
+    const dek = Buffer.alloc(32, 0x42)
+    const tenantA = deriveSearchTokenKey(dek, { tenantId: '11111111-1111-4111-8111-111111111111' })
+    const tenantB = deriveSearchTokenKey(dek, { tenantId: '22222222-2222-4222-8222-222222222222' })
+    const globalScope = deriveSearchTokenKey(dek, { tenantId: null })
+
+    expect(tenantA.key.length).toBe(32)
+    expect(tenantA.key.equals(dek)).toBe(false)
+    expect(tenantA.key.equals(tenantB.key)).toBe(false)
+    expect(tenantA.key.equals(globalScope.key)).toBe(false)
+    expect(tenantA.scope).toBe('tenant')
+    expect(globalScope.scope).toBe('instance')
+
+    const hashA1 = hashSearchToken('alice', tenantA)
+    const hashA2 = hashSearchToken('alice', tenantA)
+    const hashB = hashSearchToken('alice', tenantB)
+    const hashGlobal = hashSearchToken('alice', globalScope)
+
+    expect(hashA1).toEqual(hashA2)
+    expect(hashA1.hash).not.toBe(hashB.hash)
+    expect(hashA1.hash).not.toBe(hashGlobal.hash)
+    expect(hashB.hash).not.toBe(hashGlobal.hash)
+
+    // Different installation keys with same tenant produce different hashes
+    const otherInstall = deriveSearchTokenKey(Buffer.alloc(32, 0x99), {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(hashSearchToken('alice', otherInstall).hash).not.toBe(hashA1.hash)
+  })
+
+  it('produces valid positive int2 key_version in 1..32767 and lossless signed int8 decimal strings', () => {
+    for (let index = 1; index <= 64; index += 1) {
+      const derived = deriveSearchTokenKey(crypto.createHash('sha256').update(`seed-${index}`).digest(), {
+        tenantId: `tenant-${index}`,
+      })
+      expect(Number.isInteger(derived.keyVersion)).toBe(true)
+      expect(derived.keyVersion).toBeGreaterThanOrEqual(1)
+      expect(derived.keyVersion).toBeLessThanOrEqual(32767)
+      expect(deriveSearchTokenKeyVersion(derived.key)).toBe(derived.keyVersion)
+
+      const hashed = hashSearchToken(`token-${index}`, derived)
+      expect(hashed.hash).toMatch(/^-?\d+$/)
+      const parsed = BigInt(hashed.hash)
+      expect(parsed).toBeGreaterThanOrEqual(INT64_MIN)
+      expect(parsed).toBeLessThanOrEqual(INT64_MAX)
+      expect(parsed.toString()).toBe(hashed.hash)
+    }
+    expect(SEARCH_TOKEN_KEY_CACHE_TTL_MS).toBe(15 * 60 * 1000)
+  })
+
+  it('has 0 collisions across 250,000 distinct tokens under HMAC-SHA256 -> int8', () => {
+    const material = deriveSearchTokenKey(Buffer.alloc(32, 0x7a), { tenantId: 'bench-tenant' })
+    const seen = new Set<string>()
+    let sawNegative = false
+    let sawBeyondSafeJsInt = false
+
+    for (let index = 0; index < 250_000; index += 1) {
+      const { hash } = hashSearchToken(`vocab_${index}`, material)
+      seen.add(hash)
+      if (hash.startsWith('-')) sawNegative = true
+      const numeric = BigInt(hash)
+      if (numeric > BigInt(Number.MAX_SAFE_INTEGER) || numeric < BigInt(Number.MIN_SAFE_INTEGER)) {
+        sawBeyondSafeJsInt = true
+      }
+    }
+
+    expect(seen.size).toBe(250_000)
+    expect(sawNegative).toBe(true)
+    expect(sawBeyondSafeJsInt).toBe(true)
+  })
+
+  it('reduces offline dictionary reversal without tenant key from 100% (legacy) to 0%', () => {
+    const victimKey = deriveSearchTokenKey(crypto.randomBytes(32), { tenantId: 'victim-tenant' })
+    const attackerKey = deriveSearchTokenKey(crypto.randomBytes(32), { tenantId: 'victim-tenant' })
+    const legacyConfig = resolveSearchConfig()
+
+    const dictionary: string[] = []
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+    for (let index = 0; index < 1_000; index += 1) {
+      const a = alphabet[index % alphabet.length]
+      const b = alphabet[Math.floor(index / alphabet.length) % alphabet.length]
+      const c = alphabet[Math.floor(index / (alphabet.length * alphabet.length)) % alphabet.length]
+      dictionary.push(`${a}${b}${c}`)
+    }
+    const piiWords = ['alice', 'smith', 'invoice', 'secret', 'billing', 'berlin', 'warsaw', 'london']
+    const corpus = [...dictionary, ...piiWords]
+
+    const victimKeyedHashes = new Set(corpus.map((word) => hashSearchToken(word, victimKey).hash))
+    const victimLegacyHashes = new Set(corpus.map((word) => hashToken(word, legacyConfig)))
+
+    let decodedKeyed = 0
+    let decodedLegacy = 0
+    for (const candidate of corpus) {
+      if (victimKeyedHashes.has(hashSearchToken(candidate, attackerKey).hash)) decodedKeyed += 1
+      if (victimLegacyHashes.has(hashToken(candidate, legacyConfig))) decodedLegacy += 1
+    }
+
+    expect(decodedLegacy).toBe(corpus.length)
+    expect(decodedKeyed).toBe(0)
+  })
+})
+
+describe('search tokenKey dual-read rotation and word-slot matching', () => {
+  it('computes per-word candidate hashes and prevents mixed-key partial-word false positives', () => {
+    const oldKey = deriveSearchTokenKey(Buffer.alloc(32, 0x11), { tenantId: 't1' })
+    const newKey = deriveSearchTokenKey(Buffer.alloc(32, 0x22), { tenantId: 't1' })
+    const { allHashes, hashesByWord } = hashSearchTokenCandidates(['discuss', 'pricing'], [newKey, oldKey])
+
+    expect(hashesByWord).toHaveLength(2)
+    expect(hashesByWord[0]).toHaveLength(2)
+    expect(hashesByWord[1]).toHaveLength(2)
+    expect(allHashes).toHaveLength(4)
+
+    const countMatchedWordSlots = (entityHashes: Set<string>): number =>
+      hashesByWord.filter((wordHashes) => wordHashes.some((hash) => entityHashes.has(hash))).length
+
+    // Entity indexed entirely under old key -> matches
+    const oldEntity = new Set([hashSearchToken('discuss', oldKey).hash, hashSearchToken('pricing', oldKey).hash])
+    expect(countMatchedWordSlots(oldEntity)).toBe(2)
+
+    // Entity indexed entirely under new key -> matches
+    const newEntity = new Set([hashSearchToken('discuss', newKey).hash, hashSearchToken('pricing', newKey).hash])
+    expect(countMatchedWordSlots(newEntity)).toBe(2)
+
+    // Entity with mixed keys across the two words -> matches
+    const mixedEntity = new Set([hashSearchToken('discuss', oldKey).hash, hashSearchToken('pricing', newKey).hash])
+    expect(countMatchedWordSlots(mixedEntity)).toBe(2)
+
+    // Anti-false-positive: entity holding BOTH old and new hashes of word 0, missing word 1
+    // Naive count(distinct token_hash) >= 2 would falsely match; word-slot check yields 1 < 2!
+    const falsePositiveCandidate = new Set([
+      hashSearchToken('discuss', oldKey).hash,
+      hashSearchToken('discuss', newKey).hash,
+    ])
+    expect(countMatchedWordSlots(falsePositiveCandidate)).toBe(1)
+
+    // After retiring old key, only new-key rows match
+    const retired = hashSearchTokenCandidates(['discuss', 'pricing'], [newKey])
+    const countRetiredSlots = (entityHashes: Set<string>): number =>
+      retired.hashesByWord.filter((wordHashes) => wordHashes.some((hash) => entityHashes.has(hash))).length
+    expect(countRetiredSlots(oldEntity)).toBe(0)
+    expect(countRetiredSlots(newEntity)).toBe(2)
+  })
+})
+
+describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
+  it('keeps cached keys intact when callers zeroize returned buffers', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-instance-key'
+    const scope = { tenantId: 'tenant-mutable' }
+    const original = await resolveSearchTokenWriteKey(scope)
+    const expectedHash = hashSearchToken('alpha', original)
+
+    original.key.fill(0)
+    const [readKey] = await resolveSearchTokenReadKeys(scope)
+    expect(hashSearchToken('alpha', readKey)).toEqual(expectedHash)
+
+    readKey.key.fill(0)
+    const nextWrite = await resolveSearchTokenWriteKey(scope)
+    expect(hashSearchToken('alpha', nextWrite)).toEqual(expectedHash)
+  })
+
+  it('enforces fail-closed startup check across KMS modes (never trusting NoopKmsService.isHealthy)', () => {
+    // Encryption disabled + no env key -> must fail fast even though NoopKmsService.isHealthy() === true
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const noop = new NoopKmsService()
+    expect(noop.isHealthy()).toBe(true)
+    expect(() => assertSearchTokenKeyConfigured(noop)).toThrow(SearchTokenKeyConfigurationError)
+
+    // Setting OM_SEARCH_TOKEN_INSTANCE_KEY satisfies disabled mode
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'instance-secret-1'
+    expect(() => assertSearchTokenKeyConfigured(noop)).not.toThrow()
+    delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+
+    // LOOKUP_HASH_PEPPER also satisfies disabled mode
+    process.env.LOOKUP_HASH_PEPPER = 'pepper-secret-1'
+    expect(() => assertSearchTokenKeyConfigured(noop)).not.toThrow()
+    delete process.env.LOOKUP_HASH_PEPPER
+
+    // Encryption enabled + mode 'none' -> fails fast
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    expect(() => assertSearchTokenKeyConfigured(new NoopKmsService())).toThrow(SearchTokenKeyConfigurationError)
+
+    // Misconfigured Vault (VAULT_ADDR set, VAULT_TOKEN empty) -> fails fast EVEN with env fallback key
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'fallback-secret'
+    process.env.LOOKUP_HASH_PEPPER = 'pepper-secret'
+    const misconfiguredVault: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault+env-fallback',
+      isConfigured: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    expect(() => assertSearchTokenKeyConfigured(misconfiguredVault)).toThrow(SearchTokenKeyConfigurationError)
+
+    // Custom KMS without describeMode -> accepted as 'custom' when configured
+    const customKms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: async () => makeDek('t1', 0x33),
+      createTenantDek: async () => makeDek('t1', 0x33),
+    }
+    expect(() => assertSearchTokenKeyConfigured(customKms)).not.toThrow()
+  })
+
+  it('refuses to disable keyed hashing under OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+
+    const failingKms: KmsService = {
+      isHealthy: () => false,
+      describeMode: () => 'vault',
+      resolveTenantWriteDek: async () => {
+        throw new Error('vault unreachable')
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: 'tenant-1' }, { kmsService: failingKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Even if a custom encryptionService returns null on requireWriteDek, write key must still fail closed
+    await expect(
+      resolveSearchTokenWriteKey(
+        { tenantId: 'tenant-1' },
+        { encryptionService: { requireWriteDek: async () => null } },
+      ),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('survives a transient KMS blip from warm cache, evicts through the encryption service, and fails closed when cold', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    let fail = false
+    let currentDek = makeDek('tenant-warm', 0x55)
+
+    const kms: KmsService = {
+      isHealthy: () => !fail,
+      describeMode: () => 'vault',
+      resolveTenantWriteDek: async () => {
+        if (fail) throw new Error('transient vault timeout')
+        return currentDek
+      },
+      getTenantReadDeks: async () => {
+        if (fail) throw new Error('transient vault timeout')
+        return [currentDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    // Warm the cache
+    const first = await resolveSearchTokenWriteKey({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    expect(first.scope).toBe('tenant')
+
+    // Transient KMS outage -> warm cache serves reads & writes
+    fail = true
+    const duringOutageWrite = await resolveSearchTokenWriteKey({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    const duringOutageRead = await resolveSearchTokenReadKeys({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    expect(duringOutageWrite.key.equals(first.key)).toBe(true)
+    expect(duringOutageRead[0].key.equals(first.key)).toBe(true)
+    duringOutageWrite.key.fill(0)
+    duringOutageRead[0].key.fill(0)
+    const nextWarmWrite = await resolveSearchTokenWriteKey({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    expect(nextWarmWrite.key.equals(first.key)).toBe(true)
+
+    // Cold tenant during outage -> fails closed with 503 EncryptionUnavailableError
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: 'tenant-cold' }, { kmsService: kms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    const service = new TenantDataEncryptionService({} as EntityManager, { kms })
+    service.invalidateDek('tenant-warm')
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: 'tenant-warm' }, { kmsService: kms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Recovery with rotated DEK derives a new key immediately
+    fail = false
+    currentDek = makeDek('tenant-warm', 0x77)
+    const rotated = await resolveSearchTokenWriteKey({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    expect(rotated.key.equals(first.key)).toBe(false)
+  })
+
+  it('resolves null-tenant keys mode-aware: fails closed on Vault without env fallthrough and honors LOOKUP_HASH_PEPPER before env fallback', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.LOOKUP_HASH_PEPPER = 'pepper-primary'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'fallback-secondary'
+
+    // In env-key mode, LOOKUP_HASH_PEPPER takes precedence over TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    const envKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'env-key',
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const pepperKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: envKms })
+    const expectedPepper = deriveSearchTokenKey(
+      crypto.createHash('sha256').update('pepper-primary').digest(),
+      { tenantId: null },
+    )
+    expect(pepperKey.key.equals(expectedPepper.key)).toBe(true)
+
+    // In Vault mode returning null (e.g. VAULT_ADDR set without VAULT_TOKEN), MUST fail closed without falling through to env keys
+    const vaultReturningNull: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault+env-fallback',
+      isConfigured: () => false,
+      resolveTenantWriteDek: async () => null,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: vaultReturningNull }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // In Vault mode with configured system key, resolves SEARCH_TOKEN_SYSTEM_KEY_ID
+    const requestedIds: string[] = []
+    const vaultConfigured: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async (keyId) => {
+        requestedIds.push(keyId)
+        return makeDek(keyId, 0xaa)
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const systemKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: vaultConfigured })
+    expect(requestedIds).toEqual([SEARCH_TOKEN_SYSTEM_KEY_ID])
+    expect(systemKey.scope).toBe('instance')
+
+    // Explicit OM_SEARCH_TOKEN_INSTANCE_KEY takes precedence even on Vault mode
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'explicit-instance-override'
+    const explicitKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: vaultReturningNull })
+    expect(explicitKey.scope).toBe('instance')
+    expect(explicitKey.key.equals(systemKey.key)).toBe(false)
+  })
+
+  it('supports dual-read rotation via TENANT_DATA_ENCRYPTION_OLD_KEY using bounded deriveTenantDekWithSecret and fails closed on cold outage', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = 'old-rotation-secret'
+    const tenantId = 'tenant-rotate-1'
+    const currentDek = makeDek(tenantId, 0x33)
+
+    const kms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      getTenantReadDeks: async () => [currentDek],
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const readKeys = await resolveSearchTokenReadKeys({ tenantId }, { kmsService: kms })
+    expect(readKeys).toHaveLength(2)
+
+    const expectedCurrent = deriveSearchTokenKey(Buffer.from(currentDek.key, 'base64'), { tenantId })
+    const expectedOldDek = await deriveTenantDekWithSecret('old-rotation-secret', tenantId)
+    expect(expectedOldDek).not.toBeNull()
+    const expectedOld = deriveSearchTokenKey(Buffer.from(expectedOldDek!.key, 'base64'), { tenantId })
+    expect(readKeys[0].key.equals(expectedCurrent.key)).toBe(true)
+    expect(readKeys[1].key.equals(expectedOld.key)).toBe(true)
+
+    // Cold outage MUST fail closed even if TENANT_DATA_ENCRYPTION_OLD_KEY is configured
+    clearSearchTokenKeyCache()
+    const downKms: KmsService = {
+      isHealthy: () => false,
+      describeMode: () => 'vault',
+      getTenantReadDeks: async () => {
+        throw new Error('vault down')
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId }, { kmsService: downKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('shares globalThis key cache and DEK invalidation hook across isolated module instances', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const dek = makeDek('tenant-iso', 0x61)
+    let fail = false
+    const kms: KmsService = {
+      isHealthy: () => !fail,
+      describeMode: () => 'vault',
+      resolveTenantWriteDek: async () => {
+        if (fail) throw new Error('down')
+        return dek
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    await resolveSearchTokenWriteKey({ tenantId: 'tenant-iso' }, { kmsService: kms })
+    fail = true
+
+    let secondModuleRead: typeof resolveSearchTokenWriteKey | undefined
+    let secondNotify: typeof notifyDekInvalidated | undefined
+    jest.isolateModules(() => {
+      secondModuleRead = (require('../tokenKey') as typeof import('../tokenKey')).resolveSearchTokenWriteKey
+      secondNotify = (require('../../encryption/kms') as typeof import('../../encryption/kms')).notifyDekInvalidated
+    })
+
+    // Second isolated module instance sees the cached key written by the first instance
+    const fromSecond = await secondModuleRead!({ tenantId: 'tenant-iso' }, { kmsService: kms })
+    expect(fromSecond.scope).toBe('tenant')
+
+    // Invalidation triggered from the second module clears the shared cache
+    secondNotify!('tenant-iso')
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: 'tenant-iso' }, { kmsService: kms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('evicts warm null-tenant (__instance__) cache when SEARCH_TOKEN_SYSTEM_KEY_ID is invalidated', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    let systemFail = false
+    const systemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x77)
+    const systemKms: KmsService = {
+      isHealthy: () => !systemFail,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async () => {
+        if (systemFail) throw new Error('vault system key down')
+        return systemDek
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const warmSystemKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms })
+    systemFail = true
+
+    const cachedSystemKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms })
+    expect(cachedSystemKey.key.equals(warmSystemKey.key)).toBe(true)
+
+    notifyDekInvalidated(SEARCH_TOKEN_SYSTEM_KEY_ID)
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+})

@@ -22,6 +22,29 @@ export const OPTIMISTIC_LOCK_ENV_VAR = 'OM_OPTIMISTIC_LOCK'
 
 export const OPTIMISTIC_LOCK_DEFAULT_PRIORITY = 50
 
+/**
+ * Reserved "version zero": the expected version a page sends for a record that
+ * is created by its first save (settings, preferences, overrides) while no row
+ * exists yet. No real row carries this `updated_at`, so once another admin has
+ * created the row, a stale first save fails the version check (409) instead of
+ * silently overwriting it. Servers that see this token against a missing row
+ * treat it as "expected absent" and create the row.
+ *
+ * Spec: .ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md
+ */
+export const OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION = '1970-01-01T00:00:00.000Z'
+
+/**
+ * `true` only when `expected` normalizes to {@link OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}
+ * (any equivalent ISO spelling of the epoch, or a `Date` at epoch).
+ */
+export function isNotYetSavedVersion(expected: string | Date | null | undefined): boolean {
+  if (expected == null) return false
+  const ms = expected instanceof Date ? expected.getTime() : Date.parse(String(expected).trim())
+  if (!Number.isFinite(ms)) return false
+  return new Date(ms).toISOString() === OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+}
+
 export type OptimisticLockConflictBody = {
   error: typeof OPTIMISTIC_LOCK_CONFLICT_ERROR
   code: typeof OPTIMISTIC_LOCK_CONFLICT_CODE
