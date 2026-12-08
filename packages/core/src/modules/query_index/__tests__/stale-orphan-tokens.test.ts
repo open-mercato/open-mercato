@@ -182,7 +182,7 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     await purgeOrphans(db, { ...BASE, tenantId: 't1', partitionIndex: 3, partitionCount: 5 })
 
     const token = tokenDelete(statements)!
-    expect(token.sql).toMatch(/mod\(abs\(hashtext\(entity_id::text\)\), \$\d+\) = \$\d+/)
+    expect(token.sql).toMatch(/mod\(abs\(hashtext\(entity_id::text\)::bigint\), \$\d+\) = \$\d+/)
     expect(token.parameters).toEqual(expect.arrayContaining([5, 3]))
   })
 

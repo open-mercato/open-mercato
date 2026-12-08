@@ -495,5 +495,18 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
       config,
     })
     expect(nullTenant).toEqual({ matched: true, ids: [USER_GLOBAL] })
+
+    // Multi-source cross-tenant superadmin lookup (`scope: {}`) must also find all tenants + null tenant
+    const acrossSources = await findEntityIdsBySearchTokensAcrossSources({
+      db,
+      sources: [{ entityType: 'auth:user', fields: ['name'] }],
+      query: 'Eli',
+      scope: {},
+      config,
+    })
+    expect(acrossSources.matched).toBe(true)
+    if (acrossSources.matched) {
+      expect([...acrossSources.ids].sort()).toEqual([USER_A, USER_B, USER_GLOBAL].sort())
+    }
   })
 })

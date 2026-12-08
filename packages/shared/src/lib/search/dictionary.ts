@@ -38,12 +38,21 @@ type GlobalDictionaryCacheState = {
   warnedCapacity: Set<SearchTokenDictionaryKind>
 }
 
-type DictionaryRow = {
-  id: number | string
+type DictionaryTableSchema = {
+  id: number
   name: string
 }
 
+export type SearchTokenDictionaryDatabase = {
+  search_token_entity_types: DictionaryTableSchema
+  search_token_fields: DictionaryTableSchema
+}
+
 type DictionaryExecutor = Kysely<any> | Transaction<any>
+
+function asDictionaryDb(db: DictionaryExecutor): Kysely<SearchTokenDictionaryDatabase> {
+  return db as Kysely<SearchTokenDictionaryDatabase>
+}
 
 function getDictionaryCacheState(): GlobalDictionaryCacheState {
   const g = globalThis as Record<symbol, unknown>
@@ -63,9 +72,21 @@ function tableNameForKind(kind: SearchTokenDictionaryKind): DictionaryTableName 
   return kind === 'entity_type' ? 'search_token_entity_types' : 'search_token_fields'
 }
 
+function readPgErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string' && direct.length > 0) return direct
+  const cause = (error as { cause?: unknown }).cause
+  if (cause && typeof cause === 'object') {
+    const nested = (cause as { code?: unknown }).code
+    if (typeof nested === 'string' && nested.length > 0) return nested
+  }
+  return null
+}
+
 function isPgSmallintOverflowError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return code === '22003'
+  const code = readPgErrorCode(error)
+  return code === '22003' || code === '2200H'
 }
 
 function recordEntry(kind: SearchTokenDictionaryKind, name: string, rawId: number | string): number {
@@ -128,11 +149,11 @@ async function lookupDictionaryIds(
 
   if (!missing.length) return resolved
 
-  const rows = await db
-    .selectFrom(tableNameForKind(kind) as any)
-    .select(['id' as any, 'name' as any])
-    .where('name' as any, 'in', missing)
-    .execute() as DictionaryRow[]
+  const rows = await asDictionaryDb(db)
+    .selectFrom(tableNameForKind(kind))
+    .select(['id', 'name'])
+    .where('name', 'in', missing)
+    .execute()
 
   for (const row of rows) {
     if (typeof row?.name !== 'string') continue
@@ -154,11 +175,12 @@ async function ensureDictionaryIds(
   if (!missing.length) return resolved
 
   const tableName = tableNameForKind(kind)
+  const typedDb = asDictionaryDb(db)
   try {
-    await db
-      .insertInto(tableName as any)
-      .values(missing.map((name) => ({ name })) as any)
-      .onConflict((oc: any) => oc.column('name').doNothing())
+    await typedDb
+      .insertInto(tableName)
+      .values(missing.map((name) => ({ name }) as unknown as DictionaryTableSchema))
+      .onConflict((oc) => oc.column('name').doNothing())
       .execute()
   } catch (error) {
     if (isPgSmallintOverflowError(error)) {
@@ -173,11 +195,11 @@ async function ensureDictionaryIds(
     throw error
   }
 
-  const rows = await db
-    .selectFrom(tableName as any)
-    .select(['id' as any, 'name' as any])
-    .where('name' as any, 'in', missing)
-    .execute() as DictionaryRow[]
+  const rows = await typedDb
+    .selectFrom(tableName)
+    .select(['id', 'name'])
+    .where('name', 'in', missing)
+    .execute()
 
   for (const row of rows) {
     if (typeof row?.name !== 'string') continue
@@ -230,11 +252,11 @@ export async function lookupSearchTokenEntityTypeNamesById(
 
   if (!missing.length) return resolved
 
-  const rows = await db
-    .selectFrom('search_token_entity_types' as any)
-    .select(['id' as any, 'name' as any])
-    .where('id' as any, 'in', missing)
-    .execute() as DictionaryRow[]
+  const rows = await asDictionaryDb(db)
+    .selectFrom('search_token_entity_types')
+    .select(['id', 'name'])
+    .where('id', 'in', missing)
+    .execute()
 
   for (const row of rows) {
     if (typeof row?.name !== 'string') continue

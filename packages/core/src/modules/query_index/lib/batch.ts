@@ -273,7 +273,13 @@ export async function upsertIndexBatch(
   let cfDefinitionLookupFailed = false
   if (cfFieldKeysSet.size > 0) {
     try {
-      const defRows = await db
+      const batchTenantIds = Array.from(new Set(
+        [
+          ...rows.map((row) => normalizeScopedValue((row as AnyRow).tenant_id)),
+          normalizeScopedValue(scope.tenantId),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
+      let defQuery = db
         .selectFrom('custom_field_defs' as any)
         .select([
           'key' as any,
@@ -288,7 +294,15 @@ export async function upsertIndexBatch(
         .where('key' as any, 'in', Array.from(cfFieldKeysSet))
         .where('is_active' as any, '=', true)
         .where('deleted_at' as any, 'is', null)
-        .execute() as Array<Record<string, any>>
+      if (batchTenantIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('tenant_id', 'in', batchTenantIds),
+          eb('tenant_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('tenant_id' as any, 'is', null)
+      }
+      const defRows = await defQuery.execute() as Array<Record<string, any>>
       cfDefinitionIndex = buildCustomFieldDefinitionIndexFromRows(
         defRows.map((row): CustomFieldDefinitionRow => ({
           key: String(row.key ?? ''),

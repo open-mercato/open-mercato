@@ -173,8 +173,29 @@ export class Migration20261208000000_query_index_compact_search_tokens extends M
   override down(): void | Promise<void> {
     this.addSql(`drop table if exists "search_tokens_v2";`);
     this.addSql(`drop table if exists "search_token_backfill_state";`);
-    this.addSql(`drop table if exists "search_token_fields";`);
-    this.addSql(`drop table if exists "search_token_entity_types";`);
+    this.addSql(`
+      do $$
+      declare
+        v_hash_type text;
+      begin
+        select format_type(a.atttypid, a.atttypmod)
+          into v_hash_type
+        from pg_class c
+        join pg_namespace n on n.oid = c.relnamespace
+        join pg_attribute a on a.attrelid = c.oid
+        where n.nspname = current_schema()
+          and c.relname = 'search_tokens'
+          and c.relkind = 'r'
+          and a.attname = 'token_hash'
+          and not a.attisdropped
+        limit 1;
+
+        if v_hash_type is distinct from 'bigint' then
+          drop table if exists "search_token_fields";
+          drop table if exists "search_token_entity_types";
+        end if;
+      end $$;
+    `);
   }
 
 }

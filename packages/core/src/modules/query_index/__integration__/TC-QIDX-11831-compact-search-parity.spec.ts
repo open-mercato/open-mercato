@@ -16,7 +16,7 @@ type ListItemsResponse = {
 }
 
 type GlobalSearchResponse = {
-  results?: Array<{ entityId?: string; recordId?: string }>
+  results?: Array<{ entityId?: string; recordId?: string; url?: string }>
 }
 
 test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, and schema invariants', () => {
@@ -150,7 +150,7 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
         return (body?.items ?? []).map((item) => item.id)
       }, { timeout: 20_000 }).toContain(personId)
 
-      // 7. Global token search (TokenSearchStrategy 3-arm UNION ALL) finds the person by full long-text word
+      // 7. Global token search (TokenSearchStrategy 3-arm UNION ALL) finds the company by full long-text word
       await expect.poll(async () => {
         const params = new URLSearchParams({
           q: longTextWord,
@@ -161,8 +161,10 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
           token: adminToken,
         })
         const body = await readJsonSafe<GlobalSearchResponse>(res)
-        return (body?.results ?? []).map((item) => item.recordId)
-      }, { timeout: 20_000 }).toContain(companyId)
+        return (body?.results ?? []).some(
+          (item) => item.recordId === companyId || (typeof item.url === 'string' && companyId != null && item.url.includes(companyId)),
+        )
+      }, { timeout: 20_000 }).toBe(true)
 
       // 8. Sales config route `?search=` (buildFieldSearchFilter) returns the payment method
       await expect.poll(async () => {

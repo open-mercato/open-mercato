@@ -47,6 +47,8 @@ import type { VectorIndexService } from '@open-mercato/search/vector'
 import type { EventBus } from '@open-mercato/events'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { SearchTokenKeyConfigurationError } from '@open-mercato/shared/lib/search/tokenKey'
+import { isSearchTokenUuid } from './lib/search-tokens'
+import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import {
   backfillSearchTokens,
   buildSearchTokenIndexes,
@@ -1292,6 +1294,11 @@ const searchTokensBackfill: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
+      console.error(`Invalid --tenant UUID: "${tenantArg}". Pass a valid UUID or "null".`)
+      process.exitCode = 1
+      return
+    }
     const tenantId = tenantArg === 'null' ? null : tenantArg
     const entityType = stringOption(args, 'entity', 'entityType')
     const partitions = toPositiveInt(numberOption(args, 'partitions', 'p')) ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
@@ -1309,6 +1316,12 @@ const searchTokensBackfill: ModuleCli = {
       } catch {
         kmsService = null
       }
+      let encryptionService: WriteKeyService | null = null
+      try {
+        encryptionService = container.resolve('tenantEncryptionService') as WriteKeyService
+      } catch {
+        encryptionService = null
+      }
       let eventBus: Pick<EventBus, 'emitEvent'> | null = null
       try {
         eventBus = container.resolve('eventBus') as Pick<EventBus, 'emitEvent'>
@@ -1325,6 +1338,7 @@ const searchTokensBackfill: ModuleCli = {
         resume,
         force,
         kmsService,
+        encryptionService,
         eventBus,
       })
       console.log(
@@ -1441,6 +1455,11 @@ const searchTokensRekey: ModuleCli = {
       process.exitCode = 1
       return
     }
+    if (!globalScope && tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
+      console.error(`Invalid --tenant UUID: "${tenantArg}". Pass a valid UUID or use --global.`)
+      process.exitCode = 1
+      return
+    }
     const tenantId = globalScope || tenantArg === 'null' ? null : tenantArg!
     const entityType = stringOption(args, 'entity', 'entityType')
     const batchSize = toPositiveInt(numberOption(args, 'batch', 'batchSize')) ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
@@ -1456,6 +1475,12 @@ const searchTokensRekey: ModuleCli = {
       } catch {
         kmsService = null
       }
+      let encryptionService: WriteKeyService | null = null
+      try {
+        encryptionService = container.resolve('tenantEncryptionService') as WriteKeyService
+      } catch {
+        encryptionService = null
+      }
       let eventBus: Pick<EventBus, 'emitEvent'> | null = null
       try {
         eventBus = container.resolve('eventBus') as Pick<EventBus, 'emitEvent'>
@@ -1469,6 +1494,7 @@ const searchTokensRekey: ModuleCli = {
         partitions,
         force,
         kmsService,
+        encryptionService,
         eventBus,
       })
       console.log(

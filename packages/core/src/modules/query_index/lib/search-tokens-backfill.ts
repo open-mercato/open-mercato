@@ -1,7 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import type { EventBus } from '@open-mercato/events'
-import { createKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, describeKmsMode, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
@@ -128,6 +131,7 @@ export type BackfillSearchTokensOptions = {
   resume?: boolean
   force?: boolean
   kmsService?: KmsService | null
+  encryptionService?: WriteKeyService | null
   eventBus?: Pick<EventBus, 'emitEvent'> | null
   onProgress?: (info: { entityType: string; partitionIndex: number; processed: number }) => void
 }
@@ -178,7 +182,23 @@ export type RekeySearchTokensOptions = {
   partitions?: number
   force?: boolean
   kmsService?: KmsService | null
+  encryptionService?: WriteKeyService | null
   eventBus?: Pick<EventBus, 'emitEvent'> | null
+}
+
+function clampPositiveInt(value: number | undefined, fallback: number, min = 1): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.floor(value))
+}
+
+function docHasEncryptedPayload(doc: Record<string, unknown>): boolean {
+  for (const value of Object.values(doc)) {
+    if (typeof value === 'string' && looksLikeEncryptedPayload(value)) return true
+    if (Array.isArray(value) && value.some((entry) => typeof entry === 'string' && looksLikeEncryptedPayload(entry))) {
+      return true
+    }
+  }
+  return false
 }
 
 export type RekeySearchTokensResult = {
@@ -350,6 +370,7 @@ async function upsertBackfillStateRow(
     tenantId?: string | null
     phase?: string
     lastEntityId?: string | null
+    resetCursor?: boolean
     processedRows?: number
     tokensWritten?: number
     status?: string
@@ -412,7 +433,7 @@ async function upsertBackfillStateRow(
     )
     on conflict ("scope_key") do update set
       "phase" = excluded."phase",
-      "last_entity_id" = coalesce(excluded."last_entity_id", "search_token_backfill_state"."last_entity_id"),
+      "last_entity_id" = ${params.resetCursor ? sql`excluded."last_entity_id"` : sql`coalesce(excluded."last_entity_id", "search_token_backfill_state"."last_entity_id")`},
       "records_processed" = excluded."records_processed",
       "tokens_written" = excluded."tokens_written",
       "error_message" = excluded."error_message",
@@ -451,7 +472,7 @@ async function loadBackfillDocsForChunk(params: {
 
   let cfRows: CustomFieldRow[] = []
   try {
-    cfRows = await db
+    let cfQuery = db
       .selectFrom('custom_field_values' as any)
       .select([
         'record_id' as any,
@@ -467,11 +488,24 @@ async function loadBackfillDocsForChunk(params: {
       .where('entity_id' as any, '=', target.entityType)
       .where('record_id' as any, 'in', recordIds)
       .where('deleted_at' as any, 'is', null as any)
-      .execute() as CustomFieldRow[]
+    if (tenantIds.length > 0) {
+      cfQuery = cfQuery.where((eb: any) => eb.or([
+        eb('tenant_id', 'in', tenantIds),
+        eb('tenant_id', 'is', null),
+      ]))
+    } else {
+      cfQuery = cfQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    cfRows = await cfQuery.execute() as CustomFieldRow[]
   } catch (error) {
     logger.warn('Failed to load custom_field_values during search-tokens backfill', {
       entityType: target.entityType,
       err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.backfill_cf_values_failed',
+      attributes: { entityType: target.entityType },
     })
   }
 
@@ -541,12 +575,20 @@ async function loadBackfillDocsForChunk(params: {
 
   const translationsByRecord = new Map<string, Record<string, Record<string, string>>>()
   try {
-    const translationRows = await db
+    let translationQuery = db
       .selectFrom('entity_translations' as any)
       .select(['entity_id' as any, 'translations' as any])
       .where('entity_type' as any, '=', target.entityType)
       .where('entity_id' as any, 'in', recordIds)
-      .execute() as Array<{ entity_id: string; translations: Record<string, Record<string, string>> | null }>
+    if (tenantIds.length > 0) {
+      translationQuery = translationQuery.where((eb: any) => eb.or([
+        eb('tenant_id', 'in', tenantIds),
+        eb('tenant_id', 'is', null),
+      ]))
+    } else {
+      translationQuery = translationQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    const translationRows = await translationQuery.execute() as Array<{ entity_id: string; translations: Record<string, Record<string, string>> | null }>
     for (const row of translationRows) {
       if (row.translations && typeof row.translations === 'object') {
         translationsByRecord.set(String(row.entity_id), row.translations)
@@ -603,7 +645,20 @@ async function loadBackfillDocsForChunk(params: {
       const decrypted = await decryptDoc(target.entityType, baseDoc, { tenantId, organizationId })
       if (decrypted && typeof decrypted === 'object') decryptedDoc = decrypted
       guardCiphertext = ciphertextGuard()
-    } catch {
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) {
+        throw error
+      }
+      logger.warn('Failed to decrypt document during search-tokens backfill; preserving existing tokens', {
+        entityType: target.entityType,
+        recordId,
+        err: error,
+      })
+      reportTelemetryError(error, {
+        module: 'query_index',
+        code: 'query_index.backfill_decrypt_failed',
+        attributes: { entityType: target.entityType },
+      })
       guardCiphertext = true
     }
 
@@ -703,6 +758,14 @@ async function writeBackfillBatchToShadowTable(params: {
   const keyByTenant = new Map<string, SearchTokenKeyMaterial>()
 
   for (const item of items) {
+    // Never delete or overwrite existing encrypted-field tokens when ciphertext remains un-decrypted.
+    if (item.guardCiphertext && docHasEncryptedPayload(item.doc)) {
+      logger.warn('Skipping search-tokens backfill overwrite for record with un-decrypted ciphertext', {
+        entityType,
+        recordId: item.recordId,
+      })
+      continue
+    }
     const tokens = collectNormalizedSearchTokens({
       entityType,
       recordId: item.recordId,
@@ -830,8 +893,16 @@ export async function getSearchTokensStatus(
   ])
 
   const [entityTypeCountRes, fieldCountRes] = await Promise.all([
-    sql<{ count: string | number }>`select count(*) as count from "search_token_entity_types"`.execute(db).catch(() => ({ rows: [{ count: 0 }] })),
-    sql<{ count: string | number }>`select count(*) as count from "search_token_fields"`.execute(db).catch(() => ({ rows: [{ count: 0 }] })),
+    sql<{ count: string | number }>`select count(*) as count from "search_token_entity_types"`.execute(db).catch((error) => {
+      logger.warn('Failed to count search_token_entity_types for status report', { err: error })
+      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
+      return { rows: [{ count: 0 }] }
+    }),
+    sql<{ count: string | number }>`select count(*) as count from "search_token_fields"`.execute(db).catch((error) => {
+      logger.warn('Failed to count search_token_fields for status report', { err: error })
+      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
+      return { rows: [{ count: 0 }] }
+    }),
   ])
   const entityTypeCount = Number(entityTypeCountRes.rows[0]?.count ?? 0)
   const fieldCount = Number(fieldCountRes.rows[0]?.count ?? 0)
@@ -840,7 +911,11 @@ export async function getSearchTokensStatus(
     .selectFrom('search_token_backfill_state' as any)
     .select(['scope_key' as any, 'entity_type' as any, 'partition_index' as any, 'phase' as any, 'records_processed' as any])
     .execute()
-    .catch(() => []) as Array<{
+    .catch((error) => {
+      logger.warn('Failed to read search_token_backfill_state for status report', { err: error })
+      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_backfill_state_failed' })
+      return []
+    }) as Array<{
       scope_key: string
       entity_type: string | null
       partition_index: number
@@ -980,13 +1055,17 @@ export async function backfillSearchTokens(
   }
 
   const encryption = resolveTenantEncryptionService(em as any)
-  const keyDeps: SearchTokenKeyDeps = options.kmsService
-    ? { kmsService: options.kmsService }
-    : { encryptionService: encryption, kmsService }
+  const effectiveEncryption = options.encryptionService !== undefined
+    ? options.encryptionService
+    : (options.kmsService ? null : encryption)
+  const keyDeps: SearchTokenKeyDeps = effectiveEncryption
+    ? { encryptionService: effectiveEncryption, kmsService }
+    : { kmsService }
 
-  // Ensure the system search-token key is provisioned on Vault / strict explicit KMS drivers
+  // Ensure the system search-token key is provisioned on Vault / explicit KMS drivers
   // before scanning platform-wide global entities (`tenant_id IS NULL`).
-  if (kmsService && typeof kmsService.isHealthy === 'function' && kmsService.isHealthy()) {
+  const kmsMode = describeKmsMode(kmsService)
+  if (kmsMode === 'vault' || kmsMode === 'vault+env-fallback' || kmsMode.startsWith('driver:')) {
     try {
       await resolveWriteDek(kmsService, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
     } catch (error) {
@@ -996,8 +1075,8 @@ export async function backfillSearchTokens(
     }
   }
 
-  const partitions = Math.max(1, Math.floor(options.partitions ?? SEARCH_TOKENS_DEFAULT_PARTITIONS))
-  const batchSize = Math.max(1, Math.floor(options.batchSize ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH))
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1)
+  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
     tenantId: options.tenantId,
@@ -1044,12 +1123,14 @@ export async function backfillSearchTokens(
         continue
       }
 
-      let cursorId: string | null =
-        options.resume !== false && !options.force && existingState?.last_entity_id
+      const resettingCursor = options.resume === false || options.force === true
+      let scanCursor: string | null =
+        !resettingCursor && existingState?.last_entity_id
           ? String(existingState.last_entity_id)
           : null
+      let lastUuidCursor: string | null = scanCursor && isSearchTokenUuid(scanCursor) ? scanCursor : null
       let partitionProcessed =
-        options.resume !== false && !options.force && existingState?.records_processed
+        !resettingCursor && existingState?.records_processed
           ? Number(existingState.records_processed)
           : 0
 
@@ -1059,7 +1140,8 @@ export async function backfillSearchTokens(
         partitionCount: partitions,
         tenantId: options.tenantId ?? null,
         phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
-        lastEntityId: cursorId,
+        lastEntityId: lastUuidCursor,
+        resetCursor: resettingCursor,
         processedRows: partitionProcessed,
         status: 'running',
         startedAt: 'now',
@@ -1076,10 +1158,10 @@ export async function backfillSearchTokens(
             .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
             .limit(batchSize)
 
-          if (cursorId !== null) {
+          if (scanCursor !== null) {
             query = target.idIsUuid
-              ? query.where('id' as any, '>', cursorId)
-              : query.where(sql<boolean>`"id"::text > ${cursorId}`)
+              ? query.where('id' as any, '>', scanCursor)
+              : query.where(sql<boolean>`"id"::text > ${scanCursor}`)
           }
           if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
             query = query.where('tenant_id' as any, '=', options.tenantId)
@@ -1088,7 +1170,7 @@ export async function backfillSearchTokens(
             query = query.where('deleted_at' as any, 'is', null as any)
           }
           if (partitions > 1) {
-            query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)), ${partitions}) = ${partitionIndex}`)
+            query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${partitionIndex}`)
           }
 
           const rows = await query.execute() as Array<Record<string, unknown>>
@@ -1119,7 +1201,8 @@ export async function backfillSearchTokens(
           rowsWritten += writeResult.written
           rowsSkippedLiveWrite += writeResult.skippedLiveWrite
           partitionProcessed += rows.length
-          cursorId = isSearchTokenUuid(lastId) ? lastId : cursorId
+          scanCursor = lastId
+          if (isSearchTokenUuid(lastId)) lastUuidCursor = lastId
 
           await upsertBackfillStateRow(db, {
             entityType: target.entityType,
@@ -1127,7 +1210,7 @@ export async function backfillSearchTokens(
             partitionCount: partitions,
             tenantId: options.tenantId ?? null,
             phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
-            lastEntityId: cursorId,
+            lastEntityId: lastUuidCursor,
             processedRows: partitionProcessed,
             status: 'running',
             completedAt: null,
@@ -1149,7 +1232,7 @@ export async function backfillSearchTokens(
           partitionCount: partitions,
           tenantId: options.tenantId ?? null,
           phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
-          lastEntityId: cursorId,
+          lastEntityId: lastUuidCursor,
           processedRows: partitionProcessed,
           status: 'completed',
           completedAt: 'now',
@@ -1163,7 +1246,7 @@ export async function backfillSearchTokens(
           partitionCount: partitions,
           tenantId: options.tenantId ?? null,
           phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
-          lastEntityId: cursorId,
+          lastEntityId: lastUuidCursor,
           processedRows: partitionProcessed,
           status: 'failed',
           completedAt: null,
@@ -1228,11 +1311,58 @@ export async function backfillSearchTokens(
         rowsSkippedLiveWrite += writeResult.skippedLiveWrite
         if (rows.length < batchSize) break
       }
+
+      // Also purge tokens for records soft-deleted since backfillStartedAt so a
+      // backfill-vs-live-DELETE race can never resurrect tokens in search_tokens_v2.
+      if (target.hasDeletedColumn) {
+        const entityTypeId = await lookupSearchTokenEntityTypeId(db, target.entityType)
+        if (entityTypeId !== null) {
+          let deletedCursor: string | null = null
+          while (true) {
+            let deletedQuery = db
+              .selectFrom(qualifiedTable as any)
+              .select(['id' as any])
+              .where('deleted_at' as any, 'is not', null as any)
+              .where('updated_at' as any, '>=', backfillStartedAt)
+              .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
+              .limit(batchSize)
+            if (deletedCursor !== null) {
+              deletedQuery = target.idIsUuid
+                ? deletedQuery.where('id' as any, '>', deletedCursor)
+                : deletedQuery.where(sql<boolean>`"id"::text > ${deletedCursor}`)
+            }
+            if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
+              deletedQuery = deletedQuery.where('tenant_id' as any, '=', options.tenantId)
+            }
+            const deletedRows = await deletedQuery.execute() as Array<{ id: unknown }>
+            if (!deletedRows.length) break
+            deletedCursor = String(deletedRows[deletedRows.length - 1]!.id)
+            const deletedUuids = deletedRows
+              .map((row) => String(row.id))
+              .filter((id) => isSearchTokenUuid(id))
+              .sort((a, b) => a.localeCompare(b))
+            if (deletedUuids.length > 0) {
+              await db.transaction().execute(async (trx) => {
+                for (const id of deletedUuids) {
+                  await acquireSearchTokenShadowLock(trx, entityTypeId, id)
+                }
+                await sql`
+                  delete from "search_tokens_v2"
+                  where entity_type = ${entityTypeId}
+                    and entity_id = any(${sql.val(deletedUuids)}::uuid[])
+                `.execute(trx)
+              })
+            }
+            if (deletedRows.length < batchSize) break
+          }
+        }
+      }
     }
   }
 
+  const isScopedBackfill = Boolean(options.entityType) || options.tenantId !== undefined
   let indexesBuilt = false
-  if (targetTable === 'search_tokens_v2' && options.skipIndexes !== true) {
+  if (targetTable === 'search_tokens_v2' && options.skipIndexes !== true && !isScopedBackfill) {
     await buildSearchTokenIndexes(em, { concurrently: true })
     indexesBuilt = true
   }
@@ -1259,6 +1389,20 @@ export async function buildSearchTokenIndexes(
   const hasShadow = await tableExistsInCurrentSchema(db, 'search_tokens_v2')
   if (!hasShadow) {
     throw new Error('[internal] Cannot build shadow indexes: table search_tokens_v2 does not exist.')
+  }
+
+  const incompletePartitions = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['scope_key' as any, 'phase' as any])
+    .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .where('phase' as any, 'in', ['running', 'failed'])
+    .limit(5)
+    .execute() as Array<{ scope_key: string; phase: string }>
+  if (incompletePartitions.length > 0) {
+    const summary = incompletePartitions.map((p) => `${p.scope_key}:${p.phase}`).join(', ')
+    throw new Error(
+      `[internal] Cannot build shadow indexes while backfill partitions are incomplete (${summary}). Complete or resume search-tokens:backfill first.`,
+    )
   }
 
   const indexStates = await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
@@ -1315,13 +1459,27 @@ export async function swapSearchTokensTables(
   options: SwapSearchTokensOptions = {},
 ): Promise<SwapSearchTokensResult> {
   const db = getDb(em)
-  const lockTimeoutMs = Math.max(100, Math.floor(options.lockTimeoutMs ?? SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS))
-  const retries = Math.max(1, Math.floor(options.retries ?? SEARCH_TOKENS_DEFAULT_SWAP_RETRIES))
+  const lockTimeoutMs = clampPositiveInt(options.lockTimeoutMs, SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS, 100)
+  const retries = clampPositiveInt(options.retries, SEARCH_TOKENS_DEFAULT_SWAP_RETRIES, 1)
 
   const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
   if (storageMode !== 'legacy_v1_with_shadow') {
     throw new Error(
       `[internal] Cannot swap search_tokens tables: expected storageMode "legacy_v1_with_shadow" but found "${storageMode}".`,
+    )
+  }
+
+  const incompletePartitions = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['scope_key' as any, 'phase' as any])
+    .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .where('phase' as any, 'in', ['running', 'failed'])
+    .limit(5)
+    .execute() as Array<{ scope_key: string; phase: string }>
+  if (incompletePartitions.length > 0) {
+    const summary = incompletePartitions.map((p) => `${p.scope_key}:${p.phase}`).join(', ')
+    throw new Error(
+      `[internal] Cannot swap search_tokens tables while backfill partitions are incomplete (${summary}).`,
     )
   }
 
@@ -1491,14 +1649,17 @@ export async function rekeySearchTokens(
   }
 
   const encryption = resolveTenantEncryptionService(em as any)
-  const keyDeps: SearchTokenKeyDeps = options.kmsService
-    ? { kmsService: options.kmsService }
-    : { encryptionService: encryption, kmsService }
+  const effectiveEncryption = options.encryptionService !== undefined
+    ? options.encryptionService
+    : (options.kmsService ? null : encryption)
+  const keyDeps: SearchTokenKeyDeps = effectiveEncryption
+    ? { encryptionService: effectiveEncryption, kmsService }
+    : { kmsService }
   const writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
   const targetKeyVersion = writeKey.keyVersion
 
-  const batchSize = Math.max(1, Math.floor(options.batchSize ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH))
-  const partitions = Math.max(1, Math.floor(options.partitions ?? SEARCH_TOKENS_DEFAULT_PARTITIONS))
+  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1)
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
     tenantId: options.tenantId,
@@ -1538,7 +1699,7 @@ export async function rekeySearchTokens(
           query = query.where('deleted_at' as any, 'is', null as any)
         }
         if (partitions > 1) {
-          query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)), ${partitions}) = ${partitionIndex}`)
+          query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${partitionIndex}`)
         }
 
         const rows = await query.execute() as Array<Record<string, unknown>>

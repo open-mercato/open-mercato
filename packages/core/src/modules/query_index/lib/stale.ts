@@ -27,6 +27,7 @@ async function searchTokensTableExists(db: Kysely<any>): Promise<boolean> {
   const row = await db
     .selectFrom('information_schema.tables' as any)
     .select(sql<number>`1`.as('one') as any)
+    .where(sql<boolean>`table_schema = current_schema()`)
     .where('table_name' as any, '=', 'search_tokens')
     .limit(1)
     .executeTakeFirst()
@@ -59,7 +60,7 @@ async function purgeOrphanTokensFromTable(
       : tokens.where('organization_id' as any, '=', options.organizationId)
   }
   if (partitionIndex != null && partitionCount != null) {
-    tokens = tokens.where(sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCount}) = ${partitionIndex}`)
+    tokens = tokens.where(sql<boolean>`mod(abs(hashtext(entity_id::text)::bigint), ${partitionCount}) = ${partitionIndex}`)
   }
   tokens = tokens.where('created_at' as any, '<', startedAt as any)
   if (options.excludeRecordIds?.length) {
@@ -101,7 +102,7 @@ export async function purgeOrphans(
     q = q.where(sql<boolean>`organization_id is not distinct from ${options.organizationId ?? null}`)
   }
   if (partitionIndex != null && partitionCount != null) {
-    q = q.where(sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCount}) = ${partitionIndex}`)
+    q = q.where(sql<boolean>`mod(abs(hashtext(entity_id::text)::bigint), ${partitionCount}) = ${partitionIndex}`)
   }
   q = q.where('updated_at' as any, '<', startedAt as any)
   if (options.excludeRecordIds?.length) {
@@ -166,7 +167,7 @@ async function retireScopedTokensFromTable(
 
   const scoped = sql<boolean>`(tenant_id is not null or organization_id is not null)`
   const inPartition = partitionIndex != null && partitionCount != null
-    ? sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCount}) = ${partitionIndex}`
+    ? sql<boolean>`mod(abs(hashtext(entity_id::text)::bigint), ${partitionCount}) = ${partitionIndex}`
     : null
 
   let tokens = db.deleteFrom(targetTable as any).where('entity_type' as any, '=', entityTypeValue).where(scoped)
@@ -203,7 +204,7 @@ export async function retireScopedCatalogueRows(
   const { entityType, partitionIndex, partitionCount } = options
   const scoped = sql<boolean>`(tenant_id is not null or organization_id is not null)`
   const inPartition = partitionIndex != null && partitionCount != null
-    ? sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCount}) = ${partitionIndex}`
+    ? sql<boolean>`mod(abs(hashtext(entity_id::text)::bigint), ${partitionCount}) = ${partitionIndex}`
     : null
 
   let projections = db.deleteFrom('entity_indexes').where('entity_type', '=', entityType).where(scoped)

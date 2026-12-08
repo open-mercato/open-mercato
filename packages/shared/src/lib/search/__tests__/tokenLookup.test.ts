@@ -557,7 +557,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
     })
 
     expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000099'] })
-    const lookupQuery = executed.find((entry) => entry.sql.toLowerCase().includes('values'))
+    const lookupQuery = executed.find((entry) => entry.sql.toLowerCase().includes('unnest('))
     expect(lookupQuery).toBeDefined()
     expect(lookupQuery!.sql.toLowerCase()).toContain('tenant_id is null')
   })

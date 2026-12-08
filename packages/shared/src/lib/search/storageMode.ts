@@ -1,7 +1,11 @@
 import { sql, type Kysely, type Transaction } from 'kysely'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { clearSearchTokenPresenceCache } from './availability'
 import { warnDeprecatedSearchConfigForCompactV2 } from './config'
 import { clearSearchTokenDictionaryCache } from './dictionary'
+
+const logger = createLogger('search').child({ component: 'storage-mode' })
 
 export type SearchTokenStorageMode = 'compact_v2' | 'legacy_v1_with_shadow' | 'legacy_v1'
 
@@ -9,7 +13,7 @@ export const LEGACY_SHADOW_STORAGE_MODE_TTL_MS = 5_000
 
 const STORAGE_MODE_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-storage-mode-cache')
 
-const SCHEMA_MISMATCH_PG_CODES = new Set(['42883', '42703', '22P02'])
+const SCHEMA_MISMATCH_PG_CODES = new Set(['42883', '42703', '22P02', '42804'])
 
 type StorageModeCacheEntry = {
   mode: SearchTokenStorageMode
@@ -50,9 +54,17 @@ function readPgErrorCode(error: unknown): string | null {
  * `legacy_v1_with_shadow` (`text` hash/entity_type/field) and `compact_v2`
  * (`bigint`/`uuid`/`smallint`), warranting cache invalidation and a single retry.
  */
-export function isSearchTokenSchemaMismatchError(error: unknown): boolean {
+export function isSearchTokenSchemaMismatchError(
+  error: unknown,
+  cachedMode?: SearchTokenStorageMode,
+): boolean {
   const code = readPgErrorCode(error)
-  return code !== null && SCHEMA_MISMATCH_PG_CODES.has(code)
+  if (code === null) return false
+  if (SCHEMA_MISMATCH_PG_CODES.has(code)) return true
+  // During `legacy_v1_with_shadow`, a concurrent `search-tokens:swap` renames
+  // `search_tokens_v2` -> `search_tokens`, so an in-flight dual-write/delete sees 42P01.
+  if (code === '42P01' && cachedMode === 'legacy_v1_with_shadow') return true
+  return false
 }
 
 export function invalidateSearchTokenStorageModeCache(): void {
@@ -89,6 +101,11 @@ export async function detectSearchTokenStorageMode(
   const now = Date.now()
   if (!options?.forceRefresh && state.entry && state.entry.expiresAt > now) {
     return state.entry.mode
+  }
+
+  if (typeof (db as { getExecutor?: unknown } | null)?.getExecutor !== 'function') {
+    // Non-Postgres / partial mock Kysely objects used in unit tests default to compact_v2.
+    return 'compact_v2'
   }
 
   let mode: SearchTokenStorageMode = 'compact_v2'
@@ -129,8 +146,12 @@ export async function detectSearchTokenStorageMode(
       // No rows returned (e.g. unit-test DummyDriver or pre-migration empty DB)
       mode = 'compact_v2'
     }
-  } catch {
-    // Non-Postgres / mock Kysely drivers used in unit tests default to compact_v2.
+  } catch (error) {
+    logger.warn('Failed to probe search_tokens storage mode; defaulting to compact_v2', { err: error })
+    reportTelemetryError(error, {
+      module: 'search',
+      code: 'search.storage_mode_probe_failed',
+    })
     return 'compact_v2'
   }
 
@@ -158,7 +179,7 @@ export async function withSearchTokenStorageModeRetry<T>(
   try {
     return await operation(mode)
   } catch (error) {
-    if (!isSearchTokenSchemaMismatchError(error)) throw error
+    if (!isSearchTokenSchemaMismatchError(error, mode)) throw error
     invalidateAllSearchTokenSchemaCaches()
     if ((db as { isTransaction?: boolean }).isTransaction) throw error
     const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })

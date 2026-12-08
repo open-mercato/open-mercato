@@ -29,6 +29,7 @@ import {
   type SearchTokenKeyMaterial,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { hashToken, tokenizeIndexField } from '@open-mercato/shared/lib/search/tokenize'
+import { fieldNameCandidates } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -108,8 +109,10 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
       ignoreRuntimeHealth: true,
     })
     for (const field of ownFields) {
-      const normalized = normalizeSearchPolicyFieldName(field)
-      if (normalized) result.add(normalized)
+      for (const candidate of fieldNameCandidates(field)) {
+        const normalized = normalizeSearchPolicyFieldName(candidate)
+        if (normalized) result.add(normalized)
+      }
     }
     const parentEntityId = policy.tokenParentSource?.entityId
     if (parentEntityId && parentEntityId !== params.entityType) {
@@ -117,8 +120,10 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
         ignoreRuntimeHealth: true,
       })
       for (const field of parentFields) {
-        const normalized = normalizeSearchPolicyFieldName(field)
-        if (normalized) result.add(normalized)
+        for (const candidate of fieldNameCandidates(field)) {
+          const normalized = normalizeSearchPolicyFieldName(candidate)
+          if (normalized) result.add(normalized)
+        }
       }
     }
     return result
@@ -704,9 +709,11 @@ async function writeCompactRecordToTable(
   const keyMaterial = await resolveWriteKeyOrSkip(tenantId, params.entityType, params.keyDeps)
   if (!keyMaterial) return
 
-  const entityTypeId = await ensureSearchTokenEntityTypeId(reader, params.entityType)
+  // Always allocate dictionary IDs on non-transactional `db` so a rolled-back outer
+  // transaction can never poison the process-global dictionary cache with phantom IDs.
+  const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
   const fieldsNeeded = Array.from(new Set(normalized.map((item) => item.field)))
-  const fieldIds = await ensureSearchTokenFieldIds(reader, fieldsNeeded)
+  const fieldIds = await ensureSearchTokenFieldIds(db, fieldsNeeded)
 
   const rows: CompactSearchTokenRow[] = []
   const seen = new Set<string>()
@@ -1060,17 +1067,34 @@ async function writeCompactBatchToTable(
   if (!hasAnyTokens) {
     const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
     if (entityTypeId === null) return
-    const ids = validPayloads.map((p) => String(p.recordId))
+    const emptyBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: string[] }>()
+    for (const payload of validPayloads) {
+      const organizationId = payload.organizationId ?? null
+      const tenantId = payload.tenantId ?? null
+      const bucketKey = `${organizationId ?? '__null__'}|${tenantId ?? '__null__'}`
+      let bucket = emptyBuckets.get(bucketKey)
+      if (!bucket) {
+        bucket = { organizationId, tenantId, ids: [] }
+        emptyBuckets.set(bucketKey, bucket)
+      }
+      bucket.ids.push(String(payload.recordId))
+    }
+    const allIds = validPayloads.map((p) => String(p.recordId))
     const runEmptyDelete = async (executor: SearchTokenExecutor): Promise<void> => {
       if (options.useShadowLock) {
-        const sortedIds = Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b))
+        const sortedIds = Array.from(new Set(allIds)).sort((a, b) => a.localeCompare(b))
         for (const id of sortedIds) await acquireSearchTokenShadowLock(executor, entityTypeId, id)
       }
-      await executor
-        .deleteFrom(targetTable as any)
-        .where('entity_type' as any, '=', entityTypeId)
-        .where('entity_id' as any, 'in', ids)
-        .execute()
+      for (const bucket of emptyBuckets.values()) {
+        if (!bucket.ids.length) continue
+        let deleteQuery = executor
+          .deleteFrom(targetTable as any)
+          .where('entity_type' as any, '=', entityTypeId)
+        deleteQuery = applyNullableScope(deleteQuery, 'organization_id', bucket.organizationId)
+        deleteQuery = applyNullableScope(deleteQuery, 'tenant_id', bucket.tenantId)
+        deleteQuery = deleteQuery.where('entity_id' as any, 'in', bucket.ids)
+        await deleteQuery.execute()
+      }
     }
     if (options.useShadowLock) {
       await db.transaction().execute(runEmptyDelete)

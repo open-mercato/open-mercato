@@ -295,7 +295,6 @@ export class TokenSearchStrategy implements SearchStrategy {
           if (entityConfig.enabled === false || !entityConfig.tokenParentSource) continue
           const profileEntityId = String(entityConfig.entityId)
           const parentEntityId = String(entityConfig.tokenParentSource.entityId)
-          if (!excludedSet.has(parentEntityId)) continue
           if (excludedSet.has(profileEntityId) || blockedSet.has(profileEntityId)) continue
           if (requestedEntityTypes !== undefined && !requestedEntityTypes.includes(profileEntityId)) continue
           parentSourceArms.push({
@@ -379,7 +378,7 @@ export class TokenSearchStrategy implements SearchStrategy {
             }
             arms.push(sql`
               select
-                et.entity_type as entity_type,
+                et.name as entity_type,
                 st.entity_id as entity_id,
                 st.organization_id as organization_id,
                 st.tenant_id as tenant_id,
@@ -397,6 +396,7 @@ export class TokenSearchStrategy implements SearchStrategy {
               sql<boolean>`st.entity_type = ${arm.parentTypeId}`,
               sql<boolean>`st.token_hash = any(${sql.val(tenantAllHashes)}::bigint[])`,
               sql<boolean>`p.tenant_id = ${options.tenantId}`,
+              sql<boolean>`st.organization_id is not distinct from p.organization_id`,
             ]
             if (organizationIds) {
               parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
@@ -441,7 +441,7 @@ export class TokenSearchStrategy implements SearchStrategy {
           }
           arms.push(sql`
             select
-              et.entity_type as entity_type,
+              et.name as entity_type,
               st.entity_id as entity_id,
               st.organization_id as organization_id,
               st.tenant_id as tenant_id,

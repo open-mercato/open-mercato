@@ -139,4 +139,28 @@ describe('search token dictionary cache & upsert', () => {
     const map = await ensureSearchTokenFieldIds(nearCap.db, ['near_cap_field'])
     expect(map.get('near_cap_field')).toBe(SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD)
   })
+
+  it('throws SearchTokenDictionaryOverflowError on PostgreSQL 2200H sequence limit exceeded (including wrapped cause)', async () => {
+    const { db } = createFakeDictionaryDb()
+    const seqErr = Object.assign(new Error('sequence limit exceeded'), {
+      cause: Object.assign(new Error('nextval: reached maximum value of sequence'), { code: '2200H' }),
+    })
+    const origInsert = db.insertInto.bind(db)
+    jest.spyOn(db, 'insertInto').mockImplementation((...args: Parameters<typeof origInsert>) => {
+      const builder = origInsert(...args)
+      return {
+        ...builder,
+        values: () => ({
+          onConflict: () => ({
+            execute: async () => {
+              throw seqErr
+            },
+          }),
+        }),
+      } as any
+    })
+    await expect(ensureSearchTokenEntityTypeId(db, 'mod:seq_overflow')).rejects.toBeInstanceOf(
+      SearchTokenDictionaryOverflowError,
+    )
+  })
 })

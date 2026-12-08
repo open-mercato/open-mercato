@@ -119,4 +119,35 @@ describe('search token storageMode detection and live-swap retry', () => {
     ).rejects.toThrow('operator does not exist')
     expect(txAttempts).toBe(1)
   })
+
+  it('retries 42P01 (undefined_table) when cached mode is legacy_v1_with_shadow, and does not retry 42P01 in compact_v2', async () => {
+    let swapped = false
+    const shadowSwapDb = createProbeDb(() =>
+      swapped
+        ? [{ token_hash_type: 'bigint', has_shadow: false }]
+        : [{ token_hash_type: 'text', has_shadow: true }],
+    )
+    const seenModes: string[] = []
+    const res = await withSearchTokenStorageModeRetry(shadowSwapDb.db, async (mode) => {
+      seenModes.push(mode)
+      if (mode === 'legacy_v1_with_shadow') {
+        swapped = true
+        throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+      }
+      return 'recovered-after-swap'
+    })
+    expect(res).toBe('recovered-after-swap')
+    expect(seenModes).toEqual(['legacy_v1_with_shadow', 'compact_v2'])
+
+    invalidateAllSearchTokenSchemaCaches()
+    const compactDb = createProbeDb(() => [{ token_hash_type: 'bigint', has_shadow: false }])
+    let compactAttempts = 0
+    await expect(
+      withSearchTokenStorageModeRetry(compactDb.db, async () => {
+        compactAttempts += 1
+        throw Object.assign(new Error('relation "other_table" does not exist'), { code: '42P01' })
+      }),
+    ).rejects.toThrow('other_table')
+    expect(compactAttempts).toBe(1)
+  })
 })

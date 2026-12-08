@@ -137,6 +137,18 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       encryptedCustomFields: new Set(['secret_code']),
     })
     expect(resolved?.has('cf:secret_code')).toBe(true)
+
+    // CamelCase names from encryption_maps (e.g. `lifecycleStage`) expand to snake_case (`lifecycle_stage`).
+    const camelEncryption = {
+      getEncryptedFieldNames: jest.fn(async () => ['lifecycleStage']),
+    }
+    const resolvedCamel = await resolveEncryptedFieldsForTokenPolicy({
+      entityType: 'customers:customer_entity',
+      tenantId: TENANT_ID,
+      encryption: camelEncryption,
+      candidateDoc: { lifecycle_stage: 'vip' },
+    })
+    expect(resolvedCamel?.has('lifecycle_stage')).toBe(true)
   })
 
   it('tokenizes longTextFields and multiline custom fields whole-word by default and allows OM_SEARCH_LONG_TEXT_PARTIALS opt-in', () => {
