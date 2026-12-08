@@ -268,7 +268,7 @@ Per-entity `fieldPolicy` controls which fields reach which store:
 - `hashOnly` — hashed into `search_tokens` for exact/prefix match without exposing plaintext (email, phone, tax_id).
 - `excluded` — never indexed anywhere (passwords, secrets, government ids).
 
-In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
+In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash,private_key,credential` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
 
 ## Event Integration
 
@@ -353,7 +353,7 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
-| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words the `tokens` strategy looks up for one search; later words are ignored; `0` disables the limit. List-route token lookups are not capped. |
+| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words looked up for one search by `TokenSearchStrategy` and list-route token lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. |
 | `OM_SEARCH_DEBUG` | `false` | Verbose token/indexing debug logging (redacted — never logs raw tokens or PII). |
 
 The per-record budget is spent field by field in the order the indexed document's keys iterate in,
