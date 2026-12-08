@@ -32,11 +32,16 @@ export type CreateBackupOptions = EngineContext & {
   reserveBytes?: bigint
   quiesced?: boolean
   resume?: string
+  reserveBackupId?: (backupId: string) => Promise<void>
   identities?: string[]
   takeOverLock?: string
   trustedPartialSha256?: string
   resumeCommand?: (backupId: string, partialDigest?: string) => string
   publishDirectory?: (source: string, destination: string) => Promise<void>
+  chunkStorage?: {
+    upload: (backupId: string, chunk: Chunk, localPath: string) => Promise<void>
+    verify: (backupId: string, chunk: Chunk) => Promise<boolean>
+  }
 }
 export type BackupResult = { backupId: string; artifactPath: string; manifestSha256: string; consistency: BackupIndex['consistency']; sourceIdentityDigest: string; encryption: 'age-v1' | 'none' }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -46,6 +51,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
   const jobs = options.jobs ?? 2
   if (!Number.isInteger(jobs) || jobs < 1 || jobs > 8) throw new BackupError('BACKUP_INVALID_RESOURCE_OPTION', 2)
   if (options.noEncryption && (options.requireEncryption || (!options.confirmUnencrypted&&!options.resume))) throw new BackupError('BACKUP_UNENCRYPTED_REFUSED', 3)
+  if (options.chunkStorage && options.noEncryption) throw new BackupError('BACKUP_UNENCRYPTED_REFUSED', 3)
   if (!options.resume&&!options.noEncryption && !options.recipients.length) throw new BackupError('BACKUP_RECIPIENTS_REQUIRED', 3)
   if (!isAbsolute(options.output) || !isAbsolute(options.workspace)) throw new BackupError('BACKUP_ABSOLUTE_PATH_REQUIRED', 2)
   let chunkSizeBytes = options.chunkSizeBytes ?? 64 * 1024 * 1024
@@ -53,6 +59,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
   await privateDirectory(options.output, true)
   await privateDirectory(options.workspace, true)
   const backupId = options.resume ? z.string().uuid().parse(options.resume) : randomUUID()
+  await options.reserveBackupId?.(backupId)
   let partial = join(options.output, `.${backupId}.partial`)
   let alreadyPublished = false
   if (options.resume && !await lstat(partial).catch(() => null)) {
@@ -84,15 +91,43 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
   let stateReady = Boolean(options.resume)
   try {
     const journal = new Journal(join(partial, 'journal.jsonl'), runRecipient, runIdentity)
+    const reclaimChunk = async (chunk: Chunk, localPath: string) => {
+      if (!options.chunkStorage) return
+      try {
+        await options.chunkStorage.upload(backupId, chunk, localPath)
+      } catch {
+        checkAbort(options.signal)
+        throw new BackupError('BACKUP_CHUNK_UPLOAD_FAILED', 5, true)
+      }
+      await removeIfExists(localPath)
+    }
+    const checkRetainedChunk = async (chunk: Chunk, integrityCode: string) => {
+      const localPath = await contained(partial, chunk.path)
+      const actual = await digestFile(localPath, options.signal).catch((error: NodeJS.ErrnoException) => {
+        checkAbort(options.signal)
+        if (error.code === 'ENOENT' && options.chunkStorage) return null
+        throw new BackupError(integrityCode, 4)
+      })
+      if (actual) {
+        if (actual.sha256 !== chunk.sha256 || String(actual.bytes) !== chunk.cipherBytes) {
+          throw new BackupError(integrityCode, 4)
+        }
+        await reclaimChunk(chunk, localPath)
+        return
+      }
+      const verified = await options.chunkStorage!.verify(backupId, chunk).catch(() => {
+        checkAbort(options.signal)
+        throw new BackupError('BACKUP_CHUNK_UPLOAD_FAILED', 5, true)
+      })
+      if (!verified) throw new BackupError(integrityCode, 4)
+    }
     const finishSealed = async (manifest: Manifest, index: BackupIndex, expectedDigest: string, verify: boolean): Promise<BackupResult> => {
       if (manifest.backupId !== backupId || index.backupId !== backupId) throw new BackupError('BACKUP_SEAL_BINDING_MISMATCH', 4)
       if (verify) {
         const indexDigest = await digestFile(await contained(partial, manifest.index.path), options.signal)
         if (indexDigest.sha256 !== manifest.index.sha256 || String(indexDigest.bytes) !== manifest.index.sizeBytes) throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
-        for (const chunk of index.chunks) {
-          const actual = await digestFile(await contained(partial, chunk.path), options.signal)
-          if (actual.sha256 !== chunk.sha256 || String(actual.bytes) !== chunk.cipherBytes) throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
-        }
+        if (options.chunkStorage && manifest.encryption.mode !== 'age-v1') throw new BackupError('BACKUP_UNENCRYPTED_REFUSED', 3)
+        for (const chunk of index.chunks) await checkRetainedChunk(chunk, 'BACKUP_SEAL_INTEGRITY_FAILED')
         const manifestPath = join(partial, 'manifest.json')
         if (await lstat(manifestPath).catch(() => null)) {
           if ((await digestFile(manifestPath)).sha256 !== expectedDigest) throw new BackupError('BACKUP_SEAL_INTEGRITY_FAILED', 4)
@@ -110,9 +145,12 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
       }
       await syncDirectory(options.output)
       await release()
-      for (const file of ['prepare.age', 'journal.jsonl', 'run-key.age', 'seal.age', 'lock']) await removeIfExists(join(finalPath, file))
+      for (const file of ['prepare.age', 'journal.jsonl', 'run-key.age', 'lock']) await removeIfExists(join(finalPath, file))
+      if (!options.chunkStorage) {
+        await removeIfExists(join(finalPath, 'seal.age'))
+        await removeIfExists(runKeyPath)
+      }
       await syncDirectory(finalPath)
-      await removeIfExists(runKeyPath)
       return { backupId, artifactPath: finalPath, manifestSha256: expectedDigest, consistency: index.consistency, sourceIdentityDigest: manifest.sourceIdentityDigest, encryption: manifest.encryption.mode }
     }
     if (options.resume && await lstat(join(partial, 'seal.age')).catch(() => null)) {
@@ -127,7 +165,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
     if (options.resume) {
       settings = settingsSchema.parse(JSON.parse((await decryptBytes(await readBoundedFile(join(partial, 'prepare.age'), maximumIndexBytes + 65536), [runIdentity], maximumIndexBytes)).toString()))
       if (settings.backupId !== backupId || settings.index.backupId !== backupId) throw new BackupError('BACKUP_RESUME_BINDING_MISMATCH', 3)
-      if(options.requireEncryption&&!settings.encryption)throw new BackupError('BACKUP_UNENCRYPTED_REFUSED',3)
+      if((options.requireEncryption||options.chunkStorage)&&!settings.encryption)throw new BackupError('BACKUP_UNENCRYPTED_REFUSED',3)
       if (options.noEncryption!==undefined&&settings.encryption !== !options.noEncryption || options.recipients.length>0&&recipientFingerprint(settings.recipients) !== recipientFingerprint(options.recipients) || options.chunkSizeBytes!==undefined&&settings.chunkSizeBytes !== chunkSizeBytes) throw new BackupError('BACKUP_RESUME_BINDING_MISMATCH', 3)
       chunkSizeBytes=settings.chunkSizeBytes
       for await (const record of journal.entries()) {
@@ -142,16 +180,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
           if (event.reset) completed.clear()
         }
       }
-      for(const chunk of settings.index.chunks){
-        try{
-          const actual=await digestFile(await contained(partial,chunk.path),options.signal)
-          if(String(actual.bytes)!==chunk.cipherBytes||actual.sha256!==chunk.sha256)throw new BackupError('BACKUP_RETAINED_CHUNK_INTEGRITY_FAILED',4)
-        }catch(error){
-          checkAbort(options.signal)
-          if(error instanceof BackupError&&error.code==='BACKUP_RETAINED_CHUNK_INTEGRITY_FAILED')throw error
-          throw new BackupError('BACKUP_RETAINED_CHUNK_INTEGRITY_FAILED',4)
-        }
-      }
+      for (const chunk of settings.index.chunks) await checkRetainedChunk(chunk, 'BACKUP_RETAINED_CHUNK_INTEGRITY_FAILED')
     } else {
       snapshot = await options.source.open()
       if (options.labels) snapshot.entities = snapshot.entities.map((entity) => ({ ...entity, label: options.labels?.[`${entity.schema}.${entity.table}`] ?? entity.label }))
@@ -220,19 +249,29 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
           yield block
         }
       }
+      let checkpointStarted = false
       try {
-      const record = await atomicStream(destination, budgeted(), { signal: options.signal, reserveBytes: options.reserveBytes ?? 1024n * 1024n * 1024n })
-      const chunk: Chunk = { path, ...extra, plainBytes: String(plainBytes), cipherBytes: String(record.bytes), sha256: record.sha256, epoch: index.epochs - 1 }
-      await journal.append({ kind: 'chunk', chunk })
-      index.chunks.push(chunk)
-      if(chunk.entityKey){const existing=entityChunks.get(chunk.entityKey)??[];existing.push(chunk);entityChunks.set(chunk.entityKey,existing)}
-      cipherBytes += record.bytes
-      indexBudget += Buffer.byteLength(JSON.stringify(chunk)) + 1
-      if (index.chunks.length > 1000000 || indexBudget > maximumIndexBytes) throw new BackupError('BACKUP_INDEX_LIMIT', 5, true)
-      return chunk
+        const record = await atomicStream(destination, budgeted(), { signal: options.signal, reserveBytes: options.reserveBytes ?? 1024n * 1024n * 1024n })
+        const chunk: Chunk = { path, ...extra, plainBytes: String(plainBytes), cipherBytes: String(record.bytes), sha256: record.sha256, epoch: index.epochs - 1 }
+        const entryBytes = Buffer.byteLength(JSON.stringify(chunk)) + 1
+        if (index.chunks.length >= 1000000 || indexBudget + entryBytes > maximumIndexBytes) throw new BackupError('BACKUP_INDEX_LIMIT', 5, true)
+        checkpointStarted = true
+        await journal.append({ kind: 'chunk', chunk })
+        index.chunks.push(chunk)
+        if (chunk.entityKey) {
+          const existing = entityChunks.get(chunk.entityKey) ?? []
+          existing.push(chunk)
+          entityChunks.set(chunk.entityKey, existing)
+        }
+        cipherBytes += record.bytes
+        indexBudget += entryBytes
+        await reclaimChunk(chunk, destination)
+        return chunk
       } catch (error) {
-        allocatedOutputBytes -= reservation
-        await removeIfExists(destination)
+        if (!checkpointStarted) {
+          allocatedOutputBytes -= reservation
+          await removeIfExists(destination)
+        }
         throw error
       }
     }

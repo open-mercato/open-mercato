@@ -20,6 +20,8 @@
     "R1:auth:entities",
     "R1:auth:notifications",
     "R1:backups:entities",
+    "R1:backups:notifications",
+    "R1:backups:scheduler",
     "R1:business_rules:notifications",
     "R1:carrier_inpost:integrations",
     "R1:carrier_inpost:shipping_carriers",

@@ -8,6 +8,8 @@ import {
   calculateEta,
   calculateProgressPercent,
   HEARTBEAT_INTERVAL_MS,
+  isNonRestartableProgressJob,
+  PROGRESS_JOB_NON_RESTARTABLE_META_KEY,
   STALE_JOB_TIMEOUT_SECONDS,
   STALE_PENDING_TIMEOUT_SECONDS,
   STALE_SWEEP_ERROR_PREFIX,
@@ -45,6 +47,12 @@ const START_FROM_STATUSES: readonly ProgressJobStatus[] = ['pending', 'failed']
 const COMPLETE_FROM_STATUSES: readonly ProgressJobStatus[] = ['pending', 'running', 'failed']
 const FAIL_FROM_STATUSES: readonly ProgressJobStatus[] = ['pending', 'running']
 const CANCEL_FROM_STATUSES: readonly ProgressJobStatus[] = ['pending', 'running', 'failed']
+
+function buildRestartableMetaGuard(): Record<symbol, unknown> {
+  return {
+    [raw(`coalesce("meta"->>'${PROGRESS_JOB_NON_RESTARTABLE_META_KEY}', 'false') <> 'true'`)]: [],
+  }
+}
 
 type JobUpdateThrottleEntry = {
   job: ProgressJob
@@ -169,9 +177,10 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     // calculateEta divides them by has to survive too. Resetting it on every revive makes
     // a job with hours of work left report seconds remaining.
     const startedAt = job.startedAt ?? now
-    const filter: Record<string, unknown> = {
+    const filter: Record<string | symbol, unknown> = {
       ...jobScopeFilter(job.id, ctx),
       status: { $in: START_FROM_STATUSES as ProgressJobStatus[] },
+      ...buildRestartableMetaGuard(),
     }
     if (options.staleSweptOnly) filter.errorMessage = { $like: `${STALE_SWEEP_ERROR_PREFIX}%` }
     const affected = await targetEm.nativeUpdate(ProgressJob, filter as FilterQuery<ProgressJob>, {
@@ -310,7 +319,12 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
 
     async startJob(jobId, ctx) {
       const job = await em.findOneOrFail(ProgressJob, jobScopeFilter(jobId, ctx), { disableIdentityMap: true })
-      if (job.status === 'running' || job.status === 'cancelled' || job.status === 'completed') {
+      if (
+        job.status === 'running'
+        || job.status === 'cancelled'
+        || job.status === 'completed'
+        || (job.status === 'failed' && isNonRestartableProgressJob(job))
+      ) {
         return job
       }
 
@@ -439,7 +453,11 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     async completeJob(jobId, input, ctx) {
       const job = await loadFreshJob(jobId, ctx)
       if (!job) throw new Error(`Job ${jobId} not found`)
-      if (job.status === 'cancelled' || job.status === 'completed') {
+      if (
+        job.status === 'cancelled'
+        || job.status === 'completed'
+        || (job.status === 'failed' && isNonRestartableProgressJob(job))
+      ) {
         forgetJobThrottle(jobId)
         return job
       }
@@ -467,6 +485,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       const affected = await em.nativeUpdate(ProgressJob, {
         ...jobScopeFilter(jobId, ctx),
         status: { $in: COMPLETE_FROM_STATUSES as ProgressJobStatus[] },
+        ...buildRestartableMetaGuard(),
       } as FilterQuery<ProgressJob>, data)
       forgetJobThrottle(jobId)
 
@@ -498,7 +517,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     async failJob(jobId, input, ctx) {
       const job = await loadFreshJob(jobId, ctx)
       if (!job) throw new Error(`Job ${jobId} not found`)
-      if (TERMINAL_STATUSES.includes(job.status)) {
+      if (TERMINAL_STATUSES.includes(job.status) || (input.onlyFromPending && job.status !== 'pending')) {
         forgetJobThrottle(jobId)
         return job
       }
@@ -507,6 +526,14 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       const entry = cachedEntry && isJobWithinScope(cachedEntry.job, ctx) ? cachedEntry : undefined
       const snapshot = entry?.job ?? job
       const now = new Date()
+      const hasMetaUpdate = input.meta !== undefined || input.nonRestartable === true
+      const mergedMeta = hasMetaUpdate
+        ? {
+            ...(snapshot.meta ?? {}),
+            ...(input.meta ?? {}),
+            ...(input.nonRestartable ? { [PROGRESS_JOB_NON_RESTARTABLE_META_KEY]: true } : {}),
+          }
+        : undefined
       const data: EntityData<ProgressJob> = {
         status: 'failed',
         finishedAt: now,
@@ -517,15 +544,17 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
         ...(entry
           ? {
               totalCount: snapshot.totalCount ?? null,
-              meta: snapshot.meta ?? null,
+              meta: mergedMeta ?? snapshot.meta ?? null,
               ...buildBufferedCountData(entry),
             }
-          : {}),
+          : mergedMeta !== undefined
+            ? { meta: mergedMeta }
+            : {}),
       }
 
       const affected = await em.nativeUpdate(ProgressJob, {
         ...jobScopeFilter(jobId, ctx),
-        status: { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
+        status: input.onlyFromPending ? 'pending' : { $in: FAIL_FROM_STATUSES as ProgressJobStatus[] },
       } as FilterQuery<ProgressJob>, data)
       forgetJobThrottle(jobId)
 
@@ -540,6 +569,9 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       snapshot.errorStack = input.errorStack
       if (input.resultSummary) {
         snapshot.resultSummary = input.resultSummary
+      }
+      if (mergedMeta !== undefined) {
+        snapshot.meta = mergedMeta
       }
 
       const persistedJob = (await loadFreshJob(jobId, ctx)) ?? snapshot
@@ -618,7 +650,11 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     async markCancelled(jobId, ctx) {
       const job = await loadFreshJob(jobId, ctx)
       if (!job) throw new Error(`Job ${jobId} not found`)
-      if (job.status === 'cancelled' || job.status === 'completed') {
+      if (
+        job.status === 'cancelled'
+        || job.status === 'completed'
+        || (job.status === 'failed' && isNonRestartableProgressJob(job))
+      ) {
         forgetJobThrottle(jobId)
         return job
       }
@@ -637,6 +673,7 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       const affected = await em.nativeUpdate(ProgressJob, {
         ...jobScopeFilter(jobId, ctx),
         status: { $in: CANCEL_FROM_STATUSES as ProgressJobStatus[] },
+        ...buildRestartableMetaGuard(),
       } as FilterQuery<ProgressJob>, {
         status: 'cancelled',
         cancelRequestedAt,
