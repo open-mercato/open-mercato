@@ -1,4 +1,4 @@
-type CoverageReadHint = { executor: object; ttlMs: number }
+type CoverageReadHint = { executor: object; readSequence: number; ttlMs: number }
 
 // The in-process event bus delivers the original payload object. Use its
 // identity so the public payload stays unchanged and write-triggered recounts

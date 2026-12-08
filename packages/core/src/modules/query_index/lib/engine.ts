@@ -16,7 +16,7 @@ import {
 } from '@open-mercato/shared/lib/query/overlap'
 import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysely'
 import type { EventBus } from '@open-mercato/events'
-import { readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
+import { beginCoverageRead, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
 import { markCoverageReadHint } from './coverage-refresh-hint'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
@@ -377,6 +377,7 @@ function resolveDebugVerbosity(): boolean {
 }
 
 type AnyDb = Kysely<any>
+type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
 type IndexDocSource = { alias: string; entityId: EntityId; recordIdColumn: string }
 type PreparedCustomFieldSource = {
@@ -3246,10 +3247,12 @@ export class HybridQueryEngine implements QueryEngine {
     entity: string,
     tenantId: string | null,
     organizationId: string | null,
-    withDeleted: boolean
+    withDeleted: boolean,
+    read: CoverageReadObservation = { sequence: beginCoverageRead() },
   ): Promise<{ baseCount: number; indexedCount: number } | null> {
     try {
       const db = this.getDb()
+      read.executor = db
       const scope = {
         entityType: entity, tenantId, organizationId, withDeleted,
       }
@@ -3259,12 +3262,12 @@ export class HybridQueryEngine implements QueryEngine {
       }
 
       if (this.isCoverageOptimizationEnabled()) {
-        await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
+        await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted, read)
         if (!row) return null
         return { baseCount: row.baseCount, indexedCount: row.indexedCount }
       }
 
-      await refreshCoverageSnapshotForRead(this.em, scope, this.coverageStatsTtlMs)
+      await refreshCoverageSnapshotForRead(this.em, scope, read.sequence, this.coverageStatsTtlMs)
       const refreshed = await readCoverageSnapshot(db as any, scope)
       if (!refreshed) return null
       return { baseCount: refreshed.baseCount, indexedCount: refreshed.indexedCount }
@@ -3335,6 +3338,7 @@ export class HybridQueryEngine implements QueryEngine {
     tenantId: string | null | undefined,
     organizationId: string | null | undefined,
     withDeleted: boolean,
+    read: CoverageReadObservation,
   ): Promise<void> {
     const bus = this.resolveEventBus()
     if (!bus) return
@@ -3348,17 +3352,10 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: tenantId ?? null, organizationId: organizationId ?? null,
           withDeleted, delayMs: 0,
         }
-        let clearReadHint: (() => void) | undefined
-        if (this.coverageStatsTtlMs > 0) {
-          try {
-            const db = this.getDb()
-            if (db.isTransaction === false) {
-              clearReadHint = markCoverageReadHint(payload, { executor: db, ttlMs: this.coverageStatsTtlMs })
-            }
-          } catch {
-            // The event is also the existing fallback when the caller cannot access its database.
-          }
-        }
+        const executor = read.executor
+        const clearReadHint = executor?.isTransaction === false && this.coverageStatsTtlMs > 0
+          ? markCoverageReadHint(payload, { executor, readSequence: read.sequence, ttlMs: this.coverageStatsTtlMs })
+          : undefined
         try {
           await bus.emitEvent('query_index.coverage.refresh', payload)
           if (this.isDebugVerbosity()) {
@@ -3813,9 +3810,10 @@ export class HybridQueryEngine implements QueryEngine {
     const organizationId = scope.organizationId
     const withDeleted = !!opts.withDeleted
 
-    const snapshot = await this.getStoredCoverageSnapshot(entity, tenantId, organizationId, withDeleted)
+    const read: CoverageReadObservation = { sequence: beginCoverageRead() }
+    const snapshot = await this.getStoredCoverageSnapshot(entity, tenantId, organizationId, withDeleted, read)
     if (!snapshot) {
-      await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted)
+      await this.scheduleCoverageRefresh(entity, tenantId, organizationId, withDeleted, read)
       return { stats: undefined, scope: 'scoped' }
     }
 

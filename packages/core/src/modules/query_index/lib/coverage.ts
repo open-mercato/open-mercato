@@ -34,8 +34,14 @@ export type CoverageSnapshot = CoverageRow & {
 }
 
 type CoverageCounts = { baseCount: number; indexedCount: number }
+type CoverageRefreshFlight = { activatedAfterRead: number; completion: Promise<void> }
 
-const pendingReadRefreshes = new WeakMap<CoverageExecutor, Map<string, Promise<void>>>()
+const pendingReadRefreshes = new WeakMap<CoverageExecutor, Map<string, CoverageRefreshFlight>>()
+let coverageReadSequence = 0
+
+export function beginCoverageRead(): number {
+  return ++coverageReadSequence
+}
 
 export type CoverageBatchScope = {
   entityTypes: readonly string[]
@@ -592,6 +598,7 @@ export async function primeColumnCache(db: Kysely<any>, checks: ColumnCheck[]): 
 export async function refreshCoverageSnapshotForRead(
   em: EntityManager,
   scope: CoverageScope,
+  readSequence: number,
   ttlMs: number,
   expectedExecutor?: object,
 ): Promise<void> {
@@ -617,14 +624,19 @@ export async function refreshCoverageSnapshotForRead(
     pendingReadRefreshes.set(db, pending)
   }
   const current = pending.get(key)
-  if (current) return current
+  // A read that began after the counts started may follow a committed write
+  // that those counts did not see. Only share work with already-started reads.
+  if (current && readSequence <= current.activatedAfterRead) return current.completion
 
-  const flight = refreshCoverageCounts(em, db, scope, baseTable).then(() => undefined)
+  const flight = {
+    activatedAfterRead: coverageReadSequence,
+    completion: refreshCoverageCounts(em, db, scope, baseTable).then(() => undefined),
+  }
   pending.set(key, flight)
   try {
-    await flight
+    await flight.completion
   } finally {
-    pending.delete(key)
+    if (pending.get(key) === flight) pending.delete(key)
   }
 }
 

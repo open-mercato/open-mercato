@@ -60,7 +60,7 @@ export default async function handle(payload: Payload, ctx: { resolve: <T = any>
     const em = forkRefreshEntityManager(ctx.resolve<EntityManager>('em'))
     try {
       const scope = { entityType, tenantId, organizationId, withDeleted }
-      if (readHint) await refreshCoverageSnapshotForRead(em, scope, readHint.ttlMs, readHint.executor)
+      if (readHint) await refreshCoverageSnapshotForRead(em, scope, readHint.readSequence, readHint.ttlMs, readHint.executor)
       else await refreshCoverageSnapshot(em, scope)
     } catch (err) {
       logger.warn('Failed to refresh coverage snapshot', {

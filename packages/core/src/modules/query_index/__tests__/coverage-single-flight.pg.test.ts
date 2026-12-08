@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createEventBus } from '@open-mercato/events'
 import {
@@ -186,6 +187,54 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
     expect(statements.filter(isCount)).toHaveLength(6)
   })
 
+  it.each([false, true])('recounts after-write readers independently of a pre-write flight (optimized: %s)', async (optimized) => {
+    const oldCount = gateStatement(isBaseCount)
+    const beforeWrite = snapshot(engine())
+    const timeout = new AbortController()
+    let secondCount: ReturnType<typeof gateStatement> | undefined
+    let laterSnapshot: ReturnType<typeof gateStatement> | undefined
+    let afterWrite: ReturnType<typeof snapshot> | undefined
+    let afterWritePeer: ReturnType<typeof snapshot> | undefined
+    try {
+      await oldCount.hit
+      await sql`insert into coverage_fixture (tenant_id, organization_id) values (${tenantA}, ${organization})`.execute(db)
+      const em = makeEm()
+      const bus = createEventBus({ resolve: () => em as never })
+      bus.on('query_index.coverage.refresh', handleCoverageRefresh)
+      process.env.OPTIMIZE_INDEX_COVERAGE_STATS = String(optimized)
+
+      // The peer has already read the stale row when the second flight starts.
+      laterSnapshot = gateStatement(isSnapshotRead)
+      afterWritePeer = snapshot(engine(makeEm(), bus))
+      await laterSnapshot.hit
+      secondCount = gateStatement(isBaseCount)
+      afterWrite = snapshot(engine(makeEm(), bus))
+      await Promise.race([
+        secondCount.hit,
+        delay(2500, undefined, { signal: timeout.signal }).then(() => {
+          throw new Error('Post-write reader did not recount while the pre-write flight was pending')
+        }),
+      ])
+
+      // Cleanup of the older flight must leave the newer flight available to the peer.
+      oldCount.release()
+      await expect(beforeWrite).resolves.toEqual(fresh)
+      laterSnapshot.release()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      secondCount.release()
+      const newCounts = { ...fresh, baseCount: 3 }
+      await expect(Promise.all([afterWrite, afterWritePeer])).resolves.toEqual(Array(2).fill(optimized ? stale : newCounts))
+      expect(statements.filter(isBaseCount)).toHaveLength(2)
+      await expect(snapshot(engine())).resolves.toEqual(newCounts)
+    } finally {
+      timeout.abort()
+      oldCount.release()
+      laterSnapshot?.release()
+      secondCount?.release()
+      await Promise.allSettled([beforeWrite, afterWrite, afterWritePeer])
+    }
+  })
+
   it('shares optimized read work in the real event bus and keeps post-write recounts independent', async () => {
     const em = makeEm()
     const emitted = jest.fn()
@@ -200,19 +249,24 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
     const inline = engine()
     const optimized = engine(em, bus)
     // The engine resolves the feature flag lazily.
+    const optimizedSnapshot = gateStatement(isSnapshotRead)
+    const optimizedRead = snapshot(optimized)
+    await optimizedSnapshot.hit
     const gate = gateStatement(isBaseCount)
     const earlierRead = snapshot(inline)
-    let optimizedRead!: ReturnType<typeof snapshot>
     try {
       await gate.hit
       process.env.OPTIMIZE_INDEX_COVERAGE_STATS = 'true'
-      optimizedRead = snapshot(optimized)
+      optimizedSnapshot.release()
       await optimizedDelivery.promise
       await sql`insert into coverage_fixture (tenant_id, organization_id) values (${tenantA}, ${organization})`.execute(db)
       await bus.emitEvent('query_index.coverage.refresh', { entityType, tenantId: tenantA, organizationId: organization, delayMs: 0 })
       expect(statements.filter(isBaseCount)).toHaveLength(2)
       await expect(snapshot(engine())).resolves.toEqual({ ...fresh, baseCount: 3 })
-    } finally { gate.release() }
+    } finally {
+      optimizedSnapshot.release()
+      gate.release()
+    }
     await expect(earlierRead).resolves.toEqual(fresh)
     await expect(optimizedRead).resolves.toEqual(stale)
     expect(emitted).toHaveBeenCalledTimes(2)
@@ -276,32 +330,39 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
     const otherDb = new Kysely<any>({ dialect: new PostgresDialect({ pool }), log })
     configureDatabasePool(pool, { id: 'other-runtime', purpose: 'runtime', tables: 'primary' })
     registerDatabasePoolExecutor(pool, otherDb)
+    const otherSnapshot = gateStatement(isSnapshotRead)
+    const other = snapshot(engine(makeEm(otherDb, otherDb)))
+    await otherSnapshot.hit
     const gate = gateStatement(isBaseCount)
     const existing = snapshot(engine())
     try {
       await gate.hit
-      await expect(snapshot(engine(makeEm(otherDb, otherDb)))).resolves.toEqual(fresh)
+      otherSnapshot.release()
+      await expect(other).resolves.toEqual(fresh)
       expect(statements.filter(isBaseCount)).toHaveLength(2)
     } finally {
+      otherSnapshot.release()
       gate.release()
-      await existing
+      await Promise.allSettled([existing, other])
       await otherDb.destroy()
     }
   })
 
   it('gives waiters the existing failure fallback and lets the next caller retry', async () => {
+    const secondRead = gateStatement(isSnapshotRead)
+    const second = snapshot(engine())
+    await secondRead.hit
     const gate = gateStatement(isBaseCount, new Error('injected count failure'))
     const first = snapshot(engine())
-    let second!: ReturnType<typeof snapshot>
     try {
       await gate.hit
-      const secondRead = deferred()
-      onQuery = (query) => { if (isSnapshotRead(query)) secondRead.resolve() }
-      second = snapshot(engine())
-      await secondRead.promise
+      secondRead.release()
       // Let the second engine enter the refresh flight before rejecting its owner.
       await new Promise<void>((resolve) => setImmediate(resolve))
-    } finally { gate.release() }
+    } finally {
+      secondRead.release()
+      gate.release()
+    }
     await expect(Promise.all([first, second])).resolves.toEqual([null, null])
     expect(statements.filter(isBaseCount)).toHaveLength(1)
     await expect(snapshot(engine())).resolves.toEqual(fresh)
@@ -351,12 +412,19 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
       () => snapshot(engine(makeEm(guarded, guarded)), null),
     )
     try {
+      const otherSnapshot = gateStatement(isSnapshotRead)
+      const b = read(tenantB)
+      await otherSnapshot.hit
       const firstCount = gateStatement(isBaseCount)
       const a = read(tenantA)
       try {
         await firstCount.hit
-        await expect(read(tenantB)).resolves.toEqual({ baseCount: 1, indexedCount: 1 })
-      } finally { firstCount.release() }
+        otherSnapshot.release()
+        await expect(b).resolves.toEqual({ baseCount: 1, indexedCount: 1 })
+      } finally {
+        otherSnapshot.release()
+        firstCount.release()
+      }
       await expect(a).resolves.toEqual({ baseCount: 2, indexedCount: 1 })
       expect(statements.filter(isBaseCount)).toHaveLength(2)
 
