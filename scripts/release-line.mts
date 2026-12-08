@@ -50,6 +50,7 @@ import {
   stampManifestVersion,
   stampUpgradeWindow,
   upgradeCompanionSkill,
+  upgradeNotesVersionPath,
   withUnreleased,
   type ChangelogSection,
 } from './lib/release-line.mts'
@@ -85,7 +86,6 @@ const repoRoot = process.env.OM_RELEASE_ROOT
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TRUNK = 'main'
 const RELEASE_BODY_LIMIT = 125000
-const UPGRADE_NOTES = 'UPGRADE_NOTES.md'
 const COMPANION_SKILL_DIRS = ['.ai/skills', 'packages/create-app/agentic/shared/ai/skills']
 const BOOKKEEPING_LABELS = ['refactor', 'review', 'skip-changelog', 'skip-qa', 'priority-high', 'risk-low']
 
@@ -332,18 +332,20 @@ async function isReleased(tag: string): Promise<boolean> {
 }
 
 // A minor must ship with the upgrade companions the repository contract requires (the
-// `UPGRADE_NOTES.md` window from the previous minor and the companion skill on both agent
-// surfaces), dated with the release date. Checked before anything is committed or tagged.
+// `upgrade-notes/versions/<from>-to-<to>.md` window from the previous minor and the companion
+// skill on both agent surfaces), dated with the release date. Checked before anything is committed
+// or tagged.
 function stampMinorUpgradeWindow(version: string, tags: readonly string[], date: string) {
   if (!isMinorRelease(version)) return
   const from = previousMinorRelease(version, tags)
   if (!from) return
   const window = `${from} → ${version}`
+  const versionFile = upgradeNotesVersionPath(from, version)
   const skill = upgradeCompanionSkill(from, version)
   const missing: string[] = []
-  const notes = existsSync(abs(UPGRADE_NOTES)) ? readText(UPGRADE_NOTES) : ''
+  const notes = existsSync(abs(versionFile)) ? readText(versionFile) : ''
   const stamped = stampUpgradeWindow(notes, from, version, date)
-  if (stamped.matches !== 1) missing.push(`exactly one "## ${window} (…)" window in ${UPGRADE_NOTES} (found ${stamped.matches})`)
+  if (stamped.matches !== 1) missing.push(`exactly one "## ${window} (…)" window in ${versionFile} (found ${stamped.matches})`)
   for (const dir of COMPANION_SKILL_DIRS) {
     if (!existsSync(abs(`${dir}/${skill}/SKILL.md`))) missing.push(`${dir}/${skill}/SKILL.md`)
   }
@@ -353,7 +355,7 @@ function stampMinorUpgradeWindow(version: string, tags: readonly string[], date:
         `Add them on main (om-auto-update-changelog drafts them) and backport them to ${releaseBranchFor(version)}.`,
     )
   }
-  write(UPGRADE_NOTES, stamped.text)
+  write(versionFile, stamped.text)
   log(`upgrade window ${window} dated ${date}`)
 }
 
@@ -470,9 +472,10 @@ async function announce() {
   const tags = git('tag', '--list', 'v*').split('\n').filter(Boolean)
   const from = isMinorRelease(version) ? previousMinorRelease(version, tags) : null
   if (from && releaseDate) {
-    const trunkNotes = await gh.readFile(UPGRADE_NOTES, trunkSha)
+    const versionFile = upgradeNotesVersionPath(from, version)
+    const trunkNotes = await gh.readFile(versionFile, trunkSha)
     const stamped = stampUpgradeWindow(trunkNotes, from, version, releaseDate)
-    if (stamped.text !== trunkNotes) changed.set(UPGRADE_NOTES, stamped.text)
+    if (stamped.text !== trunkNotes) changed.set(versionFile, stamped.text)
   }
   let changelogPr = ''
   if (changed.size > 0) {

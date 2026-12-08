@@ -692,7 +692,9 @@ test('prepare --dry-run bumps a released line to its next patch under latest-X.Y
 })
 
 function addUpgradeCompanions(root: string, from: string, to: string, marker: string) {
-  fs.writeFileSync(path.join(root, 'UPGRADE_NOTES.md'), `# Upgrade notes\n\n## ${from} → ${to} (${marker})\n\n- Do this.\n`)
+  const versionDir = path.join(root, 'upgrade-notes', 'versions')
+  fs.mkdirSync(versionDir, { recursive: true })
+  fs.writeFileSync(path.join(versionDir, `${from}-to-${to}.md`), `# Upgrade Notes: ${from} → ${to}\n\n## ${from} → ${to} (${marker})\n\n- Do this.\n`)
   for (const dir of ['.ai/skills', 'packages/create-app/agentic/shared/ai/skills']) {
     const skillDir = path.join(root, dir, `om-auto-upgrade-${from}-to-${to}`)
     fs.mkdirSync(skillDir, { recursive: true })
@@ -721,7 +723,7 @@ test('prepare dates a curated minor upgrade window with the date its changelog e
   const result = await runLine(root, ['prepare', '--dry-run', '--branch', 'release/v0.10.x', '--latest', '0.9.0', '--released', 'none', '--published', 'none', '--date', '2026-11-20'])
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.outputs.changelog, 'existing')
-  assert.match(fs.readFileSync(path.join(root, 'UPGRADE_NOTES.md'), 'utf8'), /^## 0\.9\.0 → 0\.10\.0 \(2026-11-18\)$/m)
+  assert.match(fs.readFileSync(path.join(root, 'upgrade-notes', 'versions', '0.9.0-to-0.10.0.md'), 'utf8'), /^## 0\.9\.0 → 0\.10\.0 \(2026-11-18\)$/m)
 })
 
 test('prepare --dry-run ships a fresh line as committed and moves latest', async () => {
