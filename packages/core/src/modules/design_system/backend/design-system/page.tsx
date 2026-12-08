@@ -7,7 +7,7 @@ import { Skeleton } from '@open-mercato/ui/primitives/skeleton'
 
 function GalleryLoading() {
   const t = useT()
-  return <Skeleton className="h-40 w-full" aria-label={t('common.loading', 'Loading…')} />
+  return <Skeleton className="h-40 w-full" aria-label={t('design_system.gallery.loading')} />
 }
 
 // Keep this boundary in the client page so the shared backend route can load without the gallery.
