@@ -109,6 +109,7 @@ function normalizeOrganizationIds(options: SearchOptions): string[] | null {
 
 const CF_ALIAS_PREFIX = 'cf_'
 const CF_CANONICAL_PREFIX = 'cf:'
+const TOKEN_STRATEGY_CF_DEFS_SAVEPOINT = 'om_token_strategy_cf_defs'
 
 /**
  * Rewrites the query engine's aliased custom-field keys back to the spelling `search_tokens` is
@@ -687,6 +688,31 @@ export class TokenSearchStrategy implements SearchStrategy {
     })
   }
 
+  private isInTransaction(): boolean {
+    return (this.db as { isTransaction?: boolean }).isTransaction === true
+  }
+
+  private asTransactionalBatchExecutor(): Kysely<any> {
+    if (!this.isInTransaction()) return this.db
+    const existingTrx = this.db
+    const passthroughTransactionBuilder = {
+      setIsolationLevel: () => passthroughTransactionBuilder,
+      setAccessMode: () => passthroughTransactionBuilder,
+      execute: async <T>(callback: (trx: Transaction<any>) => Promise<T>): Promise<T> =>
+        callback(existingTrx as unknown as Transaction<any>),
+    }
+    return new Proxy(existingTrx, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return () => passthroughTransactionBuilder
+        }
+        // Pass `target` (not Proxy receiver) so Kysely/Transaction `#props` getters work.
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+  }
+
   private async resolvePolicyMetadataForDocs(
     records: ReadonlyArray<{
       entityType: string
@@ -702,7 +728,11 @@ export class TokenSearchStrategy implements SearchStrategy {
       '@open-mercato/shared/lib/search/fieldPolicy'
     )
 
-    const cfKeysByEntity = new Map<string, { keys: Set<string>; tenantIds: Set<string> }>()
+    const cfKeysByEntity = new Map<string, {
+      keys: Set<string>
+      tenantIds: Set<string>
+      organizationIds: Set<string>
+    }>()
     for (const record of records) {
       if (!record.doc) continue
       for (const key of Object.keys(record.doc)) {
@@ -711,22 +741,34 @@ export class TokenSearchStrategy implements SearchStrategy {
         if (!bare) continue
         let bucket = cfKeysByEntity.get(record.entityType)
         if (!bucket) {
-          bucket = { keys: new Set<string>(), tenantIds: new Set<string>() }
+          bucket = {
+            keys: new Set<string>(),
+            tenantIds: new Set<string>(),
+            organizationIds: new Set<string>(),
+          }
           cfKeysByEntity.set(record.entityType, bucket)
         }
         bucket.keys.add(bare)
         if (record.tenantId) bucket.tenantIds.add(record.tenantId)
+        if (record.organizationId) bucket.organizationIds.add(record.organizationId)
       }
     }
 
     const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
     const typedDb = this.db as unknown as Kysely<SearchTokensPurgeDatabase>
+    const inTransaction = this.isInTransaction()
+    const canUseSavepoint = inTransaction && typeof (typedDb as { getExecutor?: unknown })?.getExecutor === 'function'
     for (const [entityType, bucket] of cfKeysByEntity.entries()) {
       if (typeof typedDb?.selectFrom !== 'function') {
         defIndexByEntity.set(entityType, null)
         continue
       }
+      let savepointCreated = false
       try {
+        if (canUseSavepoint) {
+          await sql.raw(`SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+          savepointCreated = true
+        }
         let defQuery = typedDb
           .selectFrom('custom_field_defs')
           .select(['key', 'kind', 'config_json', 'organization_id', 'tenant_id', 'updated_at'])
@@ -743,7 +785,20 @@ export class TokenSearchStrategy implements SearchStrategy {
         } else {
           defQuery = defQuery.where('tenant_id', 'is', null)
         }
+        const organizationList = Array.from(bucket.organizationIds)
+        if (organizationList.length > 0) {
+          defQuery = defQuery.where((eb) => eb.or([
+            eb('organization_id', 'in', organizationList),
+            eb('organization_id', 'is', null),
+          ]))
+        } else {
+          defQuery = defQuery.where('organization_id', 'is', null)
+        }
         const defRows = await defQuery.execute()
+        if (savepointCreated) {
+          await sql.raw(`RELEASE SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+          savepointCreated = false
+        }
         defIndexByEntity.set(
           entityType,
           buildCustomFieldDefinitionIndexFromRows(
@@ -757,9 +812,20 @@ export class TokenSearchStrategy implements SearchStrategy {
               deletedAt: null,
               updatedAt: row.updated_at ?? null,
             })),
+            { organizationIds: organizationList },
           ),
         )
       } catch (error) {
+        let savepointRecovered = false
+        if (savepointCreated) {
+          try {
+            await sql.raw(`ROLLBACK TO SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+            await sql.raw(`RELEASE SAVEPOINT ${TOKEN_STRATEGY_CF_DEFS_SAVEPOINT}`).execute(typedDb)
+            savepointRecovered = true
+          } catch {
+            // Outer transaction cannot be recovered via savepoint; rethrow below.
+          }
+        }
         logger.warn('Failed to load custom_field_defs for TokenSearchStrategy write; failing closed', {
           entityType,
           err: error,
@@ -772,6 +838,9 @@ export class TokenSearchStrategy implements SearchStrategy {
           })
         } catch {
           // Telemetry faults must never fail indexing.
+        }
+        if (inTransaction && !savepointRecovered) {
+          throw error
         }
         defIndexByEntity.set(entityType, null)
       }
@@ -797,7 +866,18 @@ export class TokenSearchStrategy implements SearchStrategy {
               if (!key.startsWith('cf:')) continue
               const bare = key.slice(3)
               const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
-              const def = selectDefinitionForRecord(definitions, record.organizationId, record.tenantId)
+              const scopedDefinitions = definitions.filter((candidate) => {
+                const candidateTenantId = candidate.tenantId ?? null
+                const candidateOrgId = candidate.organizationId ?? null
+                if (candidateTenantId !== null && candidateTenantId !== record.tenantId) {
+                  return false
+                }
+                if (candidateOrgId !== null && candidateOrgId !== record.organizationId) {
+                  return false
+                }
+                return true
+              })
+              const def = selectDefinitionForRecord(scopedDefinitions, record.organizationId, record.tenantId)
               if (!def) continue
               const normalizedCf = `cf:${bare.toLowerCase()}`
               if (def.encrypted) encryptedCustomFields.add(normalizedCf)
@@ -889,7 +969,10 @@ export class TokenSearchStrategy implements SearchStrategy {
       encryptedFields: policyMeta?.encryptedFields,
       multilineCustomFields: policyMeta?.multilineCustomFields,
       keyDeps: this.keyDeps,
-    }, { scopeDeleteToDocFields: true })
+    }, {
+      ...(this.isInTransaction() ? { trx: this.db } : {}),
+      scopeDeleteToDocFields: true,
+    })
   }
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {
@@ -905,7 +988,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       recordId,
       tenantId: scope.tenantGlobalEntityTypes.includes(entityId) ? null : tenantId,
       anyOrganization: true,
-    })
+    }, this.isInTransaction() ? { trx: this.db } : undefined)
   }
 
   async bulkIndex(records: IndexableRecord[]): Promise<void> {
@@ -937,7 +1020,9 @@ export class TokenSearchStrategy implements SearchStrategy {
     }))
 
     if (payloads.length) {
-      await replaceSearchTokensForBatch(this.db, payloads, { scopeDeleteToDocFields: true })
+      await replaceSearchTokensForBatch(this.asTransactionalBatchExecutor(), payloads, {
+        scopeDeleteToDocFields: true,
+      })
     }
   }
 
@@ -1006,15 +1091,19 @@ export class TokenSearchStrategy implements SearchStrategy {
           .map((id) => normalizeSearchTokenUuid(id))
 
         if (candidateIds.length > 0) {
-          await runReadCommittedTransaction(typedDb as unknown as Kysely<any>, async (trx) => {
-            await acquireSearchTokenShadowLocks(trx, entityId, candidateIds)
-            await deleteFromTable(
-              trx as unknown as Transaction<SearchTokensPurgeDatabase>,
-              tableName,
-              entityTypeId,
-              candidateIds,
-            )
-          })
+          const deleteLockedBatch = async (
+            trx: Kysely<SearchTokensPurgeDatabase> | Transaction<SearchTokensPurgeDatabase>,
+          ): Promise<void> => {
+            await acquireSearchTokenShadowLocks(trx as unknown as Kysely<any>, entityId, candidateIds)
+            await deleteFromTable(trx, tableName, entityTypeId, candidateIds)
+          }
+          if (this.isInTransaction()) {
+            await deleteLockedBatch(typedDb)
+          } else {
+            await runReadCommittedTransaction(typedDb as unknown as Kysely<any>, async (trx) => {
+              await deleteLockedBatch(trx as unknown as Transaction<SearchTokensPurgeDatabase>)
+            })
+          }
         }
 
         if (idRows.length < COMPACT_PURGE_LOCK_BATCH_SIZE) break
