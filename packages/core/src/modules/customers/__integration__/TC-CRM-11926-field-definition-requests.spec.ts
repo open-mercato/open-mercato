@@ -90,6 +90,7 @@ test.describe('TC-CRM-11926: list custom-field definition requests', () => {
       await page.getByRole('button', { name: 'Refresh', exact: true }).click()
       await (await recovered).finished()
       await expect(errorRow).toHaveCount(0)
+      await page.getByPlaceholder('Search by name, email, phone…').fill(marker)
       await expect(page.getByRole('row').filter({ hasText: marker })).toBeVisible()
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/companies', id)
