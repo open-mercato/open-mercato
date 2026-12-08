@@ -50,7 +50,7 @@ Prevent `instrumentPrimaryPool()` in `packages/shared/src/lib/db/mikro.ts` from 
 
 ### Phase 2: Unit test coverage
 
-- [ ] 2.1 Add unit tests for multi-pool coexistence, selective disposal, idempotency, ended-pool pruning, and wait_time
+- [x] 2.1 Add unit tests for multi-pool coexistence, selective disposal, idempotency, ended-pool pruning, and wait_time — 565384ac33
 
 ### Phase 3: Full validation gate
 
