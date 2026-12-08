@@ -145,6 +145,15 @@ describe('evaluateAttachmentParentEntityAccess', () => {
     )
   })
 
+  it('preserves superadmin access to polymorphic owners in the all-organizations view', async () => {
+    expect(await evaluateAttachmentParentEntityAccess({
+      entityId: 'customers:customer_entity',
+      recordId: '20d5e029-71d7-46e6-8350-63e934663583',
+      action: 'view',
+      subject: { ...subject([], true), organizationId: null },
+    })).toEqual({ ok: true, via: 'superadmin' })
+  })
+
   it('allows attachments:library with attachments.view', async () => {
     expect(await evaluateAttachmentParentEntityAccess({
       entityId: 'attachments:library',

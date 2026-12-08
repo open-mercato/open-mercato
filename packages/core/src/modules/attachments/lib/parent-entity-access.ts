@@ -174,6 +174,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
   const evaluate = async (): Promise<AttachmentParentEntityAccessResult> => {
     const readerKey = POLYMORPHIC_PARENT_READERS.get(normalizedEntityId)
     if (readerKey) {
+      if (input.subject.isSuperAdmin) return { ok: true, via: 'superadmin' }
       const { recordId, em, container } = input
       const { tenantId, organizationId } = input.subject
       if (recordId && tenantId && organizationId && em && container) {
@@ -182,7 +183,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
           const feature = await reader?.(em, { recordId, tenantId, organizationId }, input.action)
           if (feature && authorizeFeatures([feature], {
             grantedFeatures: input.subject.userFeatures,
-            unrestricted: input.subject.isSuperAdmin,
+            unrestricted: false,
           })) return { ok: true, via: 'entity_acl' }
         } catch (error) {
           getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_feature_failed' })
