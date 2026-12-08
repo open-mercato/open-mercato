@@ -11,6 +11,7 @@
  */
 import type { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
+import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { DefinitionValidationIssue } from '../lib/definition-error-body'
 
@@ -34,6 +35,10 @@ export interface WorkflowsAiToolDefinition<TInput = unknown, TOutput = unknown> 
   tags?: string[]
   isMutation?: boolean
   isDestructive?: boolean | ((input: TInput) => boolean)
+  loadBeforeRecord?: (
+    input: TInput,
+    context: WorkflowsToolContext,
+  ) => Promise<AiToolLoadBeforeSingleRecord | null>
   handler: (input: TInput, context: WorkflowsToolContext) => Promise<TOutput>
 }
 
