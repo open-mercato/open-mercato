@@ -31,6 +31,7 @@ export type CustomerSecondFactorGateDecision =
 
 export type CustomerAuthSecondFactorGate = {
   evaluate(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
+  evaluateContinuation?(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
 }
 
 export const CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY = 'customerAuthSecondFactorGate'

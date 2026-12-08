@@ -115,6 +115,7 @@ export type CustomerSecondFactorGateDecision =
 
 export type CustomerAuthSecondFactorGate = {
   evaluate(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
+  evaluateContinuation?(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision>
 }
 
 export const CUSTOMER_AUTH_SECOND_FACTOR_GATE_DI_KEY = 'customerAuthSecondFactorGate'
@@ -478,3 +479,5 @@ Unit tests (Jest, offline): gate decision table (emergency bypass first); per-pr
 - **2026-12-02** — Review fix: recovery-code failures count against the challenge attempt cap; recovery consumption and challenge claim are one transaction; forced-enrolment confirm claims the challenge first (released on failure); the portal MFA reset command enforces organization scope and the route checks sudo first; post-factor session issuance runs in the tenant database execution context; the second-factor redirect is restricted to the portal root.
 - **2026-12-02** — Re-review follow-ups: passwordless customer users get a distinct `password_required` 403 when adding the first method; forced-enrolment confirm keeps the challenge claim once the method is confirmed and issues recovery codes whenever none are left; the post-factor continuation resolves the DI-registered portal gate; Security-page setup/confirm enforce the portal policy's allowed methods.
 - **2026-12-04** — Re-review fixes preserve saved enforcement restrictions when the provider list is unavailable and keep portal modules optional for backoffice Security. Session-bound passkey re-authentication supports passwordless users. Portal removal shares the enrolment lock and rechecks policy in the write transaction. PostgreSQL coverage exercises concurrent removals and migration rollback.
+
+- **2026-12-08** — Review fix: verification and recovery serialize on the same challenge row. The registered gate controls post-factor continuation through `evaluateContinuation`; pending challenge completion denies session issuance if the method is unavailable.

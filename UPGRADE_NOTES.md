@@ -10,7 +10,7 @@ With it enabled, `POST /api/customer_accounts/login`, `POST /api/customer_accoun
 - The first-party portal login, magic-link and invitation pages already follow `redirect`.
 - When the gate intercepts, `customer_accounts.login.success` is emitted after the factor is verified, not at password or link check. Subscribers that count sign-ins see the event once, at completion.
 - Issue portal sessions through `issueCustomerSessionResponse` from `@open-mercato/core/modules/customer_accounts/lib/sessionIssuance` (cookie names, lifetimes and flags in one place). `CustomerSessionService.createSession` is now `@internal`; calling it directly skips the second factor.
-- Modules can provide their own gate by registering `customerAuthSecondFactorGate` in DI (types in `customer_accounts/lib/secondFactorGate.ts`) and can add sections to the portal-user detail page through the `customer_accounts.portal-user.detail:sections` spot.
+- Modules can provide their own gate by registering `customerAuthSecondFactorGate` in DI (types in `customer_accounts/lib/secondFactorGate.ts`). Gates that use the enterprise pending challenge flow must implement `evaluateContinuation(input)` to decide whether to issue a session or require enrollment after successful verification. Modules can add sections to the portal-user detail page through the `customer_accounts.portal-user.detail:sections` spot.
 
 No database migration is required for OSS installations; enterprise installations apply the `security` module migrations as usual.
 

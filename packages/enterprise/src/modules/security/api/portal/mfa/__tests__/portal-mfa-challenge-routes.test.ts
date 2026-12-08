@@ -1,3 +1,4 @@
+import { resolveCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGate'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
@@ -208,7 +209,12 @@ function createHarness(options: HarnessOptions = {}) {
     mfaVerificationService,
     mfaEnforcementService,
     mfaProviderRegistry,
-    ...(options.secondFactorGate ? { customerAuthSecondFactorGate: options.secondFactorGate } : {}),
+    customerAuthSecondFactorGate: options.secondFactorGate ?? new PortalMfaGate(
+      mfaService as ConstructorParameters<typeof PortalMfaGate>[0],
+      mfaVerificationService as ConstructorParameters<typeof PortalMfaGate>[1],
+      mfaEnforcementService as ConstructorParameters<typeof PortalMfaGate>[2],
+      resolver as ConstructorParameters<typeof PortalMfaGate>[3],
+    ),
   }
   const container = {
     resolve: jest.fn((key: string, resolveOptions?: { allowUnregistered?: boolean }) => {
@@ -1197,32 +1203,35 @@ describe('post-factor continuation gate resolution', () => {
   const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
   const passkeyPolicy = { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null }
 
-  test('uses the DI-registered portal gate with factorVerified', async () => {
-    const registeredGate = Object.create(PortalMfaGate.prototype) as PortalMfaGate
-    const evaluate = jest.fn(async () => ({ action: 'pass' as const }))
-    Object.assign(registeredGate, { evaluate })
+  test('uses the registered structural gate for post-factor continuation', async () => {
+    const registeredGate = {
+      evaluate: jest.fn(async (_input: unknown) => ({ action: 'pass' as const })),
+      evaluateContinuation: jest.fn(async (_input: unknown) => ({ action: 'pass' as const })),
+    }
     const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy, secondFactorGate: registeredGate })
+    const container = await createRequestContainer()
+    const gate = resolveCustomerSecondFactorGate(container)
+    expect(gate).toBe(registeredGate)
 
     const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
 
     expect(response.status).toBe(200)
-    expect(evaluate).toHaveBeenCalledWith(
+    expect(registeredGate.evaluate).not.toHaveBeenCalled()
+    expect(registeredGate.evaluateContinuation).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, flow: 'password', orgSlug: 'acme' }),
-      { factorVerified: true },
     )
     expect(harness.mfaVerificationService.createChallenge).not.toHaveBeenCalled()
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
   })
 
-  test('falls back to a local portal gate when the registered gate is not a PortalMfaGate', async () => {
+  test('denies session issuance when the registered gate cannot evaluate continuation', async () => {
     const foreignGate = { evaluate: jest.fn(async () => ({ action: 'pass' as const })) }
     const harness = createHarness({ methods: totpOnly, policy: passkeyPolicy, secondFactorGate: foreignGate })
 
     const response = await verifyChallenge(buildRequest('/verify', 'POST', { body: verifyBody }))
 
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(401)
     expect(foreignGate.evaluate).not.toHaveBeenCalled()
-    expect(await readBody(response)).toMatchObject({ mfa_required: true, mfa_step: 'enroll' })
     expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 })

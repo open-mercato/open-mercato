@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import {
   ALLOWLISTED_PACKAGES,
@@ -305,4 +309,29 @@ test('with changed lines, a file with no added lines (pure deletion or rename) i
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
 
   assert.deepEqual(matrix.include, [])
+})
+
+test('reads changed line ranges when a Git diff exceeds the default child-process buffer', (context) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'stryker-scope-'))
+  context.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git('init', '--quiet')
+  const commit = (message) => git('-c', 'user.name=Scope test', '-c', 'user.email=scope@example.test',
+    '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', message)
+  const filename = 'large.ts'
+  writeFileSync(join(cwd, filename), 'export const content = ""\n')
+  git('add', filename)
+  commit('base')
+  const base = git('rev-parse', 'HEAD')
+  writeFileSync(join(cwd, filename), `export const content = "${'a'.repeat(2 * 1024 * 1024)}"\n`)
+  git('add', filename)
+  commit('large change')
+
+  const scopeUrl = new URL('../stryker/scope.mjs', import.meta.url).href
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { readChangedLineRanges } from ${JSON.stringify(scopeUrl)};
+    console.log(JSON.stringify([...readChangedLineRanges(${JSON.stringify(base)})]));
+  `], { cwd, encoding: 'utf8' })
+
+  assert.deepEqual(JSON.parse(output), [[filename, [{ start: 1, end: 1 }]]])
 })

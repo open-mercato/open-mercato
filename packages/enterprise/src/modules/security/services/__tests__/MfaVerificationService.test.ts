@@ -1,6 +1,6 @@
 import { ZodError } from 'zod'
-import { MfaVerificationState } from '../../data/entities'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { MfaChallenge, MfaVerificationState } from '../../data/entities'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { emitSecurityEvent } from '../../events'
 import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
 import type { MfaProviderInterface } from '../../lib/mfa-provider-interface'
@@ -529,8 +529,8 @@ describe('MfaVerificationService', () => {
     expect(challenges[0]).toEqual(challengeBefore)
   })
 
-  test('verifyChallenge succeeds when scope.userId matches challenge.userId', async () => {
-    const { service, challenges } = createServiceContext()
+  test('verifyChallenge locks the scoped challenge row before accepting verification', async () => {
+    const { service, em, challenges } = createServiceContext()
     const created = await service.createChallenge('user-1')
 
     const verified = await service.verifyChallenge(
@@ -542,6 +542,11 @@ describe('MfaVerificationService', () => {
     )
 
     expect(verified).toBe(true)
+    expect(em.findOne).toHaveBeenCalledWith(
+      MfaChallenge,
+      { id: created.challengeId, userId: 'user-1', principalType: 'user' },
+      { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
     expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.verified', expect.objectContaining({ userId: 'user-1' }))
   })

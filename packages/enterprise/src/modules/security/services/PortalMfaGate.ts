@@ -96,6 +96,10 @@ export class PortalMfaGate implements CustomerAuthSecondFactorGate {
     private readonly securityConfig: SecurityModuleConfig = readSecurityModuleConfig(),
   ) {}
 
+  evaluateContinuation(input: CustomerSecondFactorGateInput): Promise<CustomerSecondFactorGateDecision> {
+    return this.evaluate(input, { factorVerified: true })
+  }
+
   async evaluate(
     input: CustomerSecondFactorGateInput,
     options: PortalMfaGateEvaluationOptions = {},

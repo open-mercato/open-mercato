@@ -212,7 +212,7 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
 }
 
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8' })
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 }
 
 export function parseArgs(argv) {

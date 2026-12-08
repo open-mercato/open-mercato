@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { ZodError } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -282,7 +282,7 @@ export class MfaVerificationService {
       )
       if (!lock?.locked) return { verified: false }
 
-      const challenge = await this.getValidChallenge(challengeId, scope, transactionalEm)
+      const challenge = await this.getValidChallenge(challengeId, scope, transactionalEm, LockMode.PESSIMISTIC_WRITE)
       const principal = this.challengePrincipal(challenge)
       const now = new Date()
       const state = await this.getVerificationState(transactionalEm, challenge, now)
@@ -427,12 +427,13 @@ export class MfaVerificationService {
     challengeId: string,
     scope: MfaVerificationAuthScope,
     em: EntityManager = this.em,
+    lockMode?: LockMode.PESSIMISTIC_WRITE,
   ): Promise<MfaChallenge> {
     const challenge = await findOneWithDecryption(em, MfaChallenge, {
       id: challengeId,
       userId: scope.userId,
       principalType: normalizePrincipalType(scope.principalType),
-    }, { refresh: true })
+    }, { refresh: true, lockMode })
     if (!challenge) {
       throw new MfaVerificationServiceError('MFA challenge not found', 404)
     }

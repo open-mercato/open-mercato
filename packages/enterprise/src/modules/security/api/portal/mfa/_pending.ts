@@ -38,7 +38,6 @@ import type { CustomerMfaPrincipalResolver } from '../../../services/CustomerMfa
 import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
 import type { MfaService } from '../../../services/MfaService'
 import type { MfaVerificationService } from '../../../services/MfaVerificationService'
-import { PortalMfaGate } from '../../../services/PortalMfaGate'
 import { securityApiError } from '../../i18n'
 import { mapMfaError } from '../../mfa/_shared'
 import {
@@ -214,45 +213,24 @@ export function buildPortalDashboardRedirect(orgSlug: string | null): string {
   return `${buildPortalRootUrl('', orgSlug)}/dashboard`
 }
 
-type PortalMfaSignInServices = {
-  resolver: CustomerMfaPrincipalResolver
-  mfaService: MfaService
-  mfaVerificationService: MfaVerificationService
-  mfaEnforcementService: MfaEnforcementService
-}
-
 export const PORTAL_MFA_SIGN_IN_OPERATION = 'customer-portal-mfa-sign-in'
-
-export function resolvePortalMfaGate(
-  container: Pick<RequestContainer, 'resolve'>,
-  services: PortalMfaSignInServices,
-): PortalMfaGate {
-  const registered = resolveCustomerSecondFactorGate(container)
-  if (registered instanceof PortalMfaGate) return registered
-  return new PortalMfaGate(
-    services.mfaService,
-    services.mfaVerificationService,
-    services.mfaEnforcementService,
-    services.resolver,
-  )
-}
 
 async function continueToRequiredEnrollment(
   context: PortalMfaPendingContext,
   container: Pick<RequestContainer, 'resolve'>,
-  services: PortalMfaSignInServices,
   user: CustomerUser,
   req: Request,
 ): Promise<NextResponse | null> {
-  const gate = resolvePortalMfaGate(container, services)
-  const decision = await gate.evaluate({
+  const gate = resolveCustomerSecondFactorGate(container)
+  if (typeof gate?.evaluateContinuation !== 'function') return portalMfaSignInExpired()
+  const decision = await gate.evaluateContinuation({
     user,
     tenantId: context.tenantId,
     organizationId: context.organizationId,
     flow: context.claims.flow,
     orgSlug: context.claims.orgSlug,
     request: req,
-  }, { factorVerified: true })
+  })
   if (decision.action !== 'intercept') return null
   return applySecondFactorGateDecision(decision, NextResponse.json(decision.body, { status: decision.status }))
 }
@@ -270,12 +248,7 @@ async function issuePortalMfaSession(
   if (!customerSessionService || !customerRbacService) return portalMfaSignInExpired()
 
   if (context.claims.step === 'challenge') {
-    const continuation = await continueToRequiredEnrollment(context, container, {
-      resolver,
-      mfaService: container.resolve<MfaService>('mfaService'),
-      mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
-      mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
-    }, user, req)
+    const continuation = await continueToRequiredEnrollment(context, container, user, req)
     if (continuation) return continuation
   }
 
