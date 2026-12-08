@@ -38,6 +38,25 @@ describe('flashMutationError', () => {
     )
   })
 
+  it.each([
+    ['lot_required', 'wms.backend.inventory.receive.errors.lotRequired'],
+    ['serial_required', 'wms.backend.inventory.receive.errors.serialRequired'],
+  ])('maps the %s tracking code to its translated message', (code, key) => {
+    const error = Object.assign(new Error(code), { status: 422 })
+    const translate = jest.fn((translationKey: string) => `translated:${translationKey}`)
+
+    flashMutationError(error, 'Failed to receive ASN line.', translate)
+
+    expect(translate).toHaveBeenCalledWith(key, expect.any(String))
+    expect(flash).toHaveBeenCalledWith(`translated:${key}`, 'error')
+  })
+
+  it('keeps an unmapped server message as-is', () => {
+    flashMutationError(new Error('Quantity exceeds the open ASN line.'), 'Failed to receive ASN line.')
+
+    expect(flash).toHaveBeenCalledWith('Quantity exceeds the open ASN line.', 'error')
+  })
+
   it('falls back to the dialog message for a bare Forbidden toast', () => {
     flashMutationError(new ForbiddenError('Forbidden'), 'Failed to save location.')
 

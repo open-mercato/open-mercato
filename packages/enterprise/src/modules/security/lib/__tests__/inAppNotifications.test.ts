@@ -1,5 +1,6 @@
-import { MetadataStorage } from '@mikro-orm/core'
+import { EntityMetadata, MetadataStorage } from '@mikro-orm/core'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import { inAppNotificationsAvailable } from '../inAppNotifications'
 
 const warnMock = jest.fn()
@@ -8,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: () => ({ child: () => ({ warn: (...args: unknown[]) => warnMock(...args) }) }),
 }))
 
-function createContext(getMetadata: () => Pick<MetadataStorage, 'has'>) {
+function createContext(getMetadata: () => MetadataStorage) {
   return { resolve: <T = unknown>(): T => ({ getMetadata }) as T }
 }
 
@@ -23,11 +24,16 @@ describe('in-app notification availability', () => {
     expect(warnMock).toHaveBeenCalledTimes(1)
   })
 
-  it('continues without a warning when Notification metadata exists', () => {
-    const has = jest.fn(() => true)
+  it.each([
+    ['the imported constructor', Notification],
+    ['a separately bundled constructor', class Notification {}],
+  ])('continues when metadata is registered with %s', (_description, registeredClass) => {
+    const metadata = new MetadataStorage({
+      Notification: new EntityMetadata({ class: registeredClass, className: 'Notification' }),
+    })
 
-    expect(inAppNotificationsAvailable(createContext(() => ({ has })))).toBe(true)
-    expect(has).toHaveBeenCalledWith(Notification)
+    expect(metadata.find(Notification)).toBeDefined()
+    expect(inAppNotificationsAvailable(createContext(() => metadata))).toBe(true)
     expect(warnMock).not.toHaveBeenCalled()
   })
 
@@ -43,5 +49,23 @@ describe('in-app notification availability', () => {
 
     expect(() => inAppNotificationsAvailable({ resolve: () => { throw failure } })).toThrow(failure)
     expect(warnMock).not.toHaveBeenCalled()
+  })
+
+  describe('once the enabled-modules registry is bootstrapped', () => {
+    afterEach(() => jest.restoreAllMocks())
+
+    it.each([
+      [true, true, 0],
+      [false, false, 1],
+    ])('uses isModuleEnabled (enabled=%s) without touching the entity manager', (enabled, expected, warnings) => {
+      jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+      const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(enabled)
+      const resolve = jest.fn(() => { throw new Error('[internal] em must not be resolved') })
+
+      expect(inAppNotificationsAvailable({ resolve })).toBe(expected)
+      expect(isModuleEnabled).toHaveBeenCalledWith('notifications')
+      expect(resolve).not.toHaveBeenCalled()
+      expect(warnMock).toHaveBeenCalledTimes(warnings)
+    })
   })
 })

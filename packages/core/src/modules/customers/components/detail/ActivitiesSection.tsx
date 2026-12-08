@@ -20,10 +20,12 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { ActivityTimelineFilters } from './ActivityTimelineFilters'
 import { ActivityTimeline } from './ActivityTimeline'
+import { useActivityDelete } from './hooks/useActivityDelete'
+import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -50,6 +52,7 @@ export type ActivitiesSectionProps = {
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
+  canViewLegacyActivities?: boolean
   /** Interaction type hidden from the timeline by default ('task' unless overridden); pass null to show every type. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
@@ -74,6 +77,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     interactionType: activity.activityType,
     title: activity.subject ?? null,
     body: activity.body ?? null,
+    bodyFormat: activity.bodyFormat,
     status: 'done',
     scheduledAt: null,
     occurredAt: activity.occurredAt ?? null,
@@ -174,6 +178,7 @@ export function ActivitiesSection({
   readOnly = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
+  canViewLegacyActivities = true,
   serverHistoryControls = false,
 }: ActivitiesSectionProps) {
   const t = useT()
@@ -188,6 +193,7 @@ export function ActivitiesSection({
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
   const [loadedPages, setLoadedPages] = React.useState(1)
+  const [countsRefreshKey, setCountsRefreshKey] = React.useState(0)
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const loadSequenceRef = React.useRef(0)
 
@@ -301,7 +307,7 @@ export function ActivitiesSection({
         : browsedPages.items
       const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
 
-      if (useCanonicalInteractions) {
+      if (useCanonicalInteractions || !canViewLegacyActivities) {
         setActivities(sortHistoryActivities(canonicalItems, sortMode))
         setHasMore(canonicalHasMore)
         return
@@ -359,14 +365,14 @@ export function ActivitiesSection({
     } catch (error) {
       if (isStale()) return
       logger.error('customers.activities.history failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
+      reportTelemetryError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
       setLoadFailed(true)
       setActivities([])
       setHasMore(false)
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
 
   React.useEffect(() => {
     setLoadedPages(1)
@@ -407,6 +413,20 @@ export function ActivitiesSection({
       logger.warn('Parent refresh after mark done failed', { component: 'ActivitiesSection', activityId, err })
     }
   }, [loadActivities, onDataRefresh, runGuardedMutation, t])
+
+  const refreshAfterActivityChange = React.useCallback(async () => {
+    await loadActivities()
+    setCountsRefreshKey((current) => current + 1)
+    await Promise.resolve(onDataRefresh?.())
+  }, [loadActivities, onDataRefresh])
+
+  const { deleteActivity, canDeleteActivity, ConfirmDialogElement } = useActivityDelete({
+    runMutation: runGuardedMutation,
+    onAfterDelete: refreshAfterActivityChange,
+    logContext: 'ActivitiesSection',
+  })
+
+  useInteractionUndoRefresh(refreshAfterActivityChange, 'ActivitiesSection')
 
   const resolvedUserIdsRef = React.useRef(new Set<string>())
 
@@ -451,9 +471,13 @@ export function ActivitiesSection({
 
   const totalCount = activities.length
   const visibleCount = visibleActivities.length
+  const totalCountParams = { count: totalCount }
+  const allActivitiesLabel = (totalCount === 1 ? t('customers.activities.seeAll.single', '', totalCountParams) : '')
+    || t('customers.activities.seeAll', 'See all {count} activities', totalCountParams)
 
   return (
     <div className="flex flex-col gap-3.5 rounded-[10px] border border-border bg-card pt-4 pb-[18px] px-[18px]">
+      {ConfirmDialogElement}
       <div className="flex items-center gap-2">
         <Clock className="size-[15px] text-muted-foreground" />
         <h3 className="text-[13px] font-semibold text-foreground">
@@ -514,6 +538,7 @@ export function ActivitiesSection({
             </SelectContent>
           </Select>
         ) : undefined}
+        refreshKey={refreshKey + countsRefreshKey}
       />
 
       {loading && totalCount === 0 ? (
@@ -535,6 +560,8 @@ export function ActivitiesSection({
             activities={visibleActivities}
             onEdit={onEditActivity}
             onMarkDone={readOnly ? undefined : handleMarkDone}
+            onDelete={readOnly ? undefined : deleteActivity}
+            canDelete={canDeleteActivity}
           />
           {totalCount > 0 || hasMore ? (
             <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
@@ -544,7 +571,7 @@ export function ActivitiesSection({
                       visible: visibleCount,
                       total: totalCount,
                     })
-                  : t('customers.activities.seeAll', 'See all {count} activities', { count: totalCount })}
+                  : allActivitiesLabel}
               </span>
               {hasMore ? (
                 <Button type="button" variant="link" size="sm" onClick={() => setLoadedPages((value) => value + 1)}>

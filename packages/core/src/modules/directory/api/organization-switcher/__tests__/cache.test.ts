@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import type { NextRequest } from 'next/server'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const secondTenantId = '55555555-5555-4555-8555-555555555555'
@@ -172,10 +173,10 @@ describe('GET /api/directory/organization-switcher caching', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual(expectedPayload())
     expect(cache.get).toHaveBeenCalledWith(
-      `org-switcher:v1:${firstUserId}:${tenantId}:org:${organizationId}`,
+      `org-switcher:v2:${firstUserId}:${tenantId}:org:${organizationId}`,
     )
     expect(cache.set).toHaveBeenCalledWith(
-      `org-switcher:v1:${firstUserId}:${tenantId}:org:${organizationId}`,
+      `org-switcher:v2:${firstUserId}:${tenantId}:org:${organizationId}`,
       expectedPayload(),
       {
         ttl: 60_000,
@@ -187,6 +188,20 @@ describe('GET /api/directory/organization-switcher caching', () => {
     )
     expect(runWithCacheTenantMock).toHaveBeenCalledWith(tenantId, expect.any(Function))
     expect(logCrudAccessMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reassembles the menu instead of serving a legacy authorization projection', async () => {
+    cache.get.mockImplementation(async (key: string) => (
+      key.startsWith('org-switcher:v1:') ? { ...expectedPayload(), canManage: true } : null
+    ))
+    userHasAllFeaturesMock.mockResolvedValue(false)
+    const { GET } = await loadRoute()
+
+    const response = await GET(createRequest())
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ canManage: false })
+    expect(resolveOrganizationScopeMock).toHaveBeenCalled()
   })
 
   it('serves the second identical request from cache without repeating organization or RBAC work and still audits both reads', async () => {
@@ -281,9 +296,9 @@ describe('GET /api/directory/organization-switcher caching', () => {
 
     const keys = cache.get.mock.calls.map(([key]) => key)
     expect(keys).toEqual([
-      `org-switcher:v1:${firstUserId}:${tenantId}:org:${organizationId}`,
-      `org-switcher:v1:${secondUserId}:${tenantId}:mode:all`,
-      `org-switcher:v1:${firstUserId}:${secondTenantId}:org:${organizationId}`,
+      `org-switcher:v2:${firstUserId}:${tenantId}:org:${organizationId}`,
+      `org-switcher:v2:${secondUserId}:${tenantId}:mode:all`,
+      `org-switcher:v2:${firstUserId}:${secondTenantId}:org:${organizationId}`,
     ])
   })
 
@@ -337,6 +352,30 @@ describe('GET /api/directory/organization-switcher caching', () => {
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual(expectedPayload())
     expect(findMock).toHaveBeenCalledTimes(1)
+    expect(logCrudAccessMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers 503 with Retry-After, not 500, when the access log cannot be sealed (fresh payload)', async () => {
+    logCrudAccessMock.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const { GET } = await loadRoute()
+
+    const response = await GET(createRequest())
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  it('answers 503 instead of recomputing when the access log of a cached payload cannot be sealed', async () => {
+    cache.get.mockResolvedValue(expectedPayload())
+    logCrudAccessMock.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const { GET } = await loadRoute()
+
+    const response = await GET(createRequest())
+
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(findMock).not.toHaveBeenCalled()
     expect(logCrudAccessMock).toHaveBeenCalledTimes(1)
   })
 
