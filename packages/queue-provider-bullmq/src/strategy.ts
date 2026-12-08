@@ -90,6 +90,40 @@ interface BullQueueInterface<T> {
   ) => Promise<Array<BullJobIntrospectionFields<T>>>
   /** Resolves a single job by id, or `undefined` when it does not exist. */
   getJob?: (id: string) => Promise<BullJobIntrospectionFields<T> | undefined>
+  /** The queue's ioredis client; used only for the unprefixed-backlog startup check. */
+  client?: Promise<UnprefixedBacklogClient>
+}
+
+type UnprefixedBacklogClient = {
+  llen: (key: string) => Promise<number>
+  zcard: (key: string) => Promise<number>
+}
+
+/**
+ * When `REDIS_KEY_PREFIX` is set, warn if the unprefixed BullMQ keys of the same queue still
+ * hold jobs: another process (or this deployment before the switch) is producing without the
+ * prefix, so those jobs will never reach this worker. Informational only — never blocks startup.
+ */
+export async function warnOnUnprefixedBacklog(
+  queueName: string,
+  bullPrefix: string | undefined,
+  client: UnprefixedBacklogClient | undefined,
+  warn: (message: string, fields: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!bullPrefix || !client) return
+  const [waiting, prioritized] = await Promise.all([
+    client.llen(`bull:${queueName}:wait`),
+    client.zcard(`bull:${queueName}:prioritized`),
+  ])
+  const pending = Number(waiting) + Number(prioritized)
+  if (pending > 0) {
+    warn('Unprefixed BullMQ jobs found while REDIS_KEY_PREFIX is set; a process without the prefix may be producing to this queue', {
+      queue: queueName,
+      prefix: bullPrefix,
+      unprefixedPendingJobs: pending,
+      hint: 'Set REDIS_KEY_PREFIX on every process (web, workers, scheduler, CLI) and drain the old queue before switching',
+    })
+  }
 }
 
 interface BullWorkerInterface {
@@ -553,6 +587,19 @@ export function createAsyncQueue<T = unknown>(
         ...(maxStalledCount !== undefined ? { maxStalledCount } : {}),
       }
     )
+
+    if (keyPrefixOptions.prefix) {
+      void getQueue()
+        .then(async (queue) => warnOnUnprefixedBacklog(
+          name,
+          keyPrefixOptions.prefix,
+          queue.client ? await queue.client : undefined,
+          (message, fields) => logger.warn(message, fields),
+        ))
+        .catch((error: unknown) => {
+          logger.debug('Unprefixed BullMQ backlog check failed', { err: error })
+        })
+    }
 
     // Set up event handlers
     bullWorker.on('completed', (job) => {

@@ -20,3 +20,4 @@ export { createAsyncQueue, __resetPendingProbeBullMQCache }
 export { resolveBullMQConnection } from './strategy'
 export { ABANDONED_JOB_REASONS, ABANDONED_JOB_SWEEP_INTERVAL_MS, ABANDONED_JOB_DRAIN_TIMEOUT_MS, COMPLETED_RETENTION_COUNT } from './strategy'
 export { bullMQOptions, getBullMQPrefix } from './prefix'
+export { warnOnUnprefixedBacklog } from './strategy'
