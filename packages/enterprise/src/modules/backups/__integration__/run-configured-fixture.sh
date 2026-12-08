@@ -52,6 +52,10 @@ if [[ "$command" == pg_dump && -f "$fixture_dir/workspace/fail-next-post-data" ]
     fi
   done
 fi
+if [[ "$command" == pg_restore && "$#" == 2 && "$1" == --list && "$2" == "$fixture_dir/workspace/"* ]]; then
+  exec < "$2"
+  set -- --list
+fi
 exec "$docker_binary" exec -i -e PGSERVICEFILE=/tmp/backup-fixture-service \
   -e PGPASSFILE=/tmp/backup-fixture-password -e PGOPTIONS -e PGCONNECT_TIMEOUT \
   -e LC_ALL -e TZ "$source_container" "$command" "$@"
