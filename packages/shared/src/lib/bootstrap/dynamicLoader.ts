@@ -24,6 +24,13 @@ import {
   type PreparedKmsDriver,
 } from '../encryption/kms-driver'
 import {
+  BackupStorageDriverError,
+  registerBackupStorageProviderManifest,
+  validateBackupStorageProviderRegistrations,
+  type BackupStorageProviderManifest,
+  type BackupStorageProviderRegistration,
+} from '../backups/storage-driver'
+import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
 } from '../../modules/overrides'
@@ -875,6 +882,48 @@ export async function loadKmsDriverManifestFromAppRoot(appDir: string, options?:
   const registrations = readKmsDriverManifest(await readNodeKmsManifest(appDir, options))
   setKmsDriverRegistrations(registrations)
   return registrations
+}
+
+const BACKUP_STORAGE_PROVIDERS_GENERATED_FILE = 'backup-storage-providers.generated.ts'
+
+async function readNodeBackupStorageProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<BackupStorageProviderManifest> {
+  const manifestPath = path.join(generatedDir, BACKUP_STORAGE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { backupStorageProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `backup-storage-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+  } catch (error) {
+    throw new BackupStorageDriverError(
+      'incompatible_driver',
+      '[internal] The backup storage provider manifest could not be loaded. Check src/providers/backup-storage.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated backup storage provider manifest from an app checkout. */
+export async function loadBackupStorageProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly BackupStorageProviderRegistration[]> {
+  const loaded = await readNodeBackupStorageProviderManifest(appDir, options)
+  const list = Array.isArray(loaded?.backupStorageProviders) ? loaded.backupStorageProviders : []
+  const validated = validateBackupStorageProviderRegistrations(list)
+  registerBackupStorageProviderManifest(validated)
+  return validated
 }
 
 /**
