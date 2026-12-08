@@ -3,12 +3,9 @@ import { SortDir } from '../types'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
-<<<<<<< HEAD
-=======
 import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
 import { resolveSearchConfig } from '../../search/config'
->>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
 
 // The token-presence answer is cached process-wide (TTL); without clearing it,
 // probe-count assertions would observe hits from earlier tests in this file.
@@ -1654,8 +1651,6 @@ describe('BasicQueryEngine like/ilike routing by column encryption', () => {
   })
 })
 
-<<<<<<< HEAD
-=======
 describe('BasicQueryEngine untokenizable search term on encrypted columns (#11748, flag off)', () => {
   // A term shorter than minTokenLength (`zx`) yields no token hashes. On a column the encryption
   // map KNOWS is encrypted the ILIKE fallback runs against ciphertext, so the filter must compile
@@ -1864,7 +1859,6 @@ describe('BasicQueryEngine plaintext token-search narrowing (#5803, flag off)', 
   })
 })
 
->>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
 describe('module-scoped column-existence cache (#5605)', () => {
   const columnProbes = (fakeDb: any) =>
     fakeDb._calls.filter((b: any) => b._ops.table === 'information_schema.columns')

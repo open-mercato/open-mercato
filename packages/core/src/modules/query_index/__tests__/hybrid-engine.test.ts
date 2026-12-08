@@ -1,3 +1,4 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { HybridQueryEngine, coerceSortDirection, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
@@ -2181,6 +2182,34 @@ describe('HybridQueryEngine like/ilike routing by column encryption (applyColumn
 
   const isSqlFalse = (node: any) =>
     JSON.stringify(node.toOperationNode()) === JSON.stringify(sql`false`.toOperationNode())
+
+  test('retains the immutable Kysely builder and trusted scope when applying joined search tokens', () => {
+    const { engine } = makeEngine()
+    const database = new Kysely<Record<string, Record<string, unknown>>>({ dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    } })
+    const initial = database.selectFrom('customers as b').select('b.id')
+    const predicateEngine = engine as unknown as {
+      applySearchTokens: (builder: unknown, options: {
+        entity: string; field: string; hashes: string[]; recordIdColumn: string
+        tenantId: string; organizationScope: { ids: string[]; includeNull: boolean }; mintAlias: () => string
+      }) => { applied: boolean; builder: { compile: () => { sql: string; parameters: readonly unknown[] } } }
+    }
+    const result = predicateEngine.applySearchTokens(initial, {
+      entity: 'customers:customer_entity', field: 'display_name', hashes: ['synthetic-hash'],
+      recordIdColumn: 'b.id', tenantId: 'tenant-a',
+      organizationScope: { ids: ['org-a'], includeNull: false }, mintAlias: () => 'search_predicate',
+    })
+    expect(result.applied).toBe(true)
+    expect(result.builder).not.toBe(initial)
+    expect(initial.compile().sql).not.toContain('search_tokens')
+    expect(result.builder.compile().sql).toContain('where exists')
+    expect(result.builder.compile().sql).toContain('search_tokens')
+    expect(result.builder.compile().parameters).toEqual(expect.arrayContaining(['tenant-a', 'org-a', 'synthetic-hash']))
+  })
 
   test('a plaintext column keeps exact ILIKE when the gate has resolved a set', () => {
     const { engine, tokensSpy } = makeEngine()

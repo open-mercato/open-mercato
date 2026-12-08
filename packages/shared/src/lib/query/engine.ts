@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '../telemetry/runtime'
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -21,6 +22,7 @@ import {
 } from '../search/availability'
 import { tokenizeText } from '../search/tokenize'
 import { buildContainmentPatterns } from '../search/containment'
+import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
@@ -508,47 +510,8 @@ export class BasicQueryEngine implements QueryEngine {
     // the encryption service could not answer at all; keep the pre-existing rewrite-everything
     // behavior then, because guessing "plaintext" would turn encrypted-column search into an
     // ILIKE-on-ciphertext that matches nothing.
-    let encryptedLikeFields: Set<string> | null = null
-    if (
-      searchActive &&
-      searchConfig.useIlikeForNonEncryptedFields === true &&
-      searchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
-    ) {
-<<<<<<< HEAD
-      try {
-        const service = this.getEncryptionService()
-        const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
-        if (readEncryptedFieldNames) {
-          encryptedLikeFields = await resolveEncryptedLikeFieldSet(
-            () => readEncryptedFieldNames(
-              String(entity),
-              opts.tenantId ?? null,
-              null,
-              { ignoreRuntimeHealth: true },
-            ),
-            String(entity),
-            opts.tenantId ?? null,
-          )
-        } else if (isTenantDataEncryptionEnabled()) {
-          // Encryption is on but the service is unreachable (a swallowed DI failure looks
-          // exactly like "no service"): treat the map as UNKNOWN and keep the token rewrite,
-          // rather than guessing "plaintext" and running ILIKE against ciphertext.
-          encryptedLikeFields = null
-        } else {
-          // Encryption disabled: nothing is ciphertext at rest, exact ILIKE is always right.
-          encryptedLikeFields = new Set()
-        }
-      } catch (err) {
-        // The fallback is safe (the old rewrite-everything behavior), but taking it silently
-        // would hide that the gate has stopped working.
-        logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
-          entity: String(entity),
-          error: err instanceof Error ? err.message : String(err),
-        })
-        encryptedLikeFields = null
-      }
-    }
-=======
+    let knownEncryptedLikeFields: Set<string> | null = null
+    if (searchActive && searchFilters.some((filter) => !String(filter.field).startsWith('cf:'))) {
       knownEncryptedLikeFields = await this.resolveKnownEncryptedLikeFields(String(entity), opts.tenantId ?? null)
     }
     const encryptedLikeFields: Set<string> | null = searchConfig.useIlikeForNonEncryptedFields === true
@@ -561,7 +524,6 @@ export class BasicQueryEngine implements QueryEngine {
       if (knownEncryptedLikeFields === null || isEncryptedLikeField(knownEncryptedLikeFields, fieldName)) return []
       return buildTokenContainmentPatterns(value)
     }
->>>>>>> 743ef9f0fe (fix(search): untokenizable search term on encrypted fields matches nothing instead of every record (#11748) (#11797))
     const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
     if (searchFilters.length) {
       const fields = searchFilters.map((filter) => String(filter.field))
@@ -671,7 +633,12 @@ export class BasicQueryEngine implements QueryEngine {
             tenantId: opts.tenantId ?? null,
             organizationScope: orgScope,
           })
-          if (result.applied) return result.builder
+          if (result.applied) {
+            const narrowing = resolvePlaintextNarrowingPatterns(fieldName, value)
+            return narrowing.length
+              ? result.builder.where(buildTokenContainmentPredicate(column, narrowing))
+              : result.builder
+          }
         } else {
           this.logSearchDebug('search:skip-empty-hashes', {
             entity: String(entity),
@@ -1950,6 +1917,11 @@ export class BasicQueryEngine implements QueryEngine {
         return new Set()
       }
     } catch (err) {
+      try {
+        getTelemetryRuntime()?.reportError(err, { module: 'shared', code: 'query.encryption_metadata_unavailable' })
+      } catch (telemetryError) {
+        logger.warn('Failed to report encrypted query metadata error', { err: telemetryError })
+      }
       // The fallback is safe (the old rewrite-everything behavior), but taking it silently
       // would hide that the gate has stopped working.
       logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
