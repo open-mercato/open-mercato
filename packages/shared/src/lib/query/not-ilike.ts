@@ -90,14 +90,43 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
         ? sql<boolean>`(organization_id in (${sql.join(organizationScope.ids)}) or organization_id is null)`
         : sql<boolean>`organization_id in (${sql.join(organizationScope.ids)})`
       : organizationScope.includeNull ? sql<boolean>`organization_id is null` : sql<boolean>`false`
+  const isSingleOrg = context.organizationIdColumn === null
+    || (
+      !!organizationScope
+      && (
+        (organizationScope.ids.length === 1 && !organizationScope.includeNull)
+        || (organizationScope.ids.length === 0 && organizationScope.includeNull)
+      )
+    )
+  const uncorrelatedScope = context.organizationIdColumn === null
+    ? sql<boolean>`entity_type = ${context.entity}
+      and field = ${context.field}
+      and ${tenantPredicate}
+      and organization_id is null
+      and entity_id is not null`
+    : sql<boolean>`entity_type = ${context.entity}
+      and field = ${context.field}
+      and ${tenantPredicate}
+      and entity_id is not null`
+  const exclusionPredicate = isSingleOrg
+    ? sql<boolean>`not (${sql.ref(context.recordIdColumn)}::text in (
+        select entity_id from search_tokens
+        where ${uncorrelatedScope} and ${organization}
+          and token_hash in (${sql.join(hashes)})
+        group by entity_id
+        having count(distinct token_hash) >= ${hashes.length}
+      ))`
+    : sql<boolean>`not ((${sql.ref(context.recordIdColumn)}::text || '|' || coalesce(${sql.ref(context.organizationIdColumn!)}::text, '')) in (
+        select entity_id || '|' || coalesce(organization_id::text, '') from search_tokens
+        where ${uncorrelatedScope} and ${organization}
+          and token_hash in (${sql.join(hashes)})
+        group by entity_id, organization_id
+        having count(distinct token_hash) >= ${hashes.length}
+      ))`
   return sql<boolean>`${expression} is not null
+    and ${sql.ref(context.recordIdColumn)} is not null
     and exists (select 1 from search_tokens where ${scope} and ${organization})
-    and not exists (
-      select 1 from search_tokens where ${scope} and ${organization}
-        and token_hash in (${sql.join(hashes)})
-      group by entity_id, field
-      having count(distinct token_hash) >= ${hashes.length}
-    )`
+    and ${exclusionPredicate}`
 }
 
 export function buildNotIlikePredicate(column: string | RawBuilder<unknown>, value: unknown): RawBuilder<boolean> {
