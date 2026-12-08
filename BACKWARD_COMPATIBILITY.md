@@ -609,6 +609,6 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
 
-## #9159
+## 2026-11-15 — #9159
 
 STABLE checkout submit/templates. Bridge retains injection. Named waiver pending. [Guide][up].
