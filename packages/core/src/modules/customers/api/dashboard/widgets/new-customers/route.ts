@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createDashboardReadPresentation, dashboardReadMetaSchema } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { CustomerEntity, type CustomerEntityKind } from '../../../../data/entities'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -67,24 +71,25 @@ export async function GET(req: Request) {
     }
     if (kind) where.kind = kind
 
-    const entities = await em.find(CustomerEntity, where, {
+    const entities = await runWithSealedReadsKept(() => findWithDecryption(em, CustomerEntity, where, {
       limit,
       orderBy: { createdAt: 'desc' as const },
-    })
+    }, { tenantId }))
 
+    const presentation = createDashboardReadPresentation()
     const items = entities.map((entity) => ({
       id: entity.id,
-      displayName: entity.displayName,
+      displayName: presentation.text(entity.displayName),
       kind: entity.kind,
       organizationId: entity.organizationId,
       createdAt: entity.createdAt.toISOString(),
       ownerUserId: entity.ownerUserId ?? null,
     }))
 
-    return NextResponse.json({ items })
+    return NextResponse.json({ items, ...(presentation.meta.degraded ? { meta: presentation.meta } : {}) })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     logger.error('customers.widgets.newCustomers failed', { err })
     return NextResponse.json(
@@ -105,6 +110,7 @@ const newCustomersItemSchema = z.object({
 
 const newCustomersResponseSchema = z.object({
   items: z.array(newCustomersItemSchema),
+  meta: dashboardReadMetaSchema.optional(),
 })
 
 const widgetErrorSchema = z.object({

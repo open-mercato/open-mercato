@@ -2,8 +2,9 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { InlineActivityComposer } from '../InlineActivityComposer'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -14,8 +15,12 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
+const miniWeekCalendarMock = jest.fn((_props: { refreshKey?: number }) => (
+  <div data-testid="mini-week-calendar">mini-week-calendar</div>
+))
+
 jest.mock('../MiniWeekCalendar', () => ({
-  MiniWeekCalendar: () => <div data-testid="mini-week-calendar">mini-week-calendar</div>,
+  MiniWeekCalendar: (props: { refreshKey?: number }) => miniWeekCalendarMock(props),
 }))
 
 describe('InlineActivityComposer', () => {
@@ -34,8 +39,88 @@ describe('InlineActivityComposer', () => {
     }) as HTMLTextAreaElement
     expect(textarea).toBeInTheDocument()
     expect(textarea.rows).toBe(3)
-    expect(textarea.className).toEqual(expect.stringContaining('min-h-[72px]'))
+    expect(textarea.className).toEqual(expect.stringContaining('min-h-18'))
     expect(textarea.className).toEqual(expect.stringContaining('resize-none'))
+  })
+
+  describe('activity timestamps', () => {
+    beforeEach(() => {
+      jest.useFakeTimers()
+      jest.setSystemTime(new Date(2026, 0, 15, 12))
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it.each([
+      { day: 13, status: 'done', timestampField: 'occurredAt' },
+      { day: 17, status: 'planned', timestampField: 'scheduledAt' },
+    ])('saves the selected date and time as $status on the active customer and deal', async ({ day, status, timestampField }) => {
+      const onActivityCreated = jest.fn()
+      const runGuardedMutation = jest.fn(<Result,>(operation: () => Promise<Result>) => operation())
+      renderWithProviders(
+        <InlineActivityComposer
+          entityType="company"
+          entityId="company-1"
+          dealId="deal-1"
+          onActivityCreated={onActivityCreated}
+          runGuardedMutation={runGuardedMutation}
+        />,
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Date and time' }))
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`January ${day}`) }))
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '09' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '30' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Renewal call' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+
+      await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+      const payload = {
+        entityId: 'company-1',
+        dealId: 'deal-1',
+        interactionType: 'call',
+        body: 'Renewal call',
+        status,
+        occurredAt: null,
+        scheduledAt: null,
+        [timestampField]: new Date(2026, 0, day, 9, 30).toISOString(),
+      }
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), payload)
+      expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }))
+      expect(screen.getByRole('button', { name: 'Date and time' })).toHaveTextContent('Now')
+    })
+
+    it('uses the submit time when no date has been selected', async () => {
+      const onActivityCreated = jest.fn()
+      const runGuardedMutation = jest.fn(<Result,>(operation: () => Promise<Result>) => operation())
+      renderWithProviders(
+        <InlineActivityComposer
+          entityType="person"
+          entityId="person-1"
+          onActivityCreated={onActivityCreated}
+          runGuardedMutation={runGuardedMutation}
+        />,
+      )
+
+      const submitTime = new Date(2026, 0, 15, 12, 15, 24)
+      jest.setSystemTime(submitTime)
+      const description = screen.getByRole('textbox', { name: 'Description' })
+      fireEvent.change(description, { target: { value: 'Spoke to the customer' } })
+      fireEvent.keyDown(description, { key: 'Enter', ctrlKey: true })
+
+      await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+      expect(runGuardedMutation).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
+        status: 'done',
+        occurredAt: submitTime.toISOString(),
+        scheduledAt: null,
+      }))
+    })
   })
 
   it('shows the MiniWeekCalendar by default (hideWeekPreview=false)', () => {
@@ -47,6 +132,16 @@ describe('InlineActivityComposer', () => {
     expect(
       screen.getByRole('button', { name: /Hide week preview/i }),
     ).toBeInTheDocument()
+  })
+
+  it('forwards the host refresh key to the week preview so it follows changes made outside the composer (#9487)', () => {
+    const { rerender } = renderWithProviders(
+      <InlineActivityComposer entityType="deal" entityId="person-1" refreshKey={3} />,
+    )
+    expect(miniWeekCalendarMock.mock.calls.at(-1)?.[0].refreshKey).toBe(3)
+
+    rerender(<InlineActivityComposer entityType="deal" entityId="person-1" refreshKey={4} />)
+    expect(miniWeekCalendarMock.mock.calls.at(-1)?.[0].refreshKey).toBe(4)
   })
 
   it('toggles the week preview off and persists the choice under the per-entity-kind key', () => {
@@ -88,5 +183,15 @@ describe('InlineActivityComposer', () => {
     // The deal-keyed preference is independent from the company one.
     expect(localStorage.getItem('om:inline-composer:week-preview:deal')).toBeNull()
     expect(screen.getByTestId('mini-week-calendar')).toBeInTheDocument()
+  })
+
+  it('lets the heading and save action share a wrapping row at narrow widths (#8382)', () => {
+    renderWithProviders(<InlineActivityComposer entityType="deal" entityId="deal-1" />)
+
+    const saveButton = screen.getByRole('button', { name: /Save activity/i })
+    const headerRow = screen.getByRole('heading', { name: /Add activity/i }).parentElement
+
+    expect(headerRow).toContainElement(saveButton)
+    expect(headerRow).toHaveClass('flex-wrap')
   })
 })

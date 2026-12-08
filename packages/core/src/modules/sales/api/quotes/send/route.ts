@@ -1,3 +1,6 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { loadSalesSettings } from '../../../commands/settings'
+import { normalizeQuoteValidityDays } from '../../../lib/quoteValidity'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -25,6 +28,14 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+
+function reportQuoteSendError(error: unknown, code: 'sales.quote_email_failed' | 'sales.quote_send_failed'): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'sales', code })
+  } catch (reportFailure) {
+    logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+  }
+}
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['sales.quotes.manage'] },
@@ -210,9 +221,18 @@ export async function POST(req: Request) {
   try {
     const { ctx } = await resolveRequestContext(req)
     const { translate } = await resolveTranslations()
-    const payload = await req.json().catch(() => ({}))
+    const payload = await readJsonSafe<Record<string, unknown>>(req, {})
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
-    let input = quoteSendSchema.parse(scoped)
+    const parsedInput = quoteSendSchema.parse(scoped)
+    let input = scoped.validForDays === undefined
+      ? {
+          ...parsedInput,
+          validForDays: normalizeQuoteValidityDays((await loadSalesSettings(ctx.container.resolve('em') as EntityManager, {
+            tenantId: ctx.auth!.tenantId!,
+            organizationId: ctx.selectedOrganizationId!,
+          }))?.defaultQuoteValidityDays),
+        }
+      : parsedInput
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,
@@ -317,10 +337,21 @@ export async function POST(req: Request) {
         react: QuoteSentEmail({ url, copy }),
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
+        delivery: 'sync',
       })
-    } finally {
+    } catch (err) {
+      logger.error('sales.quotes.send email failed', { err })
+      reportQuoteSendError(err, 'sales.quote_email_failed')
       await listCacheFlush
+      // The send state is committed, so guard bookkeeping must still run even though delivery failed.
+      await guardResult.runAfterSuccess()
+      return NextResponse.json({
+        error: translate('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'),
+        quoteSent: true,
+      }, { status: 400 })
     }
+
+    await listCacheFlush
 
     const ccNotice = translate(
       'sales.quotes.email.ccNotice',
@@ -337,6 +368,7 @@ export async function POST(req: Request) {
     }
     const { translate } = await resolveTranslations()
     logger.error('sales.quotes.send failed', { err })
+    reportQuoteSendError(err, 'sales.quote_send_failed')
     return NextResponse.json(
       { error: translate('sales.quotes.send.failed', 'Failed to send quote.') },
       { status: 400 }
@@ -356,7 +388,7 @@ export const openApi: OpenApiRouteDoc = {
       },
       responses: [
         { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
-        { status: 400, description: 'Invalid payload', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Not found', schema: z.object({ error: z.string() }) },
