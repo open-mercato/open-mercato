@@ -6,7 +6,7 @@ Keep semicolons in exported text fields so compatible spreadsheet imports retain
 
 ## Scope
 
-Use the existing shared CSV escaping path for headers and values. Preserve the comma-delimited format, text values, and numeric rendering.
+Use the existing shared CSV escaping path for headers and values. Protect spreadsheet text when an importer chooses the regional separator. Preserve the comma-delimited format, ordinary text, and numeric rendering.
 
 ## Non-goals
 
@@ -31,5 +31,5 @@ PR: #11951
 ### Phase 1: CSV export
 
 - [x] 1.1 Add CSV quoting regression cases — 87564e5823
-- [x] 1.2 Quote semicolons in exported cells — 87564e5823
+- [x] 1.2 Quote semicolons in exported cells — 9ab36f2f25
 - [ ] 1.3 Run repository validation
