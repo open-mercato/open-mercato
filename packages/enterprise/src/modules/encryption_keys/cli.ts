@@ -3,6 +3,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { loadKmsMaintenanceManifestFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
 import { createDerivedKeyKmsService, HashicorpVaultKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { resolveKmsMaintenanceProfile } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   EnterpriseKeyStore,
@@ -66,11 +67,16 @@ const cli: ModuleCli[] = [
       try {
         if (values.discard) {
           const result = await discardKmsMaintenanceCheckpoint(store, values.discard)
-          process.stdout.write(
-            values.json
-              ? `${JSON.stringify(result)}\n`
-              : `Discarded checkpoint ${result.checkpointId} (${result.discardedEnvelopes} staged envelopes removed).\n`,
-          )
+          if (values.json) {
+            process.stdout.write(`${JSON.stringify(result)}\n`)
+            return
+          }
+          const { t } = await resolveTranslations()
+          const message = t('encryption_keys.cli.discarded', {
+            checkpointId: result.checkpointId,
+            count: result.discardedEnvelopes,
+          })
+          process.stdout.write(`${message}\n`)
           return
         }
 
@@ -135,11 +141,26 @@ const cli: ModuleCli[] = [
             resumeCheckpointId: values.resume,
             recoveryArtifactRef: values['recovery-ref'] ?? null,
           })
-          process.stdout.write(
-            values.json
-              ? `${JSON.stringify(result)}\n`
-              : `[encryption_keys] ${result.mode} ${result.kind} (${result.sourceProfile} -> ${result.targetProfile}): ${result.status}, scopes=${result.verifiedScopes}, epoch=${result.baseEpoch}->${result.targetEpoch}${result.checkpointId ? `, run=${result.checkpointId}` : ''}\n`,
-          )
+          if (values.json) {
+            process.stdout.write(`${JSON.stringify(result)}\n`)
+            return
+          }
+          const { t } = await resolveTranslations()
+          const run = result.checkpointId
+            ? t('encryption_keys.cli.rewrapRun', { checkpointId: result.checkpointId })
+            : ''
+          const message = t('encryption_keys.cli.rewrap', {
+            mode: result.mode,
+            kind: result.kind,
+            sourceProfile: result.sourceProfile,
+            targetProfile: result.targetProfile,
+            status: result.status,
+            scopes: result.verifiedScopes,
+            baseEpoch: result.baseEpoch,
+            targetEpoch: result.targetEpoch,
+            run,
+          })
+          process.stdout.write(`${message}\n`)
         } finally {
           await Promise.allSettled([
             Promise.resolve(targetAdapter.close()),
@@ -171,11 +192,23 @@ const cli: ModuleCli[] = [
       const store = new EnterpriseKeyStore(pool)
       try {
         const report = await getKmsMaintenanceStatus(store, runId)
-        process.stdout.write(
-          values.json
-            ? `${JSON.stringify(report)}\n`
-            : `Run ${report.checkpoint.id}: kind=${report.checkpoint.kind}, status=${report.checkpoint.status}, ${report.checkpoint.sourceProfile} -> ${report.checkpoint.targetProfile}, epoch=${report.checkpoint.baseEpoch}->${report.checkpoint.targetEpoch}, binding=${report.bindingStatus ?? 'none'}@${report.bindingEpoch ?? 0}\n`,
-        )
+        if (values.json) {
+          process.stdout.write(`${JSON.stringify(report)}\n`)
+          return
+        }
+        const { t } = await resolveTranslations()
+        const message = t('encryption_keys.cli.status', {
+          checkpointId: report.checkpoint.id,
+          kind: report.checkpoint.kind,
+          status: report.checkpoint.status,
+          sourceProfile: report.checkpoint.sourceProfile,
+          targetProfile: report.checkpoint.targetProfile,
+          baseEpoch: report.checkpoint.baseEpoch,
+          targetEpoch: report.checkpoint.targetEpoch,
+          bindingStatus: report.bindingStatus ?? t('encryption_keys.cli.noBinding'),
+          bindingEpoch: report.bindingEpoch ?? 0,
+        })
+        process.stdout.write(`${message}\n`)
       } finally {
         await pool.close()
       }

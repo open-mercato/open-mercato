@@ -534,6 +534,138 @@ describe('Enterprise KMS rewrap, adoption, discard rules, and backup custody qua
     expect((await rewrappedServing.getTenantDek(tenantId))?.key).toBe(original.key)
   })
 
+  async function stageCompetingCheckpoints() {
+    const tenantId = crypto.randomUUID()
+    const source = {
+      deploymentNamespace: 'source',
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'source-profile',
+      settingsRevision: 'rev-1',
+      allowedKekRefs: ['source-kek'],
+    }
+    await store.initializeBinding(source)
+    const target = {
+      deploymentNamespace: 'target',
+      driverId: 'open-mercato/gcp-kms',
+      profileId: 'target-profile',
+      settingsRevision: 'rev-1',
+      allowedKekRefs: ['target-kek'],
+    }
+    const plan = {
+      kind: 'rewrap' as const,
+      sourceProfile: source.profileId,
+      sourceDriverId: source.driverId,
+      targetProfile: target.profileId,
+      targetDriverId: target.driverId,
+      deploymentNamespace: target.deploymentNamespace,
+      baseEpoch: 1,
+      targetEpoch: 2,
+      scopeInventory: [tenantId],
+    }
+    const winner = await store.createCheckpoint(plan)
+    const loser = await store.createCheckpoint(plan)
+    await store.fenceBinding({ expectedEpoch: 1, reason: 'rewrap-in-progress', checkpointId: winner.id })
+    await expect(
+      store.fenceBinding({ expectedEpoch: 1, reason: 'rewrap-in-progress', checkpointId: loser.id }),
+    ).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    const scope = await store.registerMaintenanceScope(winner.id, {
+      deploymentNamespace: target.deploymentNamespace,
+      scopeKind: 'tenant',
+      logicalKeyId: tenantId,
+    })
+    const stage = {
+      checkpointId: winner.id,
+      scopeId: scope.id,
+      deploymentNamespace: target.deploymentNamespace,
+      scopeKind: scope.scopeKind,
+      logicalKeyId: tenantId,
+      generation: 1,
+      wrapperRevision: 1,
+      driverId: target.driverId,
+      profileId: target.profileId,
+      settingsRevision: target.settingsRevision,
+      kekRef: target.allowedKekRefs[0],
+      wrapFormat: 'test-v1',
+      contextDigest: 'a'.repeat(64),
+      wrappedDekBlob: Buffer.alloc(32),
+      bindingEpoch: 2,
+    }
+    const staged = await store.stageEnvelope(stage)
+    return {
+      winner,
+      loser,
+      stage,
+      activate: () => store.activateStagedEnvelopesAndBinding({
+        ...target,
+        checkpointId: winner.id,
+        expectedEpoch: 1,
+        targetEpoch: 2,
+        stagedEnvelopeIds: [staged.id],
+      }),
+    }
+  }
+
+  it('refuses discard by the checkpoint that lost the fence and limits owner discard to its target inventory', async () => {
+    const { winner, loser, stage } = await stageCompetingCheckpoints()
+    const otherScope = await store.registerScope({
+      deploymentNamespace: stage.deploymentNamespace,
+      scopeKind: 'tenant',
+      logicalKeyId: crypto.randomUUID(),
+    })
+    await scopedPool.query(
+      `insert into enterprise_kms_dek_envelopes (
+         scope_id, deployment_namespace, scope_kind, logical_key_id, generation, wrapper_revision,
+         driver_id, profile_id, settings_revision, kek_ref, wrap_format, context_digest, wrapped_dek_blob,
+         status, binding_epoch
+       )
+       select $1, deployment_namespace, scope_kind, $2, generation, wrapper_revision,
+         driver_id, profile_id, settings_revision, kek_ref, wrap_format, context_digest, wrapped_dek_blob,
+         status, binding_epoch
+       from enterprise_kms_dek_envelopes where scope_id = $3`,
+      [otherScope.id, otherScope.logicalKeyId, stage.scopeId],
+    )
+
+    await expect(discardKmsMaintenanceCheckpoint(store, loser.id)).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+    expect(await store.getCheckpoint(loser.id)).toMatchObject({ status: 'staged' })
+    expect(await store.getBinding()).toMatchObject({ status: 'fenced', maintenanceCheckpointId: winner.id })
+    expect(await store.findStagedEnvelope(stage)).not.toBeNull()
+
+    await expect(discardKmsMaintenanceCheckpoint(store, winner.id)).resolves.toMatchObject({ discardedEnvelopes: 1 })
+    expect(await store.listAllEnvelopes(stage.deploymentNamespace)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ logicalKeyId: stage.logicalKeyId, status: 'discarded' }),
+      expect.objectContaining({ logicalKeyId: otherScope.logicalKeyId, status: 'staged' }),
+    ]))
+    expect(await store.getBinding()).toMatchObject({ status: 'active', epoch: 1, maintenanceCheckpointId: null })
+    await expect(
+      store.fenceBinding({ expectedEpoch: 1, reason: 'rewrap-in-progress', checkpointId: winner.id }),
+    ).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+  })
+
+  it('serializes discard against activation without reopening the losing path', async () => {
+    const { winner, stage, activate } = await stageCompetingCheckpoints()
+    const [activation, discard] = await Promise.allSettled([
+      activate(),
+      discardKmsMaintenanceCheckpoint(store, winner.id),
+    ])
+    const binding = await store.getBinding()
+    const checkpoint = await store.getCheckpoint(winner.id)
+    const envelopes = await store.listAllEnvelopes(stage.deploymentNamespace)
+    if (activation.status === 'fulfilled') {
+      expect(discard).toMatchObject({ status: 'rejected', reason: { code: 'checkpoint_conflict' } })
+      expect(binding).toMatchObject({ status: 'active', epoch: 2, maintenanceCheckpointId: null })
+      expect(checkpoint).toMatchObject({ status: 'activated' })
+      expect(envelopes).toEqual([expect.objectContaining({ status: 'active' })])
+    } else {
+      expect(activation.reason).toMatchObject({ code: 'checkpoint_conflict' })
+      expect(discard).toMatchObject({ status: 'fulfilled', value: { discardedEnvelopes: 1 } })
+      expect(binding).toMatchObject({ status: 'active', epoch: 1, maintenanceCheckpointId: null })
+      expect(checkpoint).toMatchObject({ status: 'discarded' })
+      expect(envelopes).toEqual([expect.objectContaining({ status: 'discarded' })])
+    }
+    await expect(store.updateCheckpoint(winner.id, { status: 'verifying' })).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+    await expect(store.stageEnvelope({ ...stage, wrapperRevision: 2 })).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+  })
+
   it('refuses a legacy adoption scope list that omits any tenant in the application inventory', async () => {
     const covered = crypto.randomUUID()
     const omitted = crypto.randomUUID()

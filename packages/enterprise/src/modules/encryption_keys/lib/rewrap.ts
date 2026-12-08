@@ -349,7 +349,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
     const usedKekRefs = new Set<string>(options.targetAdapter.allowedKekRefs)
 
     for (const plan of scopePlans) {
-      const scope = await options.store.registerScope({
+      const scope = await options.store.registerMaintenanceScope(checkpoint.id, {
         deploymentNamespace: targetNs,
         scopeKind: plan.scopeKind,
         logicalKeyId: plan.logicalKeyId,
@@ -412,6 +412,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
           assertWrapMatchesContext(wrapped, contextForRewrap)
         }
         staged = await options.store.stageEnvelope({
+          checkpointId: checkpoint.id,
           scopeId: scope.id,
           deploymentNamespace: targetNs,
           scopeKind: plan.scopeKind,
@@ -467,14 +468,6 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
       stagedEnvelopeIds.push(staged.id)
     }
 
-    for (const unissued of unissuedScopes) {
-      await options.store.registerScope({
-        deploymentNamespace: targetNs,
-        scopeKind: unissued.scopeKind,
-        logicalKeyId: unissued.logicalKeyId,
-      })
-    }
-
     await options.store.updateCheckpoint(checkpoint.id, {
       status: 'verifying',
       summary: { verifiedScopes: scopePlans.length, stagedCount: stagedEnvelopeIds.length },
@@ -490,6 +483,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
       settingsRevision: options.targetAdapter.settingsRevision,
       allowedKekRefs: [...usedKekRefs],
       stagedEnvelopeIds,
+      unissuedScopes,
     })
 
     return {
@@ -522,40 +516,8 @@ export async function discardKmsMaintenanceCheckpoint(
   env: Record<string, string | undefined> = process.env,
 ): Promise<{ discardedEnvelopes: number; checkpointId: string }> {
   requireEnterpriseKmsEnabled(env)
-  const checkpoint = await store.getCheckpoint(checkpointId)
-  if (!checkpoint) {
-    throw new EnterpriseKmsError('checkpoint_conflict', '[internal] Maintenance checkpoint not found.')
-  }
-  if (checkpoint.status === 'activated') {
-    throw new EnterpriseKmsError(
-      'checkpoint_conflict',
-      '[internal] Activated checkpoint cannot be discarded; perform a verified reverse rewrap or rotation.',
-    )
-  }
-  if (checkpoint.ciphertextRewritten) {
-    throw new EnterpriseKmsError(
-      'maintenance_fenced',
-      '[internal] Cannot discard staging or reopen source serving after application ciphertext has been rewritten. Resume under the pinned checkpoint or restore the pre-rotation backup to a quarantined target.',
-    )
-  }
-  const discardedEnvelopes = await store.discardStagedEnvelopes(checkpoint.targetEpoch)
-  await store.updateCheckpoint(checkpoint.id, {
-    status: 'discarded',
-    summary: { ...(checkpoint.summary ?? {}), discardedEnvelopes },
-  })
-  const binding = await store.getBinding()
-  const sourceNamespaceUnchanged = checkpoint.kind !== 'adopt' && binding?.deploymentNamespace === checkpoint.deploymentNamespace
-  if (!sourceNamespaceUnchanged) {
-    await store.removeUnissuedScopes(checkpoint.deploymentNamespace, checkpoint.scopeInventory)
-  }
-  if (binding && binding.status === 'fenced' && binding.maintenanceCheckpointId === checkpoint.id) {
-    if (checkpoint.kind === 'adopt') {
-      await store.releaseFenceToUnadopted(binding.epoch, checkpoint.id)
-    } else {
-      await store.releaseFenceToActive(binding.epoch, checkpoint.id)
-    }
-  }
-  return { discardedEnvelopes, checkpointId: checkpoint.id }
+  const discardedEnvelopes = await store.discardMaintenanceCheckpoint(checkpointId)
+  return { discardedEnvelopes, checkpointId }
 }
 
 export async function getKmsMaintenanceStatus(
