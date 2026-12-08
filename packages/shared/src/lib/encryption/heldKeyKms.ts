@@ -38,6 +38,17 @@ export function withHeldCurrentDek(kms: KmsService, source: HeldCurrentDekSource
       return [first, ...listed.filter((dek) => dek?.key !== first.key)]
     }
   }
+  const listStrictReadDeks = kms.getStrictTenantReadDeks?.bind(kms)
+  if (listStrictReadDeks) {
+    wrapped.getStrictTenantReadDeks = async (tenantId) => {
+      const first = held(tenantId)
+      if (first) {
+        const listed = listReadDeks ? await listReadDeks(tenantId) : []
+        return [first, ...listed.filter((dek) => dek?.key !== first.key)]
+      }
+      return listStrictReadDeks(tenantId)
+    }
+  }
   if (kms.readKeyListingIsComplete === true) return { ...wrapped, readKeyListingIsComplete: true }
   return wrapped
 }

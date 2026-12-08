@@ -1011,6 +1011,32 @@ export class TenantDataEncryptionService {
   }
 
   /**
+   * Like {@link getReadDeks}, except under a strict primary key store (`vault` / `vault+env-fallback`)
+   * a primary outage or failure throws `EncryptionUnavailableError` instead of silently returning
+   * fallback-only keys. A healthy primary that legitimately has no key for `keyId` still returns
+   * configured fallback keys.
+   */
+  async getStrictReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
+    if (!keyId) return []
+    if (!this.usesStrictWriteKeys()) {
+      if (typeof this.kms.getStrictTenantReadDeks === 'function') {
+        const current = await this.currentReadDek(keyId)
+        const listed = await this.kms.getStrictTenantReadDeks(keyId)
+        if (!current) return listed
+        return [current, ...listed.filter((dek) => dek.key !== current.key)]
+      }
+      return this.getReadDeks(keyId)
+    }
+    if (this.kms.isConfigured?.() === false) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+    const primary = await this.lookupStrictWriteDek(keyId, false)
+    const others = await this.getOtherReadDeks(keyId, primary)
+    if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
+    return others
+  }
+
+  /**
    * Lists the other read keys once per tenant and current key, like `getDek`: a process-wide entry
    * that expires with the current key, shared by concurrent callers. A service built per
    * EntityManager gets its own KMS client, so listing per call made a live Vault read each time —

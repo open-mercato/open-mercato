@@ -505,7 +505,10 @@ export class BasicQueryEngine implements QueryEngine {
     const table = resolveEntityTableName(this.em, entity)
     const db = this.getDb()
     let usedSearchTokens = false
-    let cachedSearchTokenMode: SearchTokenStorageMode | undefined
+    const observedSearchTokenModes = new Set<SearchTokenStorageMode>()
+    const recordSearchTokenMode = (mode: SearchTokenStorageMode | undefined): void => {
+      if (mode !== undefined) observedSearchTokenModes.add(mode)
+    }
     try {
 
     const qualify = (col: string) => `${table}.${col}`
@@ -576,7 +579,7 @@ export class BasicQueryEngine implements QueryEngine {
         keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
       usedSearchTokens = true
-      cachedSearchTokenMode = sharedNotIlikeCompactContext.storageMode
+      recordSearchTokenMode(sharedNotIlikeCompactContext?.storageMode)
       return sharedNotIlikeCompactContext
     }
 
@@ -759,7 +762,7 @@ export class BasicQueryEngine implements QueryEngine {
         keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
       usedSearchTokens = true
-      cachedSearchTokenMode = compactTokenContext.storageMode
+      recordSearchTokenMode(compactTokenContext?.storageMode)
     }
     const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
     if (searchFilters.length) {
@@ -958,7 +961,7 @@ export class BasicQueryEngine implements QueryEngine {
         keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
       usedSearchTokens = true
-      cachedSearchTokenMode = joinedCompactContext.storageMode
+      recordSearchTokenMode(joinedCompactContext?.storageMode)
       const joinedIdIsUuid = (await this.getColumnType(join.table, 'id')) === 'uuid'
       const result = this.applySearchTokens(builder, {
         entity: join.entityId,
@@ -1936,12 +1939,12 @@ export class BasicQueryEngine implements QueryEngine {
       if (
         !retriedSearchTokenMode
         && usedSearchTokens
-        && cachedSearchTokenMode !== undefined
-        && isSearchTokenSchemaMismatchError(err, cachedSearchTokenMode)
+        && observedSearchTokenModes.size > 0
+        && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
         && (db as { isTransaction?: boolean }).isTransaction !== true
       ) {
         const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
-        if (nextMode !== cachedSearchTokenMode) {
+        if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
           return this.queryCore<T>(entity, opts, true)
