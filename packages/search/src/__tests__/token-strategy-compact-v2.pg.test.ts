@@ -15,8 +15,11 @@ import {
 } from '@open-mercato/shared/lib/search/dictionary'
 import {
   clearSearchTokenKeyCache,
+  deriveSearchTokenKeySet,
   hashSearchToken,
   resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
+  type SearchTokenKeyMaterial,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
 import { tokenizeIndexField } from '@open-mercato/shared/lib/search/tokenize'
@@ -210,5 +213,157 @@ describePostgres('TokenSearchStrategy compact_v2 3-arm UNION ALL on PostgreSQL (
         recordId: PERSON_PROFILE_ID,
       }),
     ])
+  })
+
+  it('finds both plaintext and encrypted domain hashes while deduping 1 word across both domains (score <= 1.0)', async () => {
+    const cfg = resolveSearchConfig()
+    const entityTypeId = await ensureSearchTokenEntityTypeId(db, 'customers:customer_deal')
+    const fieldIds = await ensureSearchTokenFieldIds(db, ['title', 'email'])
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: TENANT_A })
+    expect(keySet.plaintext.key.equals(keySet.encrypted.key)).toBe(false)
+
+    const seedWithKey = async (
+      recordId: string,
+      field: 'title' | 'email',
+      text: string,
+      key: SearchTokenKeyMaterial,
+    ) => {
+      const fieldId = fieldIds.get(field)!
+      const { tokens } = tokenizeIndexField(text, cfg, { enablePartials: true })
+      const rows = tokens.map((token) => {
+        const { hash, keyVersion } = hashSearchToken(token, key)
+        return {
+          token_hash: hash,
+          tenant_id: TENANT_A,
+          organization_id: ORG_A,
+          entity_id: recordId,
+          entity_type: entityTypeId,
+          field: fieldId,
+          key_version: keyVersion,
+        }
+      })
+      await db.insertInto('search_tokens').values(rows).execute()
+    }
+
+    const PLAINTEXT_ONLY_ID = randomUUID()
+    const ENCRYPTED_ONLY_ID = randomUUID()
+    const SAME_WORD_BOTH_DOMAINS_ID = randomUUID()
+    const CROSS_DOMAIN_TWO_WORD_ID = randomUUID()
+
+    await seedWithKey(PLAINTEXT_ONLY_ID, 'title', 'Solaris Plaintext', keySet.plaintext)
+    await seedWithKey(ENCRYPTED_ONLY_ID, 'email', 'Solaris Encrypted', keySet.encrypted)
+
+    // Same single word "quantum" indexed under BOTH plaintext AND encrypted domains (2 distinct token_hash values)
+    await seedWithKey(SAME_WORD_BOTH_DOMAINS_ID, 'title', 'Quantum', keySet.plaintext)
+    await seedWithKey(SAME_WORD_BOTH_DOMAINS_ID, 'email', 'Quantum', keySet.encrypted)
+
+    // True 2-word match split across plaintext ("quantum") and encrypted ("photon") domains
+    await seedWithKey(CROSS_DOMAIN_TWO_WORD_ID, 'title', 'Quantum', keySet.plaintext)
+    await seedWithKey(CROSS_DOMAIN_TWO_WORD_ID, 'email', 'Photon', keySet.encrypted)
+
+    const strategy = new TokenSearchStrategy(db)
+
+    // 1. Dual-domain read finds both plaintext-only and encrypted-only records
+    const solarisHits = await strategy.search('Solaris', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['customers:customer_deal'],
+    })
+    expect(solarisHits.map((r) => r.recordId).sort()).toEqual(
+      [PLAINTEXT_ONLY_ID, ENCRYPTED_ONLY_ID].sort(),
+    )
+    for (const hit of solarisHits) {
+      expect(hit.score).toBe(1)
+      expect(hit.partialMatch).toBeUndefined()
+    }
+
+    // 2. Single-word query against record with the word in BOTH domains stays score === 1 (never 2.0)
+    const singleWordHits = await strategy.search('Quantum', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['customers:customer_deal'],
+    })
+    const dualSingleHit = singleWordHits.find((r) => r.recordId === SAME_WORD_BOTH_DOMAINS_ID)
+    expect(dualSingleHit).toBeDefined()
+    expect(dualSingleHit!.score).toBe(1)
+    expect(dualSingleHit!.score).toBeLessThanOrEqual(1)
+    expect(dualSingleHit!.partialMatch).toBeUndefined()
+
+    // 3. Two-word query: 1 word present in BOTH domains CANNOT satisfy a 2-word query
+    const twoWordHits = await strategy.search('Quantum Photon', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['customers:customer_deal'],
+    })
+    expect(twoWordHits).toHaveLength(2)
+    expect(twoWordHits[0]).toMatchObject({
+      entityId: 'customers:customer_deal',
+      recordId: CROSS_DOMAIN_TWO_WORD_ID,
+      score: 1,
+    })
+    expect(twoWordHits[0]!.partialMatch).toBeUndefined()
+
+    expect(twoWordHits[1]).toMatchObject({
+      entityId: 'customers:customer_deal',
+      recordId: SAME_WORD_BOTH_DOMAINS_ID,
+      score: 0.5,
+      partialMatch: true,
+    })
+
+    // 4. Dual-key rotation (2 DEKs x 2 domains = 4 keys): 1 word under all 4 hashes still cannot satisfy a 2-word query
+    const ROT_TENANT = '33333333-3333-4333-8333-333333333333'
+    const dekOld = Buffer.alloc(32, 0x11)
+    const dekNew = Buffer.alloc(32, 0x22)
+    const oldSet = deriveSearchTokenKeySet(dekOld, { tenantId: ROT_TENANT })
+    const newSet = deriveSearchTokenKeySet(dekNew, { tenantId: ROT_TENANT })
+    const ROT_ONE_WORD_ID = randomUUID()
+    const ROT_TWO_WORD_ID = randomUUID()
+
+    const seedRot = async (recordId: string, field: 'title' | 'email', text: string, key: SearchTokenKeyMaterial) => {
+      const fieldId = fieldIds.get(field)!
+      const { tokens } = tokenizeIndexField(text, cfg, { enablePartials: true })
+      await db.insertInto('search_tokens').values(tokens.map((token) => {
+        const { hash, keyVersion } = hashSearchToken(token, key)
+        return {
+          token_hash: hash,
+          tenant_id: ROT_TENANT,
+          organization_id: ORG_A,
+          entity_id: recordId,
+          entity_type: entityTypeId,
+          field: fieldId,
+          key_version: keyVersion,
+        }
+      })).execute()
+    }
+
+    // 4 distinct hashes for the single word "aurora" across old/new DEKs x plaintext/encrypted domains
+    await seedRot(ROT_ONE_WORD_ID, 'title', 'Aurora', oldSet.plaintext)
+    await seedRot(ROT_ONE_WORD_ID, 'email', 'Aurora', oldSet.encrypted)
+    await seedRot(ROT_ONE_WORD_ID, 'title', 'Aurora', newSet.plaintext)
+    await seedRot(ROT_ONE_WORD_ID, 'email', 'Aurora', newSet.encrypted)
+
+    // True 2-word match across old plaintext ("aurora") and new encrypted ("boreal")
+    await seedRot(ROT_TWO_WORD_ID, 'title', 'Aurora', oldSet.plaintext)
+    await seedRot(ROT_TWO_WORD_ID, 'email', 'Boreal', newSet.encrypted)
+
+    const rotStrategy = new TokenSearchStrategy(db, {
+      encryptionService: {
+        isEnabled: () => true,
+        getReadDeks: async () => [
+          { tenantId: ROT_TENANT, key: dekNew.toString('base64') },
+          { tenantId: ROT_TENANT, key: dekOld.toString('base64') },
+        ],
+      } as never,
+    })
+
+    const rotHits = await rotStrategy.search('Aurora Boreal', {
+      tenantId: ROT_TENANT,
+      organizationId: ORG_A,
+      entityTypes: ['customers:customer_deal'],
+    })
+    expect(rotHits).toHaveLength(2)
+    expect(rotHits[0]).toMatchObject({ recordId: ROT_TWO_WORD_ID, score: 1 })
+    expect(rotHits[0]!.partialMatch).toBeUndefined()
+    expect(rotHits[1]).toMatchObject({ recordId: ROT_ONE_WORD_ID, score: 0.5, partialMatch: true })
   })
 })

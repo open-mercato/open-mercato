@@ -7,11 +7,17 @@ import {
 } from 'kysely'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
-import { clearSearchTokenKeyCache, deriveSearchTokenKey, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
+import {
+  clearSearchTokenKeyCache,
+  deriveSearchTokenKey,
+  deriveSearchTokenKeySet,
+  hashSearchToken,
+} from '@open-mercato/shared/lib/search/tokenKey'
 import {
   invalidateSearchTokenStorageModeCache,
   setSearchTokenStorageModeForTests,
 } from '@open-mercato/shared/lib/search/storageMode'
+import * as searchTokensModule from '@open-mercato/core/modules/query_index/lib/search-tokens'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
 
 jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
@@ -143,9 +149,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(sqlLower).toContain('count(distinct combined.word_slot)')
   })
 
-  it('uses word_slot CASE expression during dual-key rotation so score never exceeds 1.0', async () => {
-    const k1 = deriveSearchTokenKey(Buffer.alloc(32, 1), { tenantId: 't-rot' })
-    const k2 = deriveSearchTokenKey(Buffer.alloc(32, 2), { tenantId: 't-rot' })
+  it('uses word_slot CASE expression across dual-domain keys during steady-state and dual-key rotation so score never exceeds 1.0', async () => {
+    const k1 = deriveSearchTokenKeySet(Buffer.alloc(32, 1), { tenantId: 't-rot' })
+    const k2 = deriveSearchTokenKeySet(Buffer.alloc(32, 2), { tenantId: 't-rot' })
     const encryptionService = {
       isEnabled: () => true,
       getReadDeks: async () => [
@@ -175,13 +181,88 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     })
 
     expect(results[0]?.score).toBe(0.5)
+    expect(results[0]?.score).toBeLessThanOrEqual(1)
     expect(results[0]?.partialMatch).toBe(true)
 
     const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
     expect(mainQuery).toBeDefined()
     expect(mainQuery!.sql.toLowerCase()).toContain('case when')
-    expect(JSON.stringify(mainQuery!.parameters)).toContain(hashSearchToken('alpha', k1).hash)
-    expect(JSON.stringify(mainQuery!.parameters)).toContain(hashSearchToken('alpha', k2).hash)
+
+    const alphaExpected = [
+      hashSearchToken('alpha', k1.plaintext).hash,
+      hashSearchToken('alpha', k1.encrypted).hash,
+      hashSearchToken('alpha', k2.plaintext).hash,
+      hashSearchToken('alpha', k2.encrypted).hash,
+    ]
+    const betaExpected = [
+      hashSearchToken('beta', k1.plaintext).hash,
+      hashSearchToken('beta', k1.encrypted).hash,
+      hashSearchToken('beta', k2.plaintext).hash,
+      hashSearchToken('beta', k2.encrypted).hash,
+    ]
+    // Each word gets 4 candidate hashes (2 DEKs x 2 domains) in its word_slot WHEN clause,
+    // and the outer ANY() filter receives all 8 distinct hashes.
+    expect(mainQuery!.parameters).toContainEqual(alphaExpected)
+    expect(mainQuery!.parameters).toContainEqual(betaExpected)
+    expect(mainQuery!.parameters).toContainEqual([...alphaExpected, ...betaExpected])
+  })
+
+  it('sends both plaintext and encrypted domain hashes in steady-state (1 DEK -> 2 keys) and keeps score <= 1.0', async () => {
+    const dek = Buffer.alloc(32, 7)
+    const plainKey = deriveSearchTokenKey(dek, { tenantId: 't-steady' }, 'plaintext')
+    const encKey = deriveSearchTokenKey(dek, { tenantId: 't-steady' }, 'encrypted')
+    expect(plainKey.key.equals(encKey.key)).toBe(false)
+
+    const encryptionService = {
+      isEnabled: () => true,
+      getReadDeks: async () => [{ tenantId: 't-steady', key: dek.toString('base64') }],
+    }
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [{ id: 2, name: 'customers:customer_person_profile' }]
+      }
+      return [
+        {
+          entity_type: 'customers:customer_person_profile',
+          entity_id: '00000000-0000-4000-8000-000000000003',
+          organization_id: null,
+          match_count: sqlText.toLowerCase().includes('0::integer as word_slot') ? '1' : '2',
+        },
+      ]
+    })
+
+    const strategy = new TokenSearchStrategy(db, { encryptionService: encryptionService as never })
+    const results = await strategy.search('alpha beta', {
+      tenantId: 't-steady',
+      entityTypes: ['customers:customer_person_profile'],
+    })
+
+    expect(results[0]?.score).toBe(1)
+    expect(results[0]?.partialMatch).toBeUndefined()
+
+    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    expect(mainQuery).toBeDefined()
+    expect(mainQuery!.sql.toLowerCase()).toContain('case when')
+    const alphaHashes = [hashSearchToken('alpha', plainKey).hash, hashSearchToken('alpha', encKey).hash]
+    const betaHashes = [hashSearchToken('beta', plainKey).hash, hashSearchToken('beta', encKey).hash]
+    expect(mainQuery!.parameters).toContainEqual(alphaHashes)
+    expect(mainQuery!.parameters).toContainEqual(betaHashes)
+    expect(mainQuery!.parameters).toContainEqual([...alphaHashes, ...betaHashes])
+
+    // Single-word query also sends both domain hashes while word_slot collapses to 0::integer (score <= 1.0).
+    const beforeSingle = executed.length
+    const singleResults = await strategy.search('alpha', {
+      tenantId: 't-steady',
+      entityTypes: ['customers:customer_person_profile'],
+    })
+    const singleQuery = executed.slice(beforeSingle).find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    expect(singleQuery).toBeDefined()
+    expect(singleQuery!.sql.toLowerCase()).toContain('0::integer as word_slot')
+    expect(singleQuery!.parameters).toContainEqual(alphaHashes)
+    expect(singleResults).toHaveLength(1)
+    expect(singleResults[0]?.score).toBe(1)
+    expect(singleResults[0]?.partialMatch).toBeUndefined()
   })
 
   it('purge serializes compact_v2 and shadow search_tokens_v2 deletes with sorted advisory locks', async () => {
@@ -416,5 +497,175 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(deleteQuery).toBeDefined()
     expect(deleteQuery!.sql.toLowerCase()).toContain('"field" in')
     expect(deleteQuery!.parameters).toContain(7)
+  })
+
+  it('index() and bulkIndex() always resolve encrypted base fields via getEncryptedFieldNames when TENANT_DATA_ENCRYPTION is enabled, even with zero enum/meta fields', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantId = '00000000-0000-4000-8000-000000000099'
+    const orgId = '00000000-0000-4000-8000-0000000000aa'
+    const recordId1 = '00000000-0000-4000-8000-000000000061'
+    const recordId2 = '00000000-0000-4000-8000-000000000062'
+
+    const getEncryptedFieldNames = jest.fn(async () => ['first_name', 'primaryEmail'])
+    const replaceSingleSpy = jest
+      .spyOn(searchTokensModule, 'replaceSearchTokensForRecord')
+      .mockResolvedValue(undefined)
+    const replaceBatchSpy = jest
+      .spyOn(searchTokensModule, 'replaceSearchTokensForBatch')
+      .mockResolvedValue(undefined)
+
+    const { db } = createCapturingDb(() => [])
+    const strategy = new TokenSearchStrategy(db, {
+      encryptionService: { getEncryptedFieldNames } as never,
+    })
+
+    // Doc has zero enum/metadata fields (only `first_name` and `title`)
+    await strategy.index({
+      entityId: 'customers:customer_person_profile',
+      recordId: recordId1,
+      tenantId,
+      organizationId: orgId,
+      fields: { first_name: 'Ada', title: 'Engineer' },
+    })
+
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith(
+      'customers:customer_person_profile',
+      tenantId,
+      null,
+      { ignoreRuntimeHealth: true },
+    )
+    expect(replaceSingleSpy).toHaveBeenCalledTimes(1)
+    const singlePayload = replaceSingleSpy.mock.calls[0]![1]
+    expect(singlePayload.encryptedFields).toBeInstanceOf(Set)
+    expect(singlePayload.encryptedFields!.has('first_name')).toBe(true)
+    expect(singlePayload.encryptedFields!.has('firstname')).toBe(true)
+    expect(singlePayload.encryptedFields!.has('primary_email')).toBe(true)
+    expect(singlePayload.encryptedFields!.has('primaryemail')).toBe(true)
+
+    getEncryptedFieldNames.mockClear()
+
+    // bulkIndex() with two records of the same entity+tenant calls getEncryptedFieldNames once (cached per batch)
+    await strategy.bulkIndex([
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId: recordId1,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Ada' },
+      },
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId: recordId2,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Grace' },
+      },
+    ])
+
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    expect(replaceBatchSpy).toHaveBeenCalledTimes(1)
+    const batchPayloads = replaceBatchSpy.mock.calls[0]![1]
+    expect(batchPayloads).toHaveLength(2)
+    for (const payload of batchPayloads) {
+      expect(payload.encryptedFields).toBeInstanceOf(Set)
+      expect(payload.encryptedFields!.has('first_name')).toBe(true)
+      expect(payload.encryptedFields!.has('primary_email')).toBe(true)
+    }
+
+    // Without encryptionService while encryption is enabled, fail closed with encryptedFields: null
+    replaceSingleSpy.mockClear()
+    const strategyWithoutLookup = new TokenSearchStrategy(db)
+    await strategyWithoutLookup.index({
+      entityId: 'customers:customer_person_profile',
+      recordId: recordId1,
+      tenantId,
+      organizationId: orgId,
+      fields: { first_name: 'Ada' },
+    })
+    expect(replaceSingleSpy.mock.calls[0]![1].encryptedFields).toBeNull()
+  })
+
+  it('gates custom-field def.encrypted and base getEncryptedFieldNames lookup on isTenantDataEncryptionEnabled()', async () => {
+    const tenantId = '00000000-0000-4000-8000-000000000099'
+    const orgId = '00000000-0000-4000-8000-0000000000aa'
+    const recordId = '00000000-0000-4000-8000-000000000077'
+
+    const getEncryptedFieldNames = jest.fn(async () => ['first_name'])
+    const replaceSingleSpy = jest
+      .spyOn(searchTokensModule, 'replaceSearchTokensForRecord')
+      .mockResolvedValue(undefined)
+    const replaceBatchSpy = jest
+      .spyOn(searchTokensModule, 'replaceSearchTokensForBatch')
+      .mockResolvedValue(undefined)
+
+    const { db } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        return [
+          {
+            key: 'secret_note',
+            kind: 'multiline',
+            config_json: { encrypted: true },
+            organization_id: null,
+            tenant_id: tenantId,
+            updated_at: new Date('2026-01-01T00:00:00.000Z'),
+          },
+        ]
+      }
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db, {
+      encryptionService: { getEncryptedFieldNames } as never,
+    })
+
+    // Encryption ON: both base encrypted fields and cf:secret_note (def.encrypted === true) are included
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    await strategy.index({
+      entityId: 'customers:customer_person_profile',
+      recordId,
+      tenantId,
+      organizationId: orgId,
+      fields: { first_name: 'Ada', cf_secret_note: 'classified' },
+    })
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    const onPayload = replaceSingleSpy.mock.calls[0]![1]
+    expect(onPayload.encryptedFields).toBeInstanceOf(Set)
+    expect(onPayload.encryptedFields!.has('first_name')).toBe(true)
+    expect(onPayload.encryptedFields!.has('cf:secret_note')).toBe(true)
+    expect(onPayload.multilineCustomFields?.has('cf:secret_note')).toBe(true)
+
+    // Encryption OFF: def.encrypted is gated off (not added to encryptedFields) and getEncryptedFieldNames is skipped,
+    // while multilineCustomFields still tracks def.kind === 'multiline'.
+    getEncryptedFieldNames.mockClear()
+    replaceSingleSpy.mockClear()
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    await strategy.index({
+      entityId: 'customers:customer_person_profile',
+      recordId,
+      tenantId,
+      organizationId: orgId,
+      fields: { first_name: 'Ada', cf_secret_note: 'plaintext-now' },
+    })
+    expect(getEncryptedFieldNames).not.toHaveBeenCalled()
+    const offPayload = replaceSingleSpy.mock.calls[0]![1]
+    expect(offPayload.encryptedFields).toBeInstanceOf(Set)
+    expect(offPayload.encryptedFields!.size).toBe(0)
+    expect(offPayload.multilineCustomFields?.has('cf:secret_note')).toBe(true)
+
+    await strategy.bulkIndex([
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Ada', cf_secret_note: 'plaintext-now' },
+      },
+    ])
+    expect(getEncryptedFieldNames).not.toHaveBeenCalled()
+    const offBatchPayload = replaceBatchSpy.mock.calls[0]![1][0]!
+    expect(offBatchPayload.encryptedFields).toBeInstanceOf(Set)
+    expect(offBatchPayload.encryptedFields!.size).toBe(0)
+    expect(offBatchPayload.multilineCustomFields?.has('cf:secret_note')).toBe(true)
   })
 })
