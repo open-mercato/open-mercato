@@ -4,7 +4,7 @@ import { BasicQueryEngine } from '../engine'
 import { normalizeFilters } from '../join-utils'
 import { buildNotIlikePredicate, prepareNotIlikeFilters } from '../not-ilike'
 import { resolveSearchConfig } from '../../search/config'
-import { tokenizeText } from '../../search/tokenize'
+import { hashToken, tokenizeStrictQuery } from '../../search/tokenize'
 
 const database = new Kysely<Record<string, Record<string, unknown>>>({ dialect: {
   createAdapter: () => new PostgresAdapter(), createDriver: () => new DummyDriver(),
@@ -73,7 +73,7 @@ describe('BasicQueryEngine text negation', () => {
     expect(compiled.sql).not.toContain('not ilike')
     expect(compiled.parameters).toEqual(expect.arrayContaining([
       'customers:customer_entity', 'display_name', 'tenant-1', 'org-1', 2,
-      ...tokenizeText('%Daniel Harris%', config).hashes,
+      ...tokenizeStrictQuery('%Daniel Harris%', config).hashes,
     ]))
     expect(compiled.parameters.filter((parameter) => parameter === 'tenant-1')).toHaveLength(2)
     expect(compiled.parameters.filter((parameter) => parameter === 'display_name')).toHaveLength(2)
@@ -89,6 +89,44 @@ describe('BasicQueryEngine text negation', () => {
   test('rejects unavailable encrypted token search instead of comparing ciphertext', async () => {
     await expect(valueFor('%Daniel%', ['display_name'], false)).rejects.toThrow(TypeError)
     await expect(valueFor('%x%', null)).rejects.toThrow(TypeError)
+  })
+
+  test('encrypted negation uses tokenizeStrictQuery: single hash for Lina and partial-aware deduplication for lin lina', async () => {
+    const partialCfg = { ...resolveSearchConfig(), minTokenLength: 3, enablePartials: true }
+    const exactCfg = { ...resolveSearchConfig(), minTokenLength: 3, enablePartials: false }
+    const compileWith = async (pattern: string, searchConfig: typeof partialCfg) => {
+      const filters = normalizeFilters({ display_name: { $not: { $ilike: pattern } } })
+      await prepareNotIlikeFilters(filters, async (field) => ({
+        field,
+        entity: 'customers:customer_entity',
+        recordIdColumn: 'base.id',
+        organizationIdColumn: 'base.organization_id',
+        tenantId: 'tenant-1',
+        organizationScope: { ids: ['org-1'], includeNull: true },
+        searchEnabled: true,
+        searchConfig,
+        encryptedFields: ['displayName'],
+      }))
+      return engine.applyColumnOp(base(), 'base.display_name', 'not_ilike', filters[0].value).compile()
+    }
+
+    const linaHash = hashToken('lina', partialCfg)
+    const linHash = hashToken('lin', partialCfg)
+
+    const linaCompiled = await compileWith('%Lina%', partialCfg)
+    expect(linaCompiled.parameters).toContain(linaHash)
+    expect(linaCompiled.parameters).not.toContain(linHash)
+    expect(linaCompiled.parameters.at(-1)).toBe(1)
+
+    const linLinaPartial = await compileWith('%lin lina%', partialCfg)
+    expect(linLinaPartial.parameters).toContain(linaHash)
+    expect(linLinaPartial.parameters).not.toContain(linHash)
+    expect(linLinaPartial.parameters.at(-1)).toBe(1)
+
+    const linLinaExact = await compileWith('%lin lina%', exactCfg)
+    expect(linLinaExact.parameters).toContain(hashToken('lin', exactCfg))
+    expect(linLinaExact.parameters).toContain(hashToken('lina', exactCfg))
+    expect(linLinaExact.parameters.at(-1)).toBe(2)
   })
 
   test('plain SQL negation retains SQL-null exclusion', () => {
