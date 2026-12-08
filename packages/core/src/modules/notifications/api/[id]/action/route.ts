@@ -40,7 +40,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       },
       () => service.executeAction(id, input, {
         ...scope,
-        organizationIds: ctx.organizationScope?.selectionRejected ? [] : scope.organizationIds,
+        organizationIds: scope.selectionRejected ? [] : scope.organizationIds,
         request: req,
       }),
     )
