@@ -8546,3 +8546,9 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+
+<a id="blocklisted-fields-in-the-stored-index-document-2026-08-28"></a>
+
+### Blocklisted Fields in the Stored Index Document (2026-08-28)
+
+ADDITIVE `stripBlocklistedDocFields` (`@open-mercato/shared/lib/search/config`); deliberate narrowing: `buildIndexDocument`/`buildIndexDoc` no longer store keys on the global search blocklist in `entity_indexes.doc`. Signatures, `search_text`/`search_tokens`, entity-scoped entries and `cf:`/`l10n:` keys unchanged. No bridge: it would mean keeping the credential stored. [Contract table, commitments and migration](.ai/specs/2026-08-28-blocklisted-fields-in-the-stored-index-document.md#migration--backward-compatibility) · [upgrade note](#blocklisted-fields-are-no-longer-stored-in-the-index-document-5759).

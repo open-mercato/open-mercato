@@ -379,6 +379,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
+- [Blocklisted Fields in the Stored Index Document (2026-08-28)](UPGRADE_NOTES.md#blocklisted-fields-in-the-stored-index-document-2026-08-28)
 
 ---
 
@@ -409,10 +410,6 @@ These records remain part of this contract: their surfaces, classifications and 
 **Why the deprecation protocol does not apply.** The server discloses both fields compared by the removed request shape. A bridge would keep login MFA and sudo step-up bypassable for another minor release.
 
 **Migration path.** Send `startAuthentication()` output as `payload.response`. The first-party `PasskeyChallengeVerify` component already does, so shipped UIs are unaffected. Credentials enrolled through the setup path's client-supplied `publicKey` shortcut are **not** reliably rendered unusable by this change — depending on what the client supplied, such a row holds either a key nobody can sign with or a keypair the enroller controls, and the second kind produces assertions this change accepts. That shortcut is a separate open surface (#5296); operator-facing remediation is in [`UPGRADE_NOTES.md`][up].
-
-## Blocklisted Fields in the Stored Index Document (2026-08-28)
-
-ADDITIVE `stripBlocklistedDocFields` (`@open-mercato/shared/lib/search/config`); deliberate narrowing: `buildIndexDocument`/`buildIndexDoc` no longer store keys on the global search blocklist in `entity_indexes.doc`. Signatures, `search_text`/`search_tokens`, entity-scoped entries and `cf:`/`l10n:` keys unchanged. No bridge: it would mean keeping the credential stored. [Contract table, commitments and migration](.ai/specs/2026-08-28-blocklisted-fields-in-the-stored-index-document.md#migration--backward-compatibility).
 
 ## Query-index scope (2026-08-28)
 

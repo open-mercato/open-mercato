@@ -192,8 +192,9 @@ harmless.)
 
 ## Migration & Backward Compatibility
 
-No API changes; `stripBlocklistedDocFields` is a new export. The dated entry in
-[`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md) points here.
+No API changes; `stripBlocklistedDocFields` is a new export. The change record in
+[`UPGRADE_NOTES.md`](../../UPGRADE_NOTES.md#blocklisted-fields-in-the-stored-index-document-2026-08-28),
+indexed from [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md), points here.
 
 | Surface | Change | Classification |
 |---------|--------|----------------|
@@ -290,3 +291,8 @@ clone that has never been built.
   was blocklisted survived later writes, because the per-record rewrite deletes only
   the document's own fields. `upsertIndexRow()` now deletes those rows (see *Token
   rows of a stripped key*).
+- **2026-12-08** — Brought onto current `main`. The dated record moved from
+  `BACKWARD_COMPATIBILITY.md` to `UPGRADE_NOTES.md` § Compatibility change records, with an
+  index line left behind (the layout #11665 introduced). OMH-030's context budget therefore
+  stays at `main`'s value. A failed token cleanup for stripped keys is now recorded like the
+  other token-maintenance failures in `upsertIndexRow()`.
