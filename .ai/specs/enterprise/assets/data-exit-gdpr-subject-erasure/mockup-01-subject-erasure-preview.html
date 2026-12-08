@@ -276,7 +276,7 @@
     <div class="card">
       <div class="card-head">
         <h2 class="card-title">2. Per-Module Impact Preview (Dry Run)</h2>
-        <span style="font-size: 12px; color: var(--muted)">Execution order: Dependants → Roots → Central Side Effects</span>
+        <span style="font-size: 12px; color: var(--muted)">Driver phases: Dependants → Roots → Post-Erase Drivers</span>
       </div>
       <table>
         <thead>
@@ -307,12 +307,12 @@
             <td><code>other_party</code> shared deal · fallback available</td>
           </tr>
           <tr>
-            <td><strong>entities.custom_field_values</strong><div style="font-size:12px;color:var(--muted)">entities</div></td>
+            <td><strong>entities.custom_field_values</strong> (post_erase)<div style="font-size:12px;color:var(--muted)">entities</div></td>
             <td class="mono">custom_field_values</td>
             <td><span class="badge b-delete">Hard Delete</span></td>
             <td>14 (incl. 2 soft-deleted)</td>
             <td>0</td>
-            <td>Physical delete via <code>entitiesPrivacyService</code></td>
+            <td>Owned by <code>entities</code> driver (<code>postErase</code>)</td>
           </tr>
           <tr>
             <td><strong>customer_accounts.users</strong> (root)<div style="font-size:12px;color:var(--muted)">customer_accounts</div></td>
@@ -334,11 +334,11 @@
       </table>
 
       <div style="margin-top: 16px;">
-        <div class="card-title" style="font-size: 13px; margin-bottom: 6px;">Central Idempotent Side Effects (Applied Once After Handlers)</div>
+        <div class="card-title" style="font-size: 13px; margin-bottom: 6px;">Per-Module Post-Erase Drivers (Registered via <code>privacy.ts</code>)</div>
         <div class="side-effects">
-          <div class="se-box"><div class="se-title">Audit History Strip</div><div class="se-sub">~44 touched refs · <code>stripped_at</code> set, actor/time kept</div></div>
-          <div class="se-box"><div class="se-title">Attachments &amp; Blobs</div><div class="se-sub">5 files purged · invoice PDFs preserved</div></div>
-          <div class="se-box"><div class="se-title">Search &amp; Vector Purge</div><div class="se-sub">Meilisearch + pgvector + <code>search_tokens</code> direct delete</div></div>
+          <div class="se-box"><div class="se-title"><code>audit_logs</code> Driver</div><div class="se-sub">~44 touched refs · <code>stripped_at</code> set, actor/time kept</div></div>
+          <div class="se-box"><div class="se-title"><code>attachments</code> Driver</div><div class="se-sub">5 files purged · invoice PDFs preserved</div></div>
+          <div class="se-box"><div class="se-title"><code>query_index</code> &amp; <code>search</code> Drivers</div><div class="se-sub">Meilisearch + pgvector + <code>search_tokens</code> direct delete</div></div>
           <div class="se-box"><div class="se-title">Erasure Certificate</div><div class="se-sub">PII-free JSON + SHA-256 · non-expiring proof</div></div>
         </div>
       </div>
