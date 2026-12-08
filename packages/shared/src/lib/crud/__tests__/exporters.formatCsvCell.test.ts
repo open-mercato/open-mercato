@@ -21,6 +21,10 @@ describe('formatCsvCell', () => {
     expect(formatCsvCell('line\rbreak')).toBe('"line\rbreak"')
   })
 
+  it('neutralizes a spreadsheet text marker after an alternate separator', () => {
+    expect(formatCsvCell('Contact;@')).toBe('"Contact;\'@"')
+  })
+
   it('leaves real numbers untouched, including negatives', () => {
     expect(formatCsvCell(-5)).toBe('-5')
     expect(formatCsvCell(0)).toBe('0')

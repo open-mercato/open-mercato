@@ -40,10 +40,7 @@ function escapeCsv(value: string): string {
 }
 
 function neutralizeSpreadsheetFormula(value: string): string {
-  if (/^[=+\-@\t\r\n]/.test(value)) {
-    return `'${value}`
-  }
-  return value
+  return value.replace(/(^|; *)(?=[=+\-@\t\r\n])/g, "$1'")
 }
 
 function normalizeCsvValue(value: unknown): string {
