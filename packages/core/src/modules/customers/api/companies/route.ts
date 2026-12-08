@@ -28,7 +28,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
   createCustomersCrudOpenApi,
@@ -51,6 +51,7 @@ import {
   loadRelationshipTypesByCompanyIds,
   rewriteCompanyRelationshipTypeFilterRules,
 } from '../../lib/companyRelationshipTypes'
+import { COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD } from '../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -126,6 +127,46 @@ const companyListJoins = (): QueryJoinEdge[] => [
   },
 ]
 
+const companyListFields = [
+  'id',
+  'display_name',
+  'description',
+  'owner_user_id',
+  'created_by_user_id',
+  'primary_email',
+  'primary_phone',
+  'status',
+  'is_active',
+  'lifecycle_stage',
+  'source',
+  'next_interaction_at',
+  'next_interaction_name',
+  'next_interaction_ref_id',
+  'next_interaction_icon',
+  'next_interaction_color',
+  'organization_id',
+  'tenant_id',
+  'kind',
+  'created_at',
+  'updated_at',
+]
+const companyAdvancedFilterFields = [
+  'company_profile.legal_name',
+  'company_profile.brand_name',
+  'company_profile.domain',
+  'company_profile.website_url',
+  'company_profile.industry',
+  'company_profile.size_bucket',
+  'company_profile.annual_revenue',
+  'company_hierarchy.parent_company_id',
+  'tag_assignments.tag_id',
+  COMPANY_RELATIONSHIP_TYPE_FILTER_FIELD,
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  companyListFields, companyAdvancedFilterFields,
+  { allowCustomFields: true },
+)
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -142,29 +183,8 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.customers.customer_entity,
-    fields: [
-      'id',
-      'display_name',
-      'description',
-      'owner_user_id',
-      'created_by_user_id',
-      'primary_email',
-      'primary_phone',
-      'status',
-      'is_active',
-      'lifecycle_stage',
-      'source',
-      'next_interaction_at',
-      'next_interaction_name',
-      'next_interaction_ref_id',
-      'next_interaction_icon',
-      'next_interaction_color',
-      'organization_id',
-      'tenant_id',
-      'kind',
-      'created_at',
-      'updated_at',
-    ],
+    fields: companyListFields,
+    advancedFilterFields: companyAdvancedFilterFields,
     sortFieldMap: {
       name: 'display_name',
       displayName: 'display_name',
@@ -179,7 +199,7 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const tree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
+      const tree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
       const advancedFilterTree = tree && hasCompanyRelationshipTypeFilterRule(tree)
         ? await rewriteCompanyRelationshipTypeFilterRules(tree, await resolveCompanyListScope(ctx))
         : tree
@@ -369,6 +389,7 @@ const crud = makeCrudRoute({
             query,
             em,
             tenantId: ctx.auth?.tenantId ?? null,
+            allowsField: ctx.listFieldPolicy?.allows,
           })
           Object.assign(filters, cfFilters)
         } catch (err) {

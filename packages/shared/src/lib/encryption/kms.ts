@@ -13,6 +13,9 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
+import { notifyDekInvalidated } from './dekInvalidation'
+
+export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -298,6 +301,7 @@ class FallbackKmsService implements KmsService {
   invalidateDek(tenantId: string): void {
     this.primary.invalidateDek?.(tenantId)
     this.fallback?.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
@@ -381,6 +385,27 @@ function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string
   return derivation
 }
 
+/**
+ * Derive a deterministic tenant/system DEK from an explicit secret (such as
+ * `TENANT_DATA_ENCRYPTION_OLD_KEY` during rotation dual-read) using the shared
+ * bounded TTL memo (`derivedTenantKeys`, async `crypto.pbkdf2`, 15 min TTL,
+ * 1,000 cap) instead of constructing a per-call `DerivedKmsService` or unbounded map.
+ */
+export async function deriveTenantDekWithSecret(
+  secret: string,
+  keyId: string,
+): Promise<TenantDek | null> {
+  const normalized = normalizeEnv(secret)
+  if (!normalized || !keyId) return null
+  const root = crypto.createHash('sha256').update(normalized).digest()
+  const rootFingerprint = fingerprintDerivedRoot(root)
+  return {
+    tenantId: keyId,
+    key: await deriveTenantKey(root, rootFingerprint, keyId),
+    fetchedAt: Date.now(),
+  }
+}
+
 class DerivedKmsService implements KmsService {
   private root: Buffer
   private readonly rootFingerprint: string
@@ -431,6 +456,11 @@ export class HashicorpVaultKmsService extends VaultKmsClient implements KmsServi
 
   describeMode(): KmsMode {
     return 'vault'
+  }
+
+  override invalidateDek(tenantId: string): void {
+    super.invalidateDek(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
