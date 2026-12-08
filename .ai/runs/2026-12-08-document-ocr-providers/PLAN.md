@@ -21,7 +21,7 @@
 | 3 | 3.3 | Create @open-mercato/ocr-provider-azure package (Vision Read, Document Intelligence, OpenAI Vision) | inline | done | committed |
 | 3 | 3.4 | Create @open-mercato/ocr-provider-google package (Cloud Vision, Gemini Vision) | inline | done | committed |
 | 3 | 3.5 | Create @open-mercato/ocr-provider-claude package (Messages API + hardened CLI) | inline | done | committed |
-| 3 | 3.6 | Create @open-mercato/ocr-provider-antigravity and @open-mercato/ocr-provider-codex packages | inline | todo | |
+| 3 | 3.6 | Create @open-mercato/ocr-provider-antigravity and @open-mercato/ocr-provider-codex packages | inline | done | committed |
 | 4 | 4.1 | Wire attachments host facade, upload/worker stale-job guard, structure OCR provenance, and agent orchestrator | inline | todo | |
 | 4 | 4.2 | Add partition processing disclosure leaf, server snapshot, i18n, and UI/integration tests | inline | todo | |
 | 4 | 4.3 | Wire app/template registries, template-sync transform, package.json, docs, and Delta archive | inline | todo | |
