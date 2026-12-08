@@ -84,11 +84,17 @@ export function normalizeOpenBaoSetting(value: string | undefined): string {
 }
 
 export function trimSlashes(value: string): string {
-  return value.replace(/^\/+|\/+$/g, '')
+  let start = 0
+  let end = value.length
+  while (start < end && value.charCodeAt(start) === 47) start += 1
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1
+  return value.slice(start, end)
 }
 
 export function trimTrailingSlashes(value: string): string {
-  return value.replace(/\/+$/, '')
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1
+  return value.slice(0, end)
 }
 
 export function buildOpenBaoScopeContext(input: {
@@ -192,11 +198,11 @@ export class OpenBaoKmsClient {
     }
   }
 
-  private resolveToken(): string {
+  private async resolveToken(): Promise<string> {
     if (this.tokenFile) {
       let token: string
       try {
-        token = fs.readFileSync(this.tokenFile, 'utf8').trim()
+        token = (await fs.promises.readFile(this.tokenFile, 'utf8')).trim()
       } catch (error) {
         throw new OpenBaoKmsError('unauthorized', '[internal] OpenBao token file could not be read.', { cause: error })
       }
@@ -232,7 +238,7 @@ export class OpenBaoKmsClient {
     let lastError: unknown
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const token = this.resolveToken()
+      const token = await this.resolveToken()
       const headers: Record<string, string> = {
         'X-Vault-Token': token,
         Accept: 'application/json',
