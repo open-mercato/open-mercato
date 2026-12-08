@@ -86,7 +86,7 @@ import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
 import { buildQueryParams } from './query-params'
-import { mergeAdvancedFilters } from './advanced-filter-integration'
+import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
 import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
@@ -275,6 +275,7 @@ export type ListConfig<TList> = {
   // fetching and decrypting blobs the list never renders (#2233).
   entityId?: any
   fields?: any[] | ((query: TList, ctx: CrudCtx) => any[])
+  advancedFilterFields?: readonly string[] | ((query: TList, ctx: CrudCtx) => readonly string[])
   /**
    * Map ordinary sort keys to a column or a selector with fallback columns.
    * Requested keys must be own keys; dynamic custom-field selectors remain supported.
@@ -581,6 +582,7 @@ export type CrudCtx = {
   selectedOrganizationId: string | null
   organizationIds: string[] | null
   request?: Request
+  listFieldPolicy?: CrudListFieldPolicy
 }
 
 export type CrudFactoryOptions<TCreate, TUpdate, TList> = {
@@ -1304,9 +1306,10 @@ function buildCrudCacheKey(
     `user:${normalizeTagSegment((ctx.auth?.keyId ?? ctx.auth?.sub) ?? null)}`,
     `query:${serializeSearchParams(url.searchParams)}`,
     `deletedPolicy:${allowWithDeleted ? 'allowed' : 'hidden'}`,
+    'listFieldPolicy:v2',
   ]
   if (Array.from(url.searchParams.keys()).some((key) => key.startsWith('filter['))) {
-    segments.push('advancedFilters:intersection-v2')
+    segments.push('advancedFilters:intersection-v3')
   }
   // The cached list payload already embeds enricher output (enrichment runs before
   // the cache store), so the cache key MUST partition by the set of enrichers a
@@ -2065,6 +2068,85 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
 
+      const resolvedListFields = typeof opts.list.fields === 'function'
+        ? opts.list.fields(validated as TList, ctx)
+        : opts.list.fields
+      const explicitFilterFields = typeof opts.list.advancedFilterFields === 'function'
+        ? opts.list.advancedFilterFields(validated as TList, ctx)
+        : opts.list.advancedFilterFields
+      const requestedSortField = resolveSortParams(queryParams, opts.list.defaultSort).sortField
+      const sortFieldMap = opts.list.sortFieldMap
+      const mappedSort = sortFieldMap && Object.hasOwn(sortFieldMap, requestedSortField)
+        ? sortFieldMap[requestedSortField]
+        : requestedSortField
+      const mappedSortField = typeof mappedSort === 'string' ? mappedSort : mappedSort?.field
+      const hasCustomQueryField = (typeof mappedSortField === 'string' && /^cf[:_]/i.test(mappedSortField))
+        || Object.entries(queryParams).some(([key, value]) => (
+          /^cf[:_]/i.test(key) || (
+            typeof value === 'string' && isAdvancedFilterFieldParameter(key) && /^cf[:_]/i.test(value.trim())
+          )
+        ))
+      const usesDefaultOrmProjection = resolvedListFields === undefined
+        && !opts.list.transformItem && !opts.hooks?.afterList
+      const hasAdvancedFilter = Object.keys(validated as Record<string, unknown>).some((key) => key.startsWith('filter['))
+      const emForFieldPolicy = hasCustomQueryField || (usesDefaultOrmProjection && hasAdvancedFilter)
+        ? tryResolve<EntityManager>(ctx.container, 'em')
+        : undefined
+      const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+      const entityProperties = metadataName ? emForFieldPolicy?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+      const propertyEntries = Object.entries(entityProperties ?? {})
+      const nativeFields = propertyEntries.flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
+      const defaultOrmFields = usesDefaultOrmProjection
+        ? propertyEntries
+          .filter(([, property]) => !property.hidden && property.persist !== false && property.kind === 'scalar')
+          .flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
+        : []
+      let registeredCustomFields: Readonly<Record<string, readonly string[]>> | undefined
+      if (hasCustomQueryField && opts.list.entityId) {
+        registeredCustomFields = {}
+        if (emForFieldPolicy && propertyEntries.length > 0 && ctx.auth.tenantId) {
+          const entityIds = new Set([opts.list.entityId as EntityId, ...(opts.list.customFieldSources ?? []).map((source) => source.entityId)])
+          const organizationIds = resolveCfDefIndexOrgCandidates(ctx.organizationIds, ctx.selectedOrganizationId)
+          const relevantDefinitions = await Promise.all([...entityIds].map(async (entityId) => {
+            const definitions = await loadCustomFieldDefinitionIndex({
+              em: emForFieldPolicy,
+              entityIds: entityId,
+              tenantId: ctx.auth?.tenantId,
+              organizationIds,
+              requestScope: ctx,
+            })
+            return [entityId, [...new Set([...definitions.values()].flatMap((summaries) => summaries.map(({ key }) => key)))]] as const
+          }))
+          registeredCustomFields = Object.fromEntries(relevantDefinitions)
+        }
+      }
+      const resolveAllowedQueryField = buildAdvancedFilterFieldResolver(resolvedListFields ?? defaultOrmFields, explicitFilterFields, {
+        allowCustomFields: Boolean(opts.list.entityId),
+        nativeFields,
+        registeredCustomFields: registeredCustomFields ? Object.values(registeredCustomFields).flat() : undefined,
+      })
+      const isAllowedQueryField = (field: string) => resolveAllowedQueryField(field) !== undefined
+      ctx.listFieldPolicy = { allows: isAllowedQueryField, registeredCustomFields }
+      const validatedQuery = validated as Record<string, unknown>
+      const hasDisallowedCustomQueryField = Object.keys(validatedQuery).some((key) =>
+        key.startsWith('cf_') && !resolveLegacyCustomFieldFilter(key, isAllowedQueryField),
+      )
+      if ((!exportFullRequested || interceptorRewroteQuery)
+        && (hasDisallowedCustomQueryField || hasDisallowedAdvancedFilterField(validatedQuery, isAllowedQueryField))) {
+        const { translate } = await resolveTranslations()
+        finishProfile({ result: 'filter_field_unavailable' })
+        return json({
+          error: translate('errors.invalid_input', 'Invalid input'),
+          code: 'CRUD_FILTER_FIELD_UNAVAILABLE',
+        }, { status: 400 })
+      }
+
+      for (const [key, value] of Object.entries(validatedQuery)) {
+        if (typeof value !== 'string' || !isAdvancedFilterFieldParameter(key)) continue
+        const field = resolveAllowedQueryField(value)
+        if (field !== undefined) validatedQuery[key] = field
+      }
+
       // A full export still owes the route's own visibility predicate (#7806, #9015):
       // `buildFilters` carries row-level scope (own records, membership, deny-all), so it
       // always runs. It sees an empty query so only its scope branches apply, not the
@@ -2313,13 +2395,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const hasExplicitSort = [queryParams.sortField, queryParams.sort].some(
           (value) => typeof value === 'string' && value.trim().length > 0,
         )
-        const isMappedSort = !sortFieldMap || Object.hasOwn(sortFieldMap, requestedField)
-        const isCustomSort = /^(?:cf_|cf:)[a-zA-Z0-9_]+$/.test(requestedField)
+        const normalizedRequestedField = normalizeSortFieldSelector(requestedField)
+        const mappedField = resolveSortSelector(requestedField).field
+        const mapsToCustomField = /^cf[:_]/i.test(mappedField)
+        const isMappedSort = sortFieldMap
+          ? Object.hasOwn(sortFieldMap, requestedField) && (!mapsToCustomField || isAllowedQueryField(mappedField))
+          : isAllowedQueryField(normalizedRequestedField)
+        const isCustomSort = readCustomFilterField(normalizedRequestedField) !== null && isAllowedQueryField(normalizedRequestedField)
         const { sortField: sortFieldRaw, sortDir: sortDirRaw } =
           hasExplicitSort && !isMappedSort && !isCustomSort
             ? resolveSortParams({}, opts.list.defaultSort)
             : requestedSort
-        const primarySort = resolveSortSelector(sortFieldRaw)
+        const primarySort = !sortFieldMap && hasExplicitSort && isMappedSort
+          ? { field: resolveAllowedQueryField(normalizedRequestedField) ?? normalizedRequestedField }
+          : resolveSortSelector(sortFieldRaw)
         const sort: Sort[] = [{ ...primarySort, dir: sortDirRaw }]
         if (opts.list.tiebreakSortField) {
           const tiebreakSort = resolveSortSelector(opts.list.tiebreakSortField)
@@ -2379,9 +2468,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           finishProfile({ result: 'empty_scope', cacheStatus, itemCount: 0, total: 0 })
           return response
         }
-        const resolvedListFields = typeof opts.list.fields === 'function'
-          ? (opts.list.fields as (query: any, ctx: CrudCtx) => any[])(validated as any, ctx)
-          : opts.list.fields
         const scopeOnlyColumns = resolvedListFields?.length
           ? enricherRecordScope?.columns.filter((column) => !resolvedListFields.includes(column)) ?? []
           : []
@@ -2392,6 +2478,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           page,
           filters: mergedFilters,
           withDeleted,
+          ...(registeredCustomFields ? { authorizedCustomFields: registeredCustomFields } : {}),
         }
         if (opts.list.customFieldSources) {
           queryOpts.customFieldSources = opts.list.customFieldSources

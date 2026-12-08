@@ -48,6 +48,19 @@ test('runtime user can write generated driver manifest compilation artifacts', a
   assert.match(dockerfile, /chown omuser:omuser \/app\/apps\/mercato\/\.mercato\/generated/)
 })
 
+test('runtime user can write the server start lock and the Next.js cache', async () => {
+  const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  const runner = dockerfile.slice(dockerfile.indexOf('FROM recovery-tools AS runner'))
+  const createUser = runner.slice(runner.indexOf('RUN adduser'), runner.indexOf('USER omuser'))
+
+  assert.match(createUser, /mkdir -p \/app\/apps\/mercato\/\.mercato\/next\/cache/)
+  assert.match(
+    createUser,
+    /chown omuser:omuser \/app\/apps\/mercato\/\.mercato \/app\/apps\/mercato\/\.mercato\/next\/cache/,
+  )
+  assert.doesNotMatch(runner, /chown -R \S+ [^&\n]*\/apps\/mercato\/\.mercato/)
+})
+
 test('Dockerfile installs dependencies from workspace manifests before copying source files', async () => {
   const dockerfile = await readFile(new URL('../../Dockerfile', import.meta.url), 'utf8')
   const manifests = [
