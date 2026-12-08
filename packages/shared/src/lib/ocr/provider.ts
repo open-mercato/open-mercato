@@ -780,7 +780,7 @@ export async function runSandboxedOcrCli(options: RunSandboxedCliOptions): Promi
     const child: ChildProcess = spawn(command.binary, [...command.args], {
       shell: false,
       cwd: options.cwd,
-      env: command.env,
+      env: command.env as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     }) as ChildProcess
 
