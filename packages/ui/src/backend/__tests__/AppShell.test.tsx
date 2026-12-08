@@ -84,10 +84,6 @@ jest.mock('../../frontend/LanguageSwitcher', () => ({
   LanguageSwitcher: () => <div data-testid="language-switcher" />,
 }))
 
-jest.mock('../upgrades/UpgradeActionBanner', () => ({
-  UpgradeActionBanner: () => <div data-testid="upgrade-action-banner" />,
-}))
-
 jest.mock('../devtools', () => ({
   UmesDevToolsPanel: () => null,
 }))
@@ -407,8 +403,10 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
-    const fetchMock = jest.fn().mockResolvedValue(
-      new Response(JSON.stringify({
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
+    const fetchMock = jest.fn(async () => {
+      await navResponseReady
+      return new Response(JSON.stringify({
         brand: {
           name: 'Acme',
           logo: {
@@ -424,8 +422,8 @@ describe('AppShell', () => {
         profilePathPrefixes: [],
         grantedFeatures: [],
         roles: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    ) as typeof fetch
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
     global.fetch = fetchMock
     window.fetch = fetchMock
     ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = fetchMock
@@ -442,13 +440,15 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        const logo = screen.getByAltText('Acme logo')
-        expect(logo).toHaveAttribute('src', logoSrc)
-        expect(logo).toHaveAttribute('data-unoptimized', 'true')
-        expect(logo).toHaveClass('object-contain')
-        expect(logo).not.toHaveClass('rounded-full')
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      const logo = screen.getByAltText('Acme logo')
+      expect(logo).toHaveAttribute('src', logoSrc)
+      expect(logo).toHaveAttribute('data-unoptimized', 'true')
+      expect(logo).toHaveClass('object-contain')
+      expect(logo).not.toHaveClass('rounded-full')
       expect(screen.getByText('Acme')).toBeInTheDocument()
     } finally {
       global.fetch = previousFetch
@@ -462,8 +462,10 @@ describe('AppShell', () => {
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
     const logoSrc = 'https://example.com/acme-wide-logo.webp'
-    const fetchMock = jest.fn().mockResolvedValue(
-      new Response(JSON.stringify({
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
+    const fetchMock = jest.fn(async () => {
+      await navResponseReady
+      return new Response(JSON.stringify({
         brand: {
           name: 'Acme',
           logo: {
@@ -478,8 +480,8 @@ describe('AppShell', () => {
         profilePathPrefixes: [],
         grantedFeatures: [],
         roles: [],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    ) as typeof fetch
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
     global.fetch = fetchMock
     window.fetch = fetchMock
     ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = fetchMock
@@ -496,14 +498,16 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        const logo = screen.getByAltText('Acme logo')
-        expect(logo).toHaveAttribute('src', logoSrc)
-        expect(logo).toHaveAttribute('data-unoptimized', 'true')
-        expect(logo).toHaveClass('object-cover')
-        expect(logo).toHaveClass('rounded-full')
-        expect(logo).not.toHaveClass('object-contain')
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      const logo = screen.getByAltText('Acme logo')
+      expect(logo).toHaveAttribute('src', logoSrc)
+      expect(logo).toHaveAttribute('data-unoptimized', 'true')
+      expect(logo).toHaveClass('object-cover')
+      expect(logo).toHaveClass('rounded-full')
+      expect(logo).not.toHaveClass('object-contain')
     } finally {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch
@@ -553,31 +557,16 @@ describe('AppShell', () => {
     })
   })
 
-  it('renders the upgrade action banner only for users who can manage upgrade actions', () => {
-    const { rerender } = renderWithProviders(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions={false}
-      >
-        <div>Child content</div>
-      </AppShell>,
+  it('passes legacy upgrade banner suppression to the layout injection slot', () => {
+    renderWithProviders(
+      <AppShell groups={groups} canManageUpgradeActions={false}><div>Child content</div></AppShell>,
       { dict },
     )
 
-    expect(screen.queryByTestId('upgrade-action-banner')).not.toBeInTheDocument()
-
-    rerender(
-      <AppShell
-        email="demo@example.com"
-        groups={groups}
-        canManageUpgradeActions
-      >
-        <div>Child content</div>
-      </AppShell>,
-    )
-
-    expect(screen.getByTestId('upgrade-action-banner')).toBeInTheDocument()
+    expect(mockInjectionSpot).toHaveBeenCalledWith(expect.objectContaining({
+      spotId: 'backend:layout:top',
+      context: expect.objectContaining({ canManageUpgradeActions: false }),
+    }))
   })
 
   it('resets breadcrumb to server-provided values when pathname changes', async () => {
@@ -713,6 +702,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -720,6 +710,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav')) {
+        await navResponseReady
         return new Response(JSON.stringify({
           groups: [
             {
@@ -764,10 +755,12 @@ describe('AppShell', () => {
 
       expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'false')
 
-      await waitFor(() => {
-        expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
-        expect(screen.getByText('Users List')).toBeInTheDocument()
+      await act(async () => {
+        resolveNavResponse()
       })
+
+      expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
+      expect(screen.getByText('Users List')).toBeInTheDocument()
     } finally {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch
@@ -1090,6 +1083,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
+    const { promise: navResponseReady, resolve: resolveNavResponse } = Promise.withResolvers<void>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -1097,6 +1091,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav-icon-fallback')) {
+        await navResponseReady
         return new Response(JSON.stringify({
           groups: [
             {
@@ -1140,9 +1135,11 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        expect(screen.getByText('Pay Links')).toBeInTheDocument()
-      }, { timeout: 10_000 })
+      await act(async () => {
+        resolveNavResponse()
+      })
+
+      expect(screen.getByText('Pay Links')).toBeInTheDocument()
 
       const link = screen.getByRole('link', { name: 'Pay Links' })
       expect(link.querySelector('svg.lucide-ticket')).toBeTruthy()
@@ -1158,10 +1155,7 @@ describe('AppShell', () => {
     const previousFetch = global.fetch
     const previousWindowFetch = window.fetch
     const previousOriginalFetch = (window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
-    let resolveFetch: ((response: Response) => void) | null = null
-    const fetchPromise = new Promise<Response>((resolve) => {
-      resolveFetch = resolve
-    })
+    const { promise: navResponse, resolve: resolveNavResponse } = Promise.withResolvers<Response>()
     const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string'
         ? input
@@ -1169,7 +1163,7 @@ describe('AppShell', () => {
           ? input.url
           : input.toString()
       if (url.includes('/api/auth/admin/nav-flicker-regression')) {
-        return fetchPromise
+        return navResponse
       }
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } })
     }) as unknown as typeof fetch
@@ -1197,13 +1191,11 @@ describe('AppShell', () => {
         { dict },
       )
 
-      await waitFor(() => {
-        expect(screen.getAllByTestId('backend-chrome-loading').length).toBeGreaterThan(0)
-      })
+      expect(screen.getAllByTestId('backend-chrome-loading').length).toBeGreaterThan(0)
       expect(screen.queryByText('Stale Link')).toBeNull()
       expect(screen.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'false')
 
-      resolveFetch?.(new Response(JSON.stringify({
+      const response = new Response(JSON.stringify({
         groups: [
           {
             id: 'core',
@@ -1225,11 +1217,12 @@ describe('AppShell', () => {
         profilePathPrefixes: ['/backend/profile/'],
         grantedFeatures: ['auth.*'],
         roles: ['admin'],
-      }), { status: 200, headers: { 'content-type': 'application/json' } }))
-
-      await waitFor(() => {
-        expect(screen.getByText('Fresh Link')).toBeInTheDocument()
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+      await act(async () => {
+        resolveNavResponse(response)
       })
+
+      expect(screen.getByText('Fresh Link')).toBeInTheDocument()
       expect(screen.queryByTestId('backend-chrome-loading')).toBeNull()
       expect(screen.queryByText('Stale Link')).toBeNull()
     } finally {
