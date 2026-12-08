@@ -70,7 +70,12 @@ type AccountStatusLookup =
   | { ok: false }
 
 async function fetchAccountStatus(personEntityId: string): Promise<AccountStatusLookup> {
-  const result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${encodeURIComponent(personEntityId)}&pageSize=1`)
+  let result: Awaited<ReturnType<typeof apiCall>>
+  try {
+    result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${encodeURIComponent(personEntityId)}&pageSize=1`)
+  } catch {
+    return { ok: false }
+  }
   if (!result.ok) return { ok: false }
   const json = result.result as Record<string, unknown> | null
   if (!json || !Array.isArray(json.items)) return { ok: false }

@@ -531,6 +531,33 @@ describe('customer_accounts AccountStatusWidget invite form', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-status', 'person-entity-1'] })
   })
 
+  it('refreshes with neutral feedback when the status verification GET rejects after a completed cancellation', async () => {
+    mockApiCall.mockImplementation(async (url, options) => {
+      if (typeof url === 'string' && url.includes('/api/customer_accounts/admin/users-invite') && options?.method === 'DELETE') {
+        return { ok: true, status: 200, result: { ok: true } } as never
+      }
+      if (typeof url === 'string' && url.includes('/api/customer_accounts/admin/users?personEntityId=')) {
+        throw new TypeError('Failed to fetch')
+      }
+      return { ok: false, status: 500, result: { error: 'unexpected call' } } as never
+    })
+    renderPendingInvitation()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel invitation' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Cancel invitation?' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel invitation' }))
+
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith(
+      'Invitation cancellation requested — the account status could not be verified',
+      'info',
+    ))
+    expect(flashMock).not.toHaveBeenCalledWith('Failed to cancel invitation', 'error')
+    expect(flashMock).not.toHaveBeenCalledWith('Invitation cancelled', 'success')
+    expect(flashMock).not.toHaveBeenCalledWith('This invitation was already accepted — the account is active', 'success')
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-status', 'person-entity-1'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-pending-invitation', 'person-entity-1'] })
+  })
+
   it('keeps a failed cancellation visible and allows retry', async () => {
     mockApiCall.mockResolvedValueOnce({
       ok: false,
