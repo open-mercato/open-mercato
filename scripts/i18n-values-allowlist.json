@@ -13,6 +13,10 @@
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_smtp.credentials.host.placeholder": "smtp.example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "inbox_ops.attachments.size.bytes": "{size} B",
+    "inbox_ops.attachments.size.kilobytes": "{size} KB",
+    "inbox_ops.attachments.size.megabytes": "{size} MB",
+    "inbox_ops.attachments.sourceRefs.withLocation": "{name} ({location})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw"

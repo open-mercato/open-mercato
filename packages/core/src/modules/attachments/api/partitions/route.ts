@@ -11,7 +11,7 @@ import { Attachment, AttachmentPartition } from '../../data/entities'
 import { ensureDefaultPartitions, DEFAULT_ATTACHMENT_PARTITIONS, FORM_LOGO_PARTITION_CODE, sanitizePartitionCode, isPartitionSettingsLocked } from '../../lib/partitions'
 import { attachmentPartitionVisibility } from '../../lib/partitionScope'
 import { resolvePartitionEnvKey } from '../../lib/partitionEnv'
-import { getDeclaredAttachmentAccessRequirements } from '../../lib/access-protection'
+import { getDeclaredAttachmentAccessRequirements, getInitialLibraryExcludedEntities } from '../../lib/access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import { resolveDefaultAttachmentOcrEnabled } from '../../lib/ocrConfig'
@@ -183,6 +183,7 @@ export async function POST(req: Request) {
       const entry = tx.create(AttachmentPartition, {
         code,
         accessResolverRequirements: getDeclaredAttachmentAccessRequirements(code),
+        libraryExcludedEntities: getInitialLibraryExcludedEntities(code),
         title: parsed.data.title.trim(),
         description: parsed.data.description?.trim() ?? null,
         storageDriver: parsed.data.storageDriver ?? 'local',

@@ -2,6 +2,7 @@ import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../par
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment, AttachmentDocumentExtraction, AttachmentPartition } from '../../data/entities'
+import { isOwnerManagedTextAttachment } from '../metadata'
 import type { ExtractionStatus } from './types'
 import type { EnqueueDocumentStructureInput } from './queue'
 
@@ -83,14 +84,17 @@ export async function runDocumentStructureBackfill(
       em,
       Attachment,
       where,
-      { fields: ['id', 'tenantId', 'organizationId', 'partitionCode'], orderBy: { id: 'asc' }, limit: pageSize },
+      { fields: ['id', 'tenantId', 'organizationId', 'partitionCode', 'storageMetadata'], orderBy: { id: 'asc' }, limit: pageSize },
       { tenantId, organizationId },
     )
     if (page.length === 0) break
     cursor = page[page.length - 1].id
     result.scanned += page.length
 
-    const eligible = page.filter((attachment) => partitionFor(attachment.partitionCode, attachment)?.extractDocumentStructure)
+    const eligible = page.filter((attachment) => (
+      partitionFor(attachment.partitionCode, attachment)?.extractDocumentStructure
+      && !isOwnerManagedTextAttachment(attachment.storageMetadata)
+    ))
     const extractions = eligible.length
       ? await findWithDecryption(
           em,
