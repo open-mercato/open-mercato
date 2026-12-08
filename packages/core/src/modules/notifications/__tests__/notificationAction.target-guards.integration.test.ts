@@ -52,6 +52,7 @@ function fixture(actionTarget = staffActionTarget) {
     readAt: null, actionedAt: null, actionTaken: null,
   } as Notification
   const target = { status: 'pending' }
+  let persistedSourceId = sourceEntityId
   let claimed = false
   const updates: Array<Record<string, unknown>> = []
   const em = {
@@ -60,11 +61,17 @@ function fixture(actionTarget = staffActionTarget) {
       updateTable: () => ({
         set: (values: Record<string, unknown>) => {
           updates.push(values)
+          let matchesSource = true
           const chain = {
-            where: () => chain,
+            where: (column: unknown, operator?: string, value?: unknown) => {
+              if (column === 'source_entity_id' && operator === 'is not distinct from') {
+                matchesSource = value === persistedSourceId
+              }
+              return chain
+            },
             executeTakeFirst: async () => {
               if (values.status === 'actioned') {
-                if (claimed) return { numUpdatedRows: BigInt(0) }
+                if (claimed || !matchesSource) return { numUpdatedRows: BigInt(0) }
                 claimed = true
                 calls.push('notification.claim')
               } else {
@@ -124,7 +131,8 @@ function fixture(actionTarget = staffActionTarget) {
   })
   const run = () => POST(request(), { params: Promise.resolve({ id: notification.id }) })
   const service = createNotificationService({ em: em as never, eventBus, commandBus, container })
-  return { run, request, notification, target, calls, updates, commandBus, eventBus, rbac, em,
+  const refreshSource = (id: string) => { persistedSourceId = id }
+  return { run, request, notification, target, calls, updates, commandBus, eventBus, rbac, em, refreshSource,
     notificationValidate, targetValidate, notificationAfter, targetAfter, guards, container, service }
 }
 
@@ -250,6 +258,46 @@ describe('notification action route → service → target mutation guard integr
     }, undefined, { tenantId: scope.tenantId, organizationId: scope.organizationId })
     expect(state.targetValidate).not.toHaveBeenCalled()
     expect(state.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { selectedId: null, filterIds: null },
+    { selectedId: 'other-org', filterIds: ['other-org'] },
+    { selectedId: scope.organizationId, filterIds: [] },
+    { selectedId: scope.organizationId, filterIds: [scope.organizationId], selectionRejected: true },
+  ])('refuses a command outside its selected organization scope (%j)', async (requestScope) => {
+    const state = fixture()
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      tenantId: scope.tenantId, allowedIds: [scope.organizationId], ...requestScope,
+    })
+
+    expect((await state.run()).status).toBe(403)
+    expect(state.rbac.userHasAllFeatures).not.toHaveBeenCalled()
+    expect(state.targetValidate).not.toHaveBeenCalled()
+    expect(state.commandBus.execute).not.toHaveBeenCalled()
+    expect(state.updates).toHaveLength(0)
+  })
+
+  it('refuses a built-in action when its stored source kind differs from the command target', async () => {
+    const state = fixture()
+    state.notification.sourceEntityType = 'staff:team_member'
+    expect((await state.run()).status).toBe(403)
+    expect(state.targetValidate).not.toHaveBeenCalled()
+    expect(state.commandBus.execute).not.toHaveBeenCalled()
+    expect(state.updates).toHaveLength(0)
+  })
+
+  it('does not claim a notification whose stored source changed after validation', async () => {
+    const state = fixture()
+    state.targetValidate.mockImplementationOnce(async () => {
+      state.refreshSource('07a9d427-8ee8-4645-803a-ec66972fca91')
+      return { ok: true, shouldRunAfterSuccess: true }
+    })
+
+    expect((await state.run()).status).toBe(409)
+    expect(state.commandBus.execute).not.toHaveBeenCalled()
+    expect(state.targetAfter).not.toHaveBeenCalled()
+    expect(state.notification.status).toBe('unread')
   })
 
   it('runs the bridged legacy target guard as well as registry guards', async () => {

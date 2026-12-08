@@ -55,6 +55,7 @@ const baseCtx = {
   organizationId: null,
   userId: '2d4a4c33-9c4b-4e39-8e15-0a3cd9a7f432',
 }
+const actionCtx = { ...baseCtx, organizationIds: null }
 
 const createCompileKysely = (): Kysely<any> =>
   new Kysely<any>({
@@ -1082,7 +1083,7 @@ describe('notification service', () => {
     const result = await service.executeAction(
       notification.id,
       { actionId: 'approve', payload: { note: 'ok' } },
-      baseCtx
+      actionCtx
     )
 
     expect(commandBus.execute).toHaveBeenCalledWith(
@@ -1195,7 +1196,7 @@ describe('notification service', () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(notification)
 
     await expect(
-      service.executeAction(notification.id, { actionId: 'approve', payload: {} }, baseCtx)
+      service.executeAction(notification.id, { actionId: 'approve', payload: {} }, actionCtx)
     ).rejects.toBe(commandError)
 
     // First UPDATE claims the notification; the second releases it back to its
@@ -1275,8 +1276,8 @@ describe('notification service', () => {
     const input = { actionId: 'approve', payload: {} }
 
     const outcomes = await Promise.allSettled([
-      service.executeAction('note-race', input, baseCtx),
-      service.executeAction('note-race', input, baseCtx),
+      service.executeAction('note-race', input, actionCtx),
+      service.executeAction('note-race', input, actionCtx),
     ])
 
     const fulfilled = outcomes.filter((o) => o.status === 'fulfilled')
@@ -1439,7 +1440,7 @@ describe('notification service', () => {
     expect(existing.actionTaken).toBeNull()
 
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(existing)
-    await service.executeAction(existing.id, { actionId: 'approve', payload: {} }, baseCtx)
+    await service.executeAction(existing.id, { actionId: 'approve', payload: {} }, actionCtx)
 
     expect(commandBus.execute).toHaveBeenCalledTimes(1)
     expect(existing.status).toBe('actioned')

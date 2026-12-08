@@ -8163,19 +8163,22 @@ guards before dispatching a declared command. A guard rejection leaves the
 notification pending and preserves the guard's response status and body. Existing
 staff leave notifications already identify their target and need no data change.
 
-Custom notification producers must identify the target through `sourceEntityType`
-and `sourceEntityId`. The default guard resource kind replaces `:` with `.` in the
-source type and uses the `update` operation. When that differs from the target
-route, declare `mutationGuard: { resourceKind, operation? }` on the server-registered
-`NotificationTypeAction`; the operation may be `create`, `update`, or `delete`.
-Request payloads and stored action data cannot override this declaration.
+Custom notification producers must persist the target's `sourceEntityId` and
+organization, and declare `mutationGuard: { resourceKind, operation? }` on the
+server-registered `NotificationTypeAction`. The operation defaults to `update`
+and also accepts `delete`, or `create` for a preassigned source ID that the
+command uses. Built-in staff leave decisions and workflow quick completion use
+their registered commands' known resource kinds and require a matching stored
+source type. Select the target organization before running an org-bound action.
+Server-side callers executing a tenant-wide action must pass an unrestricted
+organization scope explicitly as `organizationIds: null`.
 Command actions without a resolvable target return the existing
 `notification_action_forbidden` error instead of executing without target guards.
 
 Clients must handle target-guard failures (including 403, 409 and 423) without
 assuming the action completed. Resolve the guard conflict and retry the same
 notification. Operators must inventory custom action declarations and pending
-notifications with missing source types before deployment, update the producers
+notifications missing target data before deployment, update the producers
 or declarations, and deploy them together with this change. No database migration
 or startup setting is added. An unguarded compatibility fallback would preserve
 the bypass; the emergency compatibility exception requires named maintainer

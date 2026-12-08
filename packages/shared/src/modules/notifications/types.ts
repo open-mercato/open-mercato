@@ -56,7 +56,7 @@ export type NotificationTypeAction = {
    * `POST /api/notifications/:id/action` at execution time.
    */
   requiredFeatures?: string[]
-  /** Server-declared guard target. Defaults to the stored source entity with the update operation. */
+  /** Server-declared guard kind for a command action. The operation defaults to update. */
   mutationGuard?: {
     resourceKind: string
     operation?: 'create' | 'update' | 'delete'

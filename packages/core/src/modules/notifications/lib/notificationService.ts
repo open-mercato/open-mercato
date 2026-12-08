@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards, type RouteMutationGuardPassed } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
@@ -54,6 +55,11 @@ function getDb(em: EntityManager): Kysely<any> {
 
 const UNIQUE_NOTIFICATION_ACTIVE_STATUSES: NotificationStatus[] = ['unread', 'read', 'actioned']
 const NOTIFICATION_RESOURCE_KIND = 'notifications.notification'
+const builtInCommandGuardKinds = new Map([
+  ['staff.leave-requests.accept', 'staff.leave_request'],
+  ['staff.leave-requests.reject', 'staff.leave_request'],
+  ['workflows.tasks.complete', 'workflows.user_task'],
+])
 
 function normalizeOrgScope(organizationId: string | null | undefined): string | null {
   return organizationId ?? null
@@ -777,6 +783,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       let targetGuard: RouteMutationGuardPassed | undefined
+      const targetOrganizationId = notification.organizationId ?? null
+      const targetOrganizationIds = targetOrganizationId ? [targetOrganizationId] : []
+      const targetOrganizationScope = {
+        tenantId: ctx.tenantId,
+        selectedId: targetOrganizationId,
+        filterIds: targetOrganizationIds,
+        allowedIds: targetOrganizationIds,
+      }
       let commandInput: Record<string, unknown> = {
         ...input.payload,
         id: notification.sourceEntityId,
@@ -784,15 +798,23 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       if (action.commandId) {
         const declared = findDeclaredCommandAction(notification.type, action)
+        const allowedOrganizationIds = ctx.organizationIds === undefined
+          ? (ctx.organizationId ? [ctx.organizationId] : [])
+          : ctx.organizationIds
         if (!declared || !ctx.userId || !ctx.tenantId || !container || !commandBus
-          || !(await userHoldsActionFeatures(declared.requiredFeatures, ctx))) {
+          || targetOrganizationId !== (ctx.organizationId ?? null)
+          || !isOrganizationAccessAllowed({ isSuperAdmin: false, allowedOrganizationIds, targetOrganizationId })
+          || !(await userHoldsActionFeatures(declared.requiredFeatures, { ...ctx, organizationId: targetOrganizationId }))) {
           throw await actionForbidden()
         }
+        const sourceKind = notification.sourceEntityType?.replace(/:/g, '.').trim()
         const resourceKind = (declared.mutationGuard?.resourceKind
-          ?? notification.sourceEntityType?.replace(/:/g, '.'))?.trim()
-        const resourceId = notification.sourceEntityId ?? null
+          ?? builtInCommandGuardKinds.get(action.commandId))?.trim()
+        const resourceId = notification.sourceEntityId
         const operation = declared.mutationGuard?.operation ?? 'update'
-        if (!resourceKind || (operation !== 'create' && !resourceId)) throw await actionForbidden()
+        if (!resourceKind || !resourceId || (!declared.mutationGuard && sourceKind !== resourceKind)) {
+          throw await actionForbidden()
+        }
 
         const guarded = await runRouteMutationGuards({
           container: container as Parameters<typeof runRouteMutationGuards>[0]['container'],
@@ -800,7 +822,8 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           auth: {
             userId: ctx.userId,
             tenantId: ctx.tenantId,
-            organizationId: ctx.organizationId ?? null,
+            organizationId: targetOrganizationId,
+            organizationScope: targetOrganizationScope,
           },
           input: {
             resourceKind,
@@ -824,7 +847,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Atomically claim the notification so only one concurrent request can run
       // the side-effecting command. The conditional UPDATE matches only while the
       // notification has not been actioned yet; a losing request updates 0 rows.
-      const claimResult = (await getDb(em)
+      const claim = getDb(em)
         .updateTable('notifications' as any)
         .set({
           status: 'actioned',
@@ -837,7 +860,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
         .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
-        .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
+      const scopedClaim = targetGuard
+        ? claim
+          .where('type', '=', notification.type)
+          .where('organization_id', 'is not distinct from', targetOrganizationId)
+          .where('source_entity_type', 'is not distinct from', notification.sourceEntityType ?? null)
+          .where('source_entity_id', 'is not distinct from', notification.sourceEntityId ?? null)
+        : claim
+      const claimResult = (await scopedClaim.executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
         throw actionAlreadyExecuted()
@@ -875,11 +905,11 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           auth: {
             sub: ctx.userId,
             tenantId: ctx.tenantId,
-            orgId: ctx.organizationId,
+            orgId: targetOrganizationId,
           },
-          organizationScope: null,
-          selectedOrganizationId: ctx.organizationId ?? null,
-          organizationIds: ctx.organizationId ? [ctx.organizationId] : null,
+          organizationScope: targetOrganizationScope,
+          selectedOrganizationId: targetOrganizationId,
+          organizationIds: targetOrganizationIds,
           request: ctx.request,
         }
 
@@ -890,7 +920,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             ctx: commandCtx,
             metadata: {
               tenantId: ctx.tenantId,
-              organizationId: ctx.organizationId,
+              organizationId: targetOrganizationId,
               resourceKind: 'notifications',
             },
           })
