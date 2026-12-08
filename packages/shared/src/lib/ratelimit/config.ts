@@ -1,5 +1,6 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { prefixRedisKey } from '@open-mercato/shared/lib/redis/keyPrefix'
 import type { RateLimitConfig, RateLimitGlobalConfig, RateLimitStrategy } from './types'
 
 const VALID_STRATEGIES: RateLimitStrategy[] = ['memory', 'redis']
@@ -29,7 +30,7 @@ export function readRateLimitConfig(): RateLimitGlobalConfig {
   return {
     enabled: readRateLimitEnabled(),
     strategy,
-    keyPrefix: process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl',
+    keyPrefix: prefixRedisKey(process.env.RATE_LIMIT_KEY_PREFIX ?? 'rl'),
     redisUrl: process.env.REDIS_URL,
     trustProxyDepth,
   }
