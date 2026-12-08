@@ -103,11 +103,13 @@ function splitPackagePath(changedPath) {
 }
 
 /**
+ * Filters, deduplicates, sorts, and caps changed files per allowlisted package.
+ *
  * @param {string[]} changedFiles paths relative to the repository root
- * @returns {{ matrix: { include: Array<{ package: string, mutate: string }> }, dropped: Array<{ package: string, files: string[] }> }}
+ * @returns {Array<{ packageName: string, kept: string[], truncated: string[] }>}
  */
-export function computeScope(changedFiles, options = {}) {
-  const { allowlist = ALLOWLISTED_PACKAGES, maxFiles = DEFAULT_MAX_FILES, changedLines = null } = options
+export function selectScopedFiles(changedFiles, options = {}) {
+  const { allowlist = ALLOWLISTED_PACKAGES, maxFiles = DEFAULT_MAX_FILES } = options
   const byPackage = new Map()
 
   for (const changedPath of changedFiles) {
@@ -121,14 +123,31 @@ export function computeScope(changedFiles, options = {}) {
     else existing.push(split.relativePath)
   }
 
+  const selected = []
+  for (const packageName of [...byPackage.keys()].sort(compareByCodePoint)) {
+    const files = [...new Set(byPackage.get(packageName))].sort(compareByCodePoint)
+    selected.push({
+      packageName,
+      kept: files.slice(0, maxFiles),
+      truncated: files.slice(maxFiles),
+    })
+  }
+
+  return selected
+}
+
+/**
+ * @param {string[]} changedFiles paths relative to the repository root
+ * @returns {{ matrix: { include: Array<{ package: string, mutate: string }> }, dropped: Array<{ package: string, files: string[] }> }}
+ */
+export function computeScope(changedFiles, options = {}) {
+  const { changedLines = null } = options
+  const selected = selectScopedFiles(changedFiles, options)
+
   const include = []
   const dropped = []
 
-  for (const packageName of [...byPackage.keys()].sort(compareByCodePoint)) {
-    const files = [...new Set(byPackage.get(packageName))].sort(compareByCodePoint)
-    const kept = files.slice(0, maxFiles)
-    const truncated = files.slice(maxFiles)
-
+  for (const { packageName, kept, truncated } of selected) {
     const mutate =
       changedLines === null
         ? kept
@@ -197,10 +216,13 @@ export function parseChangedLineRanges(diffOutput) {
   return rangesByFile
 }
 
-export function readChangedLineRanges(baseRef, runGit = defaultRunGit) {
-  return parseChangedLineRanges(
-    runGit(['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]),
-  )
+export function readChangedLineRanges(baseRef, runGit = defaultRunGit, paths = null) {
+  if (Array.isArray(paths) && paths.length === 0) return new Map()
+  const gitArgs = ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]
+  if (Array.isArray(paths)) {
+    gitArgs.push('--', ...paths.map((filePath) => `:(top,literal)${filePath}`))
+  }
+  return parseChangedLineRanges(runGit(gitArgs))
 }
 
 export function readChangedFiles(baseRef, runGit = defaultRunGit) {
@@ -254,7 +276,12 @@ function main() {
   const args = parseArgs(process.argv.slice(2))
   const isDiff = args.package === null && args.mutate === null
   const changedFiles = isDiff ? readChangedFiles(args.base) : explicitChangedFiles(args.package, args.mutate)
-  const changedLines = isDiff ? readChangedLineRanges(args.base) : null
+  const candidatePaths = isDiff
+    ? selectScopedFiles(changedFiles).flatMap(({ packageName, kept }) =>
+        kept.map((file) => `packages/${packageName}/${file}`),
+      )
+    : null
+  const changedLines = isDiff ? readChangedLineRanges(args.base, defaultRunGit, candidatePaths) : null
   const { matrix, dropped } = computeScope(changedFiles, { changedLines })
 
   for (const entry of dropped) {
