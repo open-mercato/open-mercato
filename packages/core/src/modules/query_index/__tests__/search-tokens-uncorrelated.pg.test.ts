@@ -13,7 +13,7 @@ import { CompiledQuery } from 'kysely'
 import type { StartedTestContainer } from 'testcontainers'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { tokenizeStrictQuery, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
@@ -404,6 +404,79 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         (n) => n['Parent Relationship'] === 'SubPlan' || (typeof n['Subplan Name'] === 'string' && n['Subplan Name'].startsWith('SubPlan')),
       )
       expect(correlatedSubplans).toEqual([])
+    }
+  })
+
+  test('tokenizeStrictQuery and tokenizeText return identical results on Postgres for prefix-closed search_tokens', async () => {
+    const { em, basic, hybrid } = makeEngines()
+    const db = em.getKysely<any>()
+    const queries = [
+      { field: 'primary_email', term: 'elar' },
+      { field: 'primary_email', term: 'ela elar' },
+      { field: 'primary_email', term: 'elar.dell@example.com' },
+      { field: 'primary_email', term: 'elar dell' },
+      { field: 'display_name', term: 'Elar Vance' },
+      { field: 'display_name', term: 'del dell' },
+    ]
+    const configs = [
+      { ...resolveSearchConfig(), enablePartials: true },
+      { ...resolveSearchConfig(), enablePartials: false },
+    ]
+
+    for (const cfg of configs) {
+      for (const { field, term } of queries) {
+        const strictHashes = tokenizeStrictQuery(term, cfg).hashes
+        const legacyHashes = tokenizeText(term, cfg).hashes
+        expect(strictHashes.length).toBeGreaterThan(0)
+        if (cfg.enablePartials) {
+          expect(strictHashes.length).toBeLessThanOrEqual(legacyHashes.length)
+        }
+
+        const runHybrid = async (hashes: string[]) => {
+          const rows = await (hybrid as any)
+            .applySearchTokens(
+              db.selectFrom('customer_entities as b').select('b.id').where('b.tenant_id', '=', tenantA),
+              {
+                entity: CUSTOMER_ENTITY,
+                field,
+                hashes,
+                recordIdColumn: 'b.id',
+                tenantId: tenantA,
+                organizationScope: { ids: [orgA], includeNull: false },
+                mintAlias: () => 'st_0',
+              },
+            )
+            .builder.execute()
+          return rows.map((r: any) => r.id).sort()
+        }
+
+        const runBasic = async (hashes: string[]) => {
+          const rows = await (basic as any)
+            .applySearchTokens(
+              db.selectFrom('customer_entities').select('customer_entities.id').where('customer_entities.tenant_id', '=', tenantA),
+              {
+                entity: CUSTOMER_ENTITY,
+                field,
+                hashes,
+                recordIdColumn: 'customer_entities.id',
+                tenantId: tenantA,
+                organizationScope: { ids: [orgA], includeNull: false },
+              },
+            )
+            .builder.execute()
+          return rows.map((r: any) => r.id).sort()
+        }
+
+        const [hybridStrict, hybridLegacy, basicStrict, basicLegacy] = await Promise.all([
+          runHybrid(strictHashes),
+          runHybrid(legacyHashes),
+          runBasic(strictHashes),
+          runBasic(legacyHashes),
+        ])
+        expect(hybridStrict).toEqual(hybridLegacy)
+        expect(basicStrict).toEqual(basicLegacy)
+        expect(hybridStrict).toEqual(basicStrict)
+      }
     }
   })
 })

@@ -4577,10 +4577,8 @@
         "empty": []
       },
       "enterprise/backups": {
-        "count": 3,
-        "identical": [
-          "backups.progress.bytes"
-        ],
+        "count": 2,
+        "identical": [],
         "short": [
           "backups.presentation.error",
           "backups.presentation.info"
@@ -9407,10 +9405,8 @@
         "empty": []
       },
       "enterprise/backups": {
-        "count": 2,
-        "identical": [
-          "backups.progress.phase"
-        ],
+        "count": 1,
+        "identical": [],
         "short": [
           "backups.presentation.info"
         ],
