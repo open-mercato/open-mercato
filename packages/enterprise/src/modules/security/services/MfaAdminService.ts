@@ -1,9 +1,10 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { MfaChallenge, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../data/entities'
 import { emitSecurityEvent } from '../events'
 import { principalFilter, toMfaPrincipal, type MfaPrincipal } from '../lib/mfa-principal'
+import { mfaVerificationLockKey } from '../lib/mfa-verification-lock'
 import type { MfaEnforcementService } from './MfaEnforcementService'
 
 export type MfaAdminAuthScope = {
@@ -109,40 +110,62 @@ export class MfaAdminService {
     }
 
     const effectiveScope: MfaAdminAuthScope = scope ?? { tenantId: null, isSuperAdmin: false }
-    const user = await this.loadUserForScope(userId, effectiveScope)
-    if (!user) {
-      // Unified 404 for both "missing" and "out of scope" — prevents existence enumeration.
-      throw new MfaAdminServiceError('User not found', 404)
-    }
+    const resetEvent = await this.runResetTransaction(async (em) => {
+      const user = await this.loadUserForScope(em, userId, effectiveScope)
+      if (!user) {
+        throw new MfaAdminServiceError('User not found', 404)
+      }
 
-    const now = new Date()
-    const { methodCount, recoveryCodesInvalidated } = await this.runResetTransaction(async (em) => {
-      const deactivated = await this.deactivatePrincipalFactors(
-        em,
-        { type: PrincipalType.USER, id: userId },
-        undefined,
-        now,
-      )
-      await this.resetVerificationState(
-        em,
-        { type: PrincipalType.USER, id: userId },
-        user.tenantId ?? undefined,
-        now,
-      )
-      return deactivated
-    })
+      if (user.tenantId && typeof em.execute === 'function') {
+        await em.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [mfaVerificationLockKey(user.tenantId, user.id, PrincipalType.USER)],
+        )
+      }
 
-    await emitSecurityEvent('security.mfa.reset', {
-      adminId,
-      targetUserId: userId,
-      principalType: PrincipalType.USER,
-      tenantId: user.tenantId,
-      organizationId: user.organizationId ?? null,
-      reason: normalizedReason,
-      methodCount,
-      recoveryCodesInvalidated,
-      resetAt: now.toISOString(),
+      const staffPrincipal: MfaPrincipal = { type: PrincipalType.USER, id: userId }
+      const activeMethods = await em.find(UserMfaMethod, {
+        ...principalFilter(staffPrincipal),
+        isActive: true,
+        deletedAt: null,
+      })
+      const activeRecoveryCodes = await em.find(MfaRecoveryCode, {
+        ...principalFilter(staffPrincipal),
+        isUsed: false,
+      })
+      const verificationState = user.tenantId
+        ? await findOneWithDecryption(em, MfaVerificationState, {
+            ...principalFilter({ type: PrincipalType.USER, id: user.id }),
+            tenantId: user.tenantId,
+          }, { refresh: true }, { tenantId: user.tenantId })
+        : null
+
+      const now = new Date()
+      for (const method of activeMethods) {
+        method.isActive = false
+        method.deletedAt = now
+        method.updatedAt = now
+      }
+      for (const recoveryCode of activeRecoveryCodes) {
+        recoveryCode.isUsed = true
+        recoveryCode.usedAt = now
+      }
+      if (verificationState) em.remove(verificationState)
+      await em.flush()
+
+      return {
+        adminId,
+        targetUserId: userId,
+        principalType: PrincipalType.USER,
+        tenantId: user.tenantId,
+        organizationId: user.organizationId ?? null,
+        reason: normalizedReason,
+        methodCount: activeMethods.length,
+        recoveryCodesInvalidated: activeRecoveryCodes.length,
+        resetAt: now.toISOString(),
+      }
     })
+    await emitSecurityEvent('security.mfa.reset', resetEvent)
   }
 
   async resetPrincipalMfa(
@@ -166,6 +189,12 @@ export class MfaAdminService {
 
     const now = new Date()
     const { methodCount, recoveryCodesInvalidated, challengesInvalidated } = await this.runResetTransaction(async (em) => {
+      if (typeof em.execute === 'function') {
+        await em.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [mfaVerificationLockKey(options.tenantId, principal.id, principal.type)],
+        )
+      }
       const deactivated = await this.deactivatePrincipalFactors(
         em,
         principal,
@@ -421,15 +450,17 @@ export class MfaAdminService {
   }
 
   private async loadUserForScope(
+    em: EntityManager,
     userId: string,
     scope: MfaAdminAuthScope,
   ): Promise<User | null> {
+    const options = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
     if (scope.isSuperAdmin) {
       return findOneWithDecryption(
-        this.em,
+        em,
         User,
         { id: userId, deletedAt: null },
-        undefined,
+        options,
         { tenantId: null, organizationId: null },
       )
     }
@@ -437,10 +468,10 @@ export class MfaAdminService {
     if (!scope.tenantId) return null
 
     const user = await findOneWithDecryption(
-      this.em,
+      em,
       User,
       { id: userId, tenantId: scope.tenantId, deletedAt: null },
-      undefined,
+      options,
       { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
     )
     if (!user) return null

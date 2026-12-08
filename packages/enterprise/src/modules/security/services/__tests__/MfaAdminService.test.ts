@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { MfaVerificationState } from '../../data/entities'
 import { emitSecurityEvent } from '../../events'
 import { MfaAdminService, MfaAdminServiceError } from '../MfaAdminService'
 
@@ -53,9 +54,10 @@ function matchesPrincipalQuery(
   return true
 }
 
-function createContext() {
+function createContext({ hasVerificationState = true } = {}) {
   const methods: MockMethod[] = []
   const recoveryCodes: MockRecoveryCode[] = []
+  const verificationState = { id: 'state-1', userId: 'user-1', tenantId: 'tenant-1' }
   const users = new Map<string, MockUser>([
     [
       'user-1',
@@ -91,7 +93,12 @@ function createContext() {
         (item) => item.userId === query.userId && matchesPrincipalQuery(item, query) && item.isUsed === query.isUsed,
       )
     }),
-    findOne: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => {
+    findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
+      if (entity === MfaVerificationState) {
+        return hasVerificationState && query.userId === 'user-1' && query.tenantId === 'tenant-1'
+          ? verificationState
+          : null
+      }
       if (typeof query.id !== 'string') return null
       const candidate = users.get(query.id)
       if (!candidate) return null
@@ -114,20 +121,23 @@ function createContext() {
         (item) => item.userId === query.userId && item.isUsed === query.isUsed,
       ).length
     }),
+    remove: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     nativeUpdate: jest.fn(async () => 2),
+    execute: jest.fn().mockResolvedValue([]),
   }
+  const transactional = jest.fn(async <Result>(work: (transaction: typeof em) => Promise<Result>) => work(em))
 
   const mfaEnforcementService = {
     checkUserCompliance: jest.fn(async () => ({ compliant: true, enforced: false as const })),
   }
 
   const service = new MfaAdminService(
-    em as unknown as EntityManager,
+    Object.assign(em, { transactional }) as unknown as EntityManager,
     mfaEnforcementService as never,
   )
 
-  return { service, em, users, methods, recoveryCodes, mfaEnforcementService }
+  return { service, em, users, methods, recoveryCodes, verificationState, mfaEnforcementService }
 }
 
 const mockedFindWithDecryption = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
@@ -170,8 +180,8 @@ describe('MfaAdminService', () => {
     )
   }
 
-  test('resetUserMfa soft-deletes methods, invalidates recovery codes, and emits event (same-tenant non-superadmin)', async () => {
-    const { service, methods, recoveryCodes } = createContext()
+  test('resetUserMfa clears verification state with the selected user’s methods and recovery codes', async () => {
+    const { service, em, methods, recoveryCodes, verificationState } = createContext()
     seedTwoMethodsAndCodes(methods, recoveryCodes)
 
     await service.resetUserMfa('admin-1', 'user-1', 'security incident', {
@@ -183,6 +193,14 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.isActive === false)).toBe(true)
     expect(methods.every((method) => method.deletedAt instanceof Date)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === true)).toBe(true)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:tenant-1:user-1'],
+    )
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
+    expect(em.remove).toHaveBeenCalledWith(verificationState)
+    expect(em.remove.mock.invocationCallOrder[0]).toBeLessThan(em.flush.mock.invocationCallOrder[0])
+    expect(em.flush.mock.invocationCallOrder[0]).toBeLessThan(mockedEmitSecurityEvent.mock.invocationCallOrder[0])
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.reset',
       expect.objectContaining({
@@ -193,8 +211,30 @@ describe('MfaAdminService', () => {
     )
   })
 
+  test('resetUserMfa still revokes methods and codes when there is no verification state', async () => {
+    const { service, em, methods, recoveryCodes } = createContext({ hasVerificationState: false })
+    seedTwoMethodsAndCodes(methods, recoveryCodes)
+
+    await service.resetUserMfa('admin-1', 'user-1', 'security incident', { tenantId: 'tenant-1' })
+
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(methods.every((method) => method.isActive === false)).toBe(true)
+    expect(recoveryCodes.every((code) => code.isUsed === true)).toBe(true)
+  })
+
+  test('resetUserMfa does not publish an event if the reset fails to flush', async () => {
+    const { service, em } = createContext()
+    em.flush.mockRejectedValueOnce(new Error('[internal] Test flush failure'))
+
+    await expect(
+      service.resetUserMfa('admin-1', 'user-1', 'security incident', { tenantId: 'tenant-1' }),
+    ).rejects.toThrow('Test flush failure')
+
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
   test('resetUserMfa rejects cross-tenant non-superadmin with 404 and performs no mutations or events', async () => {
-    const { service, methods, recoveryCodes } = createContext()
+    const { service, em, methods, recoveryCodes } = createContext()
     seedTwoMethodsAndCodes(methods, recoveryCodes)
 
     await expect(
@@ -212,11 +252,14 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.isActive === true)).toBe(true)
     expect(methods.every((method) => method.deletedAt === null)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === false)).toBe(true)
+    expect(em.findOne).not.toHaveBeenCalledWith(MfaVerificationState, expect.anything())
+    expect(em.execute).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
   })
 
   test('resetUserMfa allows a superadmin in any tenant to reset MFA', async () => {
-    const { service, methods, recoveryCodes } = createContext()
+    const { service, em, methods, recoveryCodes, verificationState } = createContext()
     seedTwoMethodsAndCodes(methods, recoveryCodes)
 
     await service.resetUserMfa('root-1', 'user-1', 'incident', {
@@ -228,6 +271,8 @@ describe('MfaAdminService', () => {
     expect(methods.every((method) => method.isActive === false)).toBe(true)
     expect(methods.every((method) => method.deletedAt instanceof Date)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === true)).toBe(true)
+    expect(em.findOne).toHaveBeenCalledWith(MfaVerificationState, { userId: 'user-1', principalType: 'user', tenantId: 'tenant-1' })
+    expect(em.remove).toHaveBeenCalledWith(verificationState)
     expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
       'security.mfa.reset',
       expect.objectContaining({ adminId: 'root-1', targetUserId: 'user-1' }),
@@ -235,7 +280,7 @@ describe('MfaAdminService', () => {
   })
 
   test('resetUserMfa rejects cross-organization non-superadmin within the same tenant', async () => {
-    const { service, methods, recoveryCodes } = createContext()
+    const { service, em, methods, recoveryCodes } = createContext()
     seedTwoMethodsAndCodes(methods, recoveryCodes)
 
     await expect(
@@ -251,6 +296,8 @@ describe('MfaAdminService', () => {
 
     expect(methods.every((method) => method.isActive === true)).toBe(true)
     expect(recoveryCodes.every((code) => code.isUsed === false)).toBe(true)
+    expect(em.findOne).not.toHaveBeenCalledWith(MfaVerificationState, expect.anything())
+    expect(em.remove).not.toHaveBeenCalled()
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
   })
 
@@ -639,7 +686,7 @@ describe('MfaAdminService', () => {
     })
 
     test('resetUserMfa leaves a customer principal sharing the id untouched and clears staff verification lockout', async () => {
-      const { service, em, methods, recoveryCodes } = createContext()
+      const { service, em, methods, recoveryCodes, verificationState } = createContext()
       seedSharedIdFactors(methods, recoveryCodes)
       for (const method of methods) method.userId = 'user-1'
       for (const code of recoveryCodes) code.userId = 'user-1'
@@ -648,18 +695,16 @@ describe('MfaAdminService', () => {
 
       expect(methods.find((method) => method.id === 'customer-method')?.isActive).toBe(true)
       expect(methods.find((method) => method.id === 'user-method')?.isActive).toBe(false)
-      expect(em.nativeUpdate).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          userId: 'user-1',
-          principalType: 'user',
-          tenantId: 'tenant-1',
-        }),
-        expect.objectContaining({
-          attempts: 0,
-          lockedUntil: null,
-        }),
+      expect(em.execute).toHaveBeenCalledWith(
+        'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+        ['security:mfa:tenant-1:user-1'],
       )
+      expect(em.findOne).toHaveBeenCalledWith(MfaVerificationState, {
+        userId: 'user-1',
+        principalType: 'user',
+        tenantId: 'tenant-1',
+      })
+      expect(em.remove).toHaveBeenCalledWith(verificationState)
       expect(mockedEmitSecurityEvent).toHaveBeenCalledWith('security.mfa.reset', expect.objectContaining({
         principalType: 'user',
         methodCount: 1,

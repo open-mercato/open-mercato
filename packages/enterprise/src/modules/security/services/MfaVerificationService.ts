@@ -32,13 +32,7 @@ import {
   type MfaPrincipal,
   type MfaPrincipalType,
 } from '../lib/mfa-principal'
-
-function verificationLockKey(tenantId: string, principal: MfaPrincipal): string {
-  if (isCustomerPrincipal(principal)) {
-    return `security:mfa:${tenantId}:${principal.type}:${principal.id}`
-  }
-  return `security:mfa:${tenantId}:${principal.id}`
-}
+import { mfaVerificationLockKey } from '../lib/mfa-verification-lock'
 
 type AvailableMethod = {
   type: string
@@ -276,9 +270,10 @@ export class MfaVerificationService {
     const principalType = normalizePrincipalType(initialChallenge.principalType)
     await this.assertMethodAllowedByPolicy(this.challengePolicyContext(initialChallenge), methodType)
     const result = await this.em.transactional(async (transactionalEm) => {
+      const initialPrincipal = this.challengePrincipal(initialChallenge)
       const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
         'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
-        [verificationLockKey(initialChallenge.tenantId, this.challengePrincipal(initialChallenge))],
+        [mfaVerificationLockKey(initialChallenge.tenantId, initialPrincipal.id, initialPrincipal.type)],
       )
       if (!lock?.locked) return { verified: false }
 
