@@ -126,4 +126,4 @@ fi
 __OM_BOOT_EOF__
 )
 
-exec node "${PREFLIGHT_SCRIPT}" --run-setup-command "${BOOT_SCRIPT}" 2>&1
+exec node "${PREFLIGHT_SCRIPT}" --run-setup-command "${BOOT_SCRIPT}" --non-login-shell 2>&1

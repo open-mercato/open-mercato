@@ -35,7 +35,11 @@ function runScript({
     fs.appendFileSync(${JSON.stringify(preflightCallsFile)}, 'call\\n')
     if (process.env.TEST_ENCRYPTION_REJECTED === '1') { console.error('Encryption compatibility rejected'); process.exit(78) }
     const frozenEnv = { ...process.env, TEST_FROZEN_ENCRYPTION_ENV: 'verified-from-preflight' }
-    const result = spawnSync('sh', ['-lc', process.argv[3]], { stdio: 'inherit', env: frozenEnv })
+    const shellFlags = process.argv[4] === '--non-login-shell' ? '-c' : '-lc'
+    if (shellFlags === '-lc' && process.env.TEST_LOGIN_SHELL_PATH) {
+      frozenEnv.PATH = process.env.TEST_LOGIN_SHELL_PATH
+    }
+    const result = spawnSync('sh', [shellFlags, process.argv[3]], { stdio: 'inherit', env: frozenEnv })
     process.exit(result.status ?? 1)
   `)
 
@@ -201,6 +205,7 @@ test('CLI recovery retry executes without re-running encryption preflight', () =
       seeded: true,
       extraEnv: {
         PATH: `${binDir}:${process.env.PATH}`,
+        TEST_LOGIN_SHELL_PATH: process.env.PATH,
         MIGRATE_COMMAND: retryMigrateCommand,
       },
     })
