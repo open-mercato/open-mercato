@@ -82,6 +82,26 @@ describe('createConnectedChannelRow', () => {
     expect(em.flush).toHaveBeenCalled()
   })
 
+  it('stores credentials under the channel it inserts and links the returned row', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
+    const { em } = createEntityManagerMock()
+    const persistCredentials = jest.fn(async () => 'row-b')
+    const channel = await createConnectedChannelRow({ em, ...BASE, credentialsRefId: null, persistCredentials })
+    expect(persistCredentials).toHaveBeenCalledWith(expect.objectContaining({ channelId: channel.id, organizationId: 'o' }))
+    expect(channel.credentialsRef).toBe('row-b')
+    expect(channel.status).toBe('connected')
+  })
+
+  it('stores a reconnect under the healed channel and its own organization', async () => {
+    const existing = { id: 'ch-1', organizationId: 'org-of-channel', credentialsRef: null }
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(existing)
+    const { em } = createEntityManagerMock()
+    const persistCredentials = jest.fn(async () => 'row-a')
+    await createConnectedChannelRow({ em, ...BASE, credentialsRefId: null, persistCredentials })
+    expect(persistCredentials).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'ch-1', organizationId: 'org-of-channel' }))
+    expect(existing.credentialsRef).toBe('row-a')
+  })
+
   it('runs under the owner connection lock that delete undo takes', async () => {
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(null)
     const { em } = createEntityManagerMock()

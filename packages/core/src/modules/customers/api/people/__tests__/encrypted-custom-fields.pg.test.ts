@@ -63,7 +63,7 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
   let orm: MikroORM<PostgreSqlDriver>
 
   beforeAll(async () => {
-    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', VAULT_ADDR: 'http://vault.invalid:8200' })
+    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes', VAULT_ADDR: 'http://vault.invalid:8200', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' })
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16-alpine')
       .withEnvironment({ POSTGRES_DB: 'customer_test', POSTGRES_USER: 'customer_test', POSTGRES_PASSWORD: 'customer_test' })
@@ -139,7 +139,9 @@ describeWithPostgres('people CRUD with an unavailable custom-field encryption ke
     const create = { firstName: 'Ada', lastName: 'Example', cf_reference: 'original', cf_protected: 'initial' }
 
     rejectKey()
+    process.env.VAULT_TOKEN = 'retry-after-token'
     const rejectedCreate = await POST(request('POST', create))
+    delete process.env.VAULT_TOKEN
     expect(rejectedCreate.status).toBe(503)
     expect(rejectedCreate.headers.get('Retry-After')).toMatch(/^\d+$/)
     expect(await rejectedCreate.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })

@@ -3,7 +3,7 @@ import { hash as bcryptHash } from 'bcryptjs'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, type TenantDek, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import {
   defineKmsDriver,
   defineKmsDriverRegistration,
@@ -82,10 +82,7 @@ async function selectStubKmsDriver(keyFor: (tenantId: string) => string | null, 
 }
 
 function clearSharedKeyCaches(): void {
-  const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
-  for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
-    sharedKeyCaches[name]?.clear()
-  }
+  TenantDataEncryptionService.resetProcessKeyCachesForTests()
 }
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -102,6 +99,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
   let userId = ''
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()
@@ -224,19 +222,17 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
   }, 60_000)
 
   it('keeps a session signed in during the outage valid after Vault recovers', async () => {
-    const sharedKeyCaches = TenantDataEncryptionService as unknown as Record<string, Map<string, unknown>>
-    for (const name of ['globalDekCache', 'globalInflightDeks', 'globalReadDekLists', 'globalInflightReadDekLists']) {
-      sharedKeyCaches[name]?.clear()
-    }
+    clearSharedKeyCaches()
     vault?.setMode('hang')
     await startAppProcess()
     const response = await POST(loginRequest({ email: EMAIL, password: PASSWORD, tenantId }))
     expect(response.status).toBe(200)
     const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith('auth_token='))
     const claims = verifyJwt(decodeURIComponent(cookie!.split(';')[0].slice('auth_token='.length))) as AuthContext
-    expect(claims?.email).not.toBe(EMAIL)
+    expect(claims?.email).toBe(EMAIL)
 
     vault?.setMode('up')
+    clearSharedKeyCaches()
     const recovered = await startAppProcess()
     const canonical = await resolveCanonicalStaffAuthContext(recovered.orm.em.fork(), claims)
 
