@@ -867,9 +867,10 @@ Per root `AGENTS.md` ("Documentation and Specifications": integration
 coverage is mandatory for every affected API path and key UI path, and
 must ship in the same change) — added retroactively (PR #6137 review,
 M2; the original draft had none). New file:
-`packages/core/src/modules/ledger/__integration__/TC-GL-007-import-default-chart-of-accounts.spec.ts`
+`packages/core/src/modules/ledger/__integration__/TC-GL-016-import-default-chart-of-accounts.spec.ts`
 (renumbered from `TC-GL-005`, then from `TC-GL-006` when #6340's posting lock
-protocol spec took that number),
+protocol spec took that number, then from `TC-GL-007`, which `main` uses for the
+posting integrity spec),
 following this module's existing `TC-GL-00x` fixture/teardown
 conventions (`.ai/qa/AGENTS.md`: self-contained fixtures, cleaned up in
 `finally`, no reliance on seeded/demo data).
@@ -1143,11 +1144,20 @@ nothing to add to §2.
 **Verdict:** Compliant (refreshed 2026-11-20). #6439 implements the whole design.
 
 - **Implemented in #6439:** the template (42 types, 46 accounts), the `importDefaultChartOfAccounts` command in one transaction with one undo entry, validation of every template row through the Zod schemas of `createLedgerAccountType`/`createLedgerAccount` and through the PL numbering rules (`checkTypeNumber`, `accountNumberFitsType`), provisioning of missing PL groups inside the import (OQ-R1), the refusal when either total is nonzero, the 409 for a concurrent import (`*_scope_number_unique`), undo in one locking transaction against posting (OQ-R2), the thin POST route (422 without a single selected organization, unexpected errors reported to telemetry), and the button gated by `ledger.accounts.manage` and shown only while both the accounts and the account-types totals are zero (R3).
-- **Not run locally:** the integration spec `TC-GL-007` (needs a running app and database); unit and BDD suites pass.
+- **Integration spec `TC-GL-016`** (numbered `TC-GL-011` until 2026-12-08): run locally on 2026-11-30 against a built app and a throwaway PostgreSQL database (see Changelog 2026-11-30); unit and BDD suites pass.
 
 Updated through four rounds of external review (see Changelog).
 
 ## Changelog
+
+### 2026-12-08 — integration spec renumbered to TC-GL-016
+
+- `TC-GL-011` to `TC-GL-014` are used by the ledger reporting follow-up (account balances, trial balance, account-create `Idempotency-Key`) and `TC-GL-015` by the import's own `Idempotency-Key` spec, so the import spec becomes `TC-GL-016-import-default-chart-of-accounts.spec.ts`. Nothing else in the spec changes.
+
+### 2026-11-30 — integration spec renumbered to TC-GL-011, test password meets the new policy
+
+- The integration spec is now `TC-GL-011-import-default-chart-of-accounts.spec.ts`: `main` already has `TC-GL-007-posting-integrity.spec.ts`, and `TC-GL-010` is taken by the posted-entries-since branch.
+- Its test users use `QaValid1!Pass` (13 characters), as `TC-GL-001` and `TC-GL-002` do. The 11-character password was refused with 400 after the password policy minimum became 12 (PR 10543), which failed three tests before they reached the import.
 
 ### 2026-11-20 — #6439 implements OQ-R1, OQ-R2, R3, R4
 

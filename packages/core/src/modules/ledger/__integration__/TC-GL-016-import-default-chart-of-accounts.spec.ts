@@ -24,7 +24,7 @@ import {
 import { deleteGeneralEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 
 /**
- * TC-GL-007: `POST /api/ledger/accounts/import-default-chart-of-accounts` —
+ * TC-GL-016: `POST /api/ledger/accounts/import-default-chart-of-accounts` —
  * 200 (happy path on a Directory-created organization, which also provisions
  * the PL groups, OQ-R1), 409 (non-empty and types-only chart, R3), 403
  * (missing `ledger.accounts.manage`), 422 with "All organizations" selected,
@@ -73,6 +73,7 @@ const IMPORT_PATH = '/api/ledger/accounts/import-default-chart-of-accounts';
 const ACTIONS_PATH = '/api/audit_logs/audit-logs/actions';
 const UNDO_PATH = '/api/audit_logs/audit-logs/actions/undo';
 const WAIT_MS = 1500;
+const QA_USER_PASSWORD = 'QaValid1!Pass';
 
 type ScopedFixture = { token: string; tenantId: string; organizationId: string; headers: Record<string, string> };
 
@@ -106,16 +107,16 @@ async function findAccountIdByNumber(request: APIRequestContext, fx: ScopedFixtu
   return account!.id;
 }
 
-test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups provisioning, undo lock, types-only chart, button UI path, search', () => {
+test.describe('TC-GL-016: import-default-chart-of-accounts 200/409/403, groups provisioning, undo lock, types-only chart, button UI path, search', () => {
   test('happy path on an organization created through Directory: provisions the PL groups and returns 200 with the full template row counts (OQ-R1)', async ({ request }) => {
     const superadminToken = await getAuthToken(request, 'superadmin');
     const stamp = randomUUID();
     let tenantId: string | null = null;
     let organizationId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007a Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016a Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007a Organization ${stamp}`,
+        name: `QA TC-GL-016a Organization ${stamp}`,
         tenantId,
       });
       const headers = scopedHeaders({ tenantId, organizationId });
@@ -153,9 +154,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let tenantId: string | null = null;
     let organizationId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007b Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016b Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007b Organization ${stamp}`,
+        name: `QA TC-GL-016b Organization ${stamp}`,
         tenantId,
       });
       const headers = scopedHeaders({ tenantId, organizationId });
@@ -199,9 +200,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let managerRoleId: string | null = null;
     let managerUserId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007g Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016g Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007g Organization ${stamp}`,
+        name: `QA TC-GL-016g Organization ${stamp}`,
         tenantId,
       });
       const headers = scopedHeaders({ tenantId, organizationId });
@@ -211,7 +212,7 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
       await createAccountTypeFixture(
         request,
         superadminToken,
-        { organizationId, tenantId, number: randomNumber('qa-gl-007g-type'), name: 'QA types-only', normalBalance: 'DEBIT' },
+        { organizationId, tenantId, number: randomNumber('qa-gl-011g-type'), name: 'QA types-only', normalBalance: 'DEBIT' },
         { headers },
       );
 
@@ -220,9 +221,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
       const body = (await res.json()) as { error?: string };
       expect(body.error).toMatch(/non-empty chart of accounts/i);
 
-      const managerEmail = `qa-gl-007g-manage-${randomUUID().slice(0, 8)}@acme.com`;
-      const managerPassword = 'Valid1!Pass';
-      managerRoleId = await createRoleFixture(request, superadminToken, { name: randomNumber('QA-GL-007g-manage'), tenantId });
+      const managerEmail = `qa-gl-011g-manage-${randomUUID().slice(0, 8)}@acme.com`;
+      const managerPassword = QA_USER_PASSWORD;
+      managerRoleId = await createRoleFixture(request, superadminToken, { name: randomNumber('QA-GL-011g-manage'), tenantId });
       await setRoleAclFeatures(request, superadminToken, {
         roleId: managerRoleId,
         features: ['ledger.accounts.view', 'ledger.accounts.manage'],
@@ -255,9 +256,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let tenantId: string | null = null;
     let organizationId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007e Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016e Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007e Organization ${stamp}`,
+        name: `QA TC-GL-016e Organization ${stamp}`,
         tenantId,
       });
       const headers = scopedHeaders({ tenantId, organizationId });
@@ -308,16 +309,16 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let currencyId: string | null = null;
     let headers: Record<string, string> = {};
     try {
-      tenantId = await createTenant(request, token, `QA TC-GL-007f Tenant ${stamp}`);
+      tenantId = await createTenant(request, token, `QA TC-GL-016f Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, token, {
-        name: `QA TC-GL-007f Organization ${stamp}`,
+        name: `QA TC-GL-016f Organization ${stamp}`,
         tenantId,
       });
       headers = scopedHeaders({ tenantId, organizationId });
       const fx: ScopedFixture = { token, tenantId, organizationId, headers };
       currencyId = await createCurrencyFixture(request, token, {
         code: generateUniqueCurrencyCode(),
-        name: 'QA TC-GL-007f Currency',
+        name: 'QA TC-GL-016f Currency',
         organizationId,
         tenantId,
         headers,
@@ -384,9 +385,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let tenantId: string | null = null;
     let organizationId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007h Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016h Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007h Organization ${stamp}`,
+        name: `QA TC-GL-016h Organization ${stamp}`,
         tenantId,
       });
       const allOrganizationsHeaders = {
@@ -419,9 +420,9 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let roleId: string | null = null;
     let userId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007c Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016c Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007c Organization ${stamp}`,
+        name: `QA TC-GL-016c Organization ${stamp}`,
         tenantId,
       });
 
@@ -432,7 +433,7 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
       roleId = await createRoleFixture(request, superadminToken, { name: randomNumber('QA-GL-004c-role'), tenantId });
       await setRoleAclFeatures(request, superadminToken, { roleId, features: ['ledger.accounts.view'] });
       const email = `qa-gl-004c-${randomUUID().slice(0, 8)}@acme.com`;
-      const password = 'Valid1!Pass';
+      const password = QA_USER_PASSWORD;
       userId = await createUserFixture(request, superadminToken, {
         email,
         password,
@@ -462,14 +463,14 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
     let managerRoleId: string | null = null;
     let managerUserId: string | null = null;
     try {
-      tenantId = await createTenant(request, superadminToken, `QA TC-GL-007d Tenant ${stamp}`);
+      tenantId = await createTenant(request, superadminToken, `QA TC-GL-016d Tenant ${stamp}`);
       organizationId = await createOrganizationFixture(request, superadminToken, {
-        name: `QA TC-GL-007d Organization ${stamp}`,
+        name: `QA TC-GL-016d Organization ${stamp}`,
         tenantId,
       });
 
       const viewOnlyEmail = `qa-gl-004d-view-${randomUUID().slice(0, 8)}@acme.com`;
-      const viewOnlyPassword = 'Valid1!Pass';
+      const viewOnlyPassword = QA_USER_PASSWORD;
       viewOnlyRoleId = await createRoleFixture(request, superadminToken, { name: randomNumber('QA-GL-004d-view'), tenantId });
       await setRoleAclFeatures(request, superadminToken, { roleId: viewOnlyRoleId, features: ['ledger.accounts.view'] });
       viewOnlyUserId = await createUserFixture(request, superadminToken, {
@@ -480,7 +481,7 @@ test.describe('TC-GL-007: import-default-chart-of-accounts 200/409/403, groups p
       });
 
       const managerEmail = `qa-gl-004d-manage-${randomUUID().slice(0, 8)}@acme.com`;
-      const managerPassword = 'Valid1!Pass';
+      const managerPassword = QA_USER_PASSWORD;
       managerRoleId = await createRoleFixture(request, superadminToken, { name: randomNumber('QA-GL-004d-manage'), tenantId });
       await setRoleAclFeatures(request, superadminToken, {
         roleId: managerRoleId,
