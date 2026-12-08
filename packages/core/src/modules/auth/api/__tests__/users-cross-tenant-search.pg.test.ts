@@ -23,7 +23,7 @@ import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { ensureSearchTokenEntityTypeId, ensureSearchTokenFieldIds } from '@open-mercato/shared/lib/search/dictionary'
 import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
-import { clearSearchTokenKeyCache, hashSearchToken, resolveSearchTokenWriteKey } from '@open-mercato/shared/lib/search/tokenKey'
+import { clearSearchTokenKeyCache, hashSearchToken, resolveSearchTokenWriteKeySet } from '@open-mercato/shared/lib/search/tokenKey'
 import { tokenizeIndexField } from '@open-mercato/shared/lib/search/tokenize'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -247,7 +247,7 @@ describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search 
     const fieldIds = await ensureSearchTokenFieldIds(db, ['email', 'name'])
 
     for (const spec of userSpecs) {
-      const writeKey = await resolveSearchTokenWriteKey({ tenantId: spec.tenantId }, { kmsService: kms })
+      const writeKeySet = await resolveSearchTokenWriteKeySet({ tenantId: spec.tenantId }, { kmsService: kms })
       const entries: Array<{ field: 'email' | 'name'; value: string }> = [
         { field: 'email', value: spec.email },
         { field: 'name', value: spec.name },
@@ -256,7 +256,7 @@ describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search 
         const { tokens } = tokenizeIndexField(value, searchConfig, { enablePartials: true })
         const fieldId = fieldIds.get(field)!
         return tokens.map((tok) => {
-          const { hash, keyVersion } = hashSearchToken(tok, writeKey)
+          const { hash, keyVersion } = hashSearchToken(tok, writeKeySet.encrypted)
           return {
             token_hash: hash,
             tenant_id: spec.tenantId,
@@ -390,6 +390,13 @@ describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search 
     const org3Body = await org3Res.json()
     expect(org3Body.total).toBe(1)
     expect(org3Body.items.map((item: { id: string }) => item.id)).toEqual([USER_T3_ID])
+
+    // Superadmin `?name=` filter also matches encrypted-domain `name` tokens across all 4 tenants + null tenant
+    const nameRes = await GET(makeRequest('/api/auth/users?name=PagedMatch&page=1&pageSize=10'))
+    expect(nameRes.status).toBe(200)
+    const nameBody = await nameRes.json()
+    expect(nameBody.total).toBe(5)
+    expect(nameBody.items.map((item: { id: string }) => item.id)).toEqual(ALL_MATCHING_IDS)
   })
 
   it('enforces strict tenant isolation for non-superadmin callers', async () => {

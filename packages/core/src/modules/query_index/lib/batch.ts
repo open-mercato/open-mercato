@@ -16,6 +16,7 @@ import {
   type EncryptionFieldNameLookup,
 } from './search-tokens'
 import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enrichers'
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -539,13 +540,17 @@ export async function upsertIndexBatch(
   }
 
   const tenantEncryptedFieldsCache = new Map<string, Promise<Set<string> | null>>()
-  const resolveBaseEncryptedFields = (tenantId: string | null): Promise<Set<string> | null> => {
-    const cacheKey = tenantId ?? '__null__'
+  const resolveBaseEncryptedFields = (
+    tenantId: string | null,
+    organizationId: string | null,
+  ): Promise<Set<string> | null> => {
+    const cacheKey = `${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
     const cached = tenantEncryptedFieldsCache.get(cacheKey)
     if (cached) return cached
     const pending = resolveEncryptedFieldsForTokenPolicy({
       entityType,
       tenantId,
+      organizationId,
       encryption: options.encryptionService,
     })
     tenantEncryptedFieldsCache.set(cacheKey, pending)
@@ -558,7 +563,7 @@ export async function upsertIndexBatch(
   }
 
   const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {
-    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id)
+    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id, payload.organization_id)
     const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
     let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
       ? null
@@ -566,13 +571,17 @@ export async function upsertIndexBatch(
     const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
     if (cfDefinitionIndex && recordCfRows.length > 0) {
       for (const cfRow of recordCfRows) {
-        const defs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
-        const def = selectDefinitionForRecord(defs, payload.organization_id, payload.tenant_id)
+        const allDefs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
+        const scopedDefs = allDefs.filter((entry) =>
+          (entry.tenantId == null || entry.tenantId === payload.tenant_id)
+          && (entry.organizationId == null || entry.organizationId === payload.organization_id),
+        )
+        const def = selectDefinitionForRecord(scopedDefs, payload.organization_id, payload.tenant_id)
         const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
         if (def?.kind === 'multiline') {
           multilineCustomFields.add(normalizedCf)
         }
-        if (encryptedFields !== null && def?.encrypted === true) {
+        if (encryptedFields !== null && def?.encrypted === true && isTenantDataEncryptionEnabled()) {
           encryptedFields.add(normalizedCf)
         }
       }

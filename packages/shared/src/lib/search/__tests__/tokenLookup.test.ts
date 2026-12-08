@@ -627,8 +627,9 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
 
     const unnestQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('unnest('))
     expect(unnestQueries).toHaveLength(2)
-    expect(unnestQueries[0].parameters[0]).toEqual([T1, T2])
-    expect(unnestQueries[1].parameters[0]).toEqual([T3, T4])
+    // Each tenant produces 2 dual-domain candidate hashes (plaintext + encrypted) per query word
+    expect(unnestQueries[0].parameters[0]).toEqual([T1, T1, T2, T2])
+    expect(unnestQueries[1].parameters[0]).toEqual([T3, T3, T4, T4])
 
     const nullProbes = executed.filter(
       (entry) => entry.sql.toLowerCase().includes('select 1') && entry.sql.toLowerCase().includes('tenant_id is null'),
@@ -816,7 +817,8 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     const singleQuery = singleDb.executed.find((entry) => entry.sql.toLowerCase().includes('from search_tokens'))
     expect(singleQuery).toBeDefined()
     const singleHashesParam = singleQuery!.parameters.find((param) => Array.isArray(param)) as string[]
-    expect(singleHashesParam).toHaveLength(2)
+    // 2 capped query words × 2 HKDF domains (plaintext + encrypted) = 4 candidate hashes
+    expect(singleHashesParam).toHaveLength(4)
     expect(singleQuery!.parameters).toContain(2)
 
     const crossDb = createCompactCapturingDb((sqlText) => {
@@ -853,7 +855,8 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     const crossQuery = crossDb.executed.find((entry) => entry.sql.toLowerCase().includes('union all'))
     expect(crossQuery).toBeDefined()
     const crossHashesParam = crossQuery!.parameters.find((param) => Array.isArray(param)) as string[]
-    expect(crossHashesParam).toHaveLength(2)
+    // 2 capped query words × 2 HKDF domains (plaintext + encrypted) = 4 candidate hashes
+    expect(crossHashesParam).toHaveLength(4)
   })
 
   it('resolves cross-tenant read keys with bounded concurrency (16) and deterministic unnest vector ordering', async () => {
@@ -900,6 +903,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     expect(peak).toBe(16)
     const unnestQuery = executed.find((entry) => entry.sql.toLowerCase().includes('unnest('))
     expect(unnestQuery).toBeDefined()
-    expect(unnestQuery!.parameters[0]).toEqual(tenantIds)
+    // Deterministic tenant ordering with 2 dual-domain candidate hashes per tenant
+    expect(unnestQuery!.parameters[0]).toEqual(tenantIds.flatMap((id) => [id, id]))
   })
 })

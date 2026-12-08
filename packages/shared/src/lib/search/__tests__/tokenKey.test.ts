@@ -5,11 +5,16 @@ import {
   assertSearchTokenKeyConfigured,
   clearSearchTokenKeyCache,
   deriveSearchTokenKey,
+  deriveSearchTokenKeySet,
   deriveSearchTokenKeyVersion,
   hashSearchToken,
   hashSearchTokenCandidates,
   resolveSearchTokenReadKeys,
+  resolveSearchTokenReadKeySets,
   resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
+  SEARCH_TOKEN_ENCRYPTED_HKDF_INFO,
+  SEARCH_TOKEN_HKDF_INFO,
   SEARCH_TOKEN_KEY_CACHE_TTL_MS,
   SEARCH_TOKEN_SYSTEM_KEY_ID,
   SearchTokenKeyConfigurationError,
@@ -431,14 +436,16 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     }
 
     const readKeys = await resolveSearchTokenReadKeys({ tenantId }, { kmsService: kms })
-    expect(readKeys).toHaveLength(2)
+    expect(readKeys).toHaveLength(4)
 
-    const expectedCurrent = deriveSearchTokenKey(Buffer.from(currentDek.key, 'base64'), { tenantId })
+    const expectedCurrentSet = deriveSearchTokenKeySet(Buffer.from(currentDek.key, 'base64'), { tenantId })
     const expectedOldDek = await deriveTenantDekWithSecret('old-rotation-secret', tenantId)
     expect(expectedOldDek).not.toBeNull()
-    const expectedOld = deriveSearchTokenKey(Buffer.from(expectedOldDek!.key, 'base64'), { tenantId })
-    expect(readKeys[0].key.equals(expectedCurrent.key)).toBe(true)
-    expect(readKeys[1].key.equals(expectedOld.key)).toBe(true)
+    const expectedOldSet = deriveSearchTokenKeySet(Buffer.from(expectedOldDek!.key, 'base64'), { tenantId })
+    expect(readKeys[0].key.equals(expectedCurrentSet.plaintext.key)).toBe(true)
+    expect(readKeys[1].key.equals(expectedCurrentSet.encrypted.key)).toBe(true)
+    expect(readKeys[2].key.equals(expectedOldSet.plaintext.key)).toBe(true)
+    expect(readKeys[3].key.equals(expectedOldSet.encrypted.key)).toBe(true)
 
     // Cold outage MUST fail closed even if TENANT_DATA_ENCRYPTION_OLD_KEY is configured
     clearSearchTokenKeyCache()
@@ -682,7 +689,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
 
     // Read populates readByScope (never writeByScope).
     const readKeys = await resolveSearchTokenReadKeys({ tenantId }, { kmsService: kms })
-    expect(readKeys).toHaveLength(2) // primary vaultDek + fallbackDek merged in strictPrimary path
+    expect(readKeys).toHaveLength(4) // primary vaultDek + fallbackDek (2 domains each) merged in strictPrimary path
 
     // Now simulate a read where healthy Vault legitimately has no key (returns null) -> only fallbackDek in readByScope.
     clearSearchTokenKeyCache()
@@ -702,7 +709,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     }
 
     const fallbackOnlyRead = await resolveSearchTokenReadKeys({ tenantId: noVaultKeyTenant }, { kmsService: noVaultKms })
-    expect(fallbackOnlyRead).toHaveLength(1)
+    expect(fallbackOnlyRead).toHaveLength(2)
 
     // Subsequent Vault outage on write MUST fail closed (503) — never serve the fallback key cached by the read!
     vaultDown = true
@@ -799,14 +806,14 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
         { tenantId: noVaultTenant },
         { kmsService: healthyKms },
       )
-      expect(healthyNoVaultFromKms).toHaveLength(1)
+      expect(healthyNoVaultFromKms).toHaveLength(2)
       expect(healthyNoVaultFromKms[0].key.equals(expectedNoVaultFallback.key)).toBe(true)
 
       const healthyNoVaultFromService = await resolveSearchTokenReadKeys(
         { tenantId: noVaultTenant },
         { encryptionService: healthyService },
       )
-      expect(healthyNoVaultFromService).toHaveLength(1)
+      expect(healthyNoVaultFromService).toHaveLength(2)
       expect(healthyNoVaultFromService[0].key.equals(expectedNoVaultFallback.key)).toBe(true)
 
       // 5. Healthy Vault + fallback read for noVaultTenant did NOT poison writeByScope when Vault later goes down.
@@ -825,11 +832,13 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       clearSearchTokenKeyCache()
       const recoveredKms = createKmsService()
       const recoveredKeys = await resolveSearchTokenReadKeys({ tenantId: coldTenant }, { kmsService: recoveredKms })
-      const expectedVaultKey = deriveSearchTokenKey(Buffer.from(vaultKey, 'base64'), { tenantId: coldTenant })
-      const expectedColdFallback = deriveSearchTokenKey(Buffer.from(derivedCold!.key, 'base64'), { tenantId: coldTenant })
-      expect(recoveredKeys).toHaveLength(2)
-      expect(recoveredKeys[0].key.equals(expectedVaultKey.key)).toBe(true)
-      expect(recoveredKeys[1].key.equals(expectedColdFallback.key)).toBe(true)
+      const expectedVaultKeySet = deriveSearchTokenKeySet(Buffer.from(vaultKey, 'base64'), { tenantId: coldTenant })
+      const expectedColdFallbackSet = deriveSearchTokenKeySet(Buffer.from(derivedCold!.key, 'base64'), { tenantId: coldTenant })
+      expect(recoveredKeys).toHaveLength(4)
+      expect(recoveredKeys[0].key.equals(expectedVaultKeySet.plaintext.key)).toBe(true)
+      expect(recoveredKeys[1].key.equals(expectedVaultKeySet.encrypted.key)).toBe(true)
+      expect(recoveredKeys[2].key.equals(expectedColdFallbackSet.plaintext.key)).toBe(true)
+      expect(recoveredKeys[3].key.equals(expectedColdFallbackSet.encrypted.key)).toBe(true)
     } finally {
       ;(globalThis as { fetch?: typeof fetch }).fetch = savedFetch
       TenantDataEncryptionService.resetProcessKeyCachesForTests()
@@ -877,7 +886,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       { kmsService: customKms },
       { updateScopeWarmCache: false },
     )
-    expect(explicitKeys).toHaveLength(1)
+    expect(explicitKeys).toHaveLength(2)
     delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
     customConfigured = true
     customFail = true
@@ -905,7 +914,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       { kmsService: vaultKms },
       { updateScopeWarmCache: false },
     )
-    expect(vaultRead).toHaveLength(1)
+    expect(vaultRead).toHaveLength(2)
     vaultFail = true
     await expect(
       resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultKms }),
@@ -925,7 +934,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       { kmsService: envKms },
       { updateScopeWarmCache: false },
     )
-    expect(envRead).toHaveLength(1)
+    expect(envRead).toHaveLength(2)
     delete process.env.LOOKUP_HASH_PEPPER
     await expect(
       resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
@@ -940,7 +949,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       { kmsService: customKms },
       { updateScopeWarmCache: false },
     )
-    expect(customRead).toHaveLength(1)
+    expect(customRead).toHaveLength(2)
     customFail = true
     await expect(
       resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
@@ -1009,6 +1018,99 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     expect(servedRead[0].key.equals(warmed.key)).toBe(true)
   })
 
+  it('#11995: derives independent plaintext and encrypted HKDF keys sharing one keyVersion for tenant and null-tenant scopes', async () => {
+    expect(SEARCH_TOKEN_HKDF_INFO).toBe('om-search-token-v1')
+    expect(SEARCH_TOKEN_ENCRYPTED_HKDF_INFO).toBe('om-search-token-encrypted-v1')
+
+    const dek = Buffer.alloc(32, 0x5a)
+    for (const scope of [{ tenantId: 'tenant-2domain' }, { tenantId: null }]) {
+      const keySet = deriveSearchTokenKeySet(dek, scope)
+      const plain = deriveSearchTokenKey(dek, scope, 'plaintext')
+      const enc = deriveSearchTokenKey(dek, scope, 'encrypted')
+      const defaultDomain = deriveSearchTokenKey(dek, scope)
+
+      expect(plain.key.equals(keySet.plaintext.key)).toBe(true)
+      expect(defaultDomain.key.equals(keySet.plaintext.key)).toBe(true)
+      expect(enc.key.equals(keySet.encrypted.key)).toBe(true)
+      expect(plain.key.equals(enc.key)).toBe(false)
+      expect(plain.domain).toBe('plaintext')
+      expect(enc.domain).toBe('encrypted')
+
+      // Shared 15-bit keyVersion derived from plaintextKey
+      const expectedVersion = deriveSearchTokenKeyVersion(keySet.plaintext.key)
+      expect(keySet.keyVersion).toBe(expectedVersion)
+      expect(keySet.plaintext.keyVersion).toBe(expectedVersion)
+      expect(keySet.encrypted.keyVersion).toBe(expectedVersion)
+      expect(enc.keyVersion).toBe(expectedVersion)
+
+      // Same word hashes to completely distinct int8 values across domains
+      const plainHash = hashSearchToken('confidential', keySet.plaintext)
+      const encHash = hashSearchToken('confidential', keySet.encrypted)
+      expect(plainHash.hash).not.toBe(encHash.hash)
+      expect(plainHash.keyVersion).toBe(encHash.keyVersion)
+    }
+
+    // Write/read key set resolvers + domains filter + paired LRU cache capacity
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES = '2'
+    const dekA = makeDek('tenant-a', 0x11)
+    const dekB = makeDek('tenant-b', 0x22)
+    const kms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async (id) => (id === 'tenant-a' ? dekA : dekB),
+      getTenantReadDeks: async (id) => [id === 'tenant-a' ? dekA : dekB],
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const writeSetA = await resolveSearchTokenWriteKeySet({ tenantId: 'tenant-a' }, { kmsService: kms })
+    const writeEncA = await resolveSearchTokenWriteKey({ tenantId: 'tenant-a' }, { kmsService: kms }, { domain: 'encrypted' })
+    expect(writeEncA.key.equals(writeSetA.encrypted.key)).toBe(true)
+    expect(writeEncA.keyVersion).toBe(writeSetA.keyVersion)
+
+    const readSetsA = await resolveSearchTokenReadKeySets({ tenantId: 'tenant-a' }, { kmsService: kms })
+    expect(readSetsA).toHaveLength(1)
+    expect(readSetsA[0].plaintext.key.equals(writeSetA.plaintext.key)).toBe(true)
+    expect(readSetsA[0].encrypted.key.equals(writeSetA.encrypted.key)).toBe(true)
+
+    const plainOnlyA = await resolveSearchTokenReadKeys(
+      { tenantId: 'tenant-a' },
+      { kmsService: kms },
+      { domains: ['plaintext'] },
+    )
+    expect(plainOnlyA).toHaveLength(1)
+    expect(plainOnlyA[0].domain).toBe('plaintext')
+    expect(plainOnlyA[0].key.equals(writeSetA.plaintext.key)).toBe(true)
+
+    const encOnlyA = await resolveSearchTokenReadKeys(
+      { tenantId: 'tenant-a' },
+      { kmsService: kms },
+      { domains: ['encrypted'] },
+    )
+    expect(encOnlyA).toHaveLength(1)
+    expect(encOnlyA[0].domain).toBe('encrypted')
+    expect(encOnlyA[0].key.equals(writeSetA.encrypted.key)).toBe(true)
+
+    // Both tenant-a and tenant-b fit simultaneously inside maxEntries = 2 (paired cache entry, not halved!)
+    await resolveSearchTokenWriteKeySet({ tenantId: 'tenant-b' }, { kmsService: kms })
+    const downKms: KmsService = {
+      isHealthy: () => false,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async () => { throw new Error('down') },
+      getTenantReadDeks: async () => { throw new Error('down') },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const cachedA = await resolveSearchTokenWriteKeySet({ tenantId: 'tenant-a' }, { kmsService: downKms })
+    const cachedB = await resolveSearchTokenWriteKeySet({ tenantId: 'tenant-b' }, { kmsService: downKms })
+    expect(cachedA.encrypted.key.equals(writeSetA.encrypted.key)).toBe(true)
+    expect(cachedB.plaintext.key.length).toBe(32)
+    delete process.env.OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES
+  })
+
   it('M1: works for tenantId: null when TENANT_DATA_ENCRYPTION=false with leftover VAULT_ADDR and LOOKUP_HASH_PEPPER, while still failing closed in mode=none', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'false'
     process.env.VAULT_ADDR = 'https://leftover-vault.example.internal'
@@ -1016,14 +1118,15 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
 
     const writeKey = await resolveSearchTokenWriteKey({ tenantId: null })
     const readKeys = await resolveSearchTokenReadKeys({ tenantId: null })
-    const expected = deriveSearchTokenKey(
+    const expectedSet = deriveSearchTokenKeySet(
       crypto.createHash('sha256').update('pepper-disabled-mode-secret', 'utf8').digest(),
       { tenantId: null },
     )
     expect(writeKey.scope).toBe('instance')
-    expect(writeKey.key.equals(expected.key)).toBe(true)
-    expect(readKeys).toHaveLength(1)
-    expect(readKeys[0].key.equals(expected.key)).toBe(true)
+    expect(writeKey.key.equals(expectedSet.plaintext.key)).toBe(true)
+    expect(readKeys).toHaveLength(2)
+    expect(readKeys[0].key.equals(expectedSet.plaintext.key)).toBe(true)
+    expect(readKeys[1].key.equals(expectedSet.encrypted.key)).toBe(true)
 
     // With encryption enabled and VAULT_ADDR set without VAULT_TOKEN (mode='none'), null-tenant MUST still fail closed.
     clearSearchTokenKeyCache()
@@ -1041,8 +1144,9 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     // 1. Write null-tenant token under env-key mode (before Vault migration)
     process.env.TENANT_DATA_ENCRYPTION = 'true'
     process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = preVaultSecret
-    const envWriteKey = await resolveSearchTokenWriteKey({ tenantId: null })
-    const preVaultHash = hashSearchToken('catalogue', envWriteKey)
+    const envWriteKeySet = await resolveSearchTokenWriteKeySet({ tenantId: null })
+    const preVaultHash = hashSearchToken('catalogue', envWriteKeySet.plaintext)
+    const preVaultEncryptedHash = hashSearchToken('catalogue', envWriteKeySet.encrypted)
 
     // 2. Migrate to vault+env-fallback: healthy Vault primary + derived fallback + raw envSecret appended
     clearSearchTokenKeyCache()
@@ -1062,15 +1166,20 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     }
 
     const dualReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms })
-    const expectedVaultKey = deriveSearchTokenKey(Buffer.from(vaultSystemDek.key, 'base64'), { tenantId: null })
-    expect(dualReadKeys[0].key.equals(expectedVaultKey.key)).toBe(true)
-    expect(dualReadKeys.some((material) => material.key.equals(envWriteKey.key))).toBe(true)
+    const expectedVaultKeySet = deriveSearchTokenKeySet(Buffer.from(vaultSystemDek.key, 'base64'), { tenantId: null })
+    expect(dualReadKeys[0].key.equals(expectedVaultKeySet.plaintext.key)).toBe(true)
+    expect(dualReadKeys[1].key.equals(expectedVaultKeySet.encrypted.key)).toBe(true)
+    expect(dualReadKeys.some((material) => material.key.equals(envWriteKeySet.plaintext.key))).toBe(true)
+    expect(dualReadKeys.some((material) => material.key.equals(envWriteKeySet.encrypted.key))).toBe(true)
     expect(dualReadKeys.some((material) => hashSearchToken('catalogue', material).hash === preVaultHash.hash)).toBe(true)
+    expect(
+      dualReadKeys.some((material) => hashSearchToken('catalogue', material).hash === preVaultEncryptedHash.hash),
+    ).toBe(true)
 
     // Warm cache kept the primary Vault key, NOT overwritten by envSecret (updateScopeWarmCache: false)
     vaultDown = true
     const warmOutageRead = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms })
-    expect(warmOutageRead[0].key.equals(expectedVaultKey.key)).toBe(true)
+    expect(warmOutageRead[0].key.equals(expectedVaultKeySet.plaintext.key)).toBe(true)
 
     // 3. Cold Vault outage in vault+env-fallback MUST still fail closed (503) — never return envSecret alone
     clearSearchTokenKeyCache()
@@ -1078,7 +1187,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
 
-    // 4. Vault mode with TENANT_DATA_ENCRYPTION_OLD_KEY includes BOTH raw SHA-256 IKM and PBKDF2-derived system DEK
+    // 4. Vault mode with TENANT_DATA_ENCRYPTION_OLD_KEY includes BOTH raw SHA-256 IKM and PBKDF2-derived system DEK (both domains)
     vaultDown = false
     clearSearchTokenKeyCache()
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
@@ -1092,16 +1201,18 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       createTenantDek: async () => null,
     }
     const vaultOldReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: pureVaultKms })
-    const expectedOldRawKey = deriveSearchTokenKey(
+    const expectedOldRawKeySet = deriveSearchTokenKeySet(
       crypto.createHash('sha256').update(oldEnvSecret, 'utf8').digest(),
       { tenantId: null },
     )
     const oldDerivedSystemDek = await deriveTenantDekWithSecret(oldEnvSecret, SEARCH_TOKEN_SYSTEM_KEY_ID)
-    const expectedOldDerivedKey = deriveSearchTokenKey(Buffer.from(oldDerivedSystemDek!.key, 'base64'), {
+    const expectedOldDerivedKeySet = deriveSearchTokenKeySet(Buffer.from(oldDerivedSystemDek!.key, 'base64'), {
       tenantId: null,
     })
-    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldRawKey.key))).toBe(true)
-    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldDerivedKey.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldRawKeySet.plaintext.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldRawKeySet.encrypted.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldDerivedKeySet.plaintext.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldDerivedKeySet.encrypted.key))).toBe(true)
   })
 
   it('Low-2: rejects malformed non-32-byte DEKs in write and read key resolution', async () => {

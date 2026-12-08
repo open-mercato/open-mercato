@@ -5,7 +5,8 @@ import { withClient } from '@open-mercato/core/modules/core/__integration__/help
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { hashSearchToken, resolveSearchTokenWriteKey } from '@open-mercato/shared/lib/search/tokenKey'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { hashSearchToken, resolveSearchTokenWriteKeySet } from '@open-mercato/shared/lib/search/tokenKey'
 
 function decodeScope(token: string): { tenantId: string; organizationId: string } {
   const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as {
@@ -42,7 +43,8 @@ test.describe('TC-INBOX-010: Proposal token search', () => {
           [proposalId, emailId, summary, scope.organizationId, scope.tenantId],
         )
         const { tokens } = tokenizeText(query, resolveSearchConfig())
-        const writeKey = await resolveSearchTokenWriteKey({ tenantId: scope.tenantId })
+        const writeKeySet = await resolveSearchTokenWriteKeySet({ tenantId: scope.tenantId })
+        const summaryWriteKey = isTenantDataEncryptionEnabled() ? writeKeySet.encrypted : writeKeySet.plaintext
         await client.query(
           `insert into search_token_entity_types (name) values ('inbox_ops:inbox_proposal') on conflict (name) do nothing`,
         )
@@ -60,7 +62,7 @@ test.describe('TC-INBOX-010: Proposal token search', () => {
           )
         ).rows[0].id
         for (const tok of tokens) {
-          const { hash, keyVersion } = hashSearchToken(tok, writeKey)
+          const { hash, keyVersion } = hashSearchToken(tok, summaryWriteKey)
           await client.query(
             `insert into search_tokens
                (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)

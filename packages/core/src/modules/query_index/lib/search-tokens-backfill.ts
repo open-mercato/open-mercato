@@ -4,6 +4,7 @@ import type { EventBus } from '@open-mercato/events'
 import { createKmsService, describeKmsMode, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -36,16 +37,17 @@ import {
   assertSearchTokenKeyConfigured,
   hashSearchToken,
   resolveSearchTokenReadKeys,
-  resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
   SEARCH_TOKEN_SYSTEM_KEY_ID,
   type SearchTokenKeyDeps,
-  type SearchTokenKeyMaterial,
+  type SearchTokenKeySet,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { createTokenDocDecryptor } from './decrypt-for-tokens'
 import { buildIndexDocument, type IndexCustomFieldValue } from './document'
 import { createSearchTokenGateQueryEngine, passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import {
   acquireSearchTokenShadowLocks,
+  assertCompactEncryptedFieldsResolved,
   collectNormalizedSearchTokens,
   isSearchTokenUuid,
   isTokenExcludedEntityType,
@@ -604,7 +606,7 @@ async function loadBackfillDocsForChunk(params: {
   const organizationIds = Array.from(new Set(
     rows
       .map((row) => (target.isGlobal || row.organization_id == null ? null : String(row.organization_id)))
-      .filter((id): id is string => id !== null),
+      .filter((id): id is string => id !== null && id.length > 0),
   ))
 
   let cfRows: CustomFieldRow[] = []
@@ -886,21 +888,22 @@ async function loadBackfillDocsForChunk(params: {
         const def = selectDefinitionForRecord(definitions, organizationId, tenantId)
         if (!def) continue
         const normalizedCf = `cf:${bare.toLowerCase()}`
-        if (def.encrypted) encryptedCustomFields!.add(normalizedCf)
+        if (def.encrypted === true && isTenantDataEncryptionEnabled()) encryptedCustomFields!.add(normalizedCf)
         if (def.kind === 'multiline') multilineCustomFields.add(normalizedCf)
       }
     }
 
-    const tenantCacheKey = tenantId ?? '__null__'
-    let baseEncryptedFields = encryptedFieldsByTenant.get(tenantCacheKey)
+    const scopeCacheKey = `${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
+    let baseEncryptedFields = encryptedFieldsByTenant.get(scopeCacheKey)
     if (baseEncryptedFields === undefined) {
       baseEncryptedFields = await resolveEncryptedFieldsForTokenPolicy({
         entityType: target.entityType,
         tenantId,
+        organizationId,
         encryption,
         policy,
       })
-      encryptedFieldsByTenant.set(tenantCacheKey, baseEncryptedFields)
+      encryptedFieldsByTenant.set(scopeCacheKey, baseEncryptedFields)
     }
 
     let mergedEncryptedFields: Set<string> | null
@@ -1037,16 +1040,19 @@ async function backfillLockedCandidateBatch(params: {
   const batchEncryption = bindEncryptionServiceToEm(encryption, batchEm)
 
   const prewarmedEncryptedFields = new Map<string, Set<string> | null>()
-  const prewarmedKeysByTenant = new Map<string, SearchTokenKeyMaterial>()
-  for (const tenantId of prewarmTenantIds) {
-    const scopeKey = tenantId ?? '__null__'
+  const prewarmedKeySetsByTenant = new Map<string, SearchTokenKeySet>()
+  for (const [scopeKey, { tenantId, organizationId }] of prewarmScopes.entries()) {
     const resolvedFields = await resolveEncryptedFieldsForTokenPolicy({
       entityType: target.entityType,
       tenantId,
+      organizationId,
       encryption: batchEncryption,
       policy,
     })
     prewarmedEncryptedFields.set(scopeKey, resolvedFields)
+  }
+  for (const tenantId of prewarmTenantIds) {
+    const scopeKey = tenantId ?? '__null__'
     if (encryption && tenantId !== null && typeof encryption.getReadDeks === 'function') {
       try {
         await encryption.getReadDeks(tenantId)
@@ -1055,8 +1061,8 @@ async function backfillLockedCandidateBatch(params: {
       }
     }
     try {
-      const material = await resolveSearchTokenWriteKey({ tenantId }, keyDeps)
-      prewarmedKeysByTenant.set(scopeKey, material)
+      const keySet = await resolveSearchTokenWriteKeySet({ tenantId }, keyDeps)
+      prewarmedKeySetsByTenant.set(scopeKey, keySet)
     } catch {
       // Defer write-key errors until inside trx when tokens are actually written for this tenant.
     }
@@ -1150,6 +1156,7 @@ async function backfillLockedCandidateBatch(params: {
           })
           continue
         }
+        assertCompactEncryptedFieldsResolved(item.encryptedFields, target.entityType)
         const tokens = collectNormalizedSearchTokens({
           entityType: target.entityType,
           recordId: item.recordId,
@@ -1178,32 +1185,33 @@ async function backfillLockedCandidateBatch(params: {
         ? await ensureSearchTokenFieldIds(trx, fieldNames)
         : new Map<string, number>()
 
-      const keyByTenant = new Map<string, SearchTokenKeyMaterial>(prewarmedKeysByTenant)
+      const keySetByTenant = new Map<string, SearchTokenKeySet>(prewarmedKeySetsByTenant)
       for (const item of itemsWithTokens) {
         const scopeKey = item.tenantId ?? '__null__'
-        if (!keyByTenant.has(scopeKey)) {
-          let material: SearchTokenKeyMaterial
+        if (!keySetByTenant.has(scopeKey)) {
+          let keySet: SearchTokenKeySet
           try {
-            material = await resolveSearchTokenWriteKey({ tenantId: item.tenantId }, keyDeps)
+            keySet = await resolveSearchTokenWriteKeySet({ tenantId: item.tenantId }, keyDeps)
           } catch (error) {
             if (isEncryptionUnavailableError(error)) {
               throw sanitizeWriteKeyUnavailableError(error)
             }
             throw error
           }
-          keyByTenant.set(scopeKey, material)
+          keySetByTenant.set(scopeKey, keySet)
         }
       }
 
       const rowsToInsert: CompactSearchTokenRow[] = []
       const writtenIds = new Set<string>()
       for (const item of itemsWithTokens) {
-        const keyMaterial = keyByTenant.get(item.tenantId ?? '__null__')!
+        const keySet = keySetByTenant.get(item.tenantId ?? '__null__')!
         const seen = new Set<string>()
         let itemInserted = false
-        for (const { field, token } of item.tokens) {
+        for (const { field, token, domain } of item.tokens) {
           const fieldId = fieldIdMap.get(field)
           if (fieldId === undefined) continue
+          const keyMaterial = domain === 'encrypted' ? keySet.encrypted : keySet.plaintext
           const { hash, keyVersion } = hashSearchToken(token, keyMaterial)
           const dedupeKey = `${fieldId}|${hash}`
           if (seen.has(dedupeKey)) continue
@@ -1435,7 +1443,11 @@ export async function getSearchTokensStatus(
 
     for (const scopeTenantId of scopesToCheck) {
       try {
-        const readKeys = await resolveSearchTokenReadKeys({ tenantId: scopeTenantId }, keyDeps)
+        const readKeys = await resolveSearchTokenReadKeys(
+          { tenantId: scopeTenantId },
+          keyDeps,
+          { domains: ['plaintext'] },
+        )
         if (readKeys.length > 1) {
           const activeKey = readKeys[0]!
           if (readKeys.some((candidate) => !candidate.key.equals(activeKey.key) && candidate.keyVersion === activeKey.keyVersion)) {
@@ -2437,20 +2449,25 @@ export async function rekeySearchTokens(
   const keyDeps: SearchTokenKeyDeps = effectiveEncryption
     ? { encryptionService: effectiveEncryption, kmsService }
     : { kmsService }
-  let writeKey: SearchTokenKeyMaterial
+  let writeKeySet: SearchTokenKeySet
   try {
-    writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
+    writeKeySet = await resolveSearchTokenWriteKeySet({ tenantId: options.tenantId }, keyDeps)
   } catch (error) {
     if (isEncryptionUnavailableError(error)) {
       throw sanitizeWriteKeyUnavailableError(error)
     }
     throw error
   }
-  const targetKeyVersion = writeKey.keyVersion
+  const writeKey = writeKeySet.plaintext
+  const targetKeyVersion = writeKeySet.keyVersion
 
   let effectiveForce = Boolean(options.force)
   try {
-    const readKeys = await resolveSearchTokenReadKeys({ tenantId: options.tenantId }, keyDeps)
+    const readKeys = await resolveSearchTokenReadKeys(
+      { tenantId: options.tenantId },
+      keyDeps,
+      { domains: ['plaintext'] },
+    )
     if (readKeys.some((candidate) => !candidate.key.equals(writeKey.key) && candidate.keyVersion === targetKeyVersion)) {
       logger.warn(
         'Detected 15-bit key_version collision between active write key and an older read key; forcing full rekey pass',

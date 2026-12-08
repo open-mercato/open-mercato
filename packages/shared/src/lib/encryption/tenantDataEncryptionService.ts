@@ -570,7 +570,7 @@ export class TenantDataEncryptionService {
       if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
     }
     this.systemDefaultMaps = new Map(
-      (opts?.defaultEncryptionMaps ?? [])
+      declaredMaps
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
     )

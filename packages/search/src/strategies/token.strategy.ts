@@ -724,7 +724,7 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { resolveEncryptedFieldsForTokenPolicy } = await import(
       '@open-mercato/core/modules/query_index/lib/search-tokens'
     )
-    const { resolveEntitySearchFieldPolicy, normalizeSearchPolicyFieldName } = await import(
+    const { resolveEntitySearchFieldPolicy } = await import(
       '@open-mercato/shared/lib/search/fieldPolicy'
     )
 
@@ -880,7 +880,7 @@ export class TokenSearchStrategy implements SearchStrategy {
               const def = selectDefinitionForRecord(scopedDefinitions, record.organizationId, record.tenantId)
               if (!def) continue
               const normalizedCf = `cf:${bare.toLowerCase()}`
-              if (def.encrypted) encryptedCustomFields.add(normalizedCf)
+              if (encryptionEnabled && def.encrypted === true) encryptedCustomFields.add(normalizedCf)
               if (def.kind === 'multiline') multilineCustomFields.add(normalizedCf)
             }
           }
@@ -892,41 +892,32 @@ export class TokenSearchStrategy implements SearchStrategy {
         continue
       }
 
-      const policy = resolveEntitySearchFieldPolicy(record.entityType)
-      const hasBaseEnumOrMetaCandidate = Boolean(
-        record.doc
-          && Object.keys(record.doc).some((key) => {
-            if (key.startsWith('cf:')) return false
-            const normalized = normalizeSearchPolicyFieldName(key)
-            return normalized.length > 0 && (
-              policy.enumFields.has(normalized) || policy.nonSearchableMetadataFields.has(normalized)
-            )
-          }),
-      )
+      if (!encryptionEnabled) {
+        results.push({ encryptedFields: encryptedCustomFields, multilineCustomFields })
+        continue
+      }
 
-      if (hasBaseEnumOrMetaCandidate && encryptionEnabled && !hasEncryptionLookup) {
+      if (!hasEncryptionLookup) {
         results.push({ encryptedFields: null, multilineCustomFields })
         continue
       }
 
+      const policy = resolveEntitySearchFieldPolicy(record.entityType)
+      const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}|${record.organizationId ?? '__null__'}`
       let baseEncrypted: Set<string> | null
-      if (!hasBaseEnumOrMetaCandidate || !hasEncryptionLookup) {
-        baseEncrypted = new Set<string>()
+      const cached = baseEncryptedCache.get(cacheKey)
+      if (cached !== undefined) {
+        baseEncrypted = cached
       } else {
-        const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}`
-        const cached = baseEncryptedCache.get(cacheKey)
-        if (cached !== undefined) {
-          baseEncrypted = cached
-        } else {
-          const getEncryptedFieldNames = this.encryptionService!.getEncryptedFieldNames!.bind(this.encryptionService)
-          baseEncrypted = await resolveEncryptedFieldsForTokenPolicy({
-            entityType: record.entityType,
-            tenantId: record.tenantId,
-            encryption: { getEncryptedFieldNames },
-            policy,
-          })
-          baseEncryptedCache.set(cacheKey, baseEncrypted)
-        }
+        const getEncryptedFieldNames = this.encryptionService!.getEncryptedFieldNames!.bind(this.encryptionService)
+        baseEncrypted = await resolveEncryptedFieldsForTokenPolicy({
+          entityType: record.entityType,
+          tenantId: record.tenantId,
+          organizationId: record.organizationId,
+          encryption: { getEncryptedFieldNames },
+          policy,
+        })
+        baseEncryptedCache.set(cacheKey, baseEncrypted)
       }
 
       if (baseEncrypted === null) {

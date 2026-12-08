@@ -1400,7 +1400,7 @@ const searchTokensStatus: ModuleCli = {
       if (report.keyVersionCollisionWithOldKey) {
         console.log(
           'WARNING: 15-bit key_version collision detected between the active write key and an older read key. ' +
-          'Run search-tokens:rekey --force before retiring the previous key.',
+          'Run search-tokens:rekey --tenant <uuid> --force (or --global --force) before retiring the previous key.',
         )
       }
     } finally {

@@ -314,7 +314,7 @@ describe('M3 & M4: search-tokens CLI validation, status collision warning, and r
     await findCmd('search-tokens:status').run([])
 
     const output = logSpy.mock.calls.map((args) => args.join(' ')).join('\n')
-    expect(output).toMatch(/WARNING:.*key_version collision.*--force/i)
+    expect(output).toMatch(/WARNING:.*key_version collision.*search-tokens:rekey --tenant <uuid> --force.*--global --force/i)
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 

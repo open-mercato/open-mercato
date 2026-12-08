@@ -12,7 +12,12 @@ import { getSearchModuleConfigs, registerSearchModuleConfigs } from '../../../mo
 import { clearSearchFieldPolicyCache } from '../fieldPolicy'
 import { ensureSearchTokenEntityTypeId, ensureSearchTokenFieldIds } from '../dictionary'
 import { invalidateAllSearchTokenSchemaCaches } from '../storageMode'
-import { clearSearchTokenKeyCache, hashSearchToken, resolveSearchTokenWriteKey } from '../tokenKey'
+import {
+  clearSearchTokenKeyCache,
+  hashSearchToken,
+  resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
+} from '../tokenKey'
 
 /**
  * #11484: the list lookup now sends one full-word hash per query word. This pins, against a real
@@ -894,5 +899,87 @@ describePostgres('compact_v2 keyset-paged cross-tenant search against PostgreSQL
       config: pagedConfig,
     })
     expect(nullOnly).toEqual({ matched: true, ids: [USER_NULL] })
+  })
+
+  it('#11995: deduplicates 2-domain word_slot hashes so 1 word in both domains never satisfies a 2-word AND query', async () => {
+    const entityTypeId = await ensureSearchTokenEntityTypeId(db, 'auth:user')
+    const fieldIds = await ensureSearchTokenFieldIds(db, ['name', 'bio'])
+    const nameFieldId = fieldIds.get('name')!
+    const bioFieldId = fieldIds.get('bio')!
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: TENANT_1 })
+
+    const dupWordOnlyUser = randomUUID()
+    const mixedDomainUser = randomUUID()
+
+    const alphaPlain = hashSearchToken('alpha', keySet.plaintext)
+    const alphaEnc = hashSearchToken('alpha', keySet.encrypted)
+    const betaEnc = hashSearchToken('beta', keySet.encrypted)
+    expect(alphaPlain.hash).not.toBe(alphaEnc.hash)
+
+    // dupWordOnlyUser has 'alpha' in BOTH plaintext (bio) and encrypted (name), but NEVER 'beta'
+    // mixedDomainUser has 'alpha' in plaintext (bio) and 'beta' in encrypted (name)
+    await db
+      .insertInto('search_tokens' as any)
+      .values([
+        {
+          token_hash: alphaPlain.hash,
+          tenant_id: TENANT_1,
+          organization_id: null,
+          entity_id: dupWordOnlyUser,
+          entity_type: entityTypeId,
+          field: bioFieldId,
+          key_version: keySet.keyVersion,
+        },
+        {
+          token_hash: alphaEnc.hash,
+          tenant_id: TENANT_1,
+          organization_id: null,
+          entity_id: dupWordOnlyUser,
+          entity_type: entityTypeId,
+          field: nameFieldId,
+          key_version: keySet.keyVersion,
+        },
+        {
+          token_hash: alphaPlain.hash,
+          tenant_id: TENANT_1,
+          organization_id: null,
+          entity_id: mixedDomainUser,
+          entity_type: entityTypeId,
+          field: bioFieldId,
+          key_version: keySet.keyVersion,
+        },
+        {
+          token_hash: betaEnc.hash,
+          tenant_id: TENANT_1,
+          organization_id: null,
+          entity_id: mixedDomainUser,
+          entity_type: entityTypeId,
+          field: nameFieldId,
+          key_version: keySet.keyVersion,
+        },
+      ])
+      .execute()
+
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'auth:user',
+      query: 'alpha beta',
+      fields: ['name', 'bio'],
+      scope: { tenantId: TENANT_1 },
+      config: pagedConfig,
+    })
+    expect(res).toEqual({ matched: true, ids: [mixedDomainUser] })
+
+    const crossRes = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'auth:user',
+      query: 'alpha beta',
+      fields: ['name', 'bio'],
+      scope: {},
+      config: pagedConfig,
+    })
+    expect(crossRes.matched).toBe(true)
+    expect(crossRes.ids).toContain(mixedDomainUser)
+    expect(crossRes.ids).not.toContain(dupWordOnlyUser)
   })
 })

@@ -925,7 +925,7 @@ describe('Indexer', () => {
     expect(getEncryptedFieldNames).toHaveBeenCalledWith(
       'example:todo',
       't1',
-      null,
+      'org1',
       { ignoreRuntimeHealth: true, em },
     )
   })

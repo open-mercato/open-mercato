@@ -24,6 +24,7 @@ import {
   hashSearchToken,
   resolveSearchTokenReadKeys,
   resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
   SEARCH_TOKEN_SYSTEM_KEY_ID,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { clearSearchTokenDictionaryCache, ensureSearchTokenEntityTypeId } from '@open-mercato/shared/lib/search/dictionary'
@@ -547,6 +548,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
           tenantId: current.tenant_id,
           organizationId: current.organization_id,
           doc: { display_name: current.display_name },
+          encryptedFields: new Set(),
           keyDeps: { kmsService: kmsHarness.kms },
         })
       }
@@ -594,9 +596,20 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       const newTenantAKey = await resolveSearchTokenWriteKey({ tenantId: tenantA }, { kmsService: kmsHarness.kms })
       expect(newTenantAKey.keyVersion).not.toBe(oldTenantAKey.keyVersion)
 
-      // Before rekey: dual-key read still finds custA1 (hashed under old key)
+      // Before rekey: dual-key read returns both plaintext & encrypted domains per DEK (4 keys during rotation)
       const readKeysDual = await resolveSearchTokenReadKeys({ tenantId: tenantA }, { kmsService: kmsHarness.kms })
-      expect(readKeysDual.map((k) => k.keyVersion)).toEqual([newTenantAKey.keyVersion, oldTenantAKey.keyVersion])
+      expect(readKeysDual.map((k) => k.keyVersion)).toEqual([
+        newTenantAKey.keyVersion,
+        newTenantAKey.keyVersion,
+        oldTenantAKey.keyVersion,
+        oldTenantAKey.keyVersion,
+      ])
+      const readKeysPlaintextOnly = await resolveSearchTokenReadKeys(
+        { tenantId: tenantA },
+        { kmsService: kmsHarness.kms },
+        { domains: ['plaintext'] },
+      )
+      expect(readKeysPlaintextOnly.map((k) => k.keyVersion)).toEqual([newTenantAKey.keyVersion, oldTenantAKey.keyVersion])
       const beforeRekeyMatch = await findEntityIdsBySearchTokens({
         db,
         entityType: CUSTOMER_ENTITY,
@@ -739,6 +752,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
               primary_email: 'after@acme.example',
               status: 'active',
             },
+            encryptedFields: new Set(),
             guardCiphertext: false,
             keyDeps: { kmsService: kmsHarness.kms },
           })
@@ -806,6 +820,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         tenantId,
         organizationId: orgId,
         doc: { display_name: 'DoomedAfterLiveDelete', primary_email: 'doomed1@acme.example' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
         keyDeps: { kmsService: kmsHarness.kms },
       })
@@ -815,6 +830,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         tenantId,
         organizationId: orgId,
         doc: { display_name: 'DoomedWithStaleShadow', primary_email: 'doomed2@acme.example' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
         keyDeps: { kmsService: kmsHarness.kms },
       })
@@ -901,6 +917,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         tenantId,
         organizationId: orgId,
         doc: { display_name: 'OriginalZeroLive', primary_email: 'zero1@acme.example', status: 'active' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
         keyDeps: { kmsService: kmsHarness.kms },
       })
@@ -910,6 +927,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         tenantId,
         organizationId: orgId,
         doc: { display_name: 'OriginalZeroBackfill', primary_email: 'zero2@acme.example', status: 'active' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
         keyDeps: { kmsService: kmsHarness.kms },
       })
@@ -1333,6 +1351,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
             tenantId,
             organizationId: orgId,
             doc: { display_name: 'BobConcurrent' },
+            encryptedFields: new Set(),
             keyDeps: { kmsService: kmsHarness.kms },
           },
           { trx },
@@ -1351,6 +1370,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         tenantId,
         organizationId: orgId,
         doc: { display_name: 'AliceOriginal' },
+        encryptedFields: new Set(),
         keyDeps: { kmsService: kmsHarness.kms },
       })
 
@@ -2112,8 +2132,178 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
     }
   }, 60_000)
 
+  it('#11995: hashes encrypted base + cf:* columns under encrypted HKDF domain, plaintext under plaintext domain, converges on rekey, and avoids false 15-bit key_version collisions', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_two_domain_hkdf')
+    try {
+      const custId = randomUUID()
+      const sharedWord = 'zephyrdomain'
+      const em = orm.em.fork()
+
+      // Mark `display_name` as encrypted in encryption_maps (leaving `source` plaintext),
+      // and define one encrypted custom field (`private_note`) and one plaintext custom field (`public_note`).
+      em.create(EncryptionMap, {
+        entityId: CUSTOMER_ENTITY,
+        tenantId,
+        organizationId: null,
+        fieldsJson: [{ field: 'display_name' }],
+        isActive: true,
+      })
+      em.create(CustomFieldDef, {
+        entityId: CUSTOMER_ENTITY,
+        key: 'private_note',
+        kind: 'text',
+        configJson: { encrypted: true },
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomFieldDef, {
+        entityId: CUSTOMER_ENTITY,
+        key: 'public_note',
+        kind: 'text',
+        configJson: {},
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: sharedWord,
+        source: sharedWord,
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custId,
+        fieldKey: 'private_note',
+        valueText: sharedWord,
+        tenantId,
+        organizationId: orgId,
+      })
+      em.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custId,
+        fieldKey: 'public_note',
+        valueText: sharedWord,
+        tenantId,
+        organizationId: orgId,
+      })
+      await em.flush()
+
+      const v1KeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
+      const v1PlainHash = hashSearchToken(sharedWord, v1KeySet.plaintext)
+      const v1EncryptedHash = hashSearchToken(sharedWord, v1KeySet.encrypted)
+      expect(v1PlainHash.hash).not.toBe(v1EncryptedHash.hash)
+      expect(v1PlainHash.keyVersion).toBe(v1EncryptedHash.keyVersion)
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      const fetchFieldHashes = async () => {
+        const res = await sql<{ field_name: string; token_hash: string; key_version: number }>`
+          select f.name as field_name, st.token_hash::text as token_hash, st.key_version
+          from search_tokens st
+          join search_token_fields f on f.id = st.field
+          where st.entity_id = ${custId}::uuid
+        `.execute(db)
+        const byField = new Map<string, Set<string>>()
+        const versions = new Set<number>()
+        for (const row of res.rows) {
+          versions.add(Number(row.key_version))
+          const set = byField.get(row.field_name) ?? new Set<string>()
+          set.add(row.token_hash)
+          byField.set(row.field_name, set)
+        }
+        return { byField, versions }
+      }
+
+      const v1Stored = await fetchFieldHashes()
+      expect(Array.from(v1Stored.versions)).toEqual([v1KeySet.keyVersion])
+      expect(v1Stored.byField.get('display_name')?.has(v1EncryptedHash.hash)).toBe(true)
+      expect(v1Stored.byField.get('display_name')?.has(v1PlainHash.hash)).toBe(false)
+      expect(v1Stored.byField.get('cf:private_note')?.has(v1EncryptedHash.hash)).toBe(true)
+      expect(v1Stored.byField.get('cf:private_note')?.has(v1PlainHash.hash)).toBe(false)
+      expect(v1Stored.byField.get('cf:public_note')?.has(v1PlainHash.hash)).toBe(true)
+      expect(v1Stored.byField.get('cf:public_note')?.has(v1EncryptedHash.hash)).toBe(false)
+
+      // Steady-state (1 DEK -> 2 paired domain keys with identical 15-bit keyVersion) MUST NOT
+      // false-trigger keyVersionCollisionWithOldKey.
+      const statusSteady = await getSearchTokensStatus(orm.em, { tenantId, kmsService: kmsHarness.kms })
+      expect(statusSteady.keyVersionCollisionWithOldKey).toBe(false)
+
+      // Re-running rekeySearchTokens without rotation must NOT false-trigger effectiveForce (0 records rekeyed).
+      const noopRekey = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        kmsService: kmsHarness.kms,
+      })
+      expect(noopRekey.recordsRekeyed).toBe(0)
+      expect(noopRekey.remainingStaleRows).toBe(0)
+
+      // Rotate DEK and verify rekey converges both plaintext & encrypted domains to v2 without false collision.
+      kmsHarness.rotate(tenantId)
+      const v2KeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
+      expect(v2KeySet.keyVersion).not.toBe(v1KeySet.keyVersion)
+
+      const statusRotated = await getSearchTokensStatus(orm.em, { tenantId, kmsService: kmsHarness.kms })
+      expect(statusRotated.keyVersionCollisionWithOldKey).toBe(false)
+
+      const rekeyRes = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        kmsService: kmsHarness.kms,
+      })
+      expect(rekeyRes.targetKeyVersion).toBe(v2KeySet.keyVersion)
+      expect(rekeyRes.recordsRekeyed).toBe(1)
+      expect(rekeyRes.remainingStaleRows).toBe(0)
+
+      const v2PlainHash = hashSearchToken(sharedWord, v2KeySet.plaintext)
+      const v2EncryptedHash = hashSearchToken(sharedWord, v2KeySet.encrypted)
+      const v2Stored = await fetchFieldHashes()
+      expect(Array.from(v2Stored.versions)).toEqual([v2KeySet.keyVersion])
+      expect(v2Stored.byField.get('display_name')?.has(v2EncryptedHash.hash)).toBe(true)
+      expect(v2Stored.byField.get('display_name')?.has(v2PlainHash.hash)).toBe(false)
+      expect(v2Stored.byField.get('cf:private_note')?.has(v2EncryptedHash.hash)).toBe(true)
+      expect(v2Stored.byField.get('cf:public_note')?.has(v2PlainHash.hash)).toBe(true)
+
+      // Dual-domain search finds both encrypted and plaintext fields under the rotated key alone.
+      const singleKeyKms: KmsService = {
+        ...kmsHarness.kms,
+        async getTenantReadDeks(tid: string) {
+          const cur = await kmsHarness.kms.getTenantDek(tid)
+          return cur ? [cur] : []
+        },
+      }
+      clearSearchTokenKeyCache()
+      for (const field of ['display_name', 'cf:private_note', 'cf:public_note']) {
+        const match = await findEntityIdsBySearchTokens({
+          db,
+          entityType: CUSTOMER_ENTITY,
+          query: sharedWord,
+          fields: [field],
+          scope: { tenantId, organizationIds: [orgId] },
+          config: resolveSearchConfig(),
+          keyDeps: { kmsService: singleKeyKms },
+        })
+        expect(match).toEqual({ matched: true, ids: [custId] })
+      }
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
   it('H1: shadow backfill and rekey honor org-scoped encrypted and multiline custom_field_defs without cross-org leakage', async () => {
-    const { orm, db, kmsHarness, tenantId, orgId: orgA, writeKey } = await initDualWriteCustomerFixture('st_org_cf_defs_h1')
+    const { orm, db, kmsHarness, tenantId, orgId: orgA } = await initDualWriteCustomerFixture('st_org_cf_defs_h1')
     try {
       process.env.OM_SEARCH_ENUM_FIELDS = `${CUSTOMER_ENTITY}@cf:org_enum`
       clearSearchFieldPolicyCache()
@@ -2198,7 +2388,11 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       })
       await seedEm.flush()
 
-      const assertOrgCfTokens = async (tableName: 'search_tokens_v2' | 'search_tokens', keyMaterial: typeof writeKey) => {
+      const initialKeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
+      const assertOrgCfTokens = async (
+        tableName: 'search_tokens_v2' | 'search_tokens',
+        keySet: Awaited<ReturnType<typeof resolveSearchTokenWriteKeySet>>,
+      ) => {
         const readHashes = async (entityId: string) => {
           const res = await sql<{ token_hash: string }>`
             select token_hash::text as token_hash
@@ -2210,15 +2404,18 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         const hashesA = await readHashes(custOrgA)
         const hashesB = await readHashes(custOrgB)
 
-        // OrgA: org-scoped encrypted enum CF MUST be retained; org-scoped multiline CF MUST stay whole-word only.
-        expect(hashesA.has(hashSearchToken('classified', keyMaterial).hash)).toBe(true)
-        expect(hashesA.has(hashSearchToken('stakeholder', keyMaterial).hash)).toBe(true)
-        expect(hashesA.has(hashSearchToken('stake', keyMaterial).hash)).toBe(false)
+        // OrgA: org-scoped encrypted enum CF MUST be retained under the encrypted HKDF domain;
+        // org-scoped multiline CF MUST stay whole-word only under the plaintext HKDF domain.
+        expect(hashesA.has(hashSearchToken('classified', keySet.encrypted).hash)).toBe(true)
+        expect(hashesA.has(hashSearchToken('classified', keySet.plaintext).hash)).toBe(false)
+        expect(hashesA.has(hashSearchToken('stakeholder', keySet.plaintext).hash)).toBe(true)
+        expect(hashesA.has(hashSearchToken('stake', keySet.plaintext).hash)).toBe(false)
 
         // OrgB: must NOT inherit OrgA's org-scoped defs (plaintext enum omitted; non-multiline prefix-expanded).
-        expect(hashesB.has(hashSearchToken('classified', keyMaterial).hash)).toBe(false)
-        expect(hashesB.has(hashSearchToken('stakeholder', keyMaterial).hash)).toBe(true)
-        expect(hashesB.has(hashSearchToken('stake', keyMaterial).hash)).toBe(true)
+        expect(hashesB.has(hashSearchToken('classified', keySet.encrypted).hash)).toBe(false)
+        expect(hashesB.has(hashSearchToken('classified', keySet.plaintext).hash)).toBe(false)
+        expect(hashesB.has(hashSearchToken('stakeholder', keySet.plaintext).hash)).toBe(true)
+        expect(hashesB.has(hashSearchToken('stake', keySet.plaintext).hash)).toBe(true)
       }
 
       // 1. Shadow backfill
@@ -2229,13 +2426,13 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         skipIndexes: true,
         kmsService: kmsHarness.kms,
       })
-      await assertOrgCfTokens('search_tokens_v2', writeKey)
+      await assertOrgCfTokens('search_tokens_v2', initialKeySet)
 
-      // 2. Cutover + rotate + rekey must also preserve org-scoped CF defs
+      // 2. Cutover + rotate + rekey must also preserve org-scoped CF defs across both HKDF domains
       await buildSearchTokenIndexes(orm.em, { concurrently: false })
       await swapSearchTokensTables(orm.em, { dropLegacy: true })
       kmsHarness.rotate(tenantId)
-      const rotatedKey = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      const rotatedKeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
       const rekeyRes = await rekeySearchTokens(orm.em, {
         tenantId,
         entityType: CUSTOMER_ENTITY,
@@ -2244,7 +2441,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         kmsService: kmsHarness.kms,
       })
       expect(rekeyRes.remainingStaleRows).toBe(0)
-      await assertOrgCfTokens('search_tokens', rotatedKey)
+      await assertOrgCfTokens('search_tokens', rotatedKeySet)
     } finally {
       clearSearchFieldPolicyCache()
       await orm.close(true)
