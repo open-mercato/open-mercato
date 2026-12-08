@@ -4,6 +4,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createQueue } from '../factory'
+import { isQueuePublicationTimeoutError, QueuePublicationTimeoutError } from '../publication'
 import type { EnqueueOptions, Queue } from '../types'
 
 function deferred() {
@@ -116,7 +117,15 @@ describe.each(strategies)('keyed %s publication', (strategy) => {
     else if (redisContainerId) execFileSync('docker', ['exec', redisContainerId, 'redis-cli', 'CLIENT', 'PAUSE', '250', 'WRITE'])
     else execFileSync('redis-cli', ['-u', redisUrl!, 'CLIENT', 'PAUSE', '250', 'WRITE'])
     try {
-      await expect(first.enqueue({ value: 1 }, { jobId, timeoutMs: 30 })).rejects.toThrow('outcome is uncertain')
+      let caught: unknown
+      try {
+        await first.enqueue({ value: 1 }, { jobId, timeoutMs: 30 })
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(QueuePublicationTimeoutError)
+      expect(isQueuePublicationTimeoutError(caught)).toBe(true)
+      expect((caught as Error).message).toContain('outcome is uncertain')
     } finally {
       if (strategy === 'local') fs.rmSync(lockDir, { recursive: true, force: true })
     }
