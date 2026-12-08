@@ -7,8 +7,8 @@ Opt-in OSS KMS driver (`open-mercato/openbao`) for Open Mercato tenant data encr
 - Each logical scope (`<tenantUuid>` or `system:<entityId>`) receives a random 256-bit DEK wrapped by a pre-provisioned, non-exportable OpenBao Transit `aes256-gcm96` key.
 - Every wrap and unwrap binds a canonical versioned scope context (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`) via Transit `associated_data` and verifies the stored metadata digest before unwrapping.
 - Only wrapped Transit ciphertext (`vault:vN:...`) is written to OpenBao KV v2 using create-only compare-and-set (`cas: 0`). Plaintext DEKs never leave memory.
-- Soft-deleted, destroyed, corrupted, or scope-mismatched KV slots fail closed and never trigger replacement provisioning.
-- The KV mount must be KV version 2; a KV v1 mount (no check-and-set) is refused at the first slot read or write. A slot whose KV metadata was permanently removed (`kv metadata delete`) is indistinguishable from a never-issued scope, so deny `delete` on the `metadata/` path to every runtime identity and restore KV together with the database.
+- Missing, soft-deleted, destroyed, corrupted, or scope-mismatched slots fail closed during ordinary protected writes, including after a cold restart. Only host-authorized creation of a new scope can issue a key.
+- Use KV version 2 for create-only CAS. Deny `delete` on the metadata path to runtime identities and restore KV and Transit history together with the database.
 
 ## Installation & registration
 
@@ -61,6 +61,8 @@ OPENBAO_KV_MOUNT=secret
 OPENBAO_KV_PREFIX=open-mercato/deks
 ```
 
+4. Initialize a fresh database through `mercato init` or `mercato auth setup` after applying the standard migrations. Setup pins the OpenBao configuration in the database and provisions the installed system scopes while their tables are empty. Subsequent tenant creation provisions the new tenant's key before writing its tenant row. To add a system scope later, run `mercato auth setup` with its standard arguments and `--new-system-scope <entity-id>` while that scope has no rows. Recover a previously issued or uncertain slot from backup.
+
 ## Least-privilege OpenBao policy (runtime)
 
 Provision the Transit mount, non-exportable `aes256-gcm96` key, and KV v2 mount using setup-only credentials. Runtime credentials MUST NOT have permission to create, export, delete, or update Transit keys or delete KV slots:
@@ -86,11 +88,10 @@ path "secret/data/open-mercato/deks/prod-eu/*" {
 
 ## Local Testcontainers QA
 
-Requires Docker (uses pinned `openbao/openbao:2.2.2`):
+Requires Docker (uses `openbao/openbao:2.2.2` and `postgres:16-alpine`):
 
 ```bash
-# Full 16-check live OpenBao QA matrix (Transit AEAD, KV v2 CAS, least-privilege ACL, KV v1 refusal,
-# redirect refusal, token-file rotation, concurrent CAS, KEK v2 rotation, swap/deletion/outage fail-closed)
+# Live OpenBao QA matrix, including hard metadata loss with unchanged PostgreSQL ciphertext.
 yarn workspace @open-mercato/kms-driver-openbao test:qa
 
 # Multi-tenant + system scope E2E & optional live-app HTTP/KV ciphertext audit

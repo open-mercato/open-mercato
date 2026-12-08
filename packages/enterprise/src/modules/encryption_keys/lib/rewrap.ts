@@ -15,7 +15,7 @@ import {
 } from './envelope-runtime'
 import { EnterpriseKmsError, requireEnterpriseKmsEnabled } from './errors'
 import type { KeyStorePoolHandle } from './pool'
-import type { EnterpriseKeyStore, EnvelopeRecord, MaintenanceCheckpointRecord } from './store'
+import type { EnterpriseKeyStore, EnvelopeRecord, MaintenanceCheckpointRecord, ScopeRecord } from './store'
 
 export type RewrapSource =
   | {
@@ -166,6 +166,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
 
   const scopePlans: ScopePlan[] = []
   const unissuedScopes: Array<{ logicalKeyId: string; scopeKind: 'tenant' | 'system' }> = []
+  let sourceScopes: ReadonlyArray<ScopeRecord> | undefined
   try {
     let baseEpoch: number
     let targetEpoch: number
@@ -205,10 +206,13 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
       if (!existingBinding) {
         throw new EnterpriseKmsError('binding_missing', '[internal] No active deployment KMS binding exists to rewrap.')
       }
-      if (existingBinding.driverId !== options.source.adapter.driverId) {
+      if (
+        existingBinding.driverId !== options.source.adapter.driverId
+        || existingBinding.deploymentNamespace !== options.source.adapter.deploymentNamespace
+      ) {
         throw new EnterpriseKmsError(
           'binding_mismatch',
-          '[internal] Active binding driver does not match the declared source profile driver.',
+          '[internal] Active binding does not match the declared source driver and namespace.',
         )
       }
       baseEpoch = existingBinding.epoch
@@ -216,6 +220,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
 
       const sourceNs = options.source.adapter.deploymentNamespace
       const scopes = await options.store.listScopes(sourceNs)
+      sourceScopes = scopes
       if (scopes.length === 0) {
         throw new EnterpriseKmsError('scope_not_registered', '[internal] Source namespace has no registered scopes.')
       }
@@ -331,6 +336,7 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
           expectedEpoch: baseEpoch,
           reason: `${kind}-in-progress`,
           checkpointId: checkpoint.id,
+          expectedSourceScopes: sourceScopes,
         })
       }
     } else {

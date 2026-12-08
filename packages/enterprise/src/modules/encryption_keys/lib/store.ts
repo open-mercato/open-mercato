@@ -257,6 +257,7 @@ export class EnterpriseKeyStore {
     expectedEpoch: number
     reason: string
     checkpointId: string
+    expectedSourceScopes?: ReadonlyArray<ScopeRecord>
   }): Promise<BindingRecord> {
     return this.pool.withTransaction(async (tx) => {
       const current = await this.lockBinding(tx)
@@ -273,6 +274,20 @@ export class EnterpriseKeyStore {
         || checkpoint.status === 'discarded'
       ) {
         throw new EnterpriseKmsError('checkpoint_conflict', '[internal] Cannot fence serving for a finalized or stale checkpoint.')
+      }
+      const { expectedSourceScopes } = input
+      if (expectedSourceScopes) {
+        const scopes = await this.listScopes(current.deploymentNamespace, tx)
+        const matches = scopes.length === expectedSourceScopes.length && scopes.every((scope, index) => {
+          const expected = expectedSourceScopes[index]
+          return !!expected && scope.id === expected.id
+            && scope.status === expected.status
+            && scope.activeGeneration === expected.activeGeneration
+            && scope.activeWrapperRevision === expected.activeWrapperRevision
+        })
+        if (!matches) {
+          throw new EnterpriseKmsError('checkpoint_conflict', '[internal] Source KMS scope inventory changed before fencing.')
+        }
       }
       const result = await tx.query(
         `update enterprise_kms_bindings
@@ -418,6 +433,26 @@ export class EnterpriseKeyStore {
     return existing
   }
 
+  async registerScopeForServingBinding(input: {
+    deploymentNamespace: string
+    scopeKind: EnterpriseKmsScopeKind
+    logicalKeyId: string
+    expectedEpoch: number
+  }): Promise<ScopeRecord> {
+    return this.pool.withTransaction(async (tx) => {
+      const current = await tx.query(
+        "select status, epoch, deployment_namespace from enterprise_kms_bindings where singleton_key = 'default' for share",
+      )
+      const binding = current.rows[0]
+      if (binding?.status !== 'active'
+        || Number(binding.epoch) !== input.expectedEpoch
+        || binding.deployment_namespace !== input.deploymentNamespace) {
+        throw new EnterpriseKmsError('epoch_mismatch', '[internal] The KMS serving binding changed before scope registration.')
+      }
+      return this.registerScope(input, tx)
+    })
+  }
+
   async getScope(
     deploymentNamespace: string,
     scopeKind: EnterpriseKmsScopeKind,
@@ -433,9 +468,9 @@ export class EnterpriseKeyStore {
     return result.rows[0] ? mapScope(result.rows[0]) : null
   }
 
-  async listScopes(deploymentNamespace: string): Promise<ScopeRecord[]> {
-    const result = await this.pool.query(
-      `select * from enterprise_kms_scopes where deployment_namespace = $1 order by logical_key_id asc`,
+  async listScopes(deploymentNamespace: string, client: KeyStoreSqlClient = this.pool): Promise<ScopeRecord[]> {
+    const result = await client.query(
+      `select * from enterprise_kms_scopes where deployment_namespace = $1 order by logical_key_id asc, scope_kind asc`,
       [deploymentNamespace],
     )
     return result.rows.map(mapScope)

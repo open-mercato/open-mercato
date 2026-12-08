@@ -1,6 +1,22 @@
 import crypto from 'node:crypto'
+import { MikroORM } from '@mikro-orm/postgresql'
 import { Pool } from 'pg'
 import { z } from 'zod'
+import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { defaultEncryptionMaps } from '@open-mercato/core/modules/auth/encryption'
+import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
+import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  defineKmsDriverRegistration,
+  prepareKmsDriver,
+  resetKmsDriverStateForTests,
+  setKmsDriverRegistrations,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
 import {
   AZURE_CONTEXT_FRAME_LENGTH,
   EnterpriseEnvelopeKmsService,
@@ -13,6 +29,7 @@ import {
   defineEnterpriseEnvelopeKmsDriver,
   packContextBoundDekFrame,
   unpackContextBoundDekFrame,
+  runKmsRewrap,
   type EnterpriseEnvelopeAdapter,
 } from '../lib'
 
@@ -195,6 +212,105 @@ describe('EnterpriseEnvelopeKmsService PostgreSQL lifecycle', () => {
       'truncate table enterprise_kms_maintenance_checkpoints, enterprise_kms_dek_envelopes, enterprise_kms_scopes, enterprise_kms_bindings',
     )
   })
+
+  it('provisions a new tenant through installed-driver auth setup after legacy adoption', async () => {
+    const adapter = createInMemoryKekAdapter()
+    const existingTenant = crypto.randomUUID()
+    const legacy = createDerivedKeyKmsService('envelope-provisioning-test-legacy-secret')
+    const oldKey = await legacy.getTenantDek(existingTenant)
+    const driver = defineEnterpriseEnvelopeKmsDriver({
+      id: 'open-mercato/aws-kms',
+      settingsSchema: z.object({}).strict(),
+      createAdapter: () => adapter,
+      resolveKeyStorePool: () => createEnterpriseKeyStorePool({ pool: scopedPool }),
+    })
+    const adopted = await runKmsRewrap({
+      store,
+      source: {
+        kind: 'legacy-kms',
+        profileName: 'derived',
+        driverId: 'legacy/derived',
+        service: legacy,
+        scopeIds: [existingTenant],
+      },
+      targetProfileName: adapter.profileId,
+      targetAdapter: adapter,
+      dryRun: false,
+      ackOfflineFence: true,
+    })
+    expect(adopted.status).toBe('activated')
+
+    const orm = await MikroORM.init({
+      entities: [User, Role, UserRole, UserAcl, RoleAcl, Tenant, Organization, EncryptionMap, ModuleConfig],
+      clientUrl: TEST_DB_URL,
+      driverOptions: { options: `-c search_path=${schemaName},public` },
+      schema: schemaName,
+    })
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_KMS_DRIVER: driver.id,
+      TENANT_DATA_ENCRYPTION: 'true',
+    })
+    try {
+      await orm.schema.create()
+      registerEntityIds({ auth: { user: 'auth:user', user_acl: 'auth:user_acl' } })
+      setKmsDriverRegistrations([defineKmsDriverRegistration({
+        packageMetadata: {
+          name: '@open-mercato/kms-driver-aws',
+          openMercato: { kmsDriver: { contractVersion: 1, id: driver.id, edition: 'enterprise' } },
+        },
+        load: async () => driver,
+        settings: () => ({}),
+      })])
+      await prepareKmsDriver({ enterpriseEnabled: true })
+      const kms = createKmsService()
+      const unknownScope = crypto.randomUUID()
+      await expect(kms.createTenantDek(unknownScope)).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
+      expect(await store.getScope('prod-eu', 'tenant', unknownScope)).toBeNull()
+      expect((await kms.getTenantDek(existingTenant))?.key).toBe(oldKey?.key)
+
+      const email = 'scope-owner@example.test'
+      const result = await setupInitialTenant(orm.em.fork(), {
+        orgName: 'New scope',
+        primaryUser: { email, password: 'Provision#Owner1' },
+        includeDerivedUsers: false,
+        modules: [{ id: 'auth', info: { name: 'Auth' }, defaultEncryptionMaps }],
+      })
+      const [row] = await orm.em.execute<{ email: string }[]>('select email from users where tenant_id = ?', [result.tenantId])
+      const provisioned = await kms.getTenantDek(result.tenantId)
+      expect(provisioned).not.toBeNull()
+      expect(row?.email).not.toBe(email)
+      expect(decryptWithAesGcm(row.email, provisioned!.key)).toBe(email)
+      expect(await store.getScope('prod-eu', 'tenant', result.tenantId)).toMatchObject({ status: 'active' })
+
+      const newSystemEntity = 'auth:user_acl'
+      const newSystemKeyId = `system:${newSystemEntity}`
+      await expect(kms.createTenantDek(newSystemKeyId)).rejects.toMatchObject({ code: 'KMS_UNAVAILABLE' })
+      const operatorSetup = () => setupInitialTenant(orm.em.fork(), {
+        orgName: 'New scope',
+        primaryUser: { email, password: 'Provision#Owner1' },
+        includeDerivedUsers: false,
+        operatorSystemScopeProvisioning: { entityId: newSystemEntity },
+        modules: [{
+          id: 'auth',
+          info: { name: 'Auth' },
+          defaultEncryptionMaps: [
+            ...defaultEncryptionMaps,
+            { entityId: newSystemEntity, keyScope: 'system', fields: [{ field: 'featuresJson' }] },
+          ],
+        }],
+      })
+      await operatorSetup()
+      const systemKey = await kms.getTenantDek(newSystemKeyId)
+      expect(systemKey).not.toBeNull()
+      await operatorSetup()
+      expect((await kms.getTenantDek(newSystemKeyId))?.key).toBe(systemKey?.key)
+    } finally {
+      await resetKmsDriverStateForTests()
+      env.restore()
+      await orm.close(true)
+    }
+  }, 30_000)
 
   it('handles two-process CAS provisioning, restart, system scopes, swap rejection, fencing, and pinned maintenance', async () => {
     const sharedSecret = crypto.randomBytes(32)

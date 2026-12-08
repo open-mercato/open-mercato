@@ -61,7 +61,7 @@ bao token create -policy=om-kms-runtime -no-default-policy -renewable=true -ttl=
 
 :::warning Protect KV v2 metadata from permanent deletion
 
-The driver fails closed when a KV v2 slot is soft-deleted or its version is destroyed. However, permanently deleting KV metadata (`DELETE /v1/secret/metadata/...`) makes a previously issued scope indistinguishable from a never-issued tenant. Always deny `delete` on `secret/metadata/*` to every runtime identity and back up OpenBao's Transit key history and KV v2 data together.
+An established scope with a missing slot cannot encrypt new data, including after permanent KV metadata deletion and a cold restart. Recover the original slot from backup. Deny `delete` on `secret/metadata/*` to every runtime identity and back up OpenBao's Transit key history and KV v2 data together.
 
 :::
 
@@ -155,6 +155,8 @@ OPENBAO_KV_PREFIX=open-mercato/deks
 | `OPENBAO_REQUEST_TIMEOUT_MS` | No | `3000` | Per-request timeout in milliseconds (100–60000). |
 | `OPENBAO_ALLOW_INSECURE_HTTP` | No | `false` | Leave `false` in production; set `true` only on isolated local/private networks without TLS. |
 
+Initialize a fresh database with `mercato init`, or run `mercato auth setup` after applying the standard migrations. Setup pins the deployment's OpenBao address, namespace, Transit key and KV location in the database, and issues the keys for installed system scopes with empty tables. To add a system scope later, run `mercato auth setup` with its normal arguments and `--new-system-scope <entity-id>` before writing any rows in that scope. Setup records the first issuance attempt before contacting OpenBao, so an interrupted attempt with no readable key requires recovery.
+
 ## 4. Docker Compose example (replacing Vault with OpenBao)
 
 Open Mercato's full-app Compose templates (`starters/docker/compose.fullapp.yml`, `starters/docker/compose.fullapp.dev.yml`, and `packages/create-app/template/docker-compose.fullapp*.yml`) include inline OpenBao guidance next to the encryption environment block.
@@ -242,7 +244,7 @@ Changing key custody on a database that already holds encrypted rows is a planne
 The OpenBao driver package ships two runnable Testcontainers QA scripts (requires Docker, pinned to `openbao/openbao:2.2.2`):
 
 ```bash
-# 1. Full 16-check live OpenBao security, concurrency, rotation & outage QA matrix
+# 1. Live OpenBao QA, including hard metadata loss with unchanged PostgreSQL ciphertext
 yarn workspace @open-mercato/kms-driver-openbao test:qa
 
 # 2. Multi-tenant + system scope E2E verification

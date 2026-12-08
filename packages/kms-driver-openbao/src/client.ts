@@ -22,6 +22,7 @@ export type OpenBaoKmsErrorCode =
   | 'timeout'
   | 'unavailable'
   | 'invalid_key'
+  | 'scope_not_provisioned'
   | 'transit_error'
   | 'closed'
 
@@ -495,6 +496,28 @@ export class OpenBaoKmsClient {
   }
 
   async createTenantDek(logicalKeyId: string): Promise<OpenBaoTenantDek | null> {
+    const existing = await this.getTenantDek(logicalKeyId)
+    if (existing) return existing
+    throw new OpenBaoKmsError(
+      'scope_not_provisioned',
+      '[internal] OpenBao DEK issuance requires an authoritative new-scope provisioning operation.',
+    )
+  }
+
+  get scopeProvisioningIdentity(): string {
+    const config = [
+      this.addr,
+      this.openBaoNamespace ?? null,
+      this.deploymentNamespace,
+      this.transitMount,
+      this.transitKeyName,
+      this.kvMount,
+      this.kvPrefix,
+    ]
+    return `open-mercato/openbao:${crypto.createHash('sha256').update(JSON.stringify(config)).digest('hex')}`
+  }
+
+  async provisionNewScopeDek(logicalKeyId: string): Promise<OpenBaoTenantDek> {
     this.ensureOpen()
     if (!logicalKeyId || typeof logicalKeyId !== 'string') {
       throw new OpenBaoKmsError('invalid_key', '[internal] A non-empty logical key id is required.')

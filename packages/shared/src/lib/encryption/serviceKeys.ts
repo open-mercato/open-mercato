@@ -68,8 +68,14 @@ export async function resolveServiceCurrentReadDek(
  */
 export type WriteKeyService = TenantKeyService & {
   createDek?(keyId: string): Promise<TenantDek | null>
+  provisionNewScopeDek?(keyId: string): Promise<TenantDek | null>
   requireWriteDek?(keyId: string | null | undefined, options?: RequireWriteDekOptions): Promise<TenantDek | null>
   runWithPinnedWriteDek?<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T>
+}
+
+export async function provisionNewScopeWriteDek(service: WriteKeyService, keyId: string): Promise<TenantDek | null> {
+  if (service.provisionNewScopeDek) return service.provisionNewScopeDek(keyId)
+  return requireServiceWriteDek(service, keyId, { provisionFirst: true })
 }
 
 /**

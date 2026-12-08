@@ -109,6 +109,63 @@ describe('Enterprise KMS rewrap, adoption, discard rules, and backup custody qua
     )
   })
 
+  it('refuses to fence a rewrap whose source inventory changed during the initial read', async () => {
+    const originalScope = crypto.randomUUID()
+    const newScope = crypto.randomUUID()
+    const source = createAdapter({
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'source',
+      settingsRevision: 'source-v1',
+      deploymentNamespace: 'source-namespace',
+      kekRef: 'arn:aws:kms:eu-central-1:111122223333:key/source',
+      secret: crypto.randomBytes(32),
+    })
+    const target = createAdapter({
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'target',
+      settingsRevision: 'target-v1',
+      deploymentNamespace: 'target-namespace',
+      kekRef: 'arn:aws:kms:eu-central-1:111122223333:key/target',
+      secret: crypto.randomBytes(32),
+    })
+    await runKmsRewrap({
+      store,
+      source: {
+        kind: 'legacy-kms',
+        profileName: 'derived',
+        driverId: 'legacy/derived',
+        service: createDerivedKeyKmsService('source-inventory-regression-test'),
+        scopeIds: [originalScope],
+      },
+      targetProfileName: source.profileId,
+      targetAdapter: source,
+      ackOfflineFence: true,
+    })
+    const serving = new EnterpriseEnvelopeKmsService({ adapter: source, store })
+    const sourceWithConcurrentProvisioning: EnterpriseEnvelopeAdapter = {
+      ...source,
+      async unwrap(input) {
+        await serving.provisionNewScopeDek(newScope)
+        return source.unwrap(input)
+      },
+    }
+
+    await expect(runKmsRewrap({
+      store,
+      source: { kind: 'envelope-adapter', profileName: source.profileId, adapter: sourceWithConcurrentProvisioning },
+      targetProfileName: target.profileId,
+      targetAdapter: target,
+      ackOfflineFence: true,
+    })).rejects.toMatchObject({ code: 'checkpoint_conflict' })
+
+    expect(await store.getBinding()).toMatchObject({
+      status: 'active',
+      deploymentNamespace: source.deploymentNamespace,
+    })
+    expect(await serving.getTenantDek(newScope)).not.toBeNull()
+    expect(await store.listAllEnvelopes(target.deploymentNamespace)).toHaveLength(0)
+  })
+
   it('adopts derived keys into AWS, rewraps AWS -> GCP preserving ciphertext, enforces dry-run read-only and discard/fence rules', async () => {
     const tenantId = crypto.randomUUID()
     const systemScope = 'system:auth:user'

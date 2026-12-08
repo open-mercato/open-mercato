@@ -329,7 +329,17 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
     }
   }
 
-  async createTenantDek(logicalKeyId: string): Promise<TenantDek | null> {
+  async provisionNewScopeDek(logicalKeyId: string): Promise<TenantDek> {
+    const dek = await this.provisionDek(logicalKeyId, true)
+    if (dek) return dek
+    throw new EnterpriseKmsError('envelope_missing', '[internal] New scope DEK provisioning did not return an envelope.')
+  }
+
+  createTenantDek(logicalKeyId: string): Promise<TenantDek | null> {
+    return this.provisionDek(logicalKeyId, this.allowAutoRegisterScope)
+  }
+
+  private async provisionDek(logicalKeyId: string, registerNewScope: boolean): Promise<TenantDek | null> {
     this.ensureOpen()
     if (!logicalKeyId) {
       throw new EnterpriseKmsError('invalid_dek', '[internal] A non-empty logical key id is required.')
@@ -338,16 +348,17 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
     const scopeKind = inferScopeKind(logicalKeyId)
     let scope = await this.options.store.getScope(this.options.adapter.deploymentNamespace, scopeKind, logicalKeyId)
     if (!scope) {
-      if (!this.allowAutoRegisterScope) {
+      if (!registerNewScope) {
         throw new EnterpriseKmsError(
           'scope_not_registered',
           '[internal] Only an authoritative never_issued scope may provision a DEK.',
         )
       }
-      scope = await this.options.store.registerScope({
+      scope = await this.options.store.registerScopeForServingBinding({
         deploymentNamespace: this.options.adapter.deploymentNamespace,
         scopeKind,
         logicalKeyId,
+        expectedEpoch: binding.epoch,
       })
     }
     if (scope.status === 'active') {

@@ -5,6 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { GenericContainer, Wait } from 'testcontainers'
+import { MikroORM } from '@mikro-orm/postgresql'
 import openBaoPackageMetadata from '../package.json'
 import {
   OPENBAO_ENVELOPE_FORMAT,
@@ -24,6 +25,8 @@ import {
 } from '../../shared/src/lib/encryption/kms-driver'
 import { createKmsService, resolveWriteDek } from '../../shared/src/lib/encryption/kms'
 import { decryptWithAesGcm, encryptWithAesGcm } from '../../shared/src/lib/encryption/aes'
+import { pinFreshScopeProvisioningBinding, readScopeProvisioningBinding } from '../../shared/src/lib/encryption/scopeProvisioning'
+import { TenantDataEncryptionService } from '../../shared/src/lib/encryption/tenantDataEncryptionService'
 
 const OPENBAO_IMAGE = process.env.OM_QA_OPENBAO_IMAGE || 'openbao/openbao:2.2.2'
 const DEPLOYMENT_NAMESPACE = 'qa-openbao-ns'
@@ -226,7 +229,7 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
         kvPrefix: KV_PREFIX,
       })
       await assert.rejects(
-        () => kv1Client.createTenantDek(crypto.randomUUID()),
+        () => kv1Client.provisionNewScopeDek(crypto.randomUUID()),
         (err: unknown) => err instanceof OpenBaoKmsError && err.code === 'invalid_config',
         'KV v1 mount must fail closed with invalid_config',
       )
@@ -303,7 +306,7 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
         transitKeyName: TRANSIT_KEY_NAME,
       })
       const scopeA = crypto.randomUUID()
-      const dekA = await fileClient.createTenantDek(scopeA)
+      const dekA = await fileClient.provisionNewScopeDek(scopeA)
       assert.ok(dekA)
 
       // Atomically rotate token file to tokenB and revoke tokenA
@@ -325,8 +328,8 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
       tenantId = crypto.randomUUID()
 
       assert.equal(await kms.getTenantDek(tenantId), null, 'fresh tenant scope must be absent before creation')
-      const tenantDek = await resolveWriteDek(kms, tenantId, { createIfMissing: true })
-      const systemDek = await resolveWriteDek(kms, systemScope, { createIfMissing: true })
+      const tenantDek = await kms.provisionNewScopeDek?.(tenantId)
+      const systemDek = await kms.provisionNewScopeDek?.(systemScope)
       assert.ok(tenantDek && systemDek, 'DEKs must be provisioned')
       assert.notEqual(tenantDek.key, systemDek.key, 'tenant and system DEKs must be distinct')
       tenantDekKey = tenantDek.key
@@ -380,7 +383,7 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
         transitKeyName: TRANSIT_KEY_NAME,
       })
       const raceScope = crypto.randomUUID()
-      const [winA, winB] = await Promise.all([procA.createTenantDek(raceScope), procB.createTenantDek(raceScope)])
+      const [winA, winB] = await Promise.all([procA.provisionNewScopeDek(raceScope), procB.provisionNewScopeDek(raceScope)])
       assert.ok(winA && winB && winA.key === winB.key, 'two-process CAS must converge on identical DEK')
       procA.close()
       procB.close()
@@ -398,7 +401,7 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
       assert.equal(v1StillReadable?.key, tenantDekKey, 'v1-wrapped DEK must still unwrap after KEK rotation')
 
       const postRotateTenant = crypto.randomUUID()
-      const v2Dek = await resolveWriteDek(kms, postRotateTenant, { createIfMissing: true })
+      const v2Dek = await kms.provisionNewScopeDek?.(postRotateTenant)
       assert.ok(v2Dek)
       const rawV2 = await baoRequest(
         addr,
@@ -478,7 +481,7 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
     await runCheck(14, 'Destroyed KV v2 version fails closed without replacement', async () => {
       const kms = createKmsService()
       const destroyScope = crypto.randomUUID()
-      const created = await resolveWriteDek(kms, destroyScope, { createIfMissing: true })
+      const created = await kms.provisionNewScopeDek?.(destroyScope)
       assert.ok(created)
       const destroyRes = await baoRequest(
         addr,
@@ -494,8 +497,85 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
       return 'destroyed KV version blocked both read and re-create'
     })
 
-    // 15. Revoked runtime token fails closed with zero plaintext/fallback writes
-    await runCheck(15, 'Revoked runtime token fails closed with KMS_UNAVAILABLE', async () => {
+    await runCheck(15, 'Hard-deleted KV metadata cannot cause a replacement key or ciphertext write', async () => {
+      const password = crypto.randomBytes(24).toString('hex')
+      const postgres = await new GenericContainer('postgres:16-alpine')
+        .withEnvironment({ POSTGRES_DB: 'openbao_qa', POSTGRES_PASSWORD: password })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+        .start()
+      try {
+        const orm = await MikroORM.init({
+          entities: [],
+          discovery: { warnWhenNoEntities: false },
+          host: postgres.getHost(),
+          port: postgres.getMappedPort(5432),
+          dbName: 'openbao_qa',
+          user: 'postgres',
+          password,
+        })
+        try {
+          const em = orm.em.fork()
+          await em.execute('create table tenants (id uuid primary key)')
+          await em.execute(`create table module_configs (
+            id uuid primary key default gen_random_uuid(), module_id text not null, name text not null,
+            tenant_id uuid, value_json json, created_at timestamptz not null, updated_at timestamptz not null
+          )`)
+          await em.execute('create unique index module_configs_global_unique on module_configs (module_id, name) where tenant_id is null')
+          await em.execute(`create table encryption_maps (
+            id uuid primary key default gen_random_uuid(), entity_id text not null, tenant_id uuid, organization_id uuid,
+            fields_json jsonb, created_at timestamptz not null default now(), deleted_at timestamptz,
+            is_active bool not null default true
+          )`)
+          await em.execute('create table protected_records (tenant_id uuid primary key, email text not null)')
+          const scope = crypto.randomUUID()
+          const entityId = 'qa:protected_record'
+          await em.execute('insert into encryption_maps (entity_id, tenant_id, fields_json) values (?, ?, ?::jsonb)', [
+            entityId, scope, JSON.stringify([{ field: 'email' }]),
+          ])
+          const kms = createKmsService()
+          assert.ok(kms.scopeProvisioningIdentity)
+          await pinFreshScopeProvisioningBinding(em, kms.scopeProvisioningIdentity)
+          const originalEncryption = new TenantDataEncryptionService(em, { kms, isolatedKeyCache: true })
+          assert.ok(await originalEncryption.provisionNewScopeDek(scope))
+          await em.execute('insert into tenants (id) values (?)', [scope])
+          const original = await originalEncryption.encryptEntityPayload(entityId, { email: 'before@example.test' }, scope)
+          assert.notEqual(original.email, 'before@example.test')
+          await em.execute('insert into protected_records (tenant_id, email) values (?, ?)', [scope, original.email])
+
+          const slot = `${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/${encodeURIComponent(scope)}`
+          const removal = await baoRequest(addr, rootToken, 'DELETE', `/v1/secret/metadata/${slot}`)
+          assert.ok([200, 204].includes(removal.status))
+          await resetKmsDriverStateForTests()
+          const bindingChecker = async () => ({
+            status: 'unadopted' as const,
+            scopeProvisioningIdentity: await readScopeProvisioningBinding(em),
+          })
+          registerOpenBao({ token: runtimeToken, namespace: 'wrong-namespace' })
+          await assert.rejects(() => prepareKmsDriver({ env, enterpriseEnabled: false, bindingChecker }), {
+            code: 'binding_mismatch',
+          })
+          registerOpenBao({ token: runtimeToken })
+          await prepareKmsDriver({ env, enterpriseEnabled: false, bindingChecker })
+          const restarted = new TenantDataEncryptionService(em, { kms: createKmsService(), isolatedKeyCache: true })
+          await assert.rejects(async () => {
+            const changed = await restarted.encryptEntityPayload(entityId, { email: 'after@example.test' }, scope)
+            await em.execute('update protected_records set email = ? where tenant_id = ?', [changed.email, scope])
+          }, { code: 'ENCRYPTION_UNAVAILABLE' })
+          const [stored] = await em.execute<{ email: string }[]>('select email from protected_records where tenant_id = ?', [scope])
+          assert.equal(stored?.email, original.email)
+          assert.equal((await baoRequest(addr, rootToken, 'GET', `/v1/secret/metadata/${slot}`)).status, 404)
+        } finally {
+          await orm.close(true)
+        }
+      } finally {
+        await postgres.stop()
+      }
+      return 'cold field write rejected, PostgreSQL ciphertext unchanged and KV metadata absent'
+    })
+
+    // 16. Revoked runtime token fails closed with zero plaintext/fallback writes
+    await runCheck(16, 'Revoked runtime token fails closed with KMS_UNAVAILABLE', async () => {
       const kms = createKmsService()
       await baoRequest(addr, rootToken, 'POST', '/v1/auth/token/revoke', { token: runtimeToken })
       kms.invalidateDek?.(systemScope)
@@ -506,8 +586,8 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" {
       return 'revoked token rejected read and write with KMS_UNAVAILABLE'
     })
 
-    // 16. Outage / unreachable OpenBao fails closed (never falls back to derived key or plaintext)
-    await runCheck(16, 'OpenBao outage / unreachable endpoint fails closed (no fallback)', async () => {
+    // 17. Outage / unreachable OpenBao fails closed (never falls back to derived key or plaintext)
+    await runCheck(17, 'OpenBao outage / unreachable endpoint fails closed (no fallback)', async () => {
       const unreachableClient = new OpenBaoKmsClient({
         openBaoAddr: 'http://127.0.0.1:1',
         openBaoToken: rotatedRuntimeToken,

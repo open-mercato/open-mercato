@@ -399,7 +399,7 @@ export function readKmsMaintenanceProfiles(manifest: KmsDriverManifest): Record<
   return validateKmsMaintenanceProfiles(manifest.kmsMaintenanceProfiles)
 }
 
-export type KmsDatabaseBindingState =
+export type KmsDatabaseBindingState = (
   | { status: 'absent' }
   | { status: 'unadopted' }
   | {
@@ -415,6 +415,7 @@ export type KmsDatabaseBindingState =
       deploymentNamespace?: string | null
       epoch: number
     }
+) & { scopeProvisioningIdentity?: string }
 
 export type KmsDatabaseBindingCheckContext = {
   env: KmsDriverEnv
@@ -580,6 +581,8 @@ export function assertKmsDatabaseBindingCompatible(
 class SelectedKmsDriverService implements KmsService {
   private closed = false
   readonly getTenantReadDeks?: KmsService['getTenantReadDeks']
+  readonly provisionNewScopeDek?: KmsService['provisionNewScopeDek']
+  readonly scopeProvisioningIdentity?: string
   readonly readKeyListingIsComplete = true
 
   constructor(
@@ -592,6 +595,14 @@ class SelectedKmsDriverService implements KmsService {
         const deks = await this.call(() => readDeks(tenantId))
         if (!Array.isArray(deks)) throw unavailableError(this.driverId, 'invalid_key')
         return deks.map((dek) => this.validate(dek, tenantId))
+      }
+    }
+    if (typeof inner.provisionNewScopeDek === 'function') {
+      this.scopeProvisioningIdentity = inner.scopeProvisioningIdentity
+      const provision = inner.provisionNewScopeDek.bind(inner)
+      this.provisionNewScopeDek = async (keyId) => {
+        const dek = await this.call(() => provision(keyId))
+        return this.validate(dek, keyId)
       }
     }
   }
@@ -685,7 +696,7 @@ type KmsDriverState = {
   registrations: ReadonlyArray<unknown>
   maintenanceProfiles: Record<string, KmsMaintenanceProfile>
   bindingChecker: KmsDatabaseBindingChecker | null
-  bindingVerified: { checker: KmsDatabaseBindingChecker; key: string; promise: Promise<void> } | null
+  bindingVerified: { checker: KmsDatabaseBindingChecker; key: string; promise: Promise<string | undefined> } | null
   manifest: { load: KmsDriverManifestLoader; pending?: Promise<void>; loaded?: boolean } | null
   pending: { id: string; promise: Promise<PreparedKmsDriver> } | null
   active: ActiveKmsDriver | null
@@ -867,7 +878,18 @@ function remainingStartupMs(expiresAt: number): number {
   return remaining
 }
 
-async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDriverEnv): Promise<PreparedKmsDriver> {
+function assertScopeProvisioningIdentity(expected: string | undefined, actual: string | undefined): void {
+  if (expected !== undefined && expected !== actual) {
+    throw new KmsDriverError('binding_mismatch', '[internal] The KMS scope provisioning binding does not match the selected configuration.')
+  }
+}
+
+async function activate(
+  id: string,
+  options: PrepareKmsDriverOptions,
+  env: KmsDriverEnv,
+  scopeProvisioningIdentity: string | undefined,
+): Promise<PreparedKmsDriver> {
   const current = state()
   const epoch = current.epoch
   const startupMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
@@ -952,10 +974,12 @@ async function activate(id: string, options: PrepareKmsDriverOptions, env: KmsDr
     throw new KmsDriverError('descriptor_mismatch', `[internal] The ${id} KMS driver returned an incomplete instance.`)
   }
   try {
+    assertScopeProvisioningIdentity(scopeProvisioningIdentity, instance.service.scopeProvisioningIdentity)
     const deadlineMs = remainingStartupMs(expiresAt)
     await withDeadline(deadlineMs, (signal) => instance.probe({ signal, deadlineMs }))
   } catch (error) {
     await closeQuietly(id, instance, Math.max(1, expiresAt - Date.now()))
+    if (isKmsDriverError(error) && error.code === 'binding_mismatch') throw error
     throw new KmsDriverError('unavailable', `[internal] The ${id} KMS driver failed its startup readiness check.`, { cause: error })
   }
 
@@ -1076,7 +1100,7 @@ async function runDatabaseBindingCheck(
   selectedDriverId: string | null,
   options: PrepareKmsDriverOptions,
   env: KmsDriverEnv,
-): Promise<void> {
+): Promise<string | undefined> {
   const checker = options.bindingChecker !== undefined ? options.bindingChecker : state().bindingChecker
   if (!checker) return
   const enterpriseEnabled = options.enterpriseEnabled
@@ -1106,11 +1130,12 @@ async function runDatabaseBindingCheck(
       enterpriseEnabled,
       encryptionEnabled,
     })
+    return binding.scopeProvisioningIdentity
   })()
   const entry = { checker, key, promise }
   current.bindingVerified = entry
   try {
-    await promise
+    return await promise
   } catch (error) {
     if (current.bindingVerified === entry) current.bindingVerified = null
     throw error
@@ -1126,8 +1151,11 @@ async function runDatabaseBindingCheck(
 export async function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): Promise<PreparedKmsDriver> {
   const env = options.env ?? process.env
   const id = readSelectedKmsDriverId(env)
-  await runDatabaseBindingCheck(id, options, env)
-  if (!id) return { kind: 'legacy' }
+  const scopeProvisioningIdentity = await runDatabaseBindingCheck(id, options, env)
+  if (!id) {
+    assertScopeProvisioningIdentity(scopeProvisioningIdentity, undefined)
+    return { kind: 'legacy' }
+  }
   if (!isEncryptionEnabledInEnv(env)) {
     throw new KmsDriverError(
       'encryption_disabled',
@@ -1137,6 +1165,7 @@ export async function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): P
   const current = state()
   if (current.active) {
     if (current.active.id === id) {
+      assertScopeProvisioningIdentity(scopeProvisioningIdentity, current.active.service.scopeProvisioningIdentity)
       return { kind: 'driver', id, edition: current.active.edition }
     }
     throw new KmsDriverError(
@@ -1145,13 +1174,17 @@ export async function prepareKmsDriver(options: PrepareKmsDriverOptions = {}): P
     )
   }
   if (current.pending) {
-    if (current.pending.id === id) return current.pending.promise
+    if (current.pending.id === id) {
+      const prepared = await current.pending.promise
+      assertScopeProvisioningIdentity(scopeProvisioningIdentity, state().active?.service.scopeProvisioningIdentity)
+      return prepared
+    }
     throw new KmsDriverError(
       'invalid_selection',
       `[internal] ${KMS_DRIVER_ENV} changed while the KMS driver was starting. Restart the process to switch drivers.`,
     )
   }
-  const pending = { id, promise: activate(id, options, env) }
+  const pending = { id, promise: activate(id, options, env, scopeProvisioningIdentity) }
   current.pending = pending
   pending.promise.then(
     () => { if (current.pending === pending) current.pending = null },

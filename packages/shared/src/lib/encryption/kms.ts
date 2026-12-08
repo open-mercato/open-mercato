@@ -78,6 +78,10 @@ export interface KmsService {
    * `createIfMissing`. Kept with today's results for out-of-tree callers until at least 0.14.0.
    */
   createTenantDek(tenantId: string): Promise<TenantDek | null>
+  /** First issuance for a scope the host has authoritatively classified as new. */
+  provisionNewScopeDek?(keyId: string): Promise<TenantDek>
+  /** Opaque configuration identity the host pins before issuing externally stored keys. */
+  readonly scopeProvisioningIdentity?: string
   isHealthy(): boolean
   invalidateDek?(tenantId: string): void
   /**

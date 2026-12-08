@@ -271,9 +271,11 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
     const tenantScope = '11111111-2222-3333-4444-555555555555'
     const systemScope = 'system:auth:user'
     expect(await instance.service.getTenantDek(tenantScope)).toBeNull()
+    await expect(instance.service.createTenantDek(tenantScope)).rejects.toMatchObject({ code: 'scope_not_provisioned' })
+    expect(kv.size).toBe(0)
 
-    const createdTenant = await instance.service.createTenantDek(tenantScope)
-    const createdSystem = await instance.service.createTenantDek(systemScope)
+    const createdTenant = await instance.service.provisionNewScopeDek(tenantScope)
+    const createdSystem = await instance.service.provisionNewScopeDek(systemScope)
     expect(createdTenant).not.toBeNull()
     expect(createdSystem).not.toBeNull()
     expect(createdTenant!.key).not.toBe(createdSystem!.key)
@@ -298,7 +300,7 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
   it('refuses a KV version 1 mount instead of silently losing check-and-set protection', async () => {
     state.kvVersion1Mount = true
     const client = makeClient()
-    await expect(client.createTenantDek('tenant-kv1')).rejects.toMatchObject({ code: 'invalid_config' })
+    await expect(client.provisionNewScopeDek('tenant-kv1')).rejects.toMatchObject({ code: 'invalid_config' })
     expect(kv.size).toBe(1)
     await expect(makeClient().getTenantDek('tenant-kv1')).rejects.toMatchObject({ code: 'invalid_config' })
   })
@@ -313,7 +315,7 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
     await new Promise<void>((resolve) => capture.listen(0, '127.0.0.1', resolve))
     try {
       state.redirectTo = `http://127.0.0.1:${(capture.address() as { port: number }).port}`
-      await expect(makeClient().createTenantDek('tenant-redirect')).rejects.toMatchObject({ code: 'unavailable' })
+      await expect(makeClient().provisionNewScopeDek('tenant-redirect')).rejects.toMatchObject({ code: 'unavailable' })
       expect(forwardedTokens).toEqual([])
       expect(kv.size).toBe(0)
     } finally {
@@ -325,8 +327,8 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
     const clientA = makeClient()
     const clientB = makeClient()
     const [dekA, dekB] = await Promise.all([
-      clientA.createTenantDek('tenant-race'),
-      clientB.createTenantDek('tenant-race'),
+      clientA.provisionNewScopeDek('tenant-race'),
+      clientB.provisionNewScopeDek('tenant-race'),
     ])
     expect(dekA).not.toBeNull()
     expect(dekB).not.toBeNull()
@@ -337,7 +339,7 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
   it('reconciles uncertain writes after post-commit 500 without losing the winning DEK', async () => {
     state.failNextKvPostAfterWrite = true
     const client = makeClient()
-    const dek = await client.createTenantDek('tenant-uncertain')
+    const dek = await client.provisionNewScopeDek('tenant-uncertain')
     expect(dek).not.toBeNull()
     const fresh = makeClient()
     expect((await fresh.getTenantDek('tenant-uncertain'))?.key).toBe(dek!.key)
@@ -345,7 +347,7 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
 
   it('rejects swapped envelopes, wrong namespaces, and deleted slots without provisioning replacements', async () => {
     const client = makeClient()
-    const dekA = await client.createTenantDek('tenant-a')
+    const dekA = await client.provisionNewScopeDek('tenant-a')
     expect(dekA).not.toBeNull()
 
     // Copy tenant-a slot into tenant-b slot (metadata mismatch)
@@ -397,7 +399,7 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
         transitKeyName: 'mercato-kek',
         maxRetries: 0,
       })
-      const dek = await client.createTenantDek('tenant-token-file')
+      const dek = await client.provisionNewScopeDek('tenant-token-file')
       expect(dek).not.toBeNull()
 
       state.denyAll = true

@@ -23,6 +23,7 @@ import {
   type KmsDatabaseBindingChecker,
   type KmsDatabaseBindingQueryRow,
 } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { readScopeProvisioningBinding } from '@open-mercato/shared/lib/encryption/scopeProvisioning'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
@@ -373,9 +374,11 @@ const applicationDatabaseKmsBindingChecker: KmsDatabaseBindingChecker = async ({
   if (!env.DATABASE_URL?.trim()) return { status: 'absent' }
   const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
   const orm = await getOrm()
-  return probeOptionalKmsDatabaseBinding(async (sql, params) =>
+  const binding = await probeOptionalKmsDatabaseBinding(async (sql, params) =>
     orm.em.getConnection().execute<KmsDatabaseBindingQueryRow[]>(sql, params ? [...params] : [], 'all'),
   )
+  const scopeProvisioningIdentity = await readScopeProvisioningBinding(orm.em)
+  return { ...binding, scopeProvisioningIdentity }
 }
 
 /**

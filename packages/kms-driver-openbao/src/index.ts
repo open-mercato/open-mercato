@@ -257,6 +257,8 @@ type DriverService = {
   isHealthy(): boolean
   getTenantDek(tenantId: string): Promise<OpenBaoTenantDek | null>
   createTenantDek(tenantId: string): Promise<OpenBaoTenantDek | null>
+  provisionNewScopeDek(keyId: string): Promise<OpenBaoTenantDek>
+  readonly scopeProvisioningIdentity: string
   getCachedTenantDek(tenantId: string): OpenBaoTenantDek | null
   invalidateDek(tenantId: string): void
 }

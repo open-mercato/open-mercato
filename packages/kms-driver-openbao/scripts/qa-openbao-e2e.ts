@@ -16,7 +16,7 @@ import {
   resetKmsDriverStateForTests,
   setKmsDriverRegistrations,
 } from '../../shared/src/lib/encryption/kms-driver'
-import { createKmsService, resolveWriteDek } from '../../shared/src/lib/encryption/kms'
+import { createKmsService } from '../../shared/src/lib/encryption/kms'
 import { decryptWithAesGcm, encryptWithAesGcm } from '../../shared/src/lib/encryption/aes'
 
 /**
@@ -261,9 +261,9 @@ path "secret/data/${KV_PREFIX}/${DEPLOYMENT_NAMESPACE}/*" { capabilities = ["cre
       await prepareKmsDriver({ env, enterpriseEnabled: false })
       await probeKmsDriverReadiness({ env })
       const kms = createKmsService()
-      const dekA = await resolveWriteDek(kms, tenantA, { createIfMissing: true })
-      const dekB = await resolveWriteDek(kms, tenantB, { createIfMissing: true })
-      const dekSys = await resolveWriteDek(kms, 'system:auth:user', { createIfMissing: true })
+      const dekA = await kms.provisionNewScopeDek?.(tenantA)
+      const dekB = await kms.provisionNewScopeDek?.(tenantB)
+      const dekSys = await kms.provisionNewScopeDek?.('system:auth:user')
       assert.ok(dekA && dekB && dekSys)
       assert.notEqual(dekA.key, dekB.key)
       assert.notEqual(dekA.key, dekSys.key)
