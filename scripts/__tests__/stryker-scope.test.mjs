@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   ALLOWLISTED_PACKAGES,
@@ -11,6 +16,62 @@ import {
   parseChangedLineRanges,
   readChangedFiles,
 } from '../stryker/scope.mjs'
+
+const scopeScript = fileURLToPath(new URL('../stryker/scope.mjs', import.meta.url))
+
+test('discovers exact mutation ranges across a real Git diff larger than 1 MiB', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-large-diff-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope regression'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+    const sourceDirectory = path.join(repository, 'packages/shared/src/lib')
+    fs.mkdirSync(sourceDirectory, { recursive: true })
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 1\n')
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 1\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const base = runGit(['rev-parse', 'HEAD']).trim()
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 2\n')
+    const irrelevantText = 'irrelevant text that must not consume the Git output buffer\n'.repeat(40_000)
+    assert.ok(Buffer.byteLength(irrelevantText) > 1024 * 1024)
+    fs.writeFileSync(path.join(sourceDirectory, 'notes.md'), irrelevantText)
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 2\nexport const added = true\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'large diff'])
+    const temporaryDirectory = path.join(repository, 'temporary')
+    fs.mkdirSync(temporaryDirectory)
+    const environment = { ...process.env, TMPDIR: temporaryDirectory, TMP: temporaryDirectory, TEMP: temporaryDirectory }
+
+    const output = execFileSync(process.execPath, [scopeScript, '--base', base], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+
+    assert.deepEqual(JSON.parse(output), {
+      include: [{ package: 'shared', mutate: 'src/lib/alpha.ts:1-1,src/lib/zebra.ts:1-2' }],
+    })
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+
+    const failed = spawnSync(process.execPath, [scopeScript, '--base', 'missing-base'], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.equal(failed.error, undefined)
+    assert.notEqual(failed.status, 0)
+    assert.equal(failed.stdout, '')
+    assert.match(failed.stderr, /missing-base/)
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
+})
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'])
