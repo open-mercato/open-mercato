@@ -2,8 +2,11 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { buildIsolatedOcrCommand, type OcrCliIsolation } from './cli-isolation'
 import { createLogger } from '../logger'
 import { safeOutboundFetch, UnsafeOutboundUrlError } from '../url-safety'
+
+export { isolatedOcrImagePath } from './cli-isolation'
 
 /**
  * Pluggable Document OCR provider contract & runtime host
@@ -730,6 +733,7 @@ export type RunSandboxedCliOptions = {
   timeoutMs?: number
   maxOutputBytes?: number
   providerLabel: string
+  isolation?: OcrCliIsolation
 }
 
 export type RunSandboxedCliResult = {
@@ -749,6 +753,16 @@ export async function runSandboxedOcrCli(options: RunSandboxedCliOptions): Promi
     throw new OcrProviderError('aborted', `[ocr] ${options.providerLabel} execution aborted before start.`)
   }
 
+  const command = options.isolation
+    ? await buildIsolatedOcrCommand(options.binary, options.args, options.env, options.isolation)
+    : options
+  if (!command) {
+    throw new OcrProviderError('unavailable', `[ocr] ${options.providerLabel} requires an available Linux Bubblewrap sandbox and executable.`)
+  }
+  if (options.signal.aborted) {
+    throw new OcrProviderError('aborted', `[ocr] ${options.providerLabel} execution aborted before start.`)
+  }
+
   const maxOutputBytes = Math.max(1024, Math.floor(options.maxOutputBytes ?? DEFAULT_OCR_SUBPROCESS_OUTPUT_BYTES))
   const timeoutMs = Math.max(100, Math.floor(options.timeoutMs ?? DEFAULT_OCR_PAGE_TIMEOUT_MS))
 
@@ -763,10 +777,10 @@ export async function runSandboxedOcrCli(options: RunSandboxedCliOptions): Promi
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
 
-    const child: ChildProcess = spawn(options.binary, [...options.args], {
+    const child: ChildProcess = spawn(command.binary, [...command.args], {
       shell: false,
       cwd: options.cwd,
-      env: options.env as NodeJS.ProcessEnv,
+      env: command.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     }) as ChildProcess
 
@@ -858,7 +872,7 @@ export async function runSandboxedOcrCli(options: RunSandboxedCliOptions): Promi
       if (exitCode !== 0) {
         reject(
           new OcrProviderError(
-            'transient',
+            options.isolation && stderr.startsWith('bwrap:') ? 'unavailable' : 'transient',
             `[ocr] ${options.providerLabel} exited with status ${exitCode}.`,
           ),
         )

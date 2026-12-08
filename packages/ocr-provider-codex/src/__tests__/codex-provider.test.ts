@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import packageMetadata from '../../package.json'
 import { ocrProvider } from '../index'
-import { verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
+import { hasOcrConformanceSandbox, verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
 
 describe('@open-mercato/ocr-provider-codex', () => {
   let tmpDir: string
@@ -55,6 +55,7 @@ printf "  Codex Extracted Invoice  \n" > "$OUT"
         maxOutputBytes: 1024 * 1024,
       }),
       invalidSettings: { binary: '', reasoningEffort: 'bogus' },
+      sandboxUnavailable: !hasOcrConformanceSandbox(),
       expectedTextSubstring: 'Codex Extracted Invoice',
     })
   })

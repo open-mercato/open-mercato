@@ -11,6 +11,7 @@ import {
   runSandboxedOcrCli,
   validateCliIdentifier,
   validateOcrImageInput,
+  isolatedOcrImagePath,
   withPrivateOcrTempImage,
 } from '@open-mercato/shared/lib/ocr/provider'
 
@@ -53,9 +54,6 @@ export const ocrProvider = defineOcrProvider({
     const prompt = settings.prompt ?? DEFAULT_OCR_PROMPT
     const cliEnv = buildAllowlistedCliEnv([
       'GOOGLE_GENERATIVE_AI_API_KEY',
-      'XDG_CONFIG_HOME',
-      'XDG_DATA_HOME',
-      'XDG_CACHE_HOME',
     ])
 
     return {
@@ -70,6 +68,7 @@ export const ocrProvider = defineOcrProvider({
           binary: settings.binary,
           args: ['--help'],
           cwd: tmpdir(),
+          isolation: {},
           env: cliEnv,
           signal,
           timeoutMs: deadlineMs,
@@ -81,14 +80,12 @@ export const ocrProvider = defineOcrProvider({
       async recognizePage(input) {
         validateOcrImageInput(input, ANTIGRAVITY_OCR_SUPPORTED_MEDIA_TYPES)
         return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
-          const fullPrompt = `Inspect the image at ${imagePath} and output only the transcribed text.\n\n${prompt}`
+          const fullPrompt = `Inspect the image at ${isolatedOcrImagePath(imagePath)} and output only the transcribed text.\n\n${prompt}`
           const args = [
             '--output-format',
             'text',
             '--disable-slash-commands',
             '--sandbox',
-            '--add-dir',
-            tempDir,
             ...(validatedModel ? ['--model', validatedModel] : []),
             ...(settings.effort ? ['--effort', settings.effort] : []),
             `--print=${fullPrompt}`,
@@ -97,6 +94,7 @@ export const ocrProvider = defineOcrProvider({
             binary: settings.binary,
             args,
             cwd: tempDir,
+            isolation: { imagePath },
             env: cliEnv,
             signal: input.signal,
             timeoutMs: settings.timeoutMs,

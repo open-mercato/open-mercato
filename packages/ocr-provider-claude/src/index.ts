@@ -16,6 +16,7 @@ import {
   runSandboxedOcrCli,
   validateCliIdentifier,
   validateOcrImageInput,
+  isolatedOcrImagePath,
   withPrivateOcrTempImage,
 } from '@open-mercato/shared/lib/ocr/provider'
 
@@ -110,6 +111,7 @@ export const ocrProvider = defineOcrProvider({
             binary: settings.binary,
             args: ['--version'],
             cwd: tmpdir(),
+            isolation: { requiresProc: true },
             env: cliEnv,
             signal,
             timeoutMs: deadlineMs,
@@ -149,21 +151,22 @@ export const ocrProvider = defineOcrProvider({
 
         if (settings.mode === 'cli') {
           return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
-            const fullPrompt = `Read the image file at ${imagePath} and transcribe all visible text.\n\n${prompt}`
-            const hasApiKey = Boolean(cliEnv.ANTHROPIC_API_KEY)
+            const inputPath = isolatedOcrImagePath(imagePath)
+            const fullPrompt = `Read the image file at ${inputPath} and transcribe all visible text.\n\n${prompt}`
             const args = [
               '-p',
-              ...(hasApiKey ? ['--bare'] : []),
+              '--bare',
               '--output-format',
               'text',
               '--tools',
               'Read',
               '--allowedTools',
-              'Read',
+              `Read(/${inputPath})`,
+              '--disallowedTools',
+              'Read(//proc/**)',
+              'Read(//home/ocr/**)',
               '--strict-mcp-config',
               '--no-session-persistence',
-              '--add-dir',
-              tempDir,
               '--model',
               validatedCliModel,
               '--',
@@ -173,6 +176,7 @@ export const ocrProvider = defineOcrProvider({
               binary: settings.binary,
               args,
               cwd: tempDir,
+              isolation: { imagePath, requiresProc: true },
               env: cliEnv,
               signal: input.signal,
               timeoutMs: settings.timeoutMs,

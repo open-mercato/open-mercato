@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import packageMetadata from '../../package.json'
 import { ocrProvider } from '../index'
-import { verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
+import { hasOcrConformanceSandbox, verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
 
 describe('@open-mercato/ocr-provider-antigravity', () => {
   let tmpDir: string
@@ -48,6 +48,7 @@ echo "  Antigravity OCR Transcript  "
         maxOutputBytes: 1024 * 1024,
       }),
       invalidSettings: { binary: '', effort: 'invalid' },
+      sandboxUnavailable: !hasOcrConformanceSandbox(),
       expectedTextSubstring: 'Antigravity OCR Transcript',
     })
   })

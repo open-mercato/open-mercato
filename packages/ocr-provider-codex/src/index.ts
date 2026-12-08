@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises'
+import { open, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
@@ -13,6 +13,7 @@ import {
   runSandboxedOcrCli,
   validateCliIdentifier,
   validateOcrImageInput,
+  isolatedOcrImagePath,
   withPrivateOcrTempImage,
 } from '@open-mercato/shared/lib/ocr/provider'
 
@@ -54,8 +55,6 @@ export const ocrProvider = defineOcrProvider({
     const cliEnv = buildAllowlistedCliEnv([
       'OPENAI_API_KEY',
       'OPENAI_BASE_URL',
-      'CODEX_HOME',
-      'XDG_CONFIG_HOME',
     ])
 
     return {
@@ -70,6 +69,7 @@ export const ocrProvider = defineOcrProvider({
           binary: settings.binary,
           args: ['--version'],
           cwd: tmpdir(),
+          isolation: {},
           env: cliEnv,
           signal,
           timeoutMs: deadlineMs,
@@ -82,15 +82,24 @@ export const ocrProvider = defineOcrProvider({
         validateOcrImageInput(input, CODEX_OCR_SUPPORTED_MEDIA_TYPES)
         return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
           const outputPath = path.join(tempDir, 'result.txt')
+          await writeFile(outputPath, '', { mode: 0o600, flag: 'wx' })
           const args = [
             'exec',
             '-i',
-            imagePath,
+            isolatedOcrImagePath(imagePath),
             '--sandbox',
             'read-only',
+            '-c',
+            'features.shell_tool=false',
+            '-c',
+            'features.shell_snapshot=false',
+            '-c',
+            'shell_environment_policy.inherit="none"',
+            '-c',
+            'web_search="disabled"',
             '--skip-git-repo-check',
             '-o',
-            outputPath,
+            '/work/result.txt',
             ...(validatedModel ? ['--model', validatedModel] : []),
             ...(settings.reasoningEffort ? ['-c', `model_reasoning_effort="${settings.reasoningEffort}"`] : []),
             '--',
@@ -100,6 +109,7 @@ export const ocrProvider = defineOcrProvider({
             binary: settings.binary,
             args,
             cwd: tempDir,
+            isolation: { imagePath, outputPath },
             env: cliEnv,
             signal: input.signal,
             timeoutMs: settings.timeoutMs,

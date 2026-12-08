@@ -23,3 +23,13 @@ The monorepo app and standalone starter include cache, queue and KMS registries.
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
 For concrete registrations, see [Cache providers](./cache-providers) and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.
+
+### Agent CLI OCR
+
+Claude CLI, Codex CLI, and Antigravity CLI OCR require Linux with Bubblewrap
+installed at `/usr/bin/bwrap` and permission to create user namespaces. Configure
+a trusted standalone executable and supply the provider's deployment credentials
+through its supported environment variables. The sandbox uses a fresh home and
+configuration directory, so an interactive login in the application user's home
+does not authenticate OCR. A failed sandbox launch makes that CLI unavailable.
+Claude API mode and the other OCR providers do not require Bubblewrap.

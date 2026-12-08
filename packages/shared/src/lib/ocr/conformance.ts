@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import {
   defineOcrProviderRegistration,
   isOcrProviderError,
@@ -23,8 +24,17 @@ export type OcrConformanceContext<TSettings> = {
   validSettings: () => Promise<TSettings> | TSettings
   invalidSettings: unknown
   expectedTextSubstring: string
+  sandboxUnavailable?: boolean
   unsupportedMediaType?: string
   teardown?: () => Promise<void> | void
+}
+
+export function hasOcrConformanceSandbox(): boolean {
+  const result = spawnSync('/usr/bin/bwrap', [
+    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--disable-userns',
+    '--ro-bind', '/', '/', '--', '/bin/true',
+  ], { timeout: 5_000 })
+  return result.status === 0
 }
 
 function createSilentHost(deadlineMs = 10_000) {
@@ -81,6 +91,21 @@ export async function verifyOcrProviderConformance<TSettings>(
     instance = await ctx.provider.create(goodParse.data, createSilentHost())
     if (instance.id !== ctx.provider.id) {
       throw new Error(`Instance id "${instance.id}" !== definition id "${ctx.provider.id}"`)
+    }
+
+    if (ctx.sandboxUnavailable) {
+      try {
+        await instance.recognizePage({
+          image: CONFORMANCE_SAMPLE_PNG,
+          mediaType: 'image/png',
+          signal: new AbortController().signal,
+          maxOutputChars: 1_000,
+        })
+      } catch (error) {
+        if (isOcrProviderError(error) && error.code === 'unavailable') return
+        throw error
+      }
+      throw new Error(`Expected ${ctx.provider.id} to fail closed without a sandbox`)
     }
 
     // 4. Probe succeeds without document input (if implemented)

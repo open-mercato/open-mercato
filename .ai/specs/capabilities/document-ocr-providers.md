@@ -50,3 +50,14 @@ First-party npm packages SHALL implement the v1 `@open-mercato/shared/lib/ocr/pr
 - THEN manifest metadata, settings validation, readiness probe, unsupported-MIME rejection, abort handling, bounded text output, and idempotent cleanup all pass without live cloud dependencies.
 
 Source: .ai/specs/2026-12-08-additional-document-ocr-providers.md
+
+### Scenario: Uploaded images cannot expose neighboring files to an agent CLI
+
+- WHEN Claude CLI, Codex CLI, or Antigravity CLI runs an OCR probe or processes an image
+- THEN Linux Bubblewrap provides a fresh filesystem namespace with isolated home, configuration, and temp directories. A recognition run mounts the input image read-only and, for Codex, one output file. The application filesystem and ambient credential stores are not mounted.
+- AND when Bubblewrap cannot enforce the namespace, the probe and recognition fail closed.
+- AND offline conformance verifies the CLI can read its image while an adjacent synthetic private file and the original image path are inaccessible.
+
+### Scenario: Partition configuration discloses the configured deployment selection
+
+Run `TC-ATT-033` in an isolated test deployment with `DEMO_MODE=false` and `SELF_SERVICE_ONBOARDING_ENABLED=false`. Repeat with `OM_DOCUMENT_OCR_PROVIDER` unset, `open-mercato/tesseract`, `off`, and `qa/missing-ocr-provider`. The browser test verifies the disclosure and model selector, saves the partition, and checks the setting after reopening. The authorization test exercises the settings page and partition endpoint with a scoped user who lacks `attachments.manage`.

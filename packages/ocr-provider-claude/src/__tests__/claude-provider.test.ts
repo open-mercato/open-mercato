@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import packageMetadata from '../../package.json'
 import { ocrProvider } from '../index'
-import { CONFORMANCE_SAMPLE_PNG, verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
+import { CONFORMANCE_SAMPLE_PNG, hasOcrConformanceSandbox, verifyOcrProviderConformance } from '@open-mercato/shared/lib/ocr/conformance'
 
 describe('@open-mercato/ocr-provider-claude', () => {
   it('passes shared conformance in Anthropic Messages API mode', async () => {
@@ -75,14 +75,18 @@ echo "  Claude CLI OCR Output  "
         deadlineMs: 5_000,
         logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       })
-      await instance.probe?.({ signal: new AbortController().signal, deadlineMs: 5_000 })
-      const result = await instance.recognizePage({
+      const input = {
         image: CONFORMANCE_SAMPLE_PNG,
         mediaType: 'image/png',
         signal: new AbortController().signal,
         maxOutputChars: 1000,
-      })
-      expect(result.text).toBe('Claude CLI OCR Output')
+      }
+      if (!hasOcrConformanceSandbox()) {
+        await expect(instance.recognizePage(input)).rejects.toMatchObject({ code: 'unavailable' })
+        return
+      }
+      await instance.probe?.({ signal: input.signal, deadlineMs: 5_000 })
+      await expect(instance.recognizePage(input)).resolves.toMatchObject({ text: 'Claude CLI OCR Output' })
     } finally {
       if (prevDbUrl === undefined) delete process.env.DATABASE_URL
       else process.env.DATABASE_URL = prevDbUrl
