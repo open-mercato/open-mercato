@@ -1,0 +1,208 @@
+import {
+  clearSearchFieldPolicyCache,
+  DEFAULT_SEARCH_ENUM_FIELDS,
+  DEFAULT_SEARCH_LONG_TEXT_FIELDS,
+  DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  isLongTextSearchField,
+  isPlaintextBypassField,
+  resolveEntitySearchFieldPolicy,
+  resolveEntityTokenParentSource,
+} from '../fieldPolicy'
+import { parseScopedFieldList, resolveSearchConfig } from '../config'
+import {
+  getSearchModuleConfigs,
+  registerSearchModuleConfigs,
+  type SearchModuleConfig,
+} from '../../../modules/search'
+import { clearSearchTokenPresenceCache, createSearchTokenAvailability } from '../availability'
+
+const ENV_KEYS = ['OM_SEARCH_ENUM_FIELDS', 'OM_SEARCH_LITERAL_SEARCH_FIELDS'] as const
+const savedEnv: Record<string, string | undefined> = {}
+let savedConfigs: SearchModuleConfig[] = []
+
+beforeEach(() => {
+  savedConfigs = getSearchModuleConfigs()
+  for (const key of ENV_KEYS) {
+    savedEnv[key] = process.env[key]
+    delete process.env[key]
+  }
+  registerSearchModuleConfigs([])
+  clearSearchFieldPolicyCache()
+  clearSearchTokenPresenceCache()
+})
+
+afterEach(() => {
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = savedEnv[key]
+  }
+  registerSearchModuleConfigs(savedConfigs)
+  clearSearchFieldPolicyCache()
+  clearSearchTokenPresenceCache()
+})
+
+describe('parseScopedFieldList', () => {
+  it('parses global, entity-scoped, and opt-out entries safely', () => {
+    const parsed = parseScopedFieldList(
+      'status, -source, sales:sales_order@order_number, -sales:sales_order@status, @bad, entity@',
+    )
+    expect(parsed.includeGlobal).toEqual(['status'])
+    expect(parsed.excludeGlobal).toEqual(['source'])
+    expect(parsed.includeByEntity['sales:sales_order']).toEqual(['order_number'])
+    expect(parsed.excludeByEntity['sales:sales_order']).toEqual(['status'])
+  })
+})
+
+describe('resolveEntitySearchFieldPolicy', () => {
+  it('uses exact-match defaults separate from substring blocklist', () => {
+    const policy = resolveEntitySearchFieldPolicy('customers:customer_deal', resolveSearchConfig())
+    expect(DEFAULT_SEARCH_ENUM_FIELDS).toContain('status')
+    expect(DEFAULT_SEARCH_LONG_TEXT_FIELDS).toContain('description')
+    expect(DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS).toContain('appearance_icon')
+
+    expect(isPlaintextBypassField(policy, 'status')).toBe(true)
+    expect(isPlaintextBypassField(policy, 'SOURCE')).toBe(true)
+    // Exact match only — never substring `.includes()`
+    expect(isPlaintextBypassField(policy, 'status_notes')).toBe(false)
+    expect(isPlaintextBypassField(policy, 'resource_name')).toBe(false)
+
+    expect(isLongTextSearchField(policy, 'description')).toBe(true)
+    expect(isLongTextSearchField(policy, 'description_short')).toBe(false)
+  })
+
+  it('merges module policies including enabled: false policy-only entries and tokenParentSource', () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'phone_calls:phone_call',
+            enabled: false,
+            aclFeatures: ['phone_calls.view'],
+            fieldPolicy: {
+              literalSearchFields: ['external_call_id', 'external_conversation_id', 'provider_key'],
+              enumFields: ['direction', 'status', 'ingest_status'],
+            },
+          },
+          {
+            entityId: 'customers:customer_person_profile',
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            tokenParentSource: {
+              entityId: 'customers:customer_entity',
+              joinTable: 'customer_people',
+              profileIdColumn: 'id',
+              parentIdColumn: 'entity_id',
+              parentFields: ['display_name'],
+            },
+          },
+        ],
+      },
+    ])
+
+    const callPolicy = resolveEntitySearchFieldPolicy('phone_calls:phone_call', resolveSearchConfig())
+    expect(callPolicy.literalSearchFields.has('external_call_id')).toBe(true)
+    expect(callPolicy.literalSearchFields.has('external_conversation_id')).toBe(true)
+    expect(callPolicy.enumFields.has('ingest_status')).toBe(true)
+    expect(isPlaintextBypassField(callPolicy, 'external_call_id')).toBe(true)
+
+    const parentSource = resolveEntityTokenParentSource('customers:customer_person_profile')
+    expect(parentSource).toEqual({
+      entityId: 'customers:customer_entity',
+      joinTable: 'customer_people',
+      profileIdColumn: 'id',
+      parentIdColumn: 'entity_id',
+      parentFields: ['display_name'],
+    })
+  })
+
+  it('applies OM_SEARCH_ENUM_FIELDS and OM_SEARCH_LITERAL_SEARCH_FIELDS precedence with opt-outs', () => {
+    process.env.OM_SEARCH_ENUM_FIELDS = '-status,sales:sales_order@status,custom_enum,-customers:customer_deal@source'
+    process.env.OM_SEARCH_LITERAL_SEARCH_FIELDS = 'sales:sales_order@external_ref,global_code,-sales:sales_quote@global_code'
+
+    const cfg = resolveSearchConfig()
+    const orderPolicy = resolveEntitySearchFieldPolicy('sales:sales_order', cfg)
+    const quotePolicy = resolveEntitySearchFieldPolicy('sales:sales_quote', cfg)
+    const dealPolicy = resolveEntitySearchFieldPolicy('customers:customer_deal', cfg)
+
+    expect(orderPolicy.enumFields.has('status')).toBe(true)
+    expect(orderPolicy.enumFields.has('custom_enum')).toBe(true)
+    expect(quotePolicy.enumFields.has('status')).toBe(false)
+    expect(dealPolicy.enumFields.has('source')).toBe(false)
+
+    expect(orderPolicy.literalSearchFields.has('external_ref')).toBe(true)
+    expect(orderPolicy.literalSearchFields.has('global_code')).toBe(true)
+    expect(quotePolicy.literalSearchFields.has('global_code')).toBe(false)
+  })
+
+  it('shares globalThis config registry and availability cache across isolated module instances', async () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'sales:sales_order',
+            enabled: true,
+            aclFeatures: ['sales.orders.view'],
+            fieldPolicy: { literalSearchFields: ['order_number'] },
+          },
+        ],
+      },
+    ])
+
+    let probeCalls = 0
+    const makeAvailability = (factory: typeof createSearchTokenAvailability) =>
+      factory({
+        getDb: () => ({
+          selectFrom: () => ({
+            select: () => ({
+              where: () => ({
+                where: () => ({
+                  limit: () => ({
+                    executeTakeFirst: async () => {
+                      probeCalls += 1
+                      return { one: 1 }
+                    },
+                  }),
+                }),
+                limit: () => ({
+                  executeTakeFirst: async () => {
+                    probeCalls += 1
+                    return { one: 1 }
+                  },
+                }),
+              }),
+            }),
+          }),
+        }),
+        getConfig: () => ({ enabled: true }),
+        applyOrganizationScope: (q) => q,
+        logDebug: () => undefined,
+      })
+
+    const av1 = makeAvailability(createSearchTokenAvailability)
+    expect(await av1.hasTokens('sales:sales_order', 't1', null)).toBe(true)
+    expect(probeCalls).toBe(1)
+
+    let isolatedPolicyHasOrderNumber = false
+    let isolatedClearPresence: (() => void) | undefined
+    let isolatedFactory: typeof createSearchTokenAvailability | undefined
+    jest.isolateModules(() => {
+      const fp = require('../fieldPolicy') as typeof import('../fieldPolicy')
+      const av = require('../availability') as typeof import('../availability')
+      isolatedPolicyHasOrderNumber = fp.resolveEntitySearchFieldPolicy('sales:sales_order').literalSearchFields.has('order_number')
+      isolatedFactory = av.createSearchTokenAvailability
+      isolatedClearPresence = av.clearSearchTokenPresenceCache
+    })
+
+    expect(isolatedPolicyHasOrderNumber).toBe(true)
+    // Second isolated module instance reuses the cached presence entry without re-probing DB
+    const av2 = makeAvailability(isolatedFactory!)
+    expect(await av2.hasTokens('sales:sales_order', 't1', null)).toBe(true)
+    expect(probeCalls).toBe(1)
+
+    // Clearing from the second module clears the first module's view too
+    isolatedClearPresence!()
+    const av3 = makeAvailability(createSearchTokenAvailability)
+    expect(await av3.hasTokens('sales:sales_order', 't1', null)).toBe(true)
+    expect(probeCalls).toBe(2)
+  })
+})
