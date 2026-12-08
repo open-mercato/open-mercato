@@ -13,6 +13,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
 
 const logger = createLogger('customers')
 
@@ -156,6 +157,19 @@ export function resolveDictionaryActorId(
   if (auth && typeof auth.userId === 'string' && auth.userId.trim().length > 0) return auth.userId
   if (auth && typeof auth.keyId === 'string' && auth.keyId.trim().length > 0) return auth.keyId
   return 'system'
+}
+
+export function requireDictionaryOrganizationId(
+  context: Pick<DictionaryRouteContext, 'organizationId' | 'allOrganizationsSelected' | 'translate'>,
+  mappedKind: string,
+): string {
+  if (!context.organizationId || (mappedKind === DEAL_TYPE_KIND && context.allOrganizationsSelected)) {
+    throw new CrudHttpError(400, {
+      error: context.translate('customers.errors.organization_required', 'Organization context is required'),
+      code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
+    })
+  }
+  return context.organizationId
 }
 
 export function mapDictionaryKind(kind: string | undefined) {

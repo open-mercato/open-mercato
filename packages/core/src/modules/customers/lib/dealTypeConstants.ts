@@ -3,6 +3,7 @@ export const DEAL_TYPE_KIND = 'deal_type'
 export const DEAL_TYPE_FILTER_FIELD = 'deal_type'
 export const DEAL_TYPE_MAX_LENGTH = 150
 export const DEAL_TYPE_FILTER_MAX_VALUES = 32
+export const DEAL_TYPE_SCALAR_FILTER_OPERATORS: ReadonlySet<string> = new Set(['is', 'equals', 'is_not', 'not_equals'])
 
 export const DEAL_TYPE_DEFAULTS = [
   { value: 'new_business', label: 'New business', color: '#2563eb', icon: 'lucide:sparkles' },
@@ -35,4 +36,15 @@ export function parseDealTypeFilterValues(raw: unknown):
     if (result.token !== null) tokens.add(result.token)
   }
   return { ok: true, tokens: [...tokens] }
+}
+
+export function keepScalarDealTypeFilterValuesLiteral(query: Record<string, unknown>): void {
+  for (const [key, field] of Object.entries(query)) {
+    if (field !== DEAL_TYPE_FILTER_FIELD || !key.startsWith('filter[') || !key.endsWith('[field]')) continue
+    const prefix = key.slice(0, -'[field]'.length)
+    const value = query[`${prefix}[value]`]
+    if (typeof value === 'string' && DEAL_TYPE_SCALAR_FILTER_OPERATORS.has(String(query[`${prefix}[op]`]))) {
+      query[`${prefix}[value]`] = JSON.stringify([value])
+    }
+  }
 }

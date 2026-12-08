@@ -200,6 +200,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
   const queryClient = useQueryClient()
   const [entries, setEntries] = React.useState<DictionaryTableEntry[]>([])
   const [organizationRequired, setOrganizationRequired] = React.useState(false)
+  const [loadedScopeVersion, setLoadedScopeVersion] = React.useState<number | null>(null)
   const [loading, setLoading] = React.useState<boolean>(true)
   const [dialog, setDialog] = React.useState<DialogState | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
@@ -271,14 +272,20 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       if (isCustomerDictionaryOrganizationRequired(err)) {
         setEntries([])
         setOrganizationRequired(true)
+        setDialog(null)
         return
       }
       logger.error('customers.dictionaries.list failed', { err })
       flash(errorLoad, 'error')
     } finally {
+      setLoadedScopeVersion(scopeVersion)
       setLoading(false)
     }
   }, [errorLoad, kind, scopeVersion])
+
+  React.useEffect(() => {
+    setDialog(null)
+  }, [scopeVersion])
 
   React.useEffect(() => {
     loadEntries().catch(() => {})
@@ -490,7 +497,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         <DictionaryTable
           entries={entries}
           loading={loading}
-          canManage={!organizationRequired}
+          canManage={!organizationRequired && loadedScopeVersion === scopeVersion}
           onCreate={handleCreate}
           onEdit={handleEdit}
           onDelete={handleDelete}

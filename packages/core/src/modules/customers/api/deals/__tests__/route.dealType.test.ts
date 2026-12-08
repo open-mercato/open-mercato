@@ -3,6 +3,7 @@ import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/facto
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { serializeTree, type FilterOperator } from '@open-mercato/shared/lib/query/advanced-filter'
+import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
 import { GET, POST, PUT, buildDealListFilters, dealListQuerySchema, openApi } from '../route'
@@ -167,6 +168,19 @@ describe('deal type list filters', () => {
         { $or: [{ deal_type: { $nin: ['b'] } }, { deal_type: { $exists: false } }] },
       ] },
     }))
+  })
+
+  it('inlines nested AND groups so separately grouped exclusions stay within the query branch limit', async () => {
+    const nested = Array.from({ length: 10 }, (_, index) => index === 9
+      ? group('or', group('and', rule('is_not', `type ${index}`)))
+      : group('and', rule('is_not', `type ${index}`)))
+    await filterTree(group('and', rule('is_any_of', ['kept']), ...nested))
+    const filters = fetchIds.mock.lastCall?.[1]?.filters
+    expect(filters).toEqual({ $and: [
+      { deal_type: { $in: ['kept'] } },
+      { $or: [{ deal_type: { $nin: nested.map((_, index) => `type ${index}`) } }, { deal_type: { $exists: false } }] },
+    ] })
+    expect(normalizeFilters(filters)).toHaveLength(3)
   })
 
   it('keeps OR branches in the tree and only lifts direct positive AND children', async () => {

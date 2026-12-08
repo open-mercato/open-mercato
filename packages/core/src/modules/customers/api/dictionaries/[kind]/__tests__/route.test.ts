@@ -64,7 +64,7 @@ jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: jest.fn(async () => null),
 }))
 
-import { GET, metadata } from '../route'
+import { GET, POST, metadata } from '../route'
 import { CUSTOMER_DICTIONARY_READ_FEATURES, mapDictionaryKind, resolveDictionaryRouteContext } from '../../context'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../../lib/dictionaries'
 import { prepareDealTypeCacheInvalidation } from '../../../../lib/dealTypes'
@@ -583,6 +583,29 @@ describe('deal type dictionary reads', () => {
     const statuses = await readDictionary('statuses')
     expect(statuses.status).toBe(200)
     expect((await statuses.json()).items.map(({ value }: { value: string }) => value)).toEqual(['home_only'])
+  })
+
+  it('rejects deal type writes when all organizations are selected before any guard or command runs', async () => {
+    const resolve = jest.fn(defaultContainer.resolve)
+    jest.mocked(resolveDictionaryRouteContext).mockResolvedValue({
+      auth: defaultAuth,
+      translate: (key: string, fallback?: string) => fallback ?? key,
+      em, tenantId, organizationId, allOrganizationsSelected: true,
+      readableOrganizationIds: [organizationId], cache, container: { resolve },
+    } as never)
+
+    const response = await POST(
+      new Request('http://localhost/api/customers/dictionaries/deal_types', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ value: 'pilot', label: 'Pilot' }),
+      }),
+      { params: { kind: 'deal_types' } },
+    )
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    expect(resolve).not.toHaveBeenCalled()
   })
 
   it('returns 403 before reading a cached vocabulary when the organization no longer resolves', async () => {

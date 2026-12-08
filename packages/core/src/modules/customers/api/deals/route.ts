@@ -28,7 +28,7 @@ import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-merca
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
-import { DEAL_TYPE_FILTER_FIELD, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
+import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -295,19 +295,6 @@ function readDealTypeTokens(value: unknown): string[] {
   return parsed.tokens
 }
 
-const SCALAR_DEAL_TYPE_OPERATORS = new Set(['is', 'equals', 'is_not', 'not_equals'])
-
-function keepScalarDealTypeValuesLiteral(query: Record<string, unknown>) {
-  for (const [key, field] of Object.entries(query)) {
-    if (field !== DEAL_TYPE_FILTER_FIELD || !key.startsWith('filter[') || !key.endsWith('[field]')) continue
-    const prefix = key.slice(0, -'[field]'.length)
-    const value = query[`${prefix}[value]`]
-    if (typeof value === 'string' && SCALAR_DEAL_TYPE_OPERATORS.has(String(query[`${prefix}[op]`]))) {
-      query[`${prefix}[value]`] = JSON.stringify([value])
-    }
-  }
-}
-
 function normalizeDealTypeRule(rule: FilterRule): FilterRule {
   if (rule.operator === 'is_empty' || rule.operator === 'is_not_empty') return rule
   const tokens = readDealTypeTokens(rule.value)
@@ -341,6 +328,15 @@ function includeUntypedDeals(rule: FilterRule): FilterGroup {
   }
 }
 
+function inlineNestedAndGroups(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
+  return group.children.flatMap((child) =>
+    child.type === 'group' && child.children.length > 0 && (child.combinator === 'and' || child.children.length === 1)
+      ? inlineNestedAndGroups({ ...child, combinator: 'and' })
+      : [child],
+  )
+}
+
 function includeUntypedDealsInExclusions(group: FilterGroup): FilterGroup['children'] {
   const exclusions = group.children.filter(isDealTypeExclusion)
   if (!exclusions.length) return group.children
@@ -372,12 +368,12 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
   else if (query.dealTypeEmpty !== undefined) filters.deal_type = query.dealTypeEmpty ? { $eq: null } : { $ne: null }
 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
-  keepScalarDealTypeValuesLiteral(query)
+  keepScalarDealTypeFilterValuesLiteral(query)
   const advancedFilterTree = consumeAdvancedFilterState(query)
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
       if (node.type === 'group') {
-        node.children = node.children.map(walk)
+        node.children = inlineNestedAndGroups(node).map(walk)
         node.children = includeUntypedDealsInExclusions(node)
       } else if (node.field === DEAL_TYPE_FILTER_FIELD) {
         remainingDealTypeRules -= 1

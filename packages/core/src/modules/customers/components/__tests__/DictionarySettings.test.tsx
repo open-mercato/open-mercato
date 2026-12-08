@@ -268,6 +268,23 @@ describe('DictionarySettings', () => {
     expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'error')
   })
 
+  it('keeps a dictionary read-only until the current organization scope has loaded', async () => {
+    let resolveDealTypes: (value: { items: unknown[] }) => void = () => {}
+    readApiResultOrThrowMock.mockImplementation((path: string) => path === '/api/customers/dictionaries/deal_types?labels=base'
+      ? new Promise((resolve) => { resolveDealTypes = resolve })
+      : Promise.resolve({ items: [] }))
+
+    renderWithProviders(<DictionarySettings />, { dict: en })
+
+    await waitFor(() => expect(screen.queryByText('read-only-Statuses')).not.toBeInTheDocument())
+    expect(screen.getByText('read-only-Deal types')).toBeInTheDocument()
+
+    resolveDealTypes({ items: [{ id: 'type-1', value: 'renewal', label: 'Renewal' }] })
+
+    await waitFor(() => expect(screen.queryByText('read-only-Deal types')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'edit-Deal types' })).toBeInTheDocument()
+  })
+
   it('invalidates cached deal type pickers after deleting an entry', async () => {
     confirmMock.mockResolvedValue(true)
     apiCallOrThrowMock.mockResolvedValue(undefined)

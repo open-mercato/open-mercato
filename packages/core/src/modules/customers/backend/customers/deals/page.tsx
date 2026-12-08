@@ -13,6 +13,7 @@ import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced
 import { createEmptyTree, makeRuleTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { mapDictionaryColorToTone, serializeTree, type FilterFieldDef, type FilterOption as AdvancedFilterOption } from '@open-mercato/shared/lib/query/advanced-filter'
 import {
+  collectDealTypeFilterTokens,
   extractDealListIdsFromParams,
   readDealListFilterTreeFromParams,
   readHasExpectedCloseAtParam,
@@ -307,8 +308,12 @@ export default function CustomersDealsPage() {
     }
   }, [dealTypeEntries, dictionaries])
   const dealTypeFilterOptions = React.useMemo(
-    () => getDealTypeFilterOptions(dealTypeEntries ?? [], rows.map((row) => row.dealType), t('customers.deals.dealType.notInList')),
-    [dealTypeEntries, rows, t],
+    () => getDealTypeFilterOptions(
+      dealTypeEntries ?? [],
+      [...rows.map((row) => row.dealType), ...collectDealTypeFilterTokens(advancedFilterState)],
+      t('customers.deals.dealType.notInList'),
+    ),
+    [advancedFilterState, dealTypeEntries, rows, t],
   )
   const dictionaryOptions = React.useMemo(() => {
     const toOptions = (map?: CustomerDictionaryMap | null): DictionaryOptionWithTone[] =>

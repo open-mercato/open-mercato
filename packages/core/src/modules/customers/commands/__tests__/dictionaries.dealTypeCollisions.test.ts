@@ -84,7 +84,12 @@ function setupRoot() {
     await expect(response.json()).resolves.toMatchObject(setting)
   }
 
-  return { rows, createEntry, patchSetting, seed: () => seedDealTypes(em, scope) }
+  async function updateEntry(id: string, patch: Record<string, unknown>) {
+    const input = { ...scope, id, kind: 'deal_type', ...patch }
+    return (await commandBus.execute('customers.dictionaryEntries.update', { input, ctx })).result
+  }
+
+  return { rows, createEntry, updateEntry, patchSetting, seed: () => seedDealTypes(em, scope) }
 }
 
 describe('deal type vocabulary collisions with existing dictionary commands and settings', () => {
@@ -124,5 +129,27 @@ describe('deal type vocabulary collisions with existing dictionary commands and 
 
     await expect(seed()).resolves.toMatchObject({ outcome: 'present' })
     expect(rows).toEqual(original)
+  })
+})
+
+describe('deal type value renames', () => {
+  it('persists a case-only rename of the stored token', async () => {
+    const { rows, createEntry, updateEntry } = setupRoot()
+    await createEntry('deal_type')
+    const entry = rows.find((row): row is CustomerDictionaryEntry => row instanceof CustomerDictionaryEntry)!
+
+    await expect(updateEntry(entry.id, { value: 'RENEWAL', label: entry.label })).resolves.toMatchObject({ changed: true })
+
+    expect(entry).toMatchObject({ value: 'RENEWAL', normalizedValue: 'renewal', label: 'Extension deal_type' })
+  })
+
+  it('leaves an entry unchanged when the submitted value is identical', async () => {
+    const { rows, createEntry, updateEntry } = setupRoot()
+    await createEntry('deal_type')
+    const entry = rows.find((row): row is CustomerDictionaryEntry => row instanceof CustomerDictionaryEntry)!
+
+    await expect(updateEntry(entry.id, { value: ' renewal ' })).resolves.toMatchObject({ changed: false })
+
+    expect(entry).toMatchObject({ value: 'renewal', normalizedValue: 'renewal', label: 'Extension deal_type' })
   })
 })

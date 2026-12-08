@@ -1,6 +1,6 @@
 # CRM deal types
 
-**Date:** 2026-10-22 · **Revised:** 2026-12-07 (council rounds 1–3 reconciled; implemented) · **Status:** Implemented (pending review) · **Issue:** [#7700](https://github.com/open-mercato/open-mercato/issues/7700) · **Umbrella:** [`2026-10-22-crm-field-model-phase-1.md`](2026-10-22-crm-field-model-phase-1.md), step 2, slice 4
+**Date:** 2026-10-22 · **Revised:** 2026-12-08 (council rounds 1–3 reconciled; implemented; second review round) · **Status:** Implemented (pending review) · **Issue:** [#7700](https://github.com/open-mercato/open-mercato/issues/7700) · **Umbrella:** [`2026-10-22-crm-field-model-phase-1.md`](2026-10-22-crm-field-model-phase-1.md), step 2, slice 4
 
 ## 📝 TLDR
 
@@ -22,7 +22,7 @@ The field is a nullable text column on `CustomerDeal`. Its vocabulary is a built
 | DT4 | Does renewal drive financial or workflow behavior? | No. It is classification only. |
 | DT5 | Route and stored dictionary kind | Route `deal_types`, stored `deal_type`, following the #11868 `company_relationship_types` → `company_relationship_type` precedent. Collisions are handled under Collision and ownership procedure. |
 | DT6 | Does "Duplicate deal" copy the type? | Yes. Duplicate copies the user-chosen descriptive fields (pipeline, stage, value, currency, probability, close date, owner). `source` stays uncopied, as today. |
-| DT7 | Can an entry's value be renamed? | Yes, exactly as with `source`/`status` today. Deals keep their stored token, and the UI shows unknown tokens as retained raw text. |
+| DT7 | Can an entry's value be renamed? | Yes, exactly as with `source`/`status` today. Deals keep their stored token, and the UI shows unknown tokens as retained raw text. A rename that only changes letter case (`Retail` → `RETAIL`) is saved like any other rename, for every dictionary kind; before, the command compared normalized values and silently skipped it. |
 | DT8 | Timeline and map deal views | Not filtered by type in this slice. They keep showing all deals. Recorded under Risks / follow-ups. |
 | DT9 | Effective vocabulary in an organization tree | The union of entries in the selected organization and its ancestors, local first then nearest ancestor first, exactly like `activity_type` today. Defaults live at the root. See Vocabulary, seeding and scoping. |
 | DT10 | Token matching | Exact and case-sensitive on the stored deal token and on the dictionary entry `value`, for filters and label lookup alike. The selector always writes `entry.value`. |
@@ -107,7 +107,7 @@ The default icons (`sparkles`, `trending-up`, `shuffle`, `refresh-cw`) already e
 - **Marker removal:** the kind-settings route has no DELETE. The marker disappears only through direct SQL, or through undoing a kind-settings upsert that created a `deal_type` setting which the seeder later adopted as the marker. After that, `seed:defaults` (or a run after the ledger row is removed) reseeds an empty root.
 - **Vocabulary emptied before the first run:** entry deletes are hard deletes and leave no trace. An administrator who creates and then deletes every `deal_type` entry at a root before the first seed gets the four defaults on that seed, and can delete them again.
 - **Inheritance is additive:** a child sees its own entries plus its ancestors' and cannot suppress an inherited entry.
-- **Descendant and all-organizations views:** the deals list and pipeline include descendants' deals, but the vocabulary is the selected organization's chain. A type that exists only in a descendant renders as its raw token without a label. With "all organizations" selected the dictionary GET answers `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, so no labels load and the column renders raw tokens. The route detects that view from the resolved scope having neither a selected organization nor an organization filter, so it does not confuse it with a restricted reader whose requested `organizationId` was rejected: that reader keeps the fallback to their own organization. An explicit allowed `organizationId` still loads that organization's vocabulary. In both cases the filters still offer every token present on the loaded rows or cards (see UI filter options).
+- **Descendant and all-organizations views:** the deals list and pipeline include descendants' deals, but the vocabulary is the selected organization's chain. A type that exists only in a descendant renders as its raw token without a label. With "all organizations" selected the dictionary GET answers `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, so no labels load and the column renders raw tokens. Deal-type writes (POST, PATCH, DELETE) answer the same code in that view instead of writing to the caller's home organization, through one `requireDictionaryOrganizationId` helper shared by all four handlers. Settings keeps a section read-only until the current organization scope has loaded and closes an open entry dialog when the scope changes or turns out to require an organization. The route detects that view from the resolved scope having neither a selected organization nor an organization filter, so it does not confuse it with a restricted reader whose requested `organizationId` was rejected: that reader keeps the fallback to their own organization. An explicit allowed `organizationId` still loads that organization's vocabulary. In both cases the filters still offer every token present on the loaded rows or cards (see UI filter options).
 
 ### Collision and ownership procedure (reserved names)
 
@@ -192,9 +192,9 @@ Coverage: command-level unit tests create entries of both underscore spellings t
 **Advanced tree rules on `deal_type`.** `buildDealListFilters` walks the tree (as it already does for `status` and `pipeline_stage`) and, for every `deal_type` rule:
 - allows only `is`, `equals`, `is_not`, `not_equals`, `is_any_of`, `is_none_of`, `is_empty` and `is_not_empty`; any other operator → 400;
 - handles the valueless `is_empty` and `is_not_empty` first, ignoring any `value`; validates the other operators' values with `parseDealTypeFilterValues`, where scalar operators need exactly one token after normalization and list operators at least one;
-- reads a scalar operator's raw URL value as the literal token, before the shared deserializer would decode a value that starts with `[` or `{` as JSON, so a token such as `["renewal"]` or `{}` matches only itself; list operators keep the JSON-array encoding the filter builder sends;
+- reads a scalar operator's raw URL value as the literal token, before the shared deserializer would decode a value that starts with `[` or `{` as JSON, so a token such as `["renewal"]` or `{}` matches only itself; list operators keep the JSON-array encoding the filter builder sends. The deals list applies the same rule (`keepScalarDealTypeFilterValuesLiteral` in `lib/dealTypeConstants.ts`) when it hydrates a reloaded or bookmarked URL, in both the tree and the legacy flat format, so `[ "renewal" ]` is not re-encoded as `["renewal"]` and the list and export keep selecting the same deals;
 - treats `equals` as `is` and `not_equals` as `is_not`;
-- rewrites every negation (`is_not`, `not_equals`, `is_none_of`) into an `or` group of the original rule and `{ field: 'deal_type', operator: 'is_empty' }`, so untyped deals are **included**. Without that rewrite, SQL `!=` / `NOT IN` would drop the NULL rows. Two or more negations inside one AND group are first merged into a single `is_none_of` over the union of their tokens, so the group gets one `or` branch instead of one per negation (each `or` doubles the query engine's DNF expansion, capped at 1,000 disjuncts).
+- rewrites every negation (`is_not`, `not_equals`, `is_none_of`) into an `or` group of the original rule and `{ field: 'deal_type', operator: 'is_empty' }`, so untyped deals are **included**. Without that rewrite, SQL `!=` / `NOT IN` would drop the NULL rows. Two or more negations inside one AND group are first merged into a single `is_none_of` over the union of their tokens, so the group gets one `or` branch instead of one per negation (each `or` doubles the query engine's DNF expansion, capped at 1,000 disjuncts). Nested AND groups, and single-child groups, are inlined into their AND parent before that merge, so negations placed in separate subgroups are merged too.
 
 The `select` filter menu exposes `is`, `is_not`, `is_any_of`, `is_none_of` and `is_empty`; this slice does not change that menu.
 
@@ -212,7 +212,7 @@ The `select` filter menu exposes `is`, `is_not`, `is_any_of`, `is_none_of` and `
 - The popover offers the configured entries plus Unspecified, and prevents a selection beyond 32 tokens.
 - Lane cards, load-more and the aggregate receive identical params, and the aggregate cache key includes them.
 
-**UI filter options.** Both the list column filter and the pipeline chip offer the effective vocabulary's entries plus every distinct raw token present on the currently loaded rows or cards, the latter marked "not in list". So a visible retired token, case variant or descendant-only type is selectable, including in the all-organizations view, where only those raw tokens are offered. In the list, Unspecified is the select filter's existing `is empty` operator, not an option value, so a real token named `none` stays an ordinary option. In the pipeline chip, Unspecified is an exclusive option. A token that appears on no loaded row is filterable through the API only.
+**UI filter options.** Both the list column filter and the pipeline chip offer the effective vocabulary's entries plus every distinct raw token present on the currently loaded rows or cards, the latter marked "not in list". So a visible retired token, case variant or descendant-only type is selectable, including in the all-organizations view, where only those raw tokens are offered. In the list, Unspecified is the select filter's existing `is empty` operator, not an option value, so a real token named `none` stays an ordinary option. In the pipeline chip, Unspecified is an exclusive option. The list also offers every token used by the applied filter, so a retired token that an active `is none of` rule removed from the loaded rows stays selectable and can be removed from the rule. A token that appears on no loaded row and in no active rule is filterable through the API only.
 
 ### Command rules (`commands/deals.ts`)
 
@@ -403,7 +403,8 @@ The column is visible by default, after Status, and can be hidden from the colum
 - **Form payloads:** `DealForm` (edit mode with `initialValues` lacking `dealType`: only the title changed omits `dealType`, while a deliberate Unspecified sends `null`; the touched flag is never submitted; the embedded allow-list keeps a missing key missing), `CreateDealForm`, `QuickDealDialog` and `DealsSection`.
 - **Pipeline:** the filter signature differs for `["a,b"]` and `["a","b"]`; `DealTypeFilterPopover` keyboard handling, the 32-token cap, and the viewport-bounded popover width.
 - **Read-only detail:** `ReadOnlyDealDetails` loads the deal-type dictionary for the deal's organization and renders the label, or the raw token while loading, on error or without a match.
-- **Filter options:** the list column and the pipeline popover offer vocabulary entries plus distinct raw tokens from loaded rows or cards; with the dictionary answering organization-required, only the raw tokens (and Unspecified) remain.
+- **Filter options:** the list column and the pipeline popover offer vocabulary entries plus distinct raw tokens from loaded rows or cards; with the dictionary answering organization-required, only the raw tokens (and Unspecified) remain. After a reload, the list also offers the applied rule's retired tokens and sends a JSON-looking scalar token unchanged.
+- **URL hydration and writes:** `dealsListHref` keeps scalar deal-type values literal in tree and legacy URLs across two reloads; the deals route inlines nested AND groups (ten single-rule exclusion groups pass the real `normalizeFilters`); the dictionary routes reject deal-type POST, PATCH and DELETE for all organizations before any guard or command; Settings stays read-only until its scope loads; a case-only rename is saved and an identical value is a no-op.
 - **Other:** `duplicateDeal`; AI deals-pack (scalar forward with a literal comma, the `.describe()` text, mappings, the stage tool never sends `dealType`); the migration unit test; `dictionaryLabels` locale coverage.
 
 ### API integration: `__integration__/TC-CRM-7700-deal-types.spec.ts`
@@ -427,6 +428,7 @@ Self-contained fixtures, cleaned up in `finally`. The integration environment en
 - **Isolation (two tenants and two sibling organizations, each with distinguishable vocabulary entries and typed deals with distinct amounts):**
   - scoped list, count and aggregate (re-queried after warming the other scope's cache), export rows, and detail 404 across scope;
   - the dictionary GET as a deals-only reader: with no explicit organization, with an allowed explicit `organizationId`, and with a disallowed one, before and after warming the other scope. Permitted ancestor entries appear, and every sibling or other-tenant entry is absent. For the disallowed `organizationId` the test asserts the outcome, not the mechanism: whether the route answers 403 or falls back to the caller's own selection, no entry of the disallowed organization is returned.
+  - with all organizations selected: the deal-type GET, POST, PATCH and DELETE each answer `CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE`, the home organization's entries are unchanged afterwards, an explicit allowed `organizationId` still reads, and statuses still read.
 - **Locking and undo:**
   - A stale version header returns 409.
   - Undo of a type update restores the value.
@@ -540,6 +542,14 @@ Verdict: ready for implementation. Implemented 2026-12-07; the validation eviden
     - **Totals:** statuses warm 15, deal types cold 17, deal types warm 16. Every total includes the same auth, encryption-map, scope and settings statements.
     - **Delta:** deal types adds one `organizations` chain lookup on both reads. The entries query runs once on the cold read and not on the warm read, as for statuses.
     - **Statuses cold:** measured 24, because it was the first request after login and also loaded the RBAC cache. Without those statements it equals the deal-types cold read minus the chain lookup.
+- 2026-12-08: Second PR review and UI QA round reconciled. Fresh GPT-6.2 Astra subagents re-ran `om-auto-review-pr` and `om-auto-qa-pr` on `3003c52d3a`.
+  - **QA:** 17 of 17 scenarios passed, the three earlier QA defects were confirmed fixed, and no new defects were found.
+  - **Review:** eight of the ten earlier findings were resolved. Two were incomplete and three were new; all five are fixed:
+    - **Literal tokens on reload:** the list's URL hydration now keeps scalar deal-type values literal, in the tree and legacy formats.
+    - **Nested exclusions:** nested AND groups are inlined before exclusions merge, so ten single-rule exclusion groups no longer expand to 1,024 branches.
+    - **All-organizations writes:** deal-type POST, PATCH and DELETE answer organization-required instead of writing to the home organization; Settings stays read-only until the scope loads and closes a stale dialog.
+    - **Case-only rename:** the update command saves a change of letter case for every dictionary kind; the role-type in-use check still runs first.
+    - **Reloaded exclusions:** the list filter offers the applied rule's tokens, so a retired exclusion can be removed after the refetch.
 - 2026-12-07: Grounded against `e9c0f652d2` and the #11868 precedent:
   - removed the dedicated `type-options` route;
   - switched to the route `deal_types` / stored `deal_type` kind;

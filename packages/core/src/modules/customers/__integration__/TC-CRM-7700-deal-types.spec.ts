@@ -481,9 +481,18 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
     const otherEntry = await (await scopes.user(other)).entry('other only')
     const reader = await scopes.user(home, ['customers.deals.view', 'customers.settings.manage'], null)
     const read = (path: string) => apiRequestWithSelectedOrg(reader.request, 'GET', path, { token: reader.token, selectedOrgId: '__all__' })
+    const write = (method: string, path: string, data?: unknown) =>
+      apiRequestWithSelectedOrg(reader.request, method, path, { token: reader.token, selectedOrgId: '__all__', data })
 
     const allOrganizations = await status(await read(`${dictionary}?labels=base`), 400)
     expect(await readJsonSafe(allOrganizations)).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    for (const rejected of [
+      await write('POST', dictionary, { value: 'all organizations write', label: 'All organizations write' }),
+      await write('PATCH', `${dictionary}/${homeEntry.id}`, { label: 'Renamed from all organizations' }),
+      await write('DELETE', `${dictionary}/${homeEntry.id}`),
+    ]) {
+      expect(await readJsonSafe(await status(rejected, 400))).toMatchObject({ code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE })
+    }
     expect((await json(await read(`${dictionary}?labels=base&organizationId=${other.organizationId}`), dictionarySchema)).items)
       .toEqual([otherEntry])
     expect((await json(await reader.send('GET', `${dictionary}?labels=base`), dictionarySchema)).items).toEqual([homeEntry])

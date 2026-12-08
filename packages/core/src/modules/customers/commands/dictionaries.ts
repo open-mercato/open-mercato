@@ -486,7 +486,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
     if (parsed.value !== undefined) {
       const value = normalizeValue(parsed.value)
-      if (value.normalized !== entry.normalizedValue) {
+      if (value.value !== entry.value) {
         if (entry.kind === 'person_company_role') {
           const usage = await loadRoleTypeUsage(em, {
             tenantId: parsed.tenantId,
@@ -501,7 +501,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
             )
           }
         }
-        const duplicate = await findOneWithDecryption(
+        const duplicate = value.normalized !== entry.normalizedValue && await findOneWithDecryption(
           em,
           CustomerDictionaryEntry,
           {

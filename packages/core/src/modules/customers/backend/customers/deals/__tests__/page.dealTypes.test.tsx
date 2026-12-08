@@ -5,24 +5,28 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 import CustomersDealsPage from '../page'
 import messages from '../../../../i18n/en.json'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../../lib/dictionaries'
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 
 type TestRow = { id: string; dealType: string | null }
 type TestColumn = {
   accessorKey: string
   cell: (context: { row: { original: TestRow } }) => React.ReactNode
-  meta?: { hidden?: boolean; alwaysVisible?: boolean }
+  meta?: { hidden?: boolean; alwaysVisible?: boolean; filterOptions?: Array<{ value: string; label: string }> }
 }
 
 const mockReadDealTypes = jest.fn()
 const mockReportError = jest.fn()
 let mockScopeVersion = 0
+let mockSearch = ''
+const mockDealListUrls: string[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
 const captured = { columns: [] as TestColumn[] }
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   usePathname: () => '/backend/customers/deals',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mockSearch),
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
@@ -36,10 +40,13 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   },
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: async (url: string) => ({
-    ok: true,
-    result: { items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [] },
-  }),
+  apiCall: async (url: string) => {
+    if (url.startsWith('/api/customers/deals?')) mockDealListUrls.push(url)
+    return {
+      ok: true,
+      result: { items: url.startsWith('/api/customers/deals?') ? mockTokens.map((token, index) => ({ id: String(index), deal_type: token })) : [] },
+    }
+  },
   readApiResultOrThrow: (url: string) => url.startsWith('/api/customers/dictionaries/deal_types?')
     ? mockReadDealTypes(url)
     : Promise.resolve({ items: [] }),
@@ -62,6 +69,8 @@ const items = [
 beforeEach(() => {
   captured.columns = []
   mockScopeVersion = 0
+  mockSearch = ''
+  mockDealListUrls.length = 0
   mockReadDealTypes.mockReset()
   mockReportError.mockReset()
 })
@@ -125,4 +134,24 @@ it.each([
   if (reports) {
     expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'customers', code: 'customers.deals_list_dictionary_failed' })
   }
+})
+
+it('keeps reloaded exclusions and a literal JSON-looking token selectable and sends the literal unchanged', async () => {
+  mockReadDealTypes.mockResolvedValue({ items })
+  mockSearch = new URLSearchParams(serializeTree(makeMultiRuleTree([
+    { field: 'deal_type', operator: 'is_none_of', value: ['retired_a', 'retired_b'] },
+    { field: 'deal_type', operator: 'is_not', value: '[ "renewal" ]' },
+  ]))).toString()
+  renderWithProviders(<CustomersDealsPage />, { dict: messages })
+
+  await waitFor(() => {
+    const column = captured.columns.find((entry) => entry.accessorKey === 'dealType')
+    expect(column?.meta?.filterOptions).toEqual(expect.arrayContaining([
+      { value: 'retired_a', label: 'retired_a (not in list)' },
+      { value: 'retired_b', label: 'retired_b (not in list)' },
+      { value: '[ "renewal" ]', label: '[ "renewal" ] (not in list)' },
+    ]))
+  })
+  const listQuery = new URLSearchParams(mockDealListUrls[mockDealListUrls.length - 1].split('?')[1])
+  expect([...listQuery.values()]).toEqual(expect.arrayContaining(['[ "renewal" ]', JSON.stringify(['retired_a', 'retired_b'])]))
 })
