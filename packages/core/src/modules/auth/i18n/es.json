@@ -458,6 +458,7 @@
   "auth.acl.features.workflows.definitions.test_run": "Probar pasos de definiciones de flujo de trabajo",
   "auth.acl.features.workflows.definitions.view": "Ver definiciones de flujo de trabajo",
   "auth.acl.features.workflows.events.view": "Ver eventos de flujo de trabajo",
+  "auth.acl.features.workflows.instances.advance": "Avanzar manualmente las instancias de flujo de trabajo",
   "auth.acl.features.workflows.instances.bulk_ops": "Reintentar o cancelar instancias de flujo de trabajo en bloque",
   "auth.acl.features.workflows.instances.cancel": "Cancelar instancias de flujo de trabajo",
   "auth.acl.features.workflows.instances.create": "Iniciar instancias de flujo de trabajo",
