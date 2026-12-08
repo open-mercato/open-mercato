@@ -70,10 +70,10 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 
 ### Phase 2: Routing core
 
-- [ ] 2.1 Read-routing ALS frame and public helpers
-- [ ] 2.2 Replica-aware driver, connection and health
-- [ ] 2.3 Wire replicas into initializeOrm
-- [ ] 2.4 Enterprise tenant-boundary test for replica pools
+- [x] 2.1 Read-routing ALS frame and public helpers — f3a0a9e5d1
+- [x] 2.2 Replica-aware driver, connection and health — 9e56c68b4c
+- [x] 2.3 Wire replicas into initializeOrm — d3ab11c47d
+- [x] 2.4 Enterprise tenant-boundary test for replica pools — 4633fa5690
 
 ### Phase 3: Opt-in surfaces
 
