@@ -41,6 +41,8 @@ const recordAuditMock = auditMod.recordSubjectDsrAction as jest.Mock
 describe('data_exit subject API routes', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
   const orgId = '00000000-0000-4000-8000-000000000002'
+  const findCustomerSubjects = jest.fn()
+  const findAuthSubjects = jest.fn()
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -60,18 +62,39 @@ describe('data_exit subject API routes', () => {
           ],
         },
       },
+      {
+        id: 'auth',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'auth.users',
+              subjectKinds: ['auth:user'],
+              tables: ['users'],
+              handler: 'authPrivacyHandler',
+              eraseMode: 'delete',
+              identifierKinds: ['email'],
+            },
+          ],
+        },
+      },
     ])
     buildRegistryMock.mockReturnValue(actualRegistry)
-    const handler = {
-      findSubjects: async () => [{ kind: 'customers:person', id: 'person-1' }],
+    findCustomerSubjects.mockReset().mockResolvedValue([{ kind: 'customers:person', id: 'person-1' }])
+    findAuthSubjects.mockReset().mockResolvedValue([])
+    const customerHandler = {
+      findSubjects: findCustomerSubjects,
       countSubject: async () => ({ sections: [{ key: 'person', records: 2 }], files: 1, bytes: 500 }),
       exportSubject: async () => ({
         sections: [{ key: 'person', records: [{ displayName: 'Jane Doe', primaryEmail: 'jane@example.com' }] }],
       }),
     }
+    const authHandler = { findSubjects: findAuthSubjects, exportSubject: async () => ({ sections: [] }) }
     const container = {
-      hasRegistration: (k: string) => k === 'customersPrivacyHandler',
-      resolve: () => handler,
+      resolve: (key: string) => {
+        if (key === 'customersPrivacyHandler') return customerHandler
+        if (key === 'authPrivacyHandler') return authHandler
+        return undefined
+      },
     }
     resolveDataExitRequestMock.mockResolvedValue({
       ok: true,
@@ -122,6 +145,32 @@ describe('data_exit subject API routes', () => {
     expect(recordAuditMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: 'resolve', identifierKinds: ['email'], subjectCount: 1 }),
+    )
+  })
+
+  it.each([false, true])('POST /subjects/resolve reports incomplete scans (all classes fail: %s)', async (allFail) => {
+    findAuthSubjects.mockRejectedValue(new Error('Auth lookup failed'))
+    if (allFail) findCustomerSubjects.mockRejectedValue(new Error('Customer lookup failed'))
+
+    const res = await postResolve(
+      new Request('http://localhost/api/data_exit/subjects/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identifiers: [{ kind: 'email', value: 'jane@example.com' }] }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.scanIncomplete).toBe(true)
+    expect(body.lookupFailures).toEqual([
+      { classId: 'auth.users', moduleId: 'auth' },
+      ...(allFail ? [{ classId: 'customers.people', moduleId: 'customers' }] : []),
+    ])
+    expect(body.subjects).toHaveLength(allFail ? 0 : 1)
+    expect(recordAuditMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: 'resolve', scanIncomplete: true, subjectCount: allFail ? 0 : 1 }),
     )
   })
 

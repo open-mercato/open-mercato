@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
-import { executeSubjectExport } from '../lib/subjectExecutor'
+import type { ExecutorCheckpoint } from '../lib/runExecutor'
+import { executeSubjectExport, type SubjectExportDocument } from '../lib/subjectExecutor'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { readZip } from './helpers/zip-reader'
 
@@ -139,16 +140,97 @@ describe('executeSubjectExport', () => {
     expect(subjectDoc.related).toEqual([{ kind: 'customers:person', id: '00000000-0000-4000-8000-000000000099' }])
   })
 
-  it('marks failing class as failed, names it in subject.json, continues others and ends incomplete', async () => {
+  it('preserves the sealed files and related subjects when a completed class is skipped on restart', async () => {
+    const related = { kind: 'customers:person', id: '00000000-0000-4000-8000-000000000099' }
+    const file = Buffer.alloc(4096, 65)
+    const handlers: Record<string, PrivacyHandler> = {
+      customerAccountsPrivacyHandler: {
+        exportSubject: jest.fn(async () => ({
+          sections: [{ key: 'portal_user', records: [{ id: portalUserId }] }],
+          files: [{ attachmentId: 'att-resume', fileName: 'resume.pdf' }],
+          related: [related],
+        })),
+      },
+      customersPrivacyHandler: {
+        exportSubject: async () => ({
+          sections: [{ key: 'person', records: [{ id: personId, notes: 'a'.repeat(8192) }] }],
+        }),
+      },
+    }
+    const input = {
+      runId: 'run-subject-resume',
+      scope: { tenantId, organizationId: null },
+      subjectRequest: {
+        subjects: [
+          { kind: 'customers:person', id: personId },
+          { kind: 'customer_accounts:user', id: portalUserId },
+        ],
+      },
+      includeFiles: true,
+      partSizeBytes: 6400,
+      workspaceDir,
+      registry: buildSubjectPrivacyRegistry(modules),
+    }
+    const checkpoints: ExecutorCheckpoint[] = []
+    const onSeal = async (part: { filePath: string; seq: number }, checkpoint: ExecutorCheckpoint) => {
+      await fs.copyFile(part.filePath, path.join(workspaceDir, `saved-${part.seq}.zip`))
+      checkpoints.push(checkpoint)
+    }
+    const deps = {
+      resolveHandler: (dataClass: { handler: string }) => handlers[dataClass.handler] ?? null,
+      readAttachmentsByIds: async () => [{
+        id: 'att-resume',
+        fileName: 'resume.pdf',
+        mimeType: 'application/pdf',
+        fileSize: file.length,
+        partitionCode: 'privateAttachments',
+        entityId: 'customer_accounts:customer_user',
+        recordId: portalUserId,
+        openStream: async () => Readable.from([file]),
+      }],
+      onSeal,
+    }
+    await expect(executeSubjectExport(input, {
+      ...deps,
+      onProgress: async (progress) => {
+        if (progress.partsSealed > 0) throw new Error('simulated restart')
+      },
+    })).rejects.toThrow('simulated restart')
+
+    expect(checkpoints).toHaveLength(1)
+    const { subjectRequest, ...resume } = checkpoints[0]
+    expect(subjectRequest).toBeDefined()
+    expect(resume.items[0].status).toBe('done')
+    const firstPart = new Map(readZip(path.join(workspaceDir, 'saved-1.zip')).map((entry) => [entry.name, entry.data]))
+    expect(firstPart.get('files/att-resume')).toEqual(file)
+    expect(firstPart.has('modules/customer_accounts/portal_user.jsonl')).toBe(true)
+
+    const result = await executeSubjectExport({ ...input, subjectRequest: subjectRequest!, resume }, deps)
+    expect(handlers.customerAccountsPrivacyHandler.exportSubject).toHaveBeenCalledTimes(1)
+    expect(result.status).toBe('completed')
+    expect(result.totals).toMatchObject({ records: 2, files: 1, parts: 2 })
+    const finalPart = new Map(readZip(path.join(workspaceDir, 'saved-2.zip')).map((entry) => [entry.name, entry.data]))
+    expect(finalPart.has('modules/customers/person.jsonl')).toBe(true)
+    expect(finalPart.has('files/att-resume')).toBe(false)
+    const document: SubjectExportDocument = JSON.parse(finalPart.get('subject.json')!.toString('utf8'))
+    expect(document.files.ok).toEqual([{ attachmentId: 'att-resume', fileName: 'resume.pdf', path: 'files/att-resume' }])
+    expect(document.related).toEqual([related])
+    const index = JSON.parse(finalPart.get('index.json')!.toString('utf8'))
+    expect(index.parts).toMatchObject([
+      { seq: 1, file: 'part-0001.zip', sha256: resume.parts[0].sha256 },
+      { seq: 2, file: 'part-0002.zip', final: true },
+    ])
+  })
+
+  it.each([
+    ['handler_failed', { exportSubject: async () => { throw new Error('boom') } }],
+    ['handler_unavailable', null],
+  ] as const)('reports %s in subject.json and still exports other classes', async (errorCode, customerHandler) => {
     const registry = buildSubjectPrivacyRegistry(modules)
     const sealedPaths: string[] = []
 
-    const handlers: Record<string, PrivacyHandler> = {
-      customersPrivacyHandler: {
-        exportSubject: async () => {
-          throw new Error('boom')
-        },
-      },
+    const handlers: Record<string, PrivacyHandler | null> = {
+      customersPrivacyHandler: customerHandler,
       customerAccountsPrivacyHandler: {
         exportSubject: async () => ({
           sections: [{ key: 'portal_user', records: [{ id: portalUserId, email: 'jane@example.com' }] }],
@@ -184,14 +266,17 @@ describe('executeSubjectExport', () => {
     expect(result.status).toBe('incomplete')
     expect(result.totals.records).toBe(1)
     const entries = new Map(readZip(sealedPaths[0]).map((e) => [e.name, e.data]))
-    const doc = JSON.parse(entries.get('subject.json')!.toString('utf8'))
+    const doc: SubjectExportDocument = JSON.parse(entries.get('subject.json')!.toString('utf8'))
     expect(doc.status).toBe('incomplete')
-    expect(doc.classes.find((c: any) => c.classId === 'customers.people')).toMatchObject({
+    expect(doc.classes.find((entry) => entry.classId === 'customers.people')).toMatchObject({
       status: 'failed',
-      errorCode: 'handler_failed',
+      errorCode,
     })
-    expect(doc.classes.find((c: any) => c.classId === 'customer_accounts.users')).toMatchObject({
+    expect(doc.classes.find((entry) => entry.classId === 'customer_accounts.users')).toMatchObject({
       status: 'done',
     })
+    if (errorCode === 'handler_unavailable') {
+      expect(doc.notCovered).toContainEqual({ moduleId: 'customers', reason: errorCode })
+    }
   })
 })

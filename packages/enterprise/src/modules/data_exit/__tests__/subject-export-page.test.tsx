@@ -2,11 +2,16 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import GdprSubjectExportPage from '../backend/config/data-exit/subject/page'
 
 const mockPush = jest.fn()
+const mockTriggerEvent = jest.fn()
+
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
+  useInjectionSpotEvents: () => ({ triggerEvent: mockTriggerEvent }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -62,7 +67,8 @@ const DEFAULT_KINDS = {
 
 describe('GdprSubjectExportPage', () => {
   beforeEach(() => {
-    jest.clearAllMocks()
+    jest.resetAllMocks()
+    mockTriggerEvent.mockResolvedValue({ ok: true })
   })
 
   it('validates email format locally before calling /subjects/resolve', async () => {
@@ -191,8 +197,22 @@ describe('GdprSubjectExportPage', () => {
     })
     expect(screen.getByTestId('subject-export-button').textContent).toContain('Export 3 people')
 
-    // Queue export
+    mockTriggerEvent.mockResolvedValueOnce({ ok: false, message: 'Export blocked' })
     fireEvent.click(screen.getByTestId('subject-export-button'))
+    expect(await screen.findByText('Export blocked')).toBeTruthy()
+    expect(apiCall).not.toHaveBeenCalledWith('/api/data_exit/runs', expect.anything(), expect.anything())
+    const [event, payload, context] = mockTriggerEvent.mock.calls[0]
+    expect(event).toBe('onBeforeSave')
+    expect(payload).toEqual({
+      kind: 'subject',
+      organizationId: null,
+      subjectCount: 3,
+      identifierKinds: ['email'],
+      includeFiles: true,
+    })
+    await act(async () => {
+      expect(await context.retryLastMutation()).toBe(true)
+    })
     await waitFor(() => {
       expect(mockPush).toHaveBeenCalledWith('/backend/config/data-exit/99999999-9999-4999-8999-999999999999')
     })
@@ -224,4 +244,54 @@ describe('GdprSubjectExportPage', () => {
     expect(emptyState.textContent).toContain('No enabled module holds data for this identifier')
     expect(screen.queryByTestId('subject-export-button')).toBeNull()
   })
+
+  it.each([0, 1])('shows an incomplete lookup and allows retry with %i matches', async (matchCount) => {
+    const subjects = matchCount === 0 ? [] : [{
+      id: 'person-1',
+      kind: 'customers:person',
+      maskedLabel: 'A***',
+      matchedBy: [{ kind: 'email', moduleId: 'customers' }],
+      defaultSelected: true,
+    }]
+    const resolveLookup = jest.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        result: {
+          subjects,
+          unmatchedKinds: [],
+          scanIncomplete: true,
+          lookupFailures: [{ classId: 'auth.user', moduleId: 'auth' }],
+        },
+      })
+      .mockResolvedValue({
+        ok: true,
+        result: { subjects: [], unmatchedKinds: ['email'], scanIncomplete: false, lookupFailures: [] },
+      })
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/api/data_exit/options') return Promise.resolve({ ok: true, result: DEFAULT_OPTIONS })
+      if (url === '/api/data_exit/subjects/identifier-kinds') return Promise.resolve({ ok: true, result: DEFAULT_KINDS })
+      if (url === '/api/data_exit/subjects/resolve') return resolveLookup()
+      return Promise.resolve({
+        ok: true,
+        result: { classes: [], totals: { records: 0, files: 0, bytes: 0 }, notCovered: [] },
+      })
+    })
+
+    renderWithProviders(<GdprSubjectExportPage />)
+    const input = await screen.findByTestId('subject-identifier-value')
+    fireEvent.change(input, { target: { value: 'anna@example.com' } })
+    const dryRun = screen.getByTestId('subject-dry-run-button') as HTMLButtonElement
+    fireEvent.click(dryRun)
+
+    expect(await screen.findByTestId('subject-lookup-incomplete')).toBeTruthy()
+    expect(screen.queryByTestId('subject-empty-state')).toBeNull()
+    expect(Boolean(screen.queryByTestId('subject-matched-people'))).toBe(matchCount === 1)
+    await waitFor(() => expect(dryRun.disabled).toBe(false))
+    fireEvent.click(dryRun)
+
+    expect(await screen.findByTestId('subject-empty-state')).toBeTruthy()
+    expect(screen.queryByTestId('subject-lookup-incomplete')).toBeNull()
+    expect(resolveLookup).toHaveBeenCalledTimes(2)
+  })
+
 })

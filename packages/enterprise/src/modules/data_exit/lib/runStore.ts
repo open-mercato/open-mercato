@@ -280,6 +280,9 @@ export async function persistSeal(
       tx.persist(tx.create(DataExitPartFile, { runId, partSeq: sealed.seq, attachmentId }))
     }
     await writeItemStates(tx, runId, checkpoint.items)
+    if (run.kind === 'subject' && checkpoint.subjectRequest) {
+      run.subjectRequest = checkpoint.subjectRequest
+    }
     run.checkpoint = {
       failedFiles: checkpoint.failedFiles,
       pendingAttachmentIds: checkpoint.pendingAttachmentIds,

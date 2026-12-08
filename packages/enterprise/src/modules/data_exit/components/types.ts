@@ -134,6 +134,7 @@ export type SubjectResolveResponse = {
   subjects: ResolvedSubjectCandidate[]
   unmatchedKinds: string[]
   scanIncomplete: boolean
+  lookupFailures?: Array<{ classId: string; moduleId: string }>
 }
 
 export type SubjectEstimateClassRow = {

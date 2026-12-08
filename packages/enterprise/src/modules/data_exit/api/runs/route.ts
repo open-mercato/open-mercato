@@ -113,11 +113,14 @@ export async function POST(req: Request) {
     payload: guardPayload,
   })
   if (!guarded.ok) return guarded.response
-  const input = dataExitCreateRunSchema.parse({
+  const { includeFiles = parsed.data.includeFiles, partSizeBytes = parsed.data.partSizeBytes } = guarded.payload
+  const guardedInput = dataExitCreateRunSchema.safeParse({
     ...parsed.data,
-    ...(isSubjectRun ? {} : guarded.payload),
+    ...(isSubjectRun ? { includeFiles, partSizeBytes } : guarded.payload),
     ...authorized.scope,
   })
+  if (!guardedInput.success) return apiError('validation_failed', 400, { fieldErrors: guardedInput.error.flatten().fieldErrors })
+  const input = guardedInput.data
   if (
     !isSubjectRun &&
     input.mode === 'plain' &&

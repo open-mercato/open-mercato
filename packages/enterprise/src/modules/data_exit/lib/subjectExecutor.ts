@@ -160,6 +160,10 @@ function cloneState(state: ExecutorItemState): ExecutorItemState {
   return { ...state, files: state.files.map((file) => ({ ...file })) }
 }
 
+function subjectKey(subject: PrivacySubject): string {
+  return `${subject.kind}\0${subject.id}`
+}
+
 export async function executeSubjectExport(
   input: ExecuteSubjectExportInput,
   deps: ExecuteSubjectExportDeps,
@@ -169,13 +173,15 @@ export async function executeSubjectExport(
   const planItems = buildSubjectPlanItems(input.registry, input.subjectRequest.subjects)
   const resumeStates = new Map((input.resume?.items ?? []).map((s) => [s.strategyId, s]))
 
-  // Subject items have no cursor: any non-done item restarts whole on resume.
   const states: ExecutorItemState[] = planItems.map((item) => {
     const prev = resumeStates.get(item.strategyId)
-    if (prev && (prev.status === 'done' || prev.status === 'failed' || prev.status === 'skipped')) {
+    if (prev?.status === 'skipped') {
+      return { ...cloneState(prev), status: 'failed', errorCode: 'handler_unavailable' }
+    }
+    if (prev) {
+      if (prev.status === 'running') return { ...cloneState(prev), status: 'queued', restarted: true }
       return cloneState(prev)
     }
-    const restarted = Boolean(prev && (prev.recordsDone > 0 || prev.status === 'running'))
     return {
       moduleId: item.moduleId,
       strategyId: item.strategyId,
@@ -186,7 +192,7 @@ export async function executeSubjectExport(
       bytesDone: 0,
       filesDone: 0,
       chunkIndex: 0,
-      restarted,
+      restarted: false,
       errorCode: null,
       files: [],
     }
@@ -195,11 +201,15 @@ export async function executeSubjectExport(
   const flushed: ExecutorItemState[] = states.map(cloneState)
   const sealedWritten = new Set(input.resume?.writtenAttachmentIds ?? [])
   const written = new Set(sealedWritten)
-  const writtenFilesInfo: Array<{ attachmentId: string; fileName: string; path: string }> = []
+  const sealedManifest = input.resume
+    ? input.resume.subjectRequest?.sealedManifest ?? input.subjectRequest.sealedManifest
+    : undefined
+  const legacyIncomplete = Boolean(sealedManifest?.legacyIncomplete || (input.resume && !sealedManifest))
+  const writtenFilesInfo = new Map((sealedManifest?.files ?? []).map((file) => [file.attachmentId, file]))
   const failedFiles = [...(input.resume?.failedFiles ?? [])]
   const parts: ManifestPartRef[] = [...(input.resume?.parts ?? [])]
-  const relatedMap = new Map<string, PrivacySubject>()
-  const selectedSubjectKeys = new Set(input.subjectRequest.subjects.map((s) => `${s.kind}\0${s.id}`))
+  const relatedMap = new Map((sealedManifest?.related ?? []).map((subject) => [subjectKey(subject), subject]))
+  const selectedSubjectKeys = new Set(input.subjectRequest.subjects.map(subjectKey))
   const classSectionSummaries = new Map<string, Array<{ key: string; file: string; records: number }>>()
 
   const privacyScope: PrivacyScope = {
@@ -208,6 +218,7 @@ export async function executeSubjectExport(
   }
   const lookup = buildLookup(input.subjectRequest.identifiers, input.registry)
   let cancelled = false
+  let sealFailed = false
 
   const progress = (): ExecutorProgress => ({
     recordsDone: states.reduce((sum, s) => sum + s.recordsDone, 0),
@@ -232,15 +243,28 @@ export async function executeSubjectExport(
         sha256: part.sha256,
         oversize: part.oversize,
       })
-      await deps.onSeal(part, {
-        partSeq: part.seq,
-        items: flushed.map(cloneState),
-        writtenAttachmentIds: Array.from(sealedWritten),
-        pendingAttachmentIds: [],
-        failedFiles: [...failedFiles],
-        parts: [...parts],
-        startedAt,
-      })
+      try {
+        await deps.onSeal(part, {
+          partSeq: part.seq,
+          items: flushed.map(cloneState),
+          writtenAttachmentIds: Array.from(sealedWritten),
+          pendingAttachmentIds: [],
+          failedFiles: [...failedFiles],
+          parts: [...parts],
+          startedAt,
+          subjectRequest: {
+            ...input.subjectRequest,
+            sealedManifest: {
+              files: Array.from(writtenFilesInfo.values()).filter((file) => sealedWritten.has(file.attachmentId)),
+              related: Array.from(relatedMap.values()),
+              ...(legacyIncomplete ? { legacyIncomplete } : {}),
+            },
+          },
+        })
+      } catch (error) {
+        sealFailed = true
+        throw error
+      }
     },
   })
 
@@ -248,8 +272,8 @@ export async function executeSubjectExport(
     for (let index = 0; index < planItems.length; index++) {
       const item = planItems[index]
       const state = states[index]
-      if (state.status === 'done' || state.status === 'failed' || state.status === 'skipped') {
-        if (state.status === 'done' && state.files.length > 0 && !classSectionSummaries.has(item.dataClass.id)) {
+      if (state.status === 'done' || state.status === 'failed') {
+        if (state.files.length > 0) {
           const restored = state.files.map((file) => {
             const base = file.path.split('/').pop() ?? file.path
             const key = base.replace(/(\.\d+)?\.jsonl$/, '')
@@ -264,17 +288,19 @@ export async function executeSubjectExport(
         break
       }
 
-      const handler = deps.resolveHandler(item.dataClass)
-      if (!handler) {
-        state.status = 'skipped'
-        flushed[index] = cloneState(state)
-        continue
-      }
-
       state.status = 'running'
       try {
+        const handler = deps.resolveHandler(item.dataClass)
+        if (!handler) {
+          state.status = 'failed'
+          state.errorCode = 'handler_unavailable'
+          flushed[index] = cloneState(state)
+          await deps.onProgress?.(progress(), states)
+          continue
+        }
         const sectionRecords = new Map<string, Array<Record<string, unknown>>>()
         const attachmentIdsToExport = new Map<string, string>()
+        const classRelated = new Map<string, PrivacySubject>()
 
         for (const subject of item.subjects) {
           const exported = await handler.exportSubject({
@@ -294,9 +320,9 @@ export async function executeSubjectExport(
             }
           }
           for (const rel of exported.related ?? []) {
-            const relKey = `${rel.kind}\0${rel.id}`
+            const relKey = subjectKey(rel)
             if (!selectedSubjectKeys.has(relKey) && !relatedMap.has(relKey)) {
-              relatedMap.set(relKey, rel)
+              classRelated.set(relKey, rel)
             }
           }
         }
@@ -305,6 +331,11 @@ export async function executeSubjectExport(
         for (const [sectionKey, records] of sectionRecords.entries()) {
           const safeSection = sanitizeSegment(sectionKey)
           const entryPath = `modules/${item.moduleId}/${safeSection}.jsonl`
+          const sealedSection = state.files.find((file) => file.path === entryPath)
+          if (sealedSection) {
+            sectionSummaries.push({ key: sectionKey, file: entryPath, records: sealedSection.rows })
+            continue
+          }
           const lines = records.map((record) => `${JSON.stringify(toJsonValue(record))}\n`)
           const body = Buffer.from(lines.join(''), 'utf8')
           await partSet.add({ name: entryPath, source: body, estimatedBytes: body.length })
@@ -318,6 +349,7 @@ export async function executeSubjectExport(
             part: partSet.nextSeq,
           })
           sectionSummaries.push({ key: sectionKey, file: entryPath, records: records.length })
+          flushed[index] = cloneState(state)
         }
         classSectionSummaries.set(item.dataClass.id, sectionSummaries)
 
@@ -374,20 +406,25 @@ export async function executeSubjectExport(
                 },
               ])
               written.add(entry.id)
-              writtenFilesInfo.push({
+              writtenFilesInfo.set(entry.id, {
                 attachmentId: entry.id,
                 fileName: entry.fileName,
                 path: fileEntryPath,
               })
+              const previousFailure = failedFiles.findIndex((file) => file.attachmentId === entry.id)
+              if (previousFailure !== -1) failedFiles.splice(previousFailure, 1)
               state.filesDone += 1
               state.bytesDone += Math.max(0, entry.fileSize)
+              flushed[index] = cloneState(state)
             }
           }
         }
 
+        for (const [key, related] of classRelated) relatedMap.set(key, related)
         state.status = 'done'
         flushed[index] = cloneState(state)
       } catch (error) {
+        if (sealFailed) throw error
         logger.error('Subject export privacy class failed', {
           err: error,
           runId: input.runId,
@@ -412,7 +449,7 @@ export async function executeSubjectExport(
     }
 
     const finishedAt = now().toISOString()
-    const hasFailure = states.some((state) => state.status === 'failed') || failedFiles.length > 0
+    const hasFailure = legacyIncomplete || states.some((state) => state.status === 'failed') || failedFiles.length > 0
     const docStatus: SubjectExportDocument['status'] = hasFailure ? 'incomplete' : 'complete'
 
     const maskedIdentifiers = (input.subjectRequest.identifiers ?? []).map((entry) => ({
@@ -462,11 +499,17 @@ export async function executeSubjectExport(
         })),
         classes: classSummaries,
         files: {
-          ok: writtenFilesInfo,
+          ok: Array.from(writtenFilesInfo.values()),
           failed: failedFiles,
         },
         related: Array.from(relatedMap.values()),
-        notCovered: input.registry.notCovered,
+        notCovered: [
+          ...input.registry.notCovered,
+          ...planItems.flatMap((item, index) => states[index].errorCode === 'handler_unavailable'
+            ? [{ moduleId: item.moduleId, reason: 'handler_unavailable' }]
+            : []),
+          ...(legacyIncomplete ? [{ moduleId: 'data_exit', reason: 'checkpoint_manifest_unavailable' }] : []),
+        ],
         coverLetter: {
           basis: 'GDPR Art. 15 / Art. 20',
           generatedAt: finishedAt,

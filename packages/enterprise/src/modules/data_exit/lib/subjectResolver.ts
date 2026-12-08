@@ -33,6 +33,7 @@ export type ResolveSubjectsResult = {
   subjects: ResolvedSubjectCandidate[]
   unmatchedKinds: string[]
   scanIncomplete: boolean
+  lookupFailures?: Array<{ classId: string; moduleId: string }>
 }
 
 export type ResolveSubjectsDeps = {
@@ -114,6 +115,7 @@ export async function resolveSubjects(
   }
 
   const matchedKinds = new Set<string>()
+  const failedLookupClasses = new Set<RegisteredPrivacyClass>()
   const candidateMap = new Map<
     string,
     {
@@ -155,6 +157,8 @@ export async function resolveSubjects(
           }
         }
       } catch (error) {
+        markScanIncomplete()
+        failedLookupClasses.add(dataClass)
         logger.warn('Subject lookup failed for privacy class', {
           err: error,
           classId: dataClass.id,
@@ -231,5 +235,8 @@ export async function resolveSubjects(
     subjects,
     unmatchedKinds,
     scanIncomplete,
+    ...(failedLookupClasses.size > 0
+      ? { lookupFailures: Array.from(failedLookupClasses, ({ id, moduleId }) => ({ classId: id, moduleId })) }
+      : {}),
   }
 }

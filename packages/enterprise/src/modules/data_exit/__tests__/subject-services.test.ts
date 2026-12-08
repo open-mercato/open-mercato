@@ -1,4 +1,5 @@
 import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
+import { createContainer } from 'awilix'
 import { recordSubjectDsrAction } from '../lib/subjectAudit'
 import { estimateSubjects } from '../lib/subjectEstimator'
 import { buildMaskedSubjectLabel, maskEmail, maskIdentifierValue, maskName, maskPhone } from '../lib/subjectMasking'
@@ -124,6 +125,39 @@ describe('subject registry, resolver, estimator and audit', () => {
         { scope: { tenantId }, identifiers: [{ kind: 'national_id', value: '90010112345' }] },
       ),
     ).rejects.toThrow(/Unknown identifier kind/)
+  })
+
+  it.each([false, true])('reports failed lookup classes once and preserves matches (all fail: %s)', async (allFail) => {
+    const registry = buildSubjectPrivacyRegistry(modules.slice(0, 2))
+    const rejectLookup = async () => {
+      throw new Error('Lookup failed')
+    }
+    const exportSubject = async () => ({ sections: [] })
+    const handlers: Record<string, PrivacyHandler> = {
+      authPrivacyHandler: { findSubjects: rejectLookup, exportSubject },
+      customersPrivacyHandler: {
+        findSubjects: allFail ? rejectLookup : async () => [{ kind: 'customers:person', id: 'person-1' }],
+        exportSubject,
+      },
+    }
+
+    const result = await resolveSubjects(
+      { container: createContainer(), registry, resolveHandler: (dataClass) => handlers[dataClass.handler] ?? null },
+      {
+        scope: { tenantId },
+        identifiers: [
+          { kind: 'email', value: 'jane@example.com' },
+          { kind: 'email', value: 'jane@second.example.com' },
+        ],
+      },
+    )
+
+    expect(result.scanIncomplete).toBe(true)
+    expect(result.lookupFailures).toEqual([
+      { classId: 'auth.users', moduleId: 'auth' },
+      ...(allFail ? [{ classId: 'customers.people', moduleId: 'customers' }] : []),
+    ])
+    expect(result.subjects.map(({ id }) => id)).toEqual(allFail ? [] : ['person-1'])
   })
 
   it('estimates via countSubject when present and falls back to capped full_read otherwise', async () => {

@@ -10,6 +10,7 @@ import { buildIndex, buildManifest, buildReadme, chunkPath, type DataExitManifes
 import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
 import { DataExitError, readTableBatch, toJsonValue, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
 import { ZipPartSet, type PartEntry, type SealedPart } from './zipPartWriter'
+import type { DataExitSubjectRequest } from '../data/entities'
 
 const logger = createLogger('data_exit').child({ component: 'executor' })
 
@@ -38,6 +39,7 @@ export type ExecutorCheckpoint = {
   failedFiles: Array<{ attachmentId: string; reason: string }>
   parts: ManifestPartRef[]
   startedAt: string
+  subjectRequest?: DataExitSubjectRequest
 }
 
 export type ExecutorProgress = {

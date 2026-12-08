@@ -197,6 +197,8 @@
   "data_exit.subject.placeholders.national_id": "90010112345",
   "data_exit.subject.placeholders.phone": "+821012345678",
   "data_exit.subject.placeholders.tax_id": "KR1234567890",
+  "data_exit.subject.lookupIncompleteBody": "일부 모듈에서 조회를 완료하지 못했습니다. 테스트 실행을 다시 수행하여 추가 일치 항목을 확인하세요.",
+  "data_exit.subject.lookupIncompleteTitle": "정보 주체 조회 미완료",
   "data_exit.subject.scanIncompleteBody": "30초 제한 복호화 스캔이 조기에 종료되었습니다. 아래 결과가 일부 누락되었을 수 있으며 대규모 테넌트는 CLI를 사용하세요.",
   "data_exit.subject.scanIncompleteTitle": "암호화된 사용자 정의 필드 스캔 시간 초과",
   "data_exit.subject.selectOneHint": "모듈별 집계 확인 및 내보내기를 시작하려면 위에서 최소 한 명을 선택하세요.",

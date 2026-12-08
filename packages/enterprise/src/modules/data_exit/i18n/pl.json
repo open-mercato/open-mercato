@@ -197,6 +197,8 @@
   "data_exit.subject.placeholders.national_id": "90010112345",
   "data_exit.subject.placeholders.phone": "+48500123456",
   "data_exit.subject.placeholders.tax_id": "PL1234567890",
+  "data_exit.subject.lookupIncompleteBody": "Niektóre moduły nie ukończyły wyszukiwania. Ponów próbne uruchomienie, aby sprawdzić, czy są dodatkowe dopasowania.",
+  "data_exit.subject.lookupIncompleteTitle": "Niepełne wyszukiwanie osób",
   "data_exit.subject.scanIncompleteBody": "Ograniczony 30-sekundowy skan zaszyfrowanych pól zakończył się przedwcześnie. Wyniki mogą być częściowe; dla dużych najemców użyj CLI.",
   "data_exit.subject.scanIncompleteTitle": "Przekroczono limit czasu skanu pól zaszyfrowanych",
   "data_exit.subject.selectOneHint": "Zaznacz co najmniej jedną osobę powyżej, aby zobaczyć podgląd zakresu i uruchomić eksport.",

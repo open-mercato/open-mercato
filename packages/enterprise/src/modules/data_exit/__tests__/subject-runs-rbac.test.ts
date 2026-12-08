@@ -129,6 +129,64 @@ describe('subject runs RBAC and export_plain exemption', () => {
     expect(guardCallPayload).not.toContain('90010112345')
   })
 
+  it('persists guarded export settings with the authorized scope and original subjects', async () => {
+    resolveRequestMock.mockResolvedValue({
+      ok: true,
+      ctx: { auth: { sub: 'dpo-1', tenantId, isApiKey: false }, container: {}, em: {} },
+    })
+    authorizeSubjectScopeMock.mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    const afterSuccess = jest.fn(async () => {})
+    runGuardsMock.mockResolvedValue({
+      ok: true,
+      payload: {
+        includeFiles: false,
+        partSizeBytes: 64 * 1024 * 1024,
+        tenantId: runId,
+        organizationId: null,
+        kind: 'scope',
+        subjects: [{ kind: 'customers:person', id: 'other-person' }],
+        identifiers: [],
+      },
+      afterSuccess,
+    })
+    createRunRecordMock.mockResolvedValue({ id: runId, tenantId, organizationId: orgId, status: 'queued' })
+    const subjects = [{ kind: 'customers:person', id: 'p-1' }]
+    const identifiers = [{ kind: 'national_id', value: '90010112345' }]
+
+    const response = await createRun(
+      new Request('http://localhost/api/data_exit/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'subject',
+          organizationId: orgId,
+          includeFiles: true,
+          partSizeBytes: 128 * 1024 * 1024,
+          subjects,
+          identifiers,
+        }),
+      }),
+    )
+
+    expect(response.status).toBe(202)
+    expect(createRunRecordMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId,
+        organizationId: orgId,
+        kind: 'subject',
+        mode: 'plain',
+        includeFiles: false,
+        partSizeBytes: 64 * 1024 * 1024,
+        subjectRequest: { subjects, identifiers },
+      }),
+    )
+    expect(afterSuccess).toHaveBeenCalledTimes(1)
+  })
+
   it('allows downloading a plain subject part with data_exit.download + data_exit.subject_export (without export_plain)', async () => {
     resolveRequestMock.mockResolvedValue({
       ok: true,

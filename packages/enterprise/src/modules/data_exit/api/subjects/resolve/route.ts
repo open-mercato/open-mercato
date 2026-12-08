@@ -72,6 +72,7 @@ const resolveResponseSchema = z.object({
   ),
   unmatchedKinds: z.array(z.string()),
   scanIncomplete: z.boolean(),
+  lookupFailures: z.array(z.object({ classId: z.string(), moduleId: z.string() })).optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -81,7 +82,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Resolve candidate data subjects by identifiers',
       description:
-        'Matches identifiers across enabled privacy data classes and returns masked candidates for human confirmation. Logs identifier kinds and counts (never raw values) in the action log.',
+        'Matches identifiers across enabled privacy data classes and returns masked candidates for human confirmation. If any lookup fails, returns partial results with scanIncomplete and the affected classes in lookupFailures. Logs identifier kinds and counts (never raw values) in the action log.',
       requestBody: { contentType: 'application/json', schema: dataExitSubjectResolveSchema },
       responses: [{ status: 200, description: 'Matched candidate subjects', schema: resolveResponseSchema }],
       errors: [

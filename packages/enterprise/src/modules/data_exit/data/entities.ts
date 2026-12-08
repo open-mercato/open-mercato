@@ -26,6 +26,11 @@ export type DataExitSubjectRequestSubject = {
 export type DataExitSubjectRequest = {
   subjects: DataExitSubjectRequestSubject[]
   identifiers?: Array<{ kind: string; value: string }>
+  sealedManifest?: {
+    files: Array<{ attachmentId: string; fileName: string; path: string }>
+    related: Array<{ kind: string; id: string }>
+    legacyIncomplete?: boolean
+  }
 }
 
 export type DataExitEstimateSnapshot = {

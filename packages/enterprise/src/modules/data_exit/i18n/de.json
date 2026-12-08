@@ -197,6 +197,8 @@
   "data_exit.subject.placeholders.national_id": "90010112345",
   "data_exit.subject.placeholders.phone": "+4915123456789",
   "data_exit.subject.placeholders.tax_id": "DE123456789",
+  "data_exit.subject.lookupIncompleteBody": "Einige Module konnten die Suche nicht abschließen. Wiederholen Sie den Probelauf, um nach weiteren Treffern zu suchen.",
+  "data_exit.subject.lookupIncompleteTitle": "Personensuche unvollständig",
   "data_exit.subject.scanIncompleteBody": "Der auf 30 Sekunden begrenzte Entschlüsselungsscan endete vorzeitig. Die Treffer sind möglicherweise unvollständig; nutzen Sie für sehr große Mandanten die CLI.",
   "data_exit.subject.scanIncompleteTitle": "Zeitlimit beim Scan verschlüsselter Felder erreicht",
   "data_exit.subject.selectOneHint": "Wählen Sie oben mindestens eine Person aus, um die Modulanzahlen anzuzeigen und den Export zu starten.",

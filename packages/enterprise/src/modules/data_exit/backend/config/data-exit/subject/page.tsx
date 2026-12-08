@@ -8,6 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -157,6 +158,7 @@ function GdprSubjectExportWorkbench({
 }) {
   const t = useT()
   const router = useRouter()
+  const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'data-exit-subject-export' })
 
   const [tenantId, setTenantId] = React.useState(initialOptions.tenantId)
   const [targetOptions, setTargetOptions] = React.useState<DataExitOptions | null>(null)
@@ -407,54 +409,81 @@ function GdprSubjectExportWorkbench({
     ],
   )
 
+  const exportContext = React.useMemo(
+    () => ({ currentSignature, selectedSubjects }),
+    [currentSignature, selectedSubjects],
+  )
+  const currentExportContext = React.useRef<typeof exportContext | null>(null)
+  React.useLayoutEffect(() => {
+    currentExportContext.current = exportContext
+    return () => { currentExportContext.current = null }
+  }, [exportContext])
+
   const handleExport = React.useCallback(async () => {
     if (selectedSubjects.length === 0 || stale) return
+    const fallback = t('data_exit.form.submitFailed', 'Could not start the data exit.')
+    let runId: string | undefined
+    let completed = false
+    const isCurrent = () => !completed && currentExportContext.current === exportContext
     setSubmitting(true)
     setActionError(null)
     try {
-      const call = await apiCall<{ runId?: string }>(
-        '/api/data_exit/runs',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            kind: 'subject',
-            ...(activeOptions.isSuperAdmin ? { tenantId } : {}),
-            organizationId: resolvedOrganizationId,
-            subjects: selectedSubjects.map((subject) => ({
-              kind: subject.kind,
-              id: subject.id,
-              maskedLabel: subject.maskedLabel,
-            })),
-            identifiers: [{ kind: identifierKind, value: identifierValue.trim() }],
-            includeFiles: true,
-          }),
+      await runMutation({
+        context: { retryLastMutation },
+        mutationPayload: {
+          kind: 'subject',
+          organizationId: resolvedOrganizationId,
+          ...(activeOptions.isSuperAdmin ? { tenantId } : {}),
+          subjectCount: selectedSubjects.length,
+          identifierKinds: [identifierKind],
+          includeFiles: true,
         },
-        { fallback: null },
-      )
-      if (!call.ok || !call.result?.runId) {
-        setActionError(
-          resolveApiErrorMessage(
-            call.result,
-            t('data_exit.form.submitFailed', 'Could not start the data exit.'),
-            t,
-          ),
-        )
-        return
-      }
-      flash(t('data_exit.subject.flash.queued', 'GDPR subject export queued.'), 'success')
-      router.push(`/backend/config/data-exit/${encodeURIComponent(call.result.runId)}`)
-    } catch {
-      setActionError(t('data_exit.form.submitFailed', 'Could not start the data exit.'))
+        isCurrent,
+        headerMode: 'request-local',
+        operation: async (requestHeaders) => {
+          const headers = new Headers(requestHeaders)
+          headers.set('content-type', 'application/json')
+          const call = await apiCall<{ runId?: string }>(
+            '/api/data_exit/runs',
+            {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                kind: 'subject',
+                ...(activeOptions.isSuperAdmin ? { tenantId } : {}),
+                organizationId: resolvedOrganizationId,
+                subjects: selectedSubjects.map(({ kind, id, maskedLabel }) => ({ kind, id, maskedLabel })),
+                identifiers: [{ kind: identifierKind, value: identifierValue.trim() }],
+                includeFiles: true,
+              }),
+            },
+            { fallback: null, inheritScopedHeaders: false },
+          )
+          if (!call.ok || !call.result?.runId) throw new Error(resolveApiErrorMessage(call.result, fallback, t))
+          runId = call.result.runId
+        },
+        onSuccess: () => {
+          if (!runId || !isCurrent()) return
+          completed = true
+          setActionError(null)
+          flash(t('data_exit.subject.flash.queued', 'GDPR subject export queued.'), 'success')
+          router.push(`/backend/config/data-exit/${encodeURIComponent(runId)}`)
+        },
+      })
+    } catch (error) {
+      if (isCurrent()) setActionError(error instanceof Error && error.message ? error.message : fallback)
     } finally {
       setSubmitting(false)
     }
   }, [
     activeOptions.isSuperAdmin,
+    exportContext,
     identifierKind,
     identifierValue,
     resolvedOrganizationId,
+    retryLastMutation,
     router,
+    runMutation,
     selectedSubjects,
     stale,
     t,
@@ -648,7 +677,17 @@ function GdprSubjectExportWorkbench({
         </Alert>
       ) : null}
 
-      {resolveResult?.scanIncomplete ? (
+      {resolveResult?.lookupFailures?.length ? (
+        <Alert status="warning" data-testid="subject-lookup-incomplete">
+          <AlertTitle>{t('data_exit.subject.lookupIncompleteTitle', 'Subject lookup incomplete')}</AlertTitle>
+          <AlertDescription>
+            {t(
+              'data_exit.subject.lookupIncompleteBody',
+              'Some modules could not complete the lookup. Run the dry run again to check for additional matches.',
+            )}
+          </AlertDescription>
+        </Alert>
+      ) : resolveResult?.scanIncomplete ? (
         <Alert status="warning" data-testid="subject-scan-incomplete">
           <AlertTitle>
             {t('data_exit.subject.scanIncompleteTitle', 'Encrypted custom-field scan timed out')}
@@ -662,7 +701,7 @@ function GdprSubjectExportWorkbench({
         </Alert>
       ) : null}
 
-      {resolveResult && resolveResult.subjects.length === 0 ? (
+      {resolveResult && !resolveResult.scanIncomplete && resolveResult.subjects.length === 0 ? (
         <section
           className="rounded-lg border border-dashed border-border bg-card p-8 text-center space-y-2"
           data-testid="subject-empty-state"
