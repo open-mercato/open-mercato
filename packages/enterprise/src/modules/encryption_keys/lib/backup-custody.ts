@@ -60,9 +60,10 @@ export async function buildBackupKmsCustodyInventory(
   const envelopes = await store.listAllEnvelopes(binding.deploymentNamespace)
   const retainedEnvelopes = envelopes.filter((env) => env.status === 'active' || env.status === 'historical')
 
-  const drivers = [...new Set([binding.driverId, ...retainedEnvelopes.map((e) => e.driverId)])].sort()
-  const wrapFormats = [...new Set(retainedEnvelopes.map((e) => e.wrapFormat))].sort()
-  const kekRefs = [...new Set([...binding.allowedKekRefs, ...retainedEnvelopes.map((e) => e.kekRef)])].sort()
+  const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+  const drivers = [...new Set([binding.driverId, ...retainedEnvelopes.map((e) => e.driverId)])].sort(compareStrings)
+  const wrapFormats = [...new Set(retainedEnvelopes.map((e) => e.wrapFormat))].sort(compareStrings)
+  const kekRefs = [...new Set([...binding.allowedKekRefs, ...retainedEnvelopes.map((e) => e.kekRef)])].sort(compareStrings)
 
   const canonicalPayload = JSON.stringify({
     v: 1,

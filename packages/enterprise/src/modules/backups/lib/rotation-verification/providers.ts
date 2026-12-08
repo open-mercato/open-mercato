@@ -1,4 +1,4 @@
-import { createDerivedKeyKmsService, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import {
   isValidKmsMaintenanceProfileName,
   resolveKmsMaintenanceProfile,
@@ -53,7 +53,7 @@ async function resolveRegisteredProfileProvider(
   const isolatedService: KmsService = {
     readKeyListingIsComplete: true,
     isHealthy: () => instance.service.isHealthy(),
-    getTenantDek: (tenantId) => instance.service.getTenantDek(tenantId),
+    getTenantDek: (tenantId) => resolveWriteDek(instance.service, tenantId, { createIfMissing: false }),
     createTenantDek: async () => {
       throw new Error('[internal] ROTATION_KEY_PROVISIONING_FORBIDDEN')
     },

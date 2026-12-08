@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import {
   DEK_BYTE_LENGTH,
   assertValidDekBytes,
@@ -164,13 +164,14 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
     }
     baseEpoch = existingBinding?.epoch ?? 0
     targetEpoch = baseEpoch + 1
-    const sortedScopes = [...new Set(options.source.scopeIds)].sort()
+    const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+    const sortedScopes = [...new Set(options.source.scopeIds)].sort(compareStrings)
     if (sortedScopes.length === 0) {
       throw new EnterpriseKmsError('scope_not_registered', '[internal] No scopes supplied for KMS adoption.')
     }
     for (const logicalKeyId of sortedScopes) {
       options.source.service.invalidateDek?.(logicalKeyId)
-      const dek = await options.source.service.getTenantDek(logicalKeyId)
+      const dek = await resolveWriteDek(options.source.service, logicalKeyId, { createIfMissing: false })
       if (!dek || dek.tenantId !== logicalKeyId) {
         throw new EnterpriseKmsError(
           'custody_unverified',
@@ -272,8 +273,9 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
   }
 
   if (checkpoint) {
-    const expectedSet = [...checkpoint.scopeInventory].sort()
-    const currentSet = scopePlans.map((p) => p.logicalKeyId).sort()
+    const compareStrings = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+    const expectedSet = [...checkpoint.scopeInventory].sort(compareStrings)
+    const currentSet = scopePlans.map((p) => p.logicalKeyId).sort(compareStrings)
     if (JSON.stringify(expectedSet) !== JSON.stringify(currentSet)) {
       throw new EnterpriseKmsError(
         'checkpoint_conflict',
