@@ -2,9 +2,17 @@ import type {
   SearchModuleConfig,
   SearchBuildContext,
   SearchResultPresenter,
+  SearchResult,
+  SearchResultVisibilityContext,
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
+import type { AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { resolveFeatureAccess } from './lib/time-tracking/featureAccess'
+import { resolveStaffProjectAccess } from './lib/time-tracking/listProjectAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   STAFF_TIME_PROJECT_ENTITY_ID,
@@ -128,25 +136,49 @@ function buildIndexSource(
  * in the index, and every one of them carries a gate that is deliberately
  * stricter than the feature its REST route declares.
  *
- * The reason is a property of the search layer, not of this module: an entity's
- * `aclFeatures` is the ONLY authorization the search pipeline applies. It is
- * enforced twice per query — `resolveReadableEntityTypes` narrows the entity
- * list before the query and `filterSearchResultsByEntityAccess` filters the
- * results after it — but both decide **per entity type**, never per record.
- * `SearchEntityConfig` has no row-level hook and `SearchOptions` has no record-id
- * allowlist, so a search gate cannot reproduce the per-project membership
- * intersection that `resolveProjectAccess` applies on every time-tracking route.
- *
- * So each gate below names the feature set whose holder already sees **every**
- * record of that entity through the API. `staff.timesheets.projects.manage` is
- * that feature for entries, tasks and reports: it is what makes
- * `resolveProjectAccess` answer `canManageAll: true`, which is the only state in
- * which those routes stop intersecting with the caller's project membership.
- * A project member without it gets no hits at all rather than hits for projects
- * they cannot open — the failure mode that costs a support ticket, not the one
- * that discloses a client's work.
+ * The entity gate is followed by project-level visibility for project results.
+ * Entries, tasks and reports retain their existing full-project-management gate.
  */
 const UNRESTRICTED_PROJECT_ACCESS_FEATURE = 'staff.timesheets.projects.manage'
+
+const projectIdSchema = z.string().uuid()
+
+export async function filterVisibleTimeProjects(ctx: SearchResultVisibilityContext): Promise<SearchResult[]> {
+  const { auth, container: candidateContainer } = ctx.viewer
+  if (!candidateContainer || typeof candidateContainer !== 'object' || !('resolve' in candidateContainer)
+    || typeof candidateContainer.resolve !== 'function' || (auth.isSuperAdmin !== true && auth.tenantId !== ctx.tenantId)) {
+    return []
+  }
+  const ids = [...new Set(ctx.results.map(({ recordId }) => recordId).filter((id) => projectIdSchema.safeParse(id).success))]
+  if (ids.length === 0 || ctx.organizationIds?.length === 0) return []
+
+  const container = candidateContainer as AwilixContainer
+  const em = container.resolve<EntityManager>('em').fork()
+  const { StaffTimeProject } = await import('./data/entities')
+  const organizationFilter = ctx.organizationId || (ctx.organizationIds ? { $in: ctx.organizationIds } : undefined)
+  const projects = await findWithDecryption(em, StaffTimeProject, {
+    id: { $in: ids },
+    tenantId: ctx.tenantId,
+    ...(organizationFilter ? { organizationId: organizationFilter } : {}),
+    deletedAt: null,
+  }, { fields: ['id', 'organizationId'] }, { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null })
+
+  const accessByOrganization = new Map<string, Awaited<ReturnType<typeof resolveStaffProjectAccess>>>()
+  for (const organizationId of new Set(projects.map((project) => project.organizationId))) {
+    const userId = auth.sub ?? null
+    const feature = await resolveFeatureAccess(container, userId, ['staff.timesheets.projects.view'], {
+      tenantId: ctx.tenantId,
+      organizationId,
+    })
+    if (!feature.allowed) continue
+    accessByOrganization.set(organizationId, await resolveStaffProjectAccess(container, userId, ctx.tenantId, organizationId))
+  }
+  const allowed = new Set(projects.filter(({ id, organizationId }) => {
+    const access = accessByOrganization.get(organizationId)
+    return access?.canManageAll || access?.projectIds.includes(id)
+  }).map(({ id }) => id))
+  return ctx.results.filter(({ recordId }) => allowed.has(recordId))
+}
 
 function buildTimeTaskPresenter(t: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const title =
@@ -267,6 +299,7 @@ export const searchConfig: SearchModuleConfig = {
     {
       entityId: STAFF_TIME_PROJECT_ENTITY_ID,
       aclFeatures: ['staff.timesheets.projects.view'],
+      filterResults: filterVisibleTimeProjects,
       enabled: true,
       priority: 7,
       buildSource: async (ctx) => {

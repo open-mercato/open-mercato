@@ -18,6 +18,7 @@
 - Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface.
 - Run `yarn generate` after adding or modifying module files that rely on auto-discovery.
 - Support optimistic locking (**default ON**) on every NEW user-editable entity and edit/delete form: `updated_at` column, `updatedAt` in list/detail responses, edit-mode `CrudForm` `initialValues.updatedAt`; non-`CrudForm` writes wrap with `withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), …)` and surface conflicts via `surfaceRecordConflict(err, t)`; when `onSubmit` also mutates OTHER entities, send each child's own `updatedAt` (no false 409s). Details: `core` → Database Entities, `ui` → CrudForm Guidelines, the Task Router row.
+- Use `Money`/`Currency` (`@open-mercato/shared/lib/money`) for every NEW monetary value; persist via `MoneyColumns`.
 
 ## Ask First
 
@@ -37,6 +38,7 @@
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
 - Never hard-code user-facing strings or design-system status colors.
 - Never commit credentials, raw tokens, private keys, local-only ops files, or fork-only infrastructure notes into upstream-friendly branches.
+- Never add new `number`/bare decimal-string money fields or new `<field>Exact` pairs (existing ones are exempt).
 
 ## Validation Commands
 
@@ -82,6 +84,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | RBAC features in `acl.ts`, declarative guards, permission checks | `core` → Access Control |
 | Wildcard ACL handling in feature-gated runtime helpers (menus, notification handlers, mutation guards, command interceptors, AI tools) | `core` → Access Control + `shared` + `ui` + `core:auth` (portal: `core:customer_accounts`) |
 | Encrypted queries (`findWithDecryption`), encryption defaults, GDPR fields | `core` → Encryption |
+| New monetary values (`Money`, `MoneyColumns`, `money:check-new-code`) | `shared` → Money Value Objects |
 | Response enrichers for other modules' API responses | `core` → Response Enrichers |
 | Filtering CRUD list APIs by multiple IDs (`?ids=uuid1,uuid2`), interceptor-driven ID narrowing | `core` → API Interceptors + `shared` |
 | Optimistic locking / concurrent-edit conflicts (409s, non-`CrudForm` handlers, command-pattern writes, `surfaceRecordConflict`) | `apps/docs/docs/framework/data-integrity/concurrency-locking.mdx` + `.ai/specs/2026-05-28-optimistic-locking-coverage-completion.md` + `packages/shared/src/lib/crud/optimistic-lock{,-command}.ts` |
@@ -209,7 +212,7 @@ Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backen
 
 Third-party module developers depend on stable platform APIs. Any change to a **contract surface** is a breaking change that blocks merge unless the deprecation protocol is followed.
 
-**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
+**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
 
 ## Boundary Labels for Agent Rules
 
