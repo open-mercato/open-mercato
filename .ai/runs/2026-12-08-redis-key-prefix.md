@@ -61,11 +61,11 @@ Ship the optional `REDIS_KEY_PREFIX` so several environments or apps can share o
 
 ### Phase 1: Helper and queues
 
-- [ ] 1.1 Redis key prefix helpers
-- [ ] 1.2 BullMQ prefix builder and strategy wiring
-- [ ] 1.3 Scheduler BullMQ sites
-- [ ] 1.4 bullmq import guardrail test
-- [ ] 1.5 Two-prefix Redis isolation test
+- [x] 1.1 Redis key prefix helpers — 6f4fdb1d67
+- [x] 1.2 BullMQ prefix builder and strategy wiring — ea0150e797
+- [x] 1.3 Scheduler BullMQ sites — bc513cee03
+- [x] 1.4 bullmq import guardrail test — 2413334ecd
+- [x] 1.5 Two-prefix Redis isolation test — fc7659fd49
 
 ### Phase 2: Cache, rate limiting, maintenance, collaboration
 
