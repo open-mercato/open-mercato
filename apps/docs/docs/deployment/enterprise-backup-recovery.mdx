@@ -361,6 +361,12 @@ When `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_BACKU
 | `OM_BACKUP_RETENTION_DAYS` | `35` | Archive retention horizon enforced daily by `backups:retention` (never deletes the newest completed backup) |
 | `OM_BACKUP_CRON` | `0 2 * * *` | Default seeded UTC cron expression (disabled until configured; minimum interval 1 hour) |
 
+### Changing archive targets
+
+Drain the backup workers and pause schedules before switching archive storage. Each run records a fingerprint of its original directory or S3 target before writing archive data. S3 credentials can rotate independently. Keep the original target and its credentials available until its archives are retired. After switching targets, a retention sweep or manual deletion leaves old archives and their run status intact. Restore the original configuration on the web process and backup workers during a maintenance window to retry cleanup.
+
+Moving existing archives to a new target requires a coordinated maintenance migration. Verify the copied archive against the trusted manifest digest, confirm removal of the source objects, and update the run's target binding and storage prefix under operator control before resuming the workers. Clear or reconcile pending operation claims during that migration. For runs created before fingerprinting, the ledger cannot establish the original location. Confirm their original storage and archive identity against independent records before any operator-managed cleanup or binding. Setting the current target alone cannot supply that evidence.
+
 ### Dedicated worker deployment and single-flight
 
 Backups run on three single-concurrency queues (`backups-run`, `backups-verify`, `backups-retention`). In production, route these queues to a dedicated worker deployment mounted with a persistent `OM_BACKUP_WORKSPACE` volume so heavy database dumps do not compete with request-serving app workers.

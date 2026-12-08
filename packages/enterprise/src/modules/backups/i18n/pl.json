@@ -13,6 +13,7 @@
   "backups.errors.enqueue_failed": "Nie udało się dodać zadania kopii zapasowej do kolejki.",
   "backups.errors.forbidden": "Brak uprawnień do zarządzania kopiami zapasowymi instancji.",
   "backups.errors.invalid_cron": "Nieprawidłowe wyrażenie cron.",
+  "backups.errors.invalid_cursor": "Nieprawidłowy kursor",
   "backups.errors.invalid_schedule_id": "Identyfikator harmonogramu nie należy do modułu kopii zapasowych.",
   "backups.errors.manifest_not_found": "Manifest kopii zapasowej nie jest już dostępny w magazynie.",
   "backups.errors.manifest_read_failed": "Nie udało się odczytać manifestu kopii zapasowej z magazynu.",

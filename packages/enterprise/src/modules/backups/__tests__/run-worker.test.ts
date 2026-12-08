@@ -320,11 +320,16 @@ describe('backups run worker', () => {
     const webConfig = await resolveBackupConfig({
       ...env,
       OM_BACKUP_WORKSPACE: otherWorkspace,
-      OM_BACKUP_OUTPUT_DIR: join(tempDir, 'web-output'),
     })
     await expect(getResumeWorkspaceHint(webConfig, interruptedRow)).resolves.toEqual({
       available: true,
       mode: 'partial',
+    })
+    const changedTargetEnv = { ...env, OM_BACKUP_OUTPUT_DIR: join(tempDir, 'other-output') }
+    const changedTargetConfig = await resolveBackupConfig(changedTargetEnv)
+    await expect(getResumeWorkspaceHint(changedTargetConfig, interruptedRow)).resolves.toEqual({
+      available: false,
+      mode: 'none',
     })
 
     interruptedRow.status = 'pending'
@@ -339,6 +344,14 @@ describe('backups run worker', () => {
       resumeRequestedAt: '2026-01-01T00:00:00.000Z',
     }, { env, sourceFactory: wrongWorker })).resolves.toEqual({ status: 'skipped', runId: run.id })
     expect(interruptedRow.status).toBe('pending')
+
+    await expect(executeBackupRun(container, { runId: run.id, resume: true }, {
+      env: changedTargetEnv,
+      sourceFactory: wrongWorker,
+    })).resolves.toEqual({ status: 'interrupted', runId: run.id })
+    expect(wrongWorker).not.toHaveBeenCalled()
+    expect(interruptedRow.resumable).toBe(true)
+    interruptedRow.status = 'pending'
 
     await expect(executeBackupRun(container, { runId: run.id, resume: true }, {
       env: { ...env, OM_BACKUP_WORKSPACE: otherWorkspace },
@@ -368,6 +381,7 @@ describe('backups run worker', () => {
       engineBackupId: '01234567-4321-4123-8123-123456789abc',
       resumable: true,
       recoveryWorkspace: originalWorkspace,
+      storageTargetFingerprint: interruptedRow.storageTargetFingerprint,
     })
     em.persist(missingFiles)
     await expect(executeBackupRun(container, { runId: missingFiles.id, resume: true }, {

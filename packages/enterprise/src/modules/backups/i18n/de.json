@@ -13,6 +13,7 @@
   "backups.errors.enqueue_failed": "Der Backup-Job konnte nicht in die Warteschlange gestellt werden.",
   "backups.errors.forbidden": "Sie haben keine Berechtigung für Instanz-Backups.",
   "backups.errors.invalid_cron": "Ungültiger Cron-Ausdruck.",
+  "backups.errors.invalid_cursor": "Ungültiger Cursor",
   "backups.errors.invalid_schedule_id": "Die Zeitplan-ID gehört nicht zum Backup-Modul.",
   "backups.errors.manifest_not_found": "Das Backup-Manifest ist im Speicher nicht mehr verfügbar.",
   "backups.errors.manifest_read_failed": "Das Backup-Manifest konnte nicht aus dem Speicher gelesen werden.",

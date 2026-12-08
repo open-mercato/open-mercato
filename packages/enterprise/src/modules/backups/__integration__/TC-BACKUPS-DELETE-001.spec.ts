@@ -14,6 +14,7 @@ import { acquireBackupLock } from '@open-mercato/enterprise/modules/backups/lib/
 import { claimBackupResume } from '@open-mercato/enterprise/modules/backups/lib/runService'
 import { withBackupRunUpdateLock } from '@open-mercato/enterprise/modules/backups/lib/archiveLock'
 import { executeBackupRetention } from '@open-mercato/enterprise/modules/backups/lib/retentionService'
+import { backupTargetFingerprint } from '@open-mercato/enterprise/modules/backups/lib/storageTarget'
 import { reserveBackupVerification } from '@open-mercato/enterprise/modules/backups/lib/verifyAttempt'
 import { asValue, createContainer } from 'awilix'
 import { resolveBackupWorkspaceId } from '@open-mercato/enterprise/modules/backups/lib/workspace'
@@ -73,6 +74,7 @@ async function seedDeleteFixture(em: EntityManager, directory: string, mode: Wor
     OM_BACKUP_SOURCE_SERVICE: 'fixture',
   })
   expect(config.configured).toBe(true)
+  if (!config.target) throw new Error('[internal] Missing fixture backup target')
   const run = em.create(BackupRun, {
     status: 'failed',
     trigger: 'manual',
@@ -80,6 +82,7 @@ async function seedDeleteFixture(em: EntityManager, directory: string, mode: Wor
     recoveryWorkspace: { id: workspaceId, mode },
     engineBackupId,
     storagePrefix: engineBackupId,
+    storageTargetFingerprint: backupTargetFingerprint(config.target),
   })
   em.persist(run)
   await em.flush()
@@ -182,6 +185,7 @@ test('retention waits for verification admission and keeps a live archive', asyn
       status: 'completed',
       trigger: 'manual',
       storagePrefix: 'backups/verification-in-progress',
+      storageTargetFingerprint: backupTargetFingerprint({ kind: 'directory', outputDir: '/tmp/fixture', label: 'fixture' }),
       finishedAt: new Date(now.getTime() - 10_000),
       retentionExpiresAt: new Date(now.getTime() - 1_000),
     })
@@ -199,7 +203,7 @@ test('retention waits for verification admission and keeps a live archive', asyn
       createContainer().register('em', asValue(em.fork())),
       {
         now,
-        env: {},
+        env: { OM_BACKUP_OUTPUT_DIR: '/tmp/fixture' },
         storage: {
           kind: 'directory',
           storagePrefixForBackup: (id) => id,
@@ -254,6 +258,8 @@ test('directory deletion preserves a partial archive while its engine lock is li
     const partial = join(targetDir, `.${run.engineBackupId}.partial`)
     await mkdir(partial, { recursive: true, mode: 0o700 })
     const directoryConfig = { ...config, target: { kind: 'directory' as const, outputDir: targetDir, label: 'fixture' } }
+    run.storageTargetFingerprint = backupTargetFingerprint(directoryConfig.target)
+    await em.flush()
     const admission = await claimBackupDeletion(em, run.id, directoryConfig)
     if (admission.kind !== 'claimed') throw new Error('[internal] Directory deletion fixture was not admitted')
     const job = { runId: run.id, deletionId: admission.claim.id }
@@ -271,3 +277,83 @@ test('directory deletion preserves a partial archive while its engine lock is li
     expect(await em.fork().findOneOrFail(BackupRun, run.id)).toMatchObject({ status: 'deleted' })
   })
 })
+
+const archiveTargets = [
+  {
+    label: 'S3 bucket',
+    original: { OM_BACKUP_S3_BUCKET: 'original-archive' },
+    changed: { OM_BACKUP_S3_BUCKET: 'different-archive' },
+  },
+  {
+    label: 'S3 endpoint',
+    original: { OM_BACKUP_S3_BUCKET: 'original-archive', OM_BACKUP_S3_ENDPOINT: 'https://storage-a.example' },
+    changed: { OM_BACKUP_S3_BUCKET: 'original-archive', OM_BACKUP_S3_ENDPOINT: 'https://storage-b.example' },
+  },
+  {
+    label: 'directory',
+    original: { OM_BACKUP_OUTPUT_DIR: '/tmp/om-backup-original' },
+    changed: { OM_BACKUP_OUTPUT_DIR: '/tmp/om-backup-different' },
+  },
+]
+
+for (const { label, original, changed } of archiveTargets) {
+  test(`retention and manual deletion require the original ${label}`, async () => {
+    await withDeleteFixture('partial', async ({ em }) => {
+      const now = new Date()
+      const credentials = { OM_BACKUP_S3_ACCESS_KEY_ID: 'fixture', OM_BACKUP_S3_SECRET_ACCESS_KEY: 'fixture' }
+      const originalEnv = { ...credentials, ...original }
+      const changedEnv = { ...credentials, ...changed }
+      const originalConfig = await resolveBackupConfig(originalEnv)
+      const changedConfig = await resolveBackupConfig(changedEnv)
+      if (!originalConfig.target) throw new Error('[internal] Missing fixture backup target')
+      const fingerprint = backupTargetFingerprint(originalConfig.target)
+      const archive = {
+        status: 'completed' as const,
+        trigger: 'manual' as const,
+        finishedAt: new Date(now.getTime() - 10_000),
+        retentionExpiresAt: new Date(now.getTime() - 1_000),
+      }
+      const expiring = em.create(BackupRun, { ...archive, storagePrefix: 'archive/expiring', storageTargetFingerprint: fingerprint })
+      const manual = em.create(BackupRun, { ...archive, storagePrefix: 'archive/manual', storageTargetFingerprint: fingerprint })
+      const legacy = em.create(BackupRun, { ...archive, storagePrefix: 'archive/legacy' })
+      const newest = em.create(BackupRun, { ...archive, finishedAt: now })
+      em.persist([expiring, manual, legacy, newest])
+      await em.flush()
+
+      const deletions: string[] = []
+      const storage = {
+        kind: originalConfig.target.kind,
+        storagePrefixForBackup: (id: string) => id,
+        uploadFile: async () => undefined,
+        listUploadedPaths: async () => new Set<string>(),
+        readManifest: async () => null,
+        downloadArtifact: async () => '',
+        deleteArtifact: async (prefix: string) => { deletions.push(prefix) },
+      }
+      const sweep = (env: NodeJS.ProcessEnv) => executeBackupRetention(
+        createContainer().register('em', asValue(em.fork())),
+        { now, env, storage },
+      )
+
+      await expect(claimBackupDeletion(em, manual.id, changedConfig)).resolves.toEqual({ kind: 'target_unavailable' })
+      await expect(sweep(changedEnv)).resolves.toMatchObject({ expired: 0 })
+      expect(deletions).toEqual([])
+      expect(await em.fork().findOneOrFail(BackupRun, manual.id)).toMatchObject({ status: 'completed', deletionClaim: null })
+      expect(await em.fork().findOneOrFail(BackupRun, expiring.id)).toMatchObject({ status: 'completed' })
+
+      await expect(claimBackupDeletion(em, legacy.id, originalConfig)).resolves.toEqual({ kind: 'target_unavailable' })
+      const admission = await claimBackupDeletion(em, manual.id, originalConfig)
+      if (admission.kind !== 'claimed') throw new Error('[internal] Fixture deletion was not admitted')
+      const job = { runId: manual.id, deletionId: admission.claim.id }
+      await expect(executeBackupDeletion(em, job, changedConfig, { workerOwned: false, storage }))
+        .rejects.toMatchObject({ code: 'delete_failed' })
+      expect(deletions).toEqual([])
+      await executeBackupDeletion(em, job, originalConfig, { workerOwned: false, storage })
+      await expect(sweep(originalEnv)).resolves.toMatchObject({ expired: 1 })
+      expect(deletions).toEqual(['archive/manual', 'archive/expiring'])
+      expect(await em.fork().findOneOrFail(BackupRun, manual.id)).toMatchObject({ status: 'deleted' })
+      expect(await em.fork().findOneOrFail(BackupRun, expiring.id)).toMatchObject({ status: 'expired' })
+      expect(await em.fork().findOneOrFail(BackupRun, legacy.id)).toMatchObject({ status: 'completed' })
+    })
+  })
+}

@@ -13,6 +13,7 @@
   "backups.errors.enqueue_failed": "No se pudo encolar el trabajo de copia de seguridad.",
   "backups.errors.forbidden": "No tienes permiso para acceder a las copias de seguridad de la instancia.",
   "backups.errors.invalid_cron": "Expresión cron no válida.",
+  "backups.errors.invalid_cursor": "Cursor no válido",
   "backups.errors.invalid_schedule_id": "El identificador de programación no pertenece al módulo de copias de seguridad.",
   "backups.errors.manifest_not_found": "El manifiesto de la copia ya no está disponible en el almacenamiento.",
   "backups.errors.manifest_read_failed": "No se pudo leer el manifiesto de la copia de seguridad del almacenamiento.",

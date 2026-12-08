@@ -6,7 +6,8 @@ import { BackupRun } from '../data/entities'
 import { beginBoundedArchiveDeletion, withBackupRunUpdateLock } from './archiveLock'
 import { hasLiveBackupVerification } from './verifyAttempt'
 import { resolveBackupConfig } from './config'
-import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
+import { backupTargetFingerprint } from './storageTarget'
+import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
 const logger = createLogger('backups').child({ component: 'retentionService' })
 const RETENTION_BATCH_SIZE = 100
@@ -29,12 +30,13 @@ export async function executeBackupRetention(
   overrides: ExecuteBackupRetentionOverrides = {},
 ): Promise<BackupRetentionResult> {
   const config = await resolveBackupConfig(overrides.env ?? process.env)
-  if (!config.target && !overrides.storage) {
+  if (!config.target) {
     logger.info('Skipping backup retention sweep because no backup target is configured')
     return { inspected: 0, expired: 0, protectedRunId: null, skippedUnconfigured: true }
   }
 
-  const storage = overrides.storage ?? createBackupArtifactStorage(config.target!)
+  const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
+  const fingerprint = backupTargetFingerprint(config.target)
   const now = overrides.now ?? new Date()
   const em = container.resolve<EntityManager>('em')
   const newestCompleted = await em.fork().findOne(
@@ -70,8 +72,11 @@ export async function executeBackupRetention(
             !run.retentionExpiresAt || run.retentionExpiresAt >= now ||
             hasLiveBackupVerification(run, config.heartbeatStaleMs, overrides.now ?? new Date())) return 0
 
+          if (!run.storagePrefix || run.storageTargetFingerprint !== fingerprint) {
+            throw new BackupStorageError('delete_failed', 'Backup archive target could not be confirmed')
+          }
           const signal = await beginBoundedArchiveDeletion(tx, config)
-          if (run.storagePrefix) await storage.deleteArtifact(run.storagePrefix, signal)
+          await storage.deleteArtifact(run.storagePrefix, signal)
           signal.throwIfAborted()
           run.status = 'expired'
           run.resumable = false

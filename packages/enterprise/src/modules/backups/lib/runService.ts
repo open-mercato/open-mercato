@@ -30,6 +30,7 @@ import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
+import { backupTargetFingerprint } from './storageTarget'
 import { reserveBackupVerification } from './verifyAttempt'
 import {
   BackupStorageError,
@@ -233,7 +234,9 @@ export async function hasLocalWorkspaceForRun(
 }
 
 export function getResumeWorkspaceHint(config: ResolvedBackupConfig, run: BackupRun) {
-  if (run.deletionClaim) return Promise.resolve({ available: false, mode: 'none' as const })
+  if (run.deletionClaim || !config.target || run.storageTargetFingerprint !== backupTargetFingerprint(config.target)) {
+    return Promise.resolve({ available: false, mode: 'none' as const })
+  }
   if (run.recoveryWorkspace && run.resumable && run.engineBackupId && config.configured) {
     return Promise.resolve({ available: true, mode: run.recoveryWorkspace.mode })
   }
@@ -767,13 +770,17 @@ export async function executeBackupRun(
     return { status: failure.status, runId }
   }
 
+  const fingerprint = backupTargetFingerprint(config.target)
+  const matchesTarget = payload.resume
+    ? run.storageTargetFingerprint === fingerprint
+    : !run.storageTargetFingerprint || run.storageTargetFingerprint === fingerprint
   let workspaceId: string | null = null
   try {
     workspaceId = await resolveBackupWorkspaceId(config.workspaceDir, !payload.resume || !run.recoveryWorkspace)
   } catch (error) {
     reportBackupSideEffect('workspace_marker_failed', runId)(error)
   }
-  const matchesWorkspace = Boolean(workspaceId && (!run.recoveryWorkspace || workspaceId === run.recoveryWorkspace.id))
+  const matchesWorkspace = Boolean(matchesTarget && workspaceId && (!run.recoveryWorkspace || workspaceId === run.recoveryWorkspace.id))
   const resumeWorkspace = payload.resume && matchesWorkspace
     ? await hasLocalWorkspaceForRun(config, run)
     : null
@@ -799,6 +806,7 @@ export async function executeBackupRun(
   if (workspaceId) {
     const id = workspaceId
     const reserved = await mutateOwnedRun((owned) => {
+      owned.storageTargetFingerprint = fingerprint
       owned.recoveryWorkspace = { id, mode: resumeWorkspace?.mode === 'upload-only' ? 'upload-only' : 'partial' }
       return true
     })

@@ -89,6 +89,7 @@ export class BackupRun {
     | 'consistency'
     | 'engineVersion'
     | 'storagePrefix'
+    | 'storageTargetFingerprint'
     | 'progress'
     | 'lastHeartbeatAt'
     | 'resumable'
@@ -158,6 +159,9 @@ export class BackupRun {
 
   @Property({ name: 'storage_prefix', type: 'text', nullable: true })
   storagePrefix?: string | null
+
+  @Property({ name: 'storage_target_fingerprint', type: 'text', nullable: true })
+  storageTargetFingerprint?: string | null
 
   @Property({ type: 'jsonb', nullable: true })
   progress?: BackupRunProgress | null

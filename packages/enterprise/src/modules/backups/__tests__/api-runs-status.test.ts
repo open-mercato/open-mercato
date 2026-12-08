@@ -12,6 +12,7 @@ const mockAuth: Record<string, unknown> = {
   isApiKey: false,
 }
 
+let mockMessages: Record<string, string> = {}
 let mockIsLiveSuperAdmin = true
 let mockContainer: Record<string, unknown> = {}
 
@@ -36,7 +37,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => mockMessages[_key] ?? fallback ?? _key,
   })),
 }))
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -54,7 +55,10 @@ jest.mock('../lib/runService', () => {
   }
 })
 
-import { POST as postRun } from '../api/runs/route'
+import { resolveBackupConfig } from '../lib/config'
+import { backupTargetFingerprint } from '../lib/storageTarget'
+import polish from '../i18n/pl.json'
+import { GET as getRuns, POST as postRun } from '../api/runs/route'
 import { DELETE as deleteRun } from '../api/runs/[id]/route'
 import { GET as getManifest } from '../api/runs/[id]/manifest/route'
 import { GET as getStatus } from '../api/status/route'
@@ -111,6 +115,7 @@ describe('backups status & runs API', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockMessages = {}
     mockIsLiveSuperAdmin = true
     delete mockAuth.isImpersonating
     tempDir = await mkdtemp(join(tmpdir(), 'om-backups-api-'))
@@ -164,6 +169,17 @@ describe('backups status & runs API', () => {
     expect(await response.json()).toMatchObject({ code: 'manifest_not_found' })
   })
 
+  it('returns a localized field message for an invalid cursor', async () => {
+    mockMessages = polish
+    wireContainer(buildMockEm([]))
+    const response = await getRuns(new Request('http://localhost/api/backups/runs?cursor=invalid'))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      code: 'validation_failed',
+      fieldErrors: { cursor: [polish['backups.errors.invalid_cursor']] },
+    })
+  })
+
   it('queues S3 deletion for the recovery worker and retains the reservation when enqueue fails', async () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
@@ -172,9 +188,12 @@ describe('backups status & runs API', () => {
     process.env.OM_BACKUP_S3_ACCESS_KEY_ID = 'fixture-key'
     process.env.OM_BACKUP_S3_SECRET_ACCESS_KEY = 'fixture-secret'
     const id = '11111111-1111-4111-8111-111111111111'
+    const { target } = await resolveBackupConfig()
+    if (!target) throw new Error('[internal] Missing fixture backup target')
     const run = Object.assign(new BackupRun(), {
       id,
       engineBackupId: id,
+      storageTargetFingerprint: backupTargetFingerprint(target),
       status: 'failed',
       resumable: true,
       storagePrefix: id,

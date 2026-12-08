@@ -13,6 +13,7 @@
   "backups.errors.enqueue_failed": "Failed to enqueue the backup job.",
   "backups.errors.forbidden": "You do not have permission to access instance backups.",
   "backups.errors.invalid_cron": "Invalid cron expression.",
+  "backups.errors.invalid_cursor": "Invalid cursor",
   "backups.errors.invalid_schedule_id": "Schedule identifier does not belong to the backups module.",
   "backups.errors.manifest_not_found": "The backup manifest is no longer available in storage.",
   "backups.errors.manifest_read_failed": "Failed to read the backup manifest from storage.",

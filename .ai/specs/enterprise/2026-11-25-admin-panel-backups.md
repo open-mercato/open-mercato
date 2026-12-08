@@ -168,6 +168,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 - Backup run and resume responses retain the nullable `progressJobId` field. Progress is read from the authorized Backups API. Backup events with a staff recipient carry both tenant and recipient IDs. The shared tenant-wide progress feed receives no backup job.
 - Directory deletion keeps its existing 200 response. S3 deletion can return 202 when queued. The run is marked deleted only after target and recovery-volume cleanup succeed. Retry deletion if either cleanup fails.
 - The CLI and standalone engine retain their local archive behavior. The optional `chunkStorage` adapter enables S3 checkpointing for managed backups without changing the existing CLI arguments or archive schema.
+- Each worker records a nullable storage-target fingerprint before writing archive data. Retention and manual deletion keep the run retryable if the target differs or its identity is unknown. A legacy deletion claim cannot establish the archive origin. See the deployment guide for target migration and legacy cleanup.
 - Worker consumers need the original private recovery volume and configured S3 target to resume evicted chunks or remove local staging. Use one consumer or mount the same recovery volume on every backup worker. Completed archives retain the existing manifest and verification format.
 
 ## Final Compliance Report — 2026-11-25

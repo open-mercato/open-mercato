@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -7,11 +7,12 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { BackupRun, type BackupDeletionClaim } from '../data/entities'
 import { emitBackupEvent } from '../events'
 import { beginBoundedArchiveDeletion, findBackupRunForUpdate, withBackupRunUpdateLock } from './archiveLock'
-import type { BackupTargetConfig, ResolvedBackupConfig } from './config'
+import type { ResolvedBackupConfig } from './config'
 import { contained, privateDirectory, privateFile } from './engine/artifacts'
 import { acquireBackupLock } from './engine/lock'
 import { reconcileStaleAndFindActiveRun, withBackupSingleFlightLock } from './runService'
 import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
+import { backupTargetFingerprint } from './storageTarget'
 import { hasLiveBackupVerification } from './verifyAttempt'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
 
@@ -29,20 +30,15 @@ export type BackupDeletionJob = {
   userId?: string | null
 }
 
-function targetFingerprint(target: BackupTargetConfig): string {
-  const identity = target.kind === 'directory'
-    ? [target.kind, target.outputDir]
-    : [target.kind, target.bucket, target.region, target.endpoint, target.prefix, target.forcePathStyle]
-  return createHash('sha256').update(JSON.stringify(identity)).digest('hex')
-}
-
 function hasArchiveResources(run: BackupRun): boolean {
   return Boolean(run.storagePrefix || run.engineBackupId)
 }
 
 function matchesDeletionTarget(run: BackupRun, claim: BackupDeletionClaim, config: ResolvedBackupConfig): boolean {
   if (!hasArchiveResources(run)) return claim.targetFingerprint === null
-  return Boolean(config.target && targetFingerprint(config.target) === claim.targetFingerprint)
+  return Boolean(config.target && run.storageTargetFingerprint &&
+    run.storageTargetFingerprint === claim.targetFingerprint &&
+    backupTargetFingerprint(config.target) === claim.targetFingerprint)
 }
 
 export async function claimBackupDeletion(
@@ -74,10 +70,13 @@ export async function claimBackupDeletion(
       if (newest?.id === run.id) return { kind: 'newest' }
     }
     const target = hasArchiveResources(run) ? config.target : null
-    if (hasArchiveResources(run) && !target) return { kind: 'target_unavailable' }
+    const fingerprint = target ? backupTargetFingerprint(target) : null
+    if (hasArchiveResources(run) && (!fingerprint || fingerprint !== run.storageTargetFingerprint)) {
+      return { kind: 'target_unavailable' }
+    }
     const claim: BackupDeletionClaim = {
       id: randomUUID(),
-      targetFingerprint: target ? targetFingerprint(target) : null,
+      targetFingerprint: fingerprint,
       workerOwned: Boolean(target?.kind === 's3' && run.engineBackupId),
     }
     run.deletionClaim = claim

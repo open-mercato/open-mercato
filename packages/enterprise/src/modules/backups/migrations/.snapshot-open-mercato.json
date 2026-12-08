@@ -433,6 +433,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "storage_target_fingerprint": {
+          "name": "storage_target_fingerprint",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "trigger": {
           "name": "trigger",
           "type": "text",

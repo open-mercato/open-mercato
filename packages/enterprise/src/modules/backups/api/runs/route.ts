@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -68,8 +69,9 @@ export async function GET(req: Request) {
   const { pageSize, cursor, status } = parsed.data
   const decodedCursor = cursor ? decodeCursor(cursor) : null
   if (cursor && !decodedCursor) {
+    const { translate } = await resolveTranslations()
     return backupsApiError('validation_failed', 400, {
-      fieldErrors: { cursor: ['Invalid cursor'] },
+      fieldErrors: { cursor: [translate('backups.errors.invalid_cursor', 'Invalid cursor')] },
     })
   }
 

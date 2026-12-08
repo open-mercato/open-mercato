@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BackupRun } from '../data/entities'
 import { executeBackupRetention } from '../lib/retentionService'
+import { backupTargetFingerprint } from '../lib/storageTarget'
 import type { BackupArtifactStorage } from '../lib/storage'
 
 function createRetentionEm(rows: BackupRun[]) {
@@ -30,6 +31,10 @@ function createRetentionEm(rows: BackupRun[]) {
 describe('backups retention worker', () => {
   it('expires old completed backups past retentionExpiresAt while never deleting the newest completed backup', async () => {
     const now = new Date('2026-12-07T04:00:00.000Z')
+    const env = { OM_BACKUP_OUTPUT_DIR: '/tmp/om-backup-retention-fixture' }
+    const storageTargetFingerprint = backupTargetFingerprint({
+      kind: 'directory', outputDir: env.OM_BACKUP_OUTPUT_DIR, label: 'fixture',
+    })
     const newestExpired = Object.assign(new BackupRun(), {
       id: '11111111-1111-4111-8111-111111111111',
       status: 'completed',
@@ -45,6 +50,7 @@ describe('backups retention worker', () => {
       status: 'completed',
       trigger: 'schedule',
       storagePrefix: 'backups/older-expired',
+      storageTargetFingerprint,
       finishedAt: new Date('2026-10-01T02:00:00.000Z'),
       retentionExpiresAt: new Date('2026-11-05T02:00:00.000Z'),
       createdAt: new Date('2026-10-01T02:00:00.000Z'),
@@ -79,6 +85,7 @@ describe('backups retention worker', () => {
       status: 'completed',
       trigger: 'schedule',
       storagePrefix: `backups/expired-${index}`,
+      storageTargetFingerprint,
       createdAt: new Date('2026-09-10T02:00:00.000Z'),
       retentionExpiresAt: new Date('2026-11-05T02:00:00.000Z'),
     }))
@@ -94,7 +101,7 @@ describe('backups retention worker', () => {
       resolve: (key: string) => (key === 'em' ? em : undefined),
     } as unknown as AppContainer
 
-    const result = await executeBackupRetention(container, { storage: mockStorage, now })
+    const result = await executeBackupRetention(container, { env, storage: mockStorage, now })
     expect(result.inspected).toBe(207)
     expect(result.expired).toBe(206)
     expect(find).toHaveBeenCalledTimes(3)

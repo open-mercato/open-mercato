@@ -1,3 +1,4 @@
+import { backupTargetFingerprint } from '../lib/storageTarget'
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -335,11 +336,13 @@ describe('backups verify worker and resume/verify endpoints', () => {
     await mkdir(workspaceDir, { recursive: true, mode: 0o700 })
 
     const engineBackupId = '55555555-5555-4555-8555-555555555555'
+    const storageTargetFingerprint = backupTargetFingerprint({ kind: 'directory', outputDir, label: 'fixture' })
     const resumableRun = Object.assign(new BackupRun(), {
       id: '66666666-6666-4666-8666-666666666666',
       status: 'interrupted' as const,
       trigger: 'manual' as const,
       engineBackupId,
+      storageTargetFingerprint,
       resumable: true,
       verifyStatus: 'none' as const,
       createdAt: new Date(),
