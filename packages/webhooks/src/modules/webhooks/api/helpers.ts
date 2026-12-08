@@ -38,8 +38,9 @@ export async function resolveWebhookRequestScope(request: Request): Promise<Webh
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const tenantId = scope?.tenantId ?? auth.tenantId ?? null
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
-  const allowedOrganizationIds = Array.isArray(scope?.allowedIds) ? scope.allowedIds : null
+  resolveSingleOrganizationIdOrDeny(scope, auth)
+  const organizationId = scope?.selectedId ?? null
+  const allowedOrganizationIds = scope?.filterIds ?? scope?.allowedIds ?? null
 
   if (!tenantId) {
     return json({ error: translate('webhooks.errors.tenantRequired', 'Tenant context required') }, { status: 400 })

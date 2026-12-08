@@ -5,6 +5,7 @@ import { PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { WebhookDeliveryEntity, WebhookEntity } from '../../../data/entities'
 import { GET } from '../route'
+import { findScopedDelivery, findScopedWebhook, resolveWebhookRequestScope } from '../../helpers'
 
 jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: async (_tenantId: string | null, fn: () => Promise<unknown>) => fn(),
@@ -12,6 +13,7 @@ jest.mock('@open-mercato/cache', () => ({
 
 const mockResolve = jest.fn()
 const mockGetAuth = jest.fn()
+const mockResolveScope = jest.fn().mockResolvedValue(null)
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
@@ -23,7 +25,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveScope(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -115,6 +117,55 @@ describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
       expect([...walkedIds].sort()).toEqual(seededIds)
     } finally {
       await em.nativeDelete(WebhookDeliveryEntity, { organizationId, tenantId })
+    }
+  }, 30_000)
+
+  it('finds non-home records in all organizations while retaining feature and tenant boundaries', async () => {
+    const activeOrm = orm
+    if (!activeOrm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const tenantId = randomUUID()
+    const homeOrganizationId = randomUUID()
+    const organizationId = randomUUID()
+    const em = activeOrm.em.fork()
+    const webhook = em.create(WebhookEntity, {
+      name: 'Non-home scoped webhook', url: 'https://example.com/scoped', secret: 'whsec_test_only',
+      subscribedEvents: ['customers.person.created'], tenantId, organizationId,
+    })
+    await em.flush()
+    const delivery = em.create(WebhookDeliveryEntity, {
+      webhookId: webhook.id, eventType: 'customers.person.created', messageId: randomUUID(),
+      payload: {}, targetUrl: webhook.url, tenantId, organizationId,
+    })
+    try {
+      await em.flush()
+      mockGetAuth.mockResolvedValue({ sub: randomUUID(), tenantId, orgId: homeOrganizationId })
+      mockResolve.mockImplementation((key: string) => {
+        if (key === 'em') return activeOrm.em.fork({ clear: true })
+        if (key === 'rbacService') return { userHasAllFeatures: async () => false }
+        return null
+      })
+      mockResolveScope.mockResolvedValue({ tenantId, selectedId: null, filterIds: null, allowedIds: null })
+      const request = new Request('http://localhost/api/webhooks')
+      const allScope = await resolveWebhookRequestScope(request)
+      if (allScope instanceof Response) throw new Error('[internal] Unexpected scope response')
+      expect(await findScopedWebhook(allScope.em, allScope, webhook.id)).toMatchObject({ id: webhook.id })
+      expect(await findScopedDelivery(allScope.em, allScope, delivery.id)).toMatchObject({ id: delivery.id })
+
+      mockResolveScope.mockResolvedValue({
+        tenantId, selectedId: null, filterIds: [homeOrganizationId], allowedIds: [homeOrganizationId, organizationId],
+      })
+      const restrictedScope = await resolveWebhookRequestScope(request)
+      if (restrictedScope instanceof Response) throw new Error('[internal] Unexpected scope response')
+      expect(await findScopedWebhook(restrictedScope.em, restrictedScope, webhook.id)).toBeNull()
+      expect(await findScopedDelivery(restrictedScope.em, restrictedScope, delivery.id)).toBeNull()
+
+      const otherTenantScope = { ...allScope, tenantId: randomUUID() }
+      expect(await findScopedWebhook(allScope.em, otherTenantScope, webhook.id)).toBeNull()
+      expect(await findScopedDelivery(allScope.em, otherTenantScope, delivery.id)).toBeNull()
+    } finally {
+      await em.nativeDelete(WebhookDeliveryEntity, { tenantId, organizationId })
+      await em.nativeDelete(WebhookEntity, { tenantId, organizationId })
+      mockResolveScope.mockResolvedValue(null)
     }
   }, 30_000)
 })

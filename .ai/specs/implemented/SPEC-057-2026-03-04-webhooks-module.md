@@ -1395,6 +1395,12 @@ API clients should omit `strategyConfig` on unrelated updates instead of
 copying this field from a redacted response. The webhook editor already omits it.
 Startup, operator configuration, and stored values require no migration.
 
+Detail and action lookups preserve the validated all-organizations selection and
+its feature-bound organization filter rather than falling back to the actor's
+home organization. PostgreSQL coverage includes non-home webhook/delivery
+lookups, denied organizations and cross-tenant record IDs. The integration
+delivery inspector translates its status, clipboard controls and provider
+description in all supported locales.
 
 ### Initial Rollout Compatibility (2026-03)
 
@@ -1496,6 +1502,7 @@ No existing spec contracts are broken. The updates are additive cross-references
 | 2026-03-19 | Added pay-links alignment note: outbound webhooks must support checkout lifecycle automation through stable post-commit events |
 | 2026-07-10 | Bounded public webhook request bodies before signature verification with a configurable 1 MiB default and streamed-byte enforcement |
 | 2026-11-07 | Outbound delivery worker ignores jobs for finished deliveries and claims a delivery (`pending` once its retry is due, or `sending` past webhook timeout + 15 s) with one conditional update before sending; a job that loses the claim schedules one re-check, and a throw after the claim returns the delivery to `pending` |
+| 2026-12-08 | Restrict destination/diagnostic responses by record-scoped secrets permission, preserve all-organizations detail/action scope, and translate integration delivery inspection; add scope and consumer regressions. |
 
 ---
 

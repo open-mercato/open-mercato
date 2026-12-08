@@ -1,7 +1,10 @@
 {
+  "common.copied": "Copiado al portapapeles",
+  "common.copy": "Copiar",
   "notifications.categories.webhooks": "Webhooks",
   "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Envía una notificación en la aplicación a los administradores cuando falle la entrega del webhook tras agotar los reintentos.",
   "webhook_custom.credentials.notifyOnFailedDelivery.label": "Notificar a los administradores los fallos de entrega",
+  "webhook_custom.description": "Envía y recibe webhooks según la especificación Standard Webhooks.",
   "webhooks.deliveries.actions.retry": "Retry",
   "webhooks.deliveries.actions.viewDetails": "Ver detalles",
   "webhooks.deliveries.autoRefreshHint": "The delivery log refreshes automatically while this page is open.",
