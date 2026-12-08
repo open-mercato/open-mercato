@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 type ManifestEntry = {
+  kind: 'module' | 'json'
   moduleId: string
   package: string
   oldSpecifier: string
@@ -24,6 +26,29 @@ const corePackageJson: {
   peerDependencies: Record<string, string>
   peerDependenciesMeta: Record<string, { optional?: boolean }>
 } = JSON.parse(readFileSync(join(coreRoot, 'package.json'), 'utf8'))
+
+const moduleEntries = manifest.filter((entry) => entry.kind === 'module')
+const jsonEntries = manifest.filter((entry) => entry.kind === 'json')
+const migrationEntries = moduleEntries.filter((entry) => /\/migrations\/Migration[^/]+$/.test(entry.oldSpecifier))
+
+function resolveFromCore(specifiers: string[], conditions: string[]): Record<string, string> {
+  const script = [
+    "const { createRequire } = require('node:module')",
+    `const requireFromCore = createRequire(${JSON.stringify(join(coreRoot, 'package.json'))})`,
+    'const resolved = {}',
+    'for (const specifier of JSON.parse(process.argv[1])) {',
+    '  try { resolved[specifier] = requireFromCore.resolve(specifier) } catch (error) { resolved[specifier] = `unresolved: ${error.code}` }',
+    '}',
+    'process.stdout.write(JSON.stringify(resolved))',
+  ].join('\n')
+  const result = spawnSync(
+    process.execPath,
+    [...conditions.map((condition) => `--conditions=${condition}`), '-e', script, JSON.stringify(specifiers)],
+    { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+  )
+  expect(result.stderr).toBe('')
+  return JSON.parse(result.stdout) as Record<string, string>
+}
 
 const movedModules = [
   { moduleId: 'cart', packageName: '@open-mercato/cart' },
@@ -54,7 +79,7 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
     }
   })
 
-  it.each(manifest.map((entry) => [entry.oldSpecifier, entry] as const))(
+  it.each(moduleEntries.map((entry) => [entry.oldSpecifier, entry] as const))(
     '%s has a deprecated shim pointing at the moved source',
     (_specifier, entry) => {
       const shimPath = join(coreRoot, entry.shimFile)
@@ -90,6 +115,54 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
     }
   })
 
+  it('bridges every moved migration class with the same runtime identity', async () => {
+    expect(migrationEntries.length).toBeGreaterThan(0)
+    for (const { moduleId } of movedModules) {
+      expect(migrationEntries.some((entry) => entry.moduleId === moduleId)).toBe(true)
+    }
+    for (const entry of migrationEntries) {
+      const legacy: Record<string, unknown> = await import(entry.oldSpecifier)
+      const moved: Record<string, unknown> = await import(entry.newSpecifier)
+      const migrationName = entry.oldSpecifier.split('/').pop() as string
+      expect(typeof moved[migrationName]).toBe('function')
+      expect(legacy[migrationName]).toBe(moved[migrationName])
+    }
+  })
+
+  it('keeps byte-identical copies of every moved locale file and migration snapshot', () => {
+    for (const { moduleId } of movedModules) {
+      expect(jsonEntries.some((entry) => entry.moduleId === moduleId && entry.oldSpecifier.endsWith('/migrations/.snapshot-open-mercato.json'))).toBe(true)
+      expect(jsonEntries.some((entry) => entry.moduleId === moduleId && entry.oldSpecifier.endsWith('/i18n/en.json'))).toBe(true)
+    }
+    for (const entry of jsonEntries) {
+      expect(entry.oldSpecifier).toBe(`@open-mercato/core/modules/${entry.newSpecifier.slice(`${entry.package}/modules/`.length)}`)
+      expect(entry.shimFile.startsWith('src/compat/modules/')).toBe(false)
+      expect(entry.shimFile.split('/')).not.toContain('i18n')
+      expect(readFileSync(join(coreRoot, entry.shimFile))).toEqual(readFileSync(join(coreRoot, entry.targetFile)))
+    }
+  })
+
+  it('resolves every bridged JSON and migration subpath through the core export map', () => {
+    const jsonSpecifiers = jsonEntries.map((entry) => entry.oldSpecifier)
+    const migrationSpecifiers = migrationEntries.map((entry) => entry.oldSpecifier)
+    const asTypes = resolveFromCore([...jsonSpecifiers, ...migrationSpecifiers], ['types'])
+    for (const entry of [...jsonEntries, ...migrationEntries]) {
+      expect(asTypes[entry.oldSpecifier]).toBe(join(coreRoot, entry.shimFile))
+    }
+    const asDefault = resolveFromCore(jsonSpecifiers, [])
+    for (const entry of jsonEntries) {
+      expect(asDefault[entry.oldSpecifier]).toBe(join(coreRoot, entry.shimFile))
+    }
+  })
+
+  it('serves the bridged JSON content under the old specifier', async () => {
+    for (const entry of jsonEntries) {
+      const legacy: unknown = await import(entry.oldSpecifier)
+      const moved: unknown = await import(entry.newSpecifier)
+      expect(legacy).toEqual(moved)
+    }
+  })
+
   it('declares explicit core exports for every moved module before the generic wildcards', () => {
     const keys = Object.keys(corePackageJson.exports)
     const firstWildcard = keys.indexOf('./*.ts')
@@ -106,6 +179,10 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
       })
       expect(keys.indexOf(`./modules/${moduleId}`)).toBeLessThan(firstWildcard)
       expect(keys.indexOf(`./modules/${moduleId}/*`)).toBeLessThan(firstWildcard)
+      expect(corePackageJson.exports[`./modules/${moduleId}/i18n/*.json`]).toBe(`./src/compat/locales/${moduleId}/*.json`)
+      expect(corePackageJson.exports[`./modules/${moduleId}/migrations/*.json`]).toBe(`./src/compat/migration-snapshots/${moduleId}/*.json`)
+      expect(keys.indexOf(`./modules/${moduleId}/i18n/*.json`)).toBeLessThan(firstWildcard)
+      expect(keys.indexOf(`./modules/${moduleId}/migrations/*.json`)).toBeLessThan(firstWildcard)
     }
   })
 

@@ -212,6 +212,8 @@
       ],
       "default": "./dist/compat/modules/cart/*.js"
     },
+    "./modules/cart/i18n/*.json": "./src/compat/locales/cart/*.json",
+    "./modules/cart/migrations/*.json": "./src/compat/migration-snapshots/cart/*.json",
     "./modules/promotions": {
       "types": "./src/compat/modules/promotions/index.ts",
       "default": "./dist/compat/modules/promotions/index.js"
@@ -231,6 +233,8 @@
       ],
       "default": "./dist/compat/modules/promotions/*.js"
     },
+    "./modules/promotions/i18n/*.json": "./src/compat/locales/promotions/*.json",
+    "./modules/promotions/migrations/*.json": "./src/compat/migration-snapshots/promotions/*.json",
     "./modules/ecommerce": {
       "types": "./src/compat/modules/ecommerce/index.ts",
       "default": "./dist/compat/modules/ecommerce/index.js"
@@ -250,6 +254,8 @@
       ],
       "default": "./dist/compat/modules/ecommerce/*.js"
     },
+    "./modules/ecommerce/i18n/*.json": "./src/compat/locales/ecommerce/*.json",
+    "./modules/ecommerce/migrations/*.json": "./src/compat/migration-snapshots/ecommerce/*.json",
     "./modules/customer_groups": {
       "types": "./src/compat/modules/customer_groups/index.ts",
       "default": "./dist/compat/modules/customer_groups/index.js"
@@ -269,6 +275,8 @@
       ],
       "default": "./dist/compat/modules/customer_groups/*.js"
     },
+    "./modules/customer_groups/i18n/*.json": "./src/compat/locales/customer_groups/*.json",
+    "./modules/customer_groups/migrations/*.json": "./src/compat/migration-snapshots/customer_groups/*.json",
     "./modules/availability": {
       "types": "./src/compat/modules/availability/index.ts",
       "default": "./dist/compat/modules/availability/index.js"
@@ -288,6 +296,8 @@
       ],
       "default": "./dist/compat/modules/availability/*.js"
     },
+    "./modules/availability/i18n/*.json": "./src/compat/locales/availability/*.json",
+    "./modules/availability/migrations/*.json": "./src/compat/migration-snapshots/availability/*.json",
     "./modules/assisted_selling": {
       "types": "./src/compat/modules/assisted_selling/index.ts",
       "default": "./dist/compat/modules/assisted_selling/index.js"
@@ -307,6 +317,8 @@
       ],
       "default": "./dist/compat/modules/assisted_selling/*.js"
     },
+    "./modules/assisted_selling/i18n/*.json": "./src/compat/locales/assisted_selling/*.json",
+    "./modules/assisted_selling/migrations/*.json": "./src/compat/migration-snapshots/assisted_selling/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"

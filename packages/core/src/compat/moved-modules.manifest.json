@@ -1,6 +1,7 @@
 [
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/index",
@@ -12,6 +13,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/acl",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/acl",
@@ -23,6 +25,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/api/settings/[storeId]/route",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/api/settings/[storeId]/route",
@@ -34,6 +37,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/commands/settings",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/commands/settings",
@@ -45,6 +49,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/commands/shared",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/commands/shared",
@@ -56,6 +61,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/data/entities",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/data/entities",
@@ -67,6 +73,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/data/validators",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/data/validators",
@@ -78,6 +85,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/events",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/events",
@@ -88,7 +96,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/i18n/de.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/i18n/de.json",
+    "shimFile": "src/compat/locales/assisted_selling/de.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/i18n/en.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/i18n/en.json",
+    "shimFile": "src/compat/locales/assisted_selling/en.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/i18n/es.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/i18n/es.json",
+    "shimFile": "src/compat/locales/assisted_selling/es.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/i18n/ko.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/i18n/ko.json",
+    "shimFile": "src/compat/locales/assisted_selling/ko.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/i18n/pl.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/i18n/pl.json",
+    "shimFile": "src/compat/locales/assisted_selling/pl.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/index",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/index",
@@ -100,6 +169,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/lib/settings",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/lib/settings",
@@ -110,7 +180,32 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/migrations/.snapshot-open-mercato.json",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/assisted_selling/.snapshot-open-mercato.json",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/assisted_selling/migrations/Migration20261119231459_assisted_selling",
+    "kind": "module",
+    "moduleId": "assisted_selling",
+    "package": "@open-mercato/assisted-selling",
+    "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/migrations/Migration20261119231459_assisted_selling",
+    "shimFile": "src/compat/modules/assisted_selling/migrations/Migration20261119231459_assisted_selling.ts",
+    "targetFile": "../assisted-selling/src/modules/assisted_selling/migrations/Migration20261119231459_assisted_selling.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/assisted_selling/setup",
+    "kind": "module",
     "moduleId": "assisted_selling",
     "package": "@open-mercato/assisted-selling",
     "newSpecifier": "@open-mercato/assisted-selling/modules/assisted_selling/setup",
@@ -122,6 +217,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/index",
@@ -133,6 +229,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/acl",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/acl",
@@ -144,6 +241,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/api/check/route",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/api/check/route",
@@ -155,6 +253,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/api/openapi",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/api/openapi",
@@ -166,6 +265,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/api/policies/resolve-preview/route",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/api/policies/resolve-preview/route",
@@ -177,6 +277,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/api/policies/route",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/api/policies/route",
@@ -188,6 +289,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/check/page",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/check/page",
@@ -199,6 +301,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/check/page.meta",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/check/page.meta",
@@ -210,6 +313,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/[id]/page",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/[id]/page",
@@ -221,6 +325,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/[id]/page.meta",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/[id]/page.meta",
@@ -232,6 +337,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/create/page",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/create/page",
@@ -243,6 +349,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/create/page.meta",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/create/page.meta",
@@ -254,6 +361,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/formGroups",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/formGroups",
@@ -265,6 +373,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/page",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/page",
@@ -276,6 +385,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/page.meta",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/page.meta",
@@ -287,6 +397,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/policyPayload",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/policyPayload",
@@ -298,6 +409,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/ResolutionPreviewPanel",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/ResolutionPreviewPanel",
@@ -309,6 +421,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/ScopeFields",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/ScopeFields",
@@ -320,6 +433,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/backend/availability/policies/StockManagedField",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/backend/availability/policies/StockManagedField",
@@ -331,6 +445,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/commands/policies",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/commands/policies",
@@ -342,6 +457,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/commands/scope",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/commands/scope",
@@ -353,6 +469,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/data/entities",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/data/entities",
@@ -364,6 +481,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/data/validators",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/data/validators",
@@ -375,6 +493,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/di",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/di",
@@ -386,6 +505,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/events",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/events",
@@ -396,7 +516,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/i18n/de.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/i18n/de.json",
+    "shimFile": "src/compat/locales/availability/de.json",
+    "targetFile": "../availability/src/modules/availability/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/i18n/en.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/i18n/en.json",
+    "shimFile": "src/compat/locales/availability/en.json",
+    "targetFile": "../availability/src/modules/availability/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/i18n/es.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/i18n/es.json",
+    "shimFile": "src/compat/locales/availability/es.json",
+    "targetFile": "../availability/src/modules/availability/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/i18n/ko.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/i18n/ko.json",
+    "shimFile": "src/compat/locales/availability/ko.json",
+    "targetFile": "../availability/src/modules/availability/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/i18n/pl.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/i18n/pl.json",
+    "shimFile": "src/compat/locales/availability/pl.json",
+    "targetFile": "../availability/src/modules/availability/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/availability/index",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/index",
@@ -408,6 +589,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/lib/catalogTarget",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/lib/catalogTarget",
@@ -419,6 +601,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/lib/organizationScope",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/lib/organizationScope",
@@ -430,6 +613,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/lib/policyResolution",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/lib/policyResolution",
@@ -441,6 +625,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/lib/quantityRules",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/lib/quantityRules",
@@ -452,6 +637,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/availability/lib/tryResolve",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/lib/tryResolve",
@@ -462,7 +648,44 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/availability/migrations/.snapshot-open-mercato.json",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/availability/.snapshot-open-mercato.json",
+    "targetFile": "../availability/src/modules/availability/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/availability/migrations/Migration20260922095844_availability",
+    "kind": "module",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/migrations/Migration20260922095844_availability",
+    "shimFile": "src/compat/modules/availability/migrations/Migration20260922095844_availability.ts",
+    "targetFile": "../availability/src/modules/availability/migrations/Migration20260922095844_availability.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/availability/migrations/Migration20260930120000_availability",
+    "kind": "module",
+    "moduleId": "availability",
+    "package": "@open-mercato/availability",
+    "newSpecifier": "@open-mercato/availability/modules/availability/migrations/Migration20260930120000_availability",
+    "shimFile": "src/compat/modules/availability/migrations/Migration20260930120000_availability.ts",
+    "targetFile": "../availability/src/modules/availability/migrations/Migration20260930120000_availability.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/availability/setup",
+    "kind": "module",
     "moduleId": "availability",
     "package": "@open-mercato/availability",
     "newSpecifier": "@open-mercato/availability/modules/availability/setup",
@@ -474,6 +697,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/index",
@@ -485,6 +709,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/acl",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/acl",
@@ -496,6 +721,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/lines/[lineId]/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/lines/[lineId]/route",
@@ -507,6 +733,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/lines/bulk/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/lines/bulk/route",
@@ -518,6 +745,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/lines/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/lines/route",
@@ -529,6 +757,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/merge/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/merge/route",
@@ -540,6 +769,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/promotions/[id]/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/promotions/[id]/route",
@@ -551,6 +781,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/promotions/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/promotions/route",
@@ -562,6 +793,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/route",
@@ -573,6 +805,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/api/current/undo-merge/route",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/api/current/undo-merge/route",
@@ -584,6 +817,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/commands/cart",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/commands/cart",
@@ -595,6 +829,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/commands/lines",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/commands/lines",
@@ -606,6 +841,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/commands/lock",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/commands/lock",
@@ -617,6 +853,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/commands/merge",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/commands/merge",
@@ -628,6 +865,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/commands/promotions",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/commands/promotions",
@@ -639,6 +877,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/data/entities",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/data/entities",
@@ -650,6 +889,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/data/validators",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/data/validators",
@@ -661,6 +901,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/di",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/di",
@@ -672,6 +913,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/encryption",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/encryption",
@@ -683,6 +925,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/events",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/events",
@@ -693,7 +936,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/i18n/de.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/i18n/de.json",
+    "shimFile": "src/compat/locales/cart/de.json",
+    "targetFile": "../cart/src/modules/cart/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/i18n/en.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/i18n/en.json",
+    "shimFile": "src/compat/locales/cart/en.json",
+    "targetFile": "../cart/src/modules/cart/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/i18n/es.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/i18n/es.json",
+    "shimFile": "src/compat/locales/cart/es.json",
+    "targetFile": "../cart/src/modules/cart/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/i18n/ko.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/i18n/ko.json",
+    "shimFile": "src/compat/locales/cart/ko.json",
+    "targetFile": "../cart/src/modules/cart/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/i18n/pl.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/i18n/pl.json",
+    "shimFile": "src/compat/locales/cart/pl.json",
+    "targetFile": "../cart/src/modules/cart/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/cart/index",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/index",
@@ -705,6 +1009,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/cartActivity",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/cartActivity",
@@ -716,6 +1021,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/cartService",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/cartService",
@@ -727,6 +1033,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/cartView",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/cartView",
@@ -738,6 +1045,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/currentCartRoute",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/currentCartRoute",
@@ -749,6 +1057,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/exactPricing",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/exactPricing",
@@ -760,6 +1069,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/idempotency",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/idempotency",
@@ -771,6 +1081,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/lineMutationLock",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/lineMutationLock",
@@ -782,6 +1093,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/lockGuard",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/lockGuard",
@@ -793,6 +1105,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/promotionContext",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/promotionContext",
@@ -804,6 +1117,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/promotionRateLimit",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/promotionRateLimit",
@@ -815,6 +1129,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/quantity",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/quantity",
@@ -826,6 +1141,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/queues",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/queues",
@@ -837,6 +1153,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/rateLimit",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/rateLimit",
@@ -848,6 +1165,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/reprice",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/reprice",
@@ -859,6 +1177,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/routeContext",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/routeContext",
@@ -870,6 +1189,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/scheduling",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/scheduling",
@@ -881,6 +1201,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/sweepConfig",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/sweepConfig",
@@ -892,6 +1213,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/sweepers",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/sweepers",
@@ -903,6 +1225,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/token",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/token",
@@ -914,6 +1237,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/triggers",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/triggers",
@@ -925,6 +1249,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/visibility",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/visibility",
@@ -936,6 +1261,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/lib/warningMessages",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/lib/warningMessages",
@@ -946,7 +1272,44 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/cart/migrations/.snapshot-open-mercato.json",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/cart/.snapshot-open-mercato.json",
+    "targetFile": "../cart/src/modules/cart/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/cart/migrations/Migration20261014231017_cart",
+    "kind": "module",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/migrations/Migration20261014231017_cart",
+    "shimFile": "src/compat/modules/cart/migrations/Migration20261014231017_cart.ts",
+    "targetFile": "../cart/src/modules/cart/migrations/Migration20261014231017_cart.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/cart/migrations/Migration20261027113555_cart",
+    "kind": "module",
+    "moduleId": "cart",
+    "package": "@open-mercato/cart",
+    "newSpecifier": "@open-mercato/cart/modules/cart/migrations/Migration20261027113555_cart",
+    "shimFile": "src/compat/modules/cart/migrations/Migration20261027113555_cart.ts",
+    "targetFile": "../cart/src/modules/cart/migrations/Migration20261027113555_cart.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/cart/setup",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/setup",
@@ -958,6 +1321,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/upgrades",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/upgrades",
@@ -969,6 +1333,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/upgrades/0.9.1-register-sweeper-schedules",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/upgrades/0.9.1-register-sweeper-schedules",
@@ -980,6 +1345,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/workers/expire.worker",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/workers/expire.worker",
@@ -991,6 +1357,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/workers/mark-abandoned.worker",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/workers/mark-abandoned.worker",
@@ -1002,6 +1369,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/workers/purge-expired.worker",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/workers/purge-expired.worker",
@@ -1013,6 +1381,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/cart/workers/release-stale-locks.worker",
+    "kind": "module",
     "moduleId": "cart",
     "package": "@open-mercato/cart",
     "newSpecifier": "@open-mercato/cart/modules/cart/workers/release-stale-locks.worker",
@@ -1024,6 +1393,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/index",
@@ -1035,6 +1405,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/acl",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/acl",
@@ -1046,6 +1417,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/[id]/terms/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/[id]/terms/route",
@@ -1057,6 +1429,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/crud",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/crud",
@@ -1068,6 +1441,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/explain-terms/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/explain-terms/route",
@@ -1079,6 +1453,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/memberships/crud",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/memberships/crud",
@@ -1090,6 +1465,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/memberships/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/memberships/route",
@@ -1101,6 +1477,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/price-kinds/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/price-kinds/route",
@@ -1112,6 +1489,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/reconcile/adopt/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/reconcile/adopt/route",
@@ -1123,6 +1501,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/reconcile/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/reconcile/route",
@@ -1134,6 +1513,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/reorder/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/reorder/route",
@@ -1145,6 +1525,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/customer-groups/route",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/customer-groups/route",
@@ -1156,6 +1537,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/api/openapi",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/api/openapi",
@@ -1167,6 +1549,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/[id]/edit/page",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/[id]/edit/page",
@@ -1178,6 +1561,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/[id]/edit/page.meta",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/[id]/edit/page.meta",
@@ -1189,6 +1573,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/create/page",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/create/page",
@@ -1200,6 +1585,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/create/page.meta",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/create/page.meta",
@@ -1211,6 +1597,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/orphans/page",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/orphans/page",
@@ -1222,6 +1609,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/orphans/page.meta",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/orphans/page.meta",
@@ -1233,6 +1621,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/page",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/page",
@@ -1244,6 +1633,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/backend/customer-groups/page.meta",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/backend/customer-groups/page.meta",
@@ -1255,6 +1645,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/cli",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/cli",
@@ -1266,6 +1657,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/commands/reorderGroups",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/commands/reorderGroups",
@@ -1277,6 +1669,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/customerGroupAssortmentScope",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/customerGroupAssortmentScope",
@@ -1288,6 +1681,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/CustomerGroupDefaultField",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/CustomerGroupDefaultField",
@@ -1299,6 +1693,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/CustomerGroupParentField",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/CustomerGroupParentField",
@@ -1310,6 +1705,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsPriceKindField",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/CustomerGroupTermsPriceKindField",
@@ -1321,6 +1717,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/CustomerGroupTermsSection",
@@ -1332,6 +1729,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/customerGroupTree",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/customerGroupTree",
@@ -1343,6 +1741,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/GroupPickerField",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/GroupPickerField",
@@ -1354,6 +1753,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/components/OrphanBanner",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/components/OrphanBanner",
@@ -1365,6 +1765,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/data/entities",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/data/entities",
@@ -1376,6 +1777,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/data/validators",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/data/validators",
@@ -1387,6 +1789,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/di",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/di",
@@ -1398,6 +1801,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/events",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/events",
@@ -1408,7 +1812,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/i18n/de.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/i18n/de.json",
+    "shimFile": "src/compat/locales/customer_groups/de.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/i18n/en.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/i18n/en.json",
+    "shimFile": "src/compat/locales/customer_groups/en.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/i18n/es.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/i18n/es.json",
+    "shimFile": "src/compat/locales/customer_groups/es.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/i18n/ko.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/i18n/ko.json",
+    "shimFile": "src/compat/locales/customer_groups/ko.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/i18n/pl.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/i18n/pl.json",
+    "shimFile": "src/compat/locales/customer_groups/pl.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/index",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/index",
@@ -1420,6 +1885,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/createConflictRecheck",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/createConflictRecheck",
@@ -1431,6 +1897,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/customerScope",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/customerScope",
@@ -1442,6 +1909,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/groupEvents",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/groupEvents",
@@ -1453,6 +1921,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/groupLock",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/groupLock",
@@ -1464,6 +1933,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/priceKindScope",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/priceKindScope",
@@ -1475,6 +1945,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/lib/reconcile",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/lib/reconcile",
@@ -1485,7 +1956,116 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/.snapshot-open-mercato.json",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/customer_groups/.snapshot-open-mercato.json",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20260922095316_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20260922095316_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20260922095316_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20260922095316_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20260922103033_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20260922103033_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20260922103033_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20260922103033_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20260922105444_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20260922105444_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20260922105444_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20260922105444_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20260923193330_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20260923193330_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20260923193330_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20260923193330_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20260929083000_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20260929083000_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20260929083000_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20260929083000_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20261005110250_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20261005110250_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20261005110250_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20261005110250_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20261014082519_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20261014082519_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20261014082519_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20261014082519_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/customer_groups/migrations/Migration20261119194500_customer_groups",
+    "kind": "module",
+    "moduleId": "customer_groups",
+    "package": "@open-mercato/customer-groups",
+    "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/migrations/Migration20261119194500_customer_groups",
+    "shimFile": "src/compat/modules/customer_groups/migrations/Migration20261119194500_customer_groups.ts",
+    "targetFile": "../customer-groups/src/modules/customer_groups/migrations/Migration20261119194500_customer_groups.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/services/customerGroupsService",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/services/customerGroupsService",
@@ -1497,6 +2077,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/services/customerGroupsService.typecheck",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/services/customerGroupsService.typecheck",
@@ -1508,6 +2089,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/setup",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/setup",
@@ -1519,6 +2101,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/widgets/injection-table",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/widgets/injection-table",
@@ -1530,6 +2113,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/widgets/injection/group-picker-field/widget",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/widgets/injection/group-picker-field/widget",
@@ -1541,6 +2125,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/widgets/injection/person-groups-explain-terms",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/widgets/injection/person-groups-explain-terms",
@@ -1552,6 +2137,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/widgets/injection/person-groups-tab",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/widgets/injection/person-groups-tab",
@@ -1563,6 +2149,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/customer_groups/widgets/injection/person-groups-tab/widget",
+    "kind": "module",
     "moduleId": "customer_groups",
     "package": "@open-mercato/customer-groups",
     "newSpecifier": "@open-mercato/customer-groups/modules/customer_groups/widgets/injection/person-groups-tab/widget",
@@ -1574,6 +2161,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/index",
@@ -1585,6 +2173,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/acl",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/acl",
@@ -1596,6 +2185,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/domain-mappings/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/domain-mappings/route",
@@ -1607,6 +2197,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/openapi",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/openapi",
@@ -1618,6 +2209,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/store-channel-bindings/[id]/assortment-count/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/store-channel-bindings/[id]/assortment-count/route",
@@ -1629,6 +2221,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/store-channel-bindings/crud",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/store-channel-bindings/crud",
@@ -1640,6 +2233,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/store-channel-bindings/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/store-channel-bindings/route",
@@ -1651,6 +2245,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/store-domain-bindings/crud",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/store-domain-bindings/crud",
@@ -1662,6 +2257,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/store-domain-bindings/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/store-domain-bindings/route",
@@ -1673,6 +2269,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/categories/[slug]/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/categories/[slug]/route",
@@ -1684,6 +2281,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/categories/openapiSchemas",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/categories/openapiSchemas",
@@ -1695,6 +2293,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/categories/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/categories/route",
@@ -1706,6 +2305,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/context/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/context/route",
@@ -1717,6 +2317,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/products/[idOrHandle]/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/products/[idOrHandle]/route",
@@ -1728,6 +2329,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/products/openapiSchemas",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/products/openapiSchemas",
@@ -1739,6 +2341,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/products/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/products/route",
@@ -1750,6 +2353,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/search/suggest/openapiSchemas",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/search/suggest/openapiSchemas",
@@ -1761,6 +2365,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/search/suggest/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/search/suggest/route",
@@ -1772,6 +2377,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/storefront/storefrontRouteSupport",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/storefront/storefrontRouteSupport",
@@ -1783,6 +2389,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/stores/[id]/branding/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/stores/[id]/branding/route",
@@ -1794,6 +2401,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/stores/[id]/preview-branding/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/stores/[id]/preview-branding/route",
@@ -1805,6 +2413,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/stores/crud",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/stores/crud",
@@ -1816,6 +2425,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/api/stores/route",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/api/stores/route",
@@ -1827,6 +2437,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/backend/config/ecommerce/[id]/page",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/backend/config/ecommerce/[id]/page",
@@ -1838,6 +2449,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/backend/config/ecommerce/[id]/page.meta",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/backend/config/ecommerce/[id]/page.meta",
@@ -1849,6 +2461,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/backend/config/ecommerce/page",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/backend/config/ecommerce/page",
@@ -1860,6 +2473,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/backend/config/ecommerce/page.meta",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/backend/config/ecommerce/page.meta",
@@ -1871,6 +2485,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/commands/stores",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/commands/stores",
@@ -1882,6 +2497,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/ChannelAssortmentCount",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/ChannelAssortmentCount",
@@ -1893,6 +2509,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/ChannelBindingFormSections",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/ChannelBindingFormSections",
@@ -1904,6 +2521,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/ChannelLookupPicker",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/ChannelLookupPicker",
@@ -1915,6 +2533,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/channelLookups",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/channelLookups",
@@ -1926,6 +2545,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/DomainStatusWarning",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/DomainStatusWarning",
@@ -1937,6 +2557,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeAdmin",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeAdmin",
@@ -1948,6 +2569,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreAvailabilityDefaultsSection",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreAvailabilityDefaultsSection",
@@ -1959,6 +2581,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreBrandingControls",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreBrandingControls",
@@ -1970,6 +2593,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeBrandingForm",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeBrandingForm",
@@ -1981,6 +2605,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreBrandingPreview",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreBrandingPreview",
@@ -1992,6 +2617,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreBrandingTab",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreBrandingTab",
@@ -2003,6 +2629,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreChannelBindingDialog",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreChannelBindingDialog",
@@ -2014,6 +2641,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeChannels",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeChannels",
@@ -2025,6 +2653,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreChannelsTab",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreChannelsTab",
@@ -2036,6 +2665,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreCreateDialog",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreCreateDialog",
@@ -2047,6 +2677,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreDomainBindingDialog",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreDomainBindingDialog",
@@ -2058,6 +2689,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeDomains",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeDomains",
@@ -2069,6 +2701,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreDomainsTab",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreDomainsTab",
@@ -2080,6 +2713,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreEditPage",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreEditPage",
@@ -2091,6 +2725,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeEditTabs",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeEditTabs",
@@ -2102,6 +2737,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeGeneral",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeGeneral",
@@ -2113,6 +2749,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreGeneralTab",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreGeneralTab",
@@ -2124,6 +2761,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreListPage",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreListPage",
@@ -2135,6 +2773,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/storeSeo",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/storeSeo",
@@ -2146,6 +2785,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreSeoTab",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreSeoTab",
@@ -2157,6 +2797,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/StoreStatusBadge",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/StoreStatusBadge",
@@ -2168,6 +2809,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/useChannelAssortmentCount",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/useChannelAssortmentCount",
@@ -2179,6 +2821,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/components/useStoreAccess",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/components/useStoreAccess",
@@ -2190,6 +2833,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/data/enrichers",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/data/enrichers",
@@ -2201,6 +2845,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/data/entities",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/data/entities",
@@ -2212,6 +2857,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/data/validators",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/data/validators",
@@ -2223,6 +2869,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/di",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/di",
@@ -2234,6 +2881,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/events",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/events",
@@ -2244,7 +2892,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/i18n/de.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/i18n/de.json",
+    "shimFile": "src/compat/locales/ecommerce/de.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/i18n/en.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/i18n/en.json",
+    "shimFile": "src/compat/locales/ecommerce/en.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/i18n/es.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/i18n/es.json",
+    "shimFile": "src/compat/locales/ecommerce/es.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/i18n/ko.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/i18n/ko.json",
+    "shimFile": "src/compat/locales/ecommerce/ko.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/i18n/pl.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/i18n/pl.json",
+    "shimFile": "src/compat/locales/ecommerce/pl.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/index",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/index",
@@ -2256,6 +2965,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/assortmentCount",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/assortmentCount",
@@ -2267,6 +2977,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/brandingStyles",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/brandingStyles",
@@ -2278,6 +2989,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/buyerContext",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/buyerContext",
@@ -2289,6 +3001,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/cacheInvalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/cacheInvalidation",
@@ -2300,6 +3013,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/cacheKeys",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/cacheKeys",
@@ -2311,6 +3025,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/constants",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/constants",
@@ -2322,6 +3037,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/createConflictRecheck",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/createConflictRecheck",
@@ -2333,6 +3049,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/crudEvents",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/crudEvents",
@@ -2344,6 +3061,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/crudSupport",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/crudSupport",
@@ -2355,6 +3073,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/domainBindingRebind",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/domainBindingRebind",
@@ -2366,6 +3085,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/domainMappingSummaries",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/domainMappingSummaries",
@@ -2377,6 +3097,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/exclusiveFlag",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/exclusiveFlag",
@@ -2388,6 +3109,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/references",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/references",
@@ -2399,6 +3121,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/seedDraftStore",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/seedDraftStore",
@@ -2410,6 +3133,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeBindingCascade",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeBindingCascade",
@@ -2421,6 +3145,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeBranding",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeBranding",
@@ -2432,6 +3157,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeBrandingRoute",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeBrandingRoute",
@@ -2443,6 +3169,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeContext",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeContext",
@@ -2454,6 +3181,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeContextService",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeContextService",
@@ -2465,6 +3193,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontCatalogSupport",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontCatalogSupport",
@@ -2476,6 +3205,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontCategories",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontCategories",
@@ -2487,6 +3217,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontCategoryCache",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontCategoryCache",
@@ -2498,6 +3229,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontDetail",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontDetail",
@@ -2509,6 +3241,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontFacets",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontFacets",
@@ -2520,6 +3253,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontOptionFilter",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontOptionFilter",
@@ -2531,6 +3265,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontPricing",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontPricing",
@@ -2542,6 +3277,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontProductCache",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontProductCache",
@@ -2553,6 +3289,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontProducts",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontProducts",
@@ -2564,6 +3301,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontProductScope",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontProductScope",
@@ -2575,6 +3313,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontQuery",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontQuery",
@@ -2586,6 +3325,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontRateLimit",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontRateLimit",
@@ -2597,6 +3337,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontSearch",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontSearch",
@@ -2608,6 +3349,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storefrontSearchCache",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storefrontSearchCache",
@@ -2619,6 +3361,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeLocale",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeLocale",
@@ -2630,6 +3373,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/storeNotifications",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/storeNotifications",
@@ -2641,6 +3385,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/subscriberSupport",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/subscriberSupport",
@@ -2652,6 +3397,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/lib/types",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/lib/types",
@@ -2662,7 +3408,44 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/migrations/.snapshot-open-mercato.json",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/ecommerce/.snapshot-open-mercato.json",
+    "targetFile": "../ecommerce/src/modules/ecommerce/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/migrations/Migration20261005113233_ecommerce",
+    "kind": "module",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/migrations/Migration20261005113233_ecommerce",
+    "shimFile": "src/compat/modules/ecommerce/migrations/Migration20261005113233_ecommerce.ts",
+    "targetFile": "../ecommerce/src/modules/ecommerce/migrations/Migration20261005113233_ecommerce.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/ecommerce/migrations/Migration20261006112733_ecommerce",
+    "kind": "module",
+    "moduleId": "ecommerce",
+    "package": "@open-mercato/ecommerce",
+    "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/migrations/Migration20261006112733_ecommerce",
+    "shimFile": "src/compat/modules/ecommerce/migrations/Migration20261006112733_ecommerce.ts",
+    "targetFile": "../ecommerce/src/modules/ecommerce/migrations/Migration20261006112733_ecommerce.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/notifications",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/notifications",
@@ -2674,6 +3457,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/notifications.client",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/notifications.client",
@@ -2685,6 +3469,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/search",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/search",
@@ -2696,6 +3481,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/setup",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/setup",
@@ -2707,6 +3493,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/assortment-empty-notifications",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/assortment-empty-notifications",
@@ -2718,6 +3505,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/availability-policy-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/availability-policy-cache-invalidation",
@@ -2729,6 +3517,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/catalog-category-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/catalog-category-cache-invalidation",
@@ -2740,6 +3529,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/catalog-price-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/catalog-price-cache-invalidation",
@@ -2751,6 +3541,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/catalog-product-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/catalog-product-cache-invalidation",
@@ -2762,6 +3553,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/catalog-variant-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/catalog-variant-cache-invalidation",
@@ -2773,6 +3565,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/customer-group-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/customer-group-cache-invalidation",
@@ -2784,6 +3577,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/customer-group-membership-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/customer-group-membership-cache-invalidation",
@@ -2795,6 +3589,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/customer-group-terms-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/customer-group-terms-cache-invalidation",
@@ -2806,6 +3601,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/customer-user-deleted-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/customer-user-deleted-cache-invalidation",
@@ -2817,6 +3613,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/customer-user-updated-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/customer-user-updated-cache-invalidation",
@@ -2828,6 +3625,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/domain-binding-rebind",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/domain-binding-rebind",
@@ -2839,6 +3637,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/domain-mapping-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/domain-mapping-cache-invalidation",
@@ -2850,6 +3649,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/sales-channel-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/sales-channel-cache-invalidation",
@@ -2861,6 +3661,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/store-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/store-cache-invalidation",
@@ -2872,6 +3673,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/store-channel-binding-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/store-channel-binding-cache-invalidation",
@@ -2883,6 +3685,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/store-domain-binding-cache-invalidation",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/store-domain-binding-cache-invalidation",
@@ -2894,6 +3697,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/subscribers/store-notifications",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/subscribers/store-notifications",
@@ -2905,6 +3709,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/upgrades",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/upgrades",
@@ -2916,6 +3721,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/ecommerce/upgrades/0.9.1-seed-draft-store",
+    "kind": "module",
     "moduleId": "ecommerce",
     "package": "@open-mercato/ecommerce",
     "newSpecifier": "@open-mercato/ecommerce/modules/ecommerce/upgrades/0.9.1-seed-draft-store",
@@ -2927,6 +3733,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/index",
@@ -2938,6 +3745,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/acl",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/acl",
@@ -2949,6 +3757,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/[id]/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/[id]/route",
@@ -2960,6 +3769,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/[id]/tree/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/[id]/tree/route",
@@ -2971,6 +3781,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/[id]/generate/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/[id]/generate/route",
@@ -2982,6 +3793,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/[id]/generated/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/[id]/generated/route",
@@ -2993,6 +3805,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/release/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/release/route",
@@ -3004,6 +3817,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/reserve/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/reserve/route",
@@ -3015,6 +3829,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/route",
@@ -3026,6 +3841,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/use/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/use/route",
@@ -3037,6 +3853,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/codes/validate/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/codes/validate/route",
@@ -3048,6 +3865,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/dynamic-labels/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/dynamic-labels/route",
@@ -3059,6 +3877,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/evaluate/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/evaluate/route",
@@ -3070,6 +3889,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/free-products/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/free-products/route",
@@ -3081,6 +3901,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/openapi",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/openapi",
@@ -3092,6 +3913,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/order/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/order/route",
@@ -3103,6 +3925,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/product-page/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/product-page/route",
@@ -3114,6 +3937,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/route",
@@ -3125,6 +3949,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/usage/register/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/usage/register/route",
@@ -3136,6 +3961,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/api/usage/revert/route",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/api/usage/revert/route",
@@ -3147,6 +3973,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/[id]/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/[id]/page",
@@ -3158,6 +3985,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/[id]/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/[id]/page.meta",
@@ -3169,6 +3997,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/create/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/create/page",
@@ -3180,6 +4009,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/create/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/create/page.meta",
@@ -3191,6 +4021,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/page",
@@ -3202,6 +4033,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/codes/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/codes/page.meta",
@@ -3213,6 +4045,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/[id]/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/[id]/page",
@@ -3224,6 +4057,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/[id]/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/[id]/page.meta",
@@ -3235,6 +4069,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/create/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/create/page",
@@ -3246,6 +4081,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/create/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/create/page.meta",
@@ -3257,6 +4093,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/page",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/page",
@@ -3268,6 +4105,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/backend/promotions/page.meta",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/backend/promotions/page.meta",
@@ -3279,6 +4117,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/commands/codes",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/commands/codes",
@@ -3290,6 +4129,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/commands/promotions",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/commands/promotions",
@@ -3301,6 +4141,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/commands/rule-tree",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/commands/rule-tree",
@@ -3312,6 +4153,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/commands/shared",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/commands/shared",
@@ -3323,6 +4165,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/commands/usage",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/commands/usage",
@@ -3334,6 +4177,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/BenefitCard",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/BenefitCard",
@@ -3345,6 +4189,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/benefitEcho",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/benefitEcho",
@@ -3356,6 +4201,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/benefitLimits",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/benefitLimits",
@@ -3367,6 +4213,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/codeFormFields",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/codeFormFields",
@@ -3378,6 +4225,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/GeneratedCodesModal",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/GeneratedCodesModal",
@@ -3389,6 +4237,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/promotionDates",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/promotionDates",
@@ -3400,6 +4249,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/promotionFormFields",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/promotionFormFields",
@@ -3411,6 +4261,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/RuleCard",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/RuleCard",
@@ -3422,6 +4273,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/RuleFieldInput",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/RuleFieldInput",
@@ -3433,6 +4285,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/ruleFieldSpecs",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/ruleFieldSpecs",
@@ -3444,6 +4297,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/RuleGroupNode",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/RuleGroupNode",
@@ -3455,6 +4309,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/RuleTreeBuilder",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/RuleTreeBuilder",
@@ -3466,6 +4321,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/ruleTreeReducer",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/ruleTreeReducer",
@@ -3477,6 +4333,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/components/ruleTreeTypes",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/components/ruleTreeTypes",
@@ -3488,6 +4345,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/data/entities",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/data/entities",
@@ -3499,6 +4357,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/data/validators",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/data/validators",
@@ -3510,6 +4369,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/di",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/di",
@@ -3521,6 +4381,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/events",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/events",
@@ -3531,7 +4392,68 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/i18n/de.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/i18n/de.json",
+    "shimFile": "src/compat/locales/promotions/de.json",
+    "targetFile": "../promotions/src/modules/promotions/i18n/de.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/i18n/en.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/i18n/en.json",
+    "shimFile": "src/compat/locales/promotions/en.json",
+    "targetFile": "../promotions/src/modules/promotions/i18n/en.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/i18n/es.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/i18n/es.json",
+    "shimFile": "src/compat/locales/promotions/es.json",
+    "targetFile": "../promotions/src/modules/promotions/i18n/es.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/i18n/ko.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/i18n/ko.json",
+    "shimFile": "src/compat/locales/promotions/ko.json",
+    "targetFile": "../promotions/src/modules/promotions/i18n/ko.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/i18n/pl.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/i18n/pl.json",
+    "shimFile": "src/compat/locales/promotions/pl.json",
+    "targetFile": "../promotions/src/modules/promotions/i18n/pl.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/promotions/index",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/index",
@@ -3543,6 +4465,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/buyer-visibility",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/buyer-visibility",
@@ -3554,6 +4477,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/code-service",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/code-service",
@@ -3565,6 +4489,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/effect-resolvers",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/effect-resolvers",
@@ -3576,6 +4501,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/evaluation-engine",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/evaluation-engine",
@@ -3587,6 +4513,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/promotion-usage-service",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/promotion-usage-service",
@@ -3598,6 +4525,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/promotions-service",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/promotions-service",
@@ -3609,6 +4537,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/queues",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/queues",
@@ -3620,6 +4549,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/rule-evaluators",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/rule-evaluators",
@@ -3631,6 +4561,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/scheduling",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/scheduling",
@@ -3642,6 +4573,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/types",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/types",
@@ -3653,6 +4585,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/lib/unit-selection",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/lib/unit-selection",
@@ -3663,7 +4596,56 @@
     "useServer": false
   },
   {
+    "kind": "json",
+    "oldSpecifier": "@open-mercato/core/modules/promotions/migrations/.snapshot-open-mercato.json",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/migrations/.snapshot-open-mercato.json",
+    "shimFile": "src/compat/migration-snapshots/promotions/.snapshot-open-mercato.json",
+    "targetFile": "../promotions/src/modules/promotions/migrations/.snapshot-open-mercato.json",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/promotions/migrations/Migration20261014132951_promotions",
+    "kind": "module",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/migrations/Migration20261014132951_promotions",
+    "shimFile": "src/compat/modules/promotions/migrations/Migration20261014132951_promotions.ts",
+    "targetFile": "../promotions/src/modules/promotions/migrations/Migration20261014132951_promotions.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/promotions/migrations/Migration20261027113557_promotions",
+    "kind": "module",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/migrations/Migration20261027113557_promotions",
+    "shimFile": "src/compat/modules/promotions/migrations/Migration20261027113557_promotions.ts",
+    "targetFile": "../promotions/src/modules/promotions/migrations/Migration20261027113557_promotions.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
+    "oldSpecifier": "@open-mercato/core/modules/promotions/migrations/Migration20261119224920_promotions",
+    "kind": "module",
+    "moduleId": "promotions",
+    "package": "@open-mercato/promotions",
+    "newSpecifier": "@open-mercato/promotions/modules/promotions/migrations/Migration20261119224920_promotions",
+    "shimFile": "src/compat/modules/promotions/migrations/Migration20261119224920_promotions.ts",
+    "targetFile": "../promotions/src/modules/promotions/migrations/Migration20261119224920_promotions.ts",
+    "hasDefault": false,
+    "useClient": false,
+    "useServer": false
+  },
+  {
     "oldSpecifier": "@open-mercato/core/modules/promotions/services/code-generation",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/services/code-generation",
@@ -3675,6 +4657,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/services/code-reservation-sweeper",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/services/code-reservation-sweeper",
@@ -3686,6 +4669,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/services/promotion-cache",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/services/promotion-cache",
@@ -3697,6 +4681,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/setup",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/setup",
@@ -3708,6 +4693,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-code-created",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-code-created",
@@ -3719,6 +4705,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-code-deleted",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-code-deleted",
@@ -3730,6 +4717,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-code-updated",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-code-updated",
@@ -3741,6 +4729,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-created",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-created",
@@ -3752,6 +4741,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-deleted",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-deleted",
@@ -3763,6 +4753,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-updated",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-tree-cache-on-promotion-updated",
@@ -3774,6 +4765,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-usage-counter-cache-on-registered",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-usage-counter-cache-on-registered",
@@ -3785,6 +4777,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/subscribers/invalidate-usage-counter-cache-on-reverted",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/subscribers/invalidate-usage-counter-cache-on-reverted",
@@ -3796,6 +4789,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/upgrades",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/upgrades",
@@ -3807,6 +4801,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/upgrades/0.9.1-register-code-reservation-sweep-schedule",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/upgrades/0.9.1-register-code-reservation-sweep-schedule",
@@ -3818,6 +4813,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/workers/code-generation.worker",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/workers/code-generation.worker",
@@ -3829,6 +4825,7 @@
   },
   {
     "oldSpecifier": "@open-mercato/core/modules/promotions/workers/code-reservation-sweep.worker",
+    "kind": "module",
     "moduleId": "promotions",
     "package": "@open-mercato/promotions",
     "newSpecifier": "@open-mercato/promotions/modules/promotions/workers/code-reservation-sweep.worker",

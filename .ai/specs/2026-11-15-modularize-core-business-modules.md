@@ -958,7 +958,10 @@ root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/cl
 * Exception to the Immediate Thin-Core Dependency Topology: the six packages depend on
   `@open-mercato/core`, as `@open-mercato/checkout` already does, until Catalog, Sales and
   Customers leave core. Core keeps optional peers on them and deprecated re-exports under
-  `src/compat/modules/<id>`; the CLI redirects legacy `from: '@open-mercato/core'` activation.
+  `src/compat/modules/<id>` (migration classes included), plus byte-identical copies of the
+  locale JSON and migration snapshot under `src/compat/{locales,migration-snapshots}/<id>`, so
+  every previously wildcard-reachable subpath except tests still resolves; the CLI redirects
+  legacy `from: '@open-mercato/core'` activation.
 * Move only: the cluster's cross-module entity imports and raw SQL on catalog, sales, customers
   and attachments tables stay; owner-reader decoupling follows per module.
 * `assisted_selling` is assigned to move (closes its keep-or-move question).

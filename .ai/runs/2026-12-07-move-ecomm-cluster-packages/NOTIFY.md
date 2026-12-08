@@ -43,3 +43,6 @@
 ## 2026-12-08T09:53:16Z — moved to upstream
 - Decision (user): after the fork rehearsal, the branch is pushed to `origin` and the PR is opened on `open-mercato/open-mercato`, implementing Phase 3 (Commerce) of `.ai/specs/2026-11-15-modularize-core-business-modules.md`, refs #10144.
 - Upstream main gained 4 commits since the last merge; none touch the moved modules and they merge cleanly.
+
+## 2026-12-08 — legacy JSON and migration subpaths bridged
+- Decision (user), after maintainer review finding 2 on PR #11938: the accepted gap above is closed. `generate-compat-shims.mjs` now also re-exports the migration classes and writes byte-identical copies of the locale JSON and `.snapshot-open-mercato.json` under `packages/core/src/compat/{locales,migration-snapshots}/<id>`, mapped by `./modules/<id>/i18n/*.json` and `./modules/<id>/migrations/*.json` in the core export map. Only tests (never built or published) have no bridge.

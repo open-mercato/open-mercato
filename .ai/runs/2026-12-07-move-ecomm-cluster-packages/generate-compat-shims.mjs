@@ -2,7 +2,16 @@
 // One-off generator for the deprecated `@open-mercato/core/modules/<id>/*` re-export shims
 // created when the eCommerce cluster moved out of @open-mercato/core.
 // Usage (from the repo root): node .ai/runs/2026-12-07-move-ecomm-cluster-packages/generate-compat-shims.mjs
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+//
+// It covers every file the generic core wildcard exports reached before the move:
+// - TypeScript sources, including migrations, get a re-export shim under src/compat/modules/<id>/.
+// - Locale JSON (`i18n/<locale>.json`) and the migration snapshot (`migrations/.snapshot-open-mercato.json`)
+//   get byte-identical copies under src/compat/locales/<id>/ and src/compat/migration-snapshots/<id>/,
+//   which packages/core/package.json maps back to the old `./modules/<id>/i18n/*.json` and
+//   `./modules/<id>/migrations/*.json` subpaths. The copies live outside any `i18n/` or
+//   `src/modules/` directory so translation tooling, generators and the migration runner never see them.
+// Tests (__tests__, __integration__, *.test.*, *.spec.*) are neither built nor published, so they get no bridge.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -22,9 +31,12 @@ const MOVED_MODULES = [
 
 const compatRoot = join(repoRoot, 'packages/core/src/compat')
 const compatModulesRoot = join(compatRoot, 'modules')
+const compatLocalesRoot = join(compatRoot, 'locales')
+const compatSnapshotsRoot = join(compatRoot, 'migration-snapshots')
 const manifestPath = join(compatRoot, 'moved-modules.manifest.json')
+const SNAPSHOT_FILE = '.snapshot-open-mercato.json'
 
-const EXCLUDED_DIRS = new Set(['__tests__', '__integration__', 'migrations', 'node_modules'])
+const EXCLUDED_DIRS = new Set(['__tests__', '__integration__', 'node_modules'])
 
 function isShimCandidate(fileName) {
   if (!/\.(ts|tsx)$/.test(fileName)) return false
@@ -101,6 +113,22 @@ function shimSource({ directives, hasDefault, newSpecifier }) {
 }
 
 rmSync(compatModulesRoot, { recursive: true, force: true })
+rmSync(compatLocalesRoot, { recursive: true, force: true })
+rmSync(compatSnapshotsRoot, { recursive: true, force: true })
+
+function jsonAssets(moduleRoot) {
+  const assets = []
+  const i18nDir = join(moduleRoot, 'i18n')
+  if (existsSync(i18nDir)) {
+    for (const entry of readdirSync(i18nDir).sort()) {
+      if (entry.endsWith('.json')) assets.push({ relFromModule: `i18n/${entry}`, compatDir: 'locales', fileName: entry })
+    }
+  }
+  if (existsSync(join(moduleRoot, 'migrations', SNAPSHOT_FILE))) {
+    assets.push({ relFromModule: `migrations/${SNAPSHOT_FILE}`, compatDir: 'migration-snapshots', fileName: SNAPSHOT_FILE })
+  }
+  return assets
+}
 
 const manifest = []
 const skipped = []
@@ -126,6 +154,7 @@ for (const { moduleId, folder } of MOVED_MODULES) {
     writeFileSync(shimPath, shimSource({ ...analysis, newSpecifier }))
     counts[moduleId] += 1
     const base = {
+      kind: 'module',
       moduleId,
       package: packageName,
       newSpecifier,
@@ -139,6 +168,24 @@ for (const { moduleId, folder } of MOVED_MODULES) {
     if (subpath === 'index') {
       manifest.push({ oldSpecifier: `@open-mercato/core/modules/${moduleId}`, ...base })
     }
+  }
+  for (const { relFromModule, compatDir, fileName } of jsonAssets(moduleRoot)) {
+    const copyPath = join(compatRoot, compatDir, moduleId, fileName)
+    mkdirSync(dirname(copyPath), { recursive: true })
+    copyFileSync(join(moduleRoot, relFromModule), copyPath)
+    counts[moduleId] += 1
+    manifest.push({
+      kind: 'json',
+      oldSpecifier: `@open-mercato/core/modules/${moduleId}/${relFromModule}`,
+      moduleId,
+      package: packageName,
+      newSpecifier: `${packageName}/modules/${moduleId}/${relFromModule}`,
+      shimFile: `src/compat/${compatDir}/${moduleId}/${fileName}`,
+      targetFile: `../${folder}/src/modules/${moduleId}/${relFromModule}`,
+      hasDefault: false,
+      useClient: false,
+      useServer: false,
+    })
   }
 }
 
