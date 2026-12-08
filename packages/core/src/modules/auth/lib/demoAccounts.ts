@@ -21,13 +21,13 @@ function readEnvValue(env: Record<string, string | undefined>, key: string): str
  * runs qualify: production derives random passwords and requires an
  * operator-supplied superadmin password. A role is skipped when its
  * `OM_INIT_*_PASSWORD` override is set, because the page must never reveal a
- * password the operator chose. `OM_LOGIN_DEMO_ACCOUNTS=false` turns the list off.
+ * password the operator chose. `OM_LOGIN_DEMO_ACCOUNTS=true` opts in.
  */
 export function resolveDemoAccountCandidates(
   env: Record<string, string | undefined> = process.env,
 ): DemoAccountCandidate[] {
-  if (readEnvValue(env, 'NODE_ENV').toLowerCase() === 'production') return []
-  if (parseBooleanToken(readEnvValue(env, 'OM_LOGIN_DEMO_ACCOUNTS')) === false) return []
+  if (readEnvValue(env, 'NODE_ENV').toLowerCase() !== 'development') return []
+  if (parseBooleanToken(readEnvValue(env, 'OM_LOGIN_DEMO_ACCOUNTS')) !== true) return []
 
   const superadminEmail = readEnvValue(env, 'OM_INIT_SUPERADMIN_EMAIL') || 'superadmin@acme.com'
   const domain = superadminEmail.split('@')[1] ?? ''

@@ -1,12 +1,18 @@
 /** @jest-environment node */
 
+const tenantId = 'c0d21744-50e1-46ac-bf86-f3e2ab6b78a1'
+const organizationId = '701ab616-9386-4476-add3-bd58020ffaa1'
+const mockFindWithDecryption = jest.fn()
 const authServiceMock = {
-  findUsersByEmail: jest.fn(async (email: string) => [{ id: email, email }]),
   verifyPassword: jest.fn(async (user: { email: string }) => user.email !== 'employee@acme.com'),
 }
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: () => authServiceMock }),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 const originalEnv = { ...process.env }
@@ -29,8 +35,15 @@ describe('GET /api/auth/demo-accounts', () => {
     delete process.env.OM_INIT_ADMIN_PASSWORD
     delete process.env.OM_INIT_EMPLOYEE_EMAIL
     delete process.env.OM_INIT_EMPLOYEE_PASSWORD
-    delete process.env.OM_LOGIN_DEMO_ACCOUNTS
+    process.env.OM_LOGIN_DEMO_ACCOUNTS = 'true'
+    process.env.OM_LOGIN_DEMO_TENANT_ID = tenantId
+    process.env.OM_LOGIN_DEMO_ORGANIZATION_ID = organizationId
     jest.clearAllMocks()
+    mockFindWithDecryption.mockResolvedValue([
+      { email: 'superadmin@acme.com' },
+      { email: 'admin@acme.com' },
+      { email: 'employee@acme.com' },
+    ])
   })
 
   afterAll(() => {
@@ -44,12 +57,34 @@ describe('GET /api/auth/demo-accounts', () => {
   })
 
   it('skips accounts that resolve to more than one user', async () => {
-    authServiceMock.findUsersByEmail.mockImplementation(async (email: string) => (
-      email === 'admin@acme.com' ? [{ id: 'a', email }, { id: 'b', email }] : [{ id: email, email }]
-    ))
+    mockFindWithDecryption.mockResolvedValue([
+      { email: 'superadmin@acme.com' },
+      { email: 'admin@acme.com' },
+      { email: 'admin@acme.com' },
+    ])
     const { GET } = await loadRoute()
     const body = await (await GET()).json()
     expect(body.accounts.map((account: { role: string }) => account.role)).toEqual(['superadmin'])
+  })
+
+  it('queries only the configured tenant and organization', async () => {
+    const { GET } = await loadRoute()
+    await GET()
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId, organizationId, deletedAt: null, isConfirmed: true }),
+      undefined,
+      { tenantId, organizationId },
+    )
+  })
+
+  it('returns an empty list without a configured scope', async () => {
+    delete process.env.OM_LOGIN_DEMO_ORGANIZATION_ID
+    const { GET } = await loadRoute()
+    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
   it('returns an empty list in production without touching the database', async () => {
@@ -57,6 +92,6 @@ describe('GET /api/auth/demo-accounts', () => {
     const { GET } = await loadRoute()
     const body = await (await GET()).json()
     expect(body.accounts).toEqual([])
-    expect(authServiceMock.findUsersByEmail).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

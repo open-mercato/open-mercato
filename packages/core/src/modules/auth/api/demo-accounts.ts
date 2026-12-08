@@ -1,38 +1,54 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
-import { resolveDemoAccountCandidates, type DemoAccountCandidate } from '@open-mercato/core/modules/auth/lib/demoAccounts'
+import { resolveDemoAccountCandidates } from '@open-mercato/core/modules/auth/lib/demoAccounts'
 
 export const metadata = { requireAuth: false }
 
-const cacheTtlMs = 60 * 1000
-let cached: { key: string; expiresAt: number; accounts: DemoAccountCandidate[] } | null = null
+const demoScopeSchema = z.object({
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+})
 
-async function verifyCandidates(candidates: DemoAccountCandidate[]): Promise<DemoAccountCandidate[]> {
-  if (candidates.length === 0) return []
-  const container = await createRequestContainer()
-  const auth = container.resolve<AuthService>('authService')
-  const verified: DemoAccountCandidate[] = []
-  for (const candidate of candidates) {
-    const users = await auth.findUsersByEmail(candidate.email)
-    if (users.length !== 1) continue
-    if (await auth.verifyPassword(users[0], candidate.password)) verified.push(candidate)
-  }
-  return verified
-}
-
-// Development convenience for the login page: lists the seeded accounts that
-// still accept the documented default password. Empty in production, when the
-// operator set OM_INIT_*_PASSWORD, or when the password was changed in the app.
 export async function GET() {
+  const options = { headers: { 'cache-control': 'no-store' } }
   const candidates = resolveDemoAccountCandidates()
-  const key = JSON.stringify(candidates)
-  const now = Date.now()
-  if (!cached || cached.key !== key || cached.expiresAt <= now) {
-    const accounts = await verifyCandidates(candidates).catch(() => [])
-    cached = { key, expiresAt: now + cacheTtlMs, accounts }
+  const scope = demoScopeSchema.safeParse({
+    tenantId: process.env.OM_LOGIN_DEMO_TENANT_ID,
+    organizationId: process.env.OM_LOGIN_DEMO_ORGANIZATION_ID,
+  })
+  if (candidates.length === 0 || !scope.success) return Response.json({ accounts: [] }, options)
+
+  try {
+    const container = await createRequestContainer()
+    const auth = container.resolve<AuthService>('authService')
+    const em = container.resolve<EntityManager>('em')
+    const emails = candidates.map(({ email }) => email)
+    const users = await findWithDecryption(em, User, {
+      ...scope.data,
+      deletedAt: null,
+      isConfirmed: true,
+      $or: [
+        { email: { $in: emails } },
+        { emailHash: { $in: emails.flatMap(emailHashLookupValues) } },
+      ],
+    }, undefined, scope.data)
+    const checked = await Promise.all(candidates.map(async (candidate) => {
+      const matches = users.filter((user) => user.email.toLowerCase() === candidate.email.toLowerCase())
+      if (matches.length !== 1) return null
+      return await auth.verifyPassword(matches[0], candidate.password) ? candidate : null
+    }))
+    return Response.json({ accounts: checked.filter(Boolean) }, options)
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.demo_accounts_failed' })
+    return Response.json({ accounts: [] }, options)
   }
-  return Response.json({ accounts: cached.accounts }, { headers: { 'cache-control': 'no-store' } })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -42,7 +58,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List seeded demo accounts that still use the default password',
       description:
-        'Development only. Returns the superadmin, admin and employee accounts seeded by `mercato init` together with the documented default password, but only for accounts that still accept it. Always empty when NODE_ENV is production, when OM_INIT_*_PASSWORD overrides are set, or when OM_LOGIN_DEMO_ACCOUNTS=false.',
+        'Lists verified demo accounts for the configured tenant and organization when explicitly enabled in development. Returns an empty list when disabled, outside development, or for roles with operator-supplied passwords.',
       responses: [
         { status: 200, description: 'Demo accounts available for one-click sign in', mediaType: 'application/json' },
       ],
