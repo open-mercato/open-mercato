@@ -293,6 +293,9 @@ clone that has never been built.
   rows of a stripped key*).
 - **2026-12-08** — Brought onto current `main`. The dated record moved from
   `BACKWARD_COMPATIBILITY.md` to `UPGRADE_NOTES.md` § Compatibility change records, with an
-  index line left behind (the layout #11665 introduced). OMH-030's context budget therefore
-  stays at `main`'s value. A failed token cleanup for stripped keys is now recorded like the
-  other token-maintenance failures in `upsertIndexRow()`.
+  index line left behind (the layout #11665 introduced). That line still adds 142 bytes to
+  `BACKWARD_COMPATIBILITY.md`, which six standalone-harness cases (OMH-007, OMH-022,
+  OMH-030, OMH-057, OMH-064, OMH-243) read in full; `main` keeps their `maxTotalContextBytes`
+  4 bytes above the measured context, so each cap rises by 142, and so does the OMH-243 value
+  pinned in `markdown-language-context-budget.test.ts`. A failed token cleanup for stripped
+  keys is now recorded like the other token-maintenance failures in `upsertIndexRow()`.
