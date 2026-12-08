@@ -86,8 +86,19 @@ path "secret/data/open-mercato/deks/prod-eu/*" {
 
 ## Local Testcontainers QA
 
-Requires Docker:
+Requires Docker (uses pinned `openbao/openbao:2.2.2`):
 
 ```bash
+# Full 16-check live OpenBao QA matrix (Transit AEAD, KV v2 CAS, least-privilege ACL, KV v1 refusal,
+# redirect refusal, token-file rotation, concurrent CAS, KEK v2 rotation, swap/deletion/outage fail-closed)
 yarn workspace @open-mercato/kms-driver-openbao test:qa
+
+# Multi-tenant + system scope E2E & optional live-app HTTP/KV ciphertext audit
+yarn workspace @open-mercato/kms-driver-openbao test:qa:e2e
+
+# Verify against a running Open Mercato app backed by OpenBao:
+OM_QA_BASE_URL=http://127.0.0.1:5001 \
+OM_OPENBAO_ADDR=http://127.0.0.1:8200 \
+OM_OPENBAO_ROOT_TOKEN=<setup-audit-token> \
+  yarn workspace @open-mercato/kms-driver-openbao test:qa:e2e
 ```

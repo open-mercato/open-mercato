@@ -28,6 +28,7 @@
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
     "test:qa": "tsx scripts/qa-openbao.ts",
+    "test:qa:e2e": "tsx scripts/qa-openbao-e2e.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

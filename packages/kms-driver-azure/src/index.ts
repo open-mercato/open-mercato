@@ -248,6 +248,11 @@ export function createAzureKeyVaultEnvelopeAdapter(
   const allowedUris = new Set([settings.keyUri, ...settings.allowedHistoricalKeyUris])
   const credential = options.credential ?? buildProductionCredential(settings)
   const clients = new Map<string, AzureCryptoClientLike>()
+  const withTimeoutSignal = (signal: AbortSignal | undefined, deadlineMs?: number): AbortSignal => {
+    const effectiveMs = Math.max(1, Math.min(deadlineMs ?? settings.requestTimeoutMs, settings.requestTimeoutMs))
+    const timeoutSignal = AbortSignal.timeout(effectiveMs)
+    return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  }
 
   const getClient = (keyUri: string): AzureCryptoClientLike => {
     const parsed = parseVersionedAzureKeyUri(keyUri, {
@@ -327,13 +332,13 @@ export function createAzureKeyVaultEnvelopeAdapter(
     kekIdentity: settings.keyUri,
     allowedKekRefs: [...allowedUris],
 
-    async wrap({ dekBytes, context, signal }) {
+    async wrap({ dekBytes, context, signal, deadlineMs }) {
       assertValidDekBytes(dekBytes)
       // Bind scope/namespace/generation/KEK inside a fixed 72-byte frame because RSA-OAEP-256 has no native AAD.
       const frame = packContextBoundDekFrame(dekBytes, context)
       const client = getClient(settings.keyUri)
       try {
-        const result = await client.wrapKey(AZURE_KV_WRAP_ALGORITHM, frame, { abortSignal: signal })
+        const result = await client.wrapKey(AZURE_KV_WRAP_ALGORITHM, frame, { abortSignal: withTimeoutSignal(signal, deadlineMs) })
         const verifiedUri = verifyResponseKeyId(result.keyID, settings.keyUri)
         const wrappedBlob = Buffer.from(result.result)
         if (wrappedBlob.length === 0) {
@@ -350,13 +355,13 @@ export function createAzureKeyVaultEnvelopeAdapter(
       }
     },
 
-    async unwrap({ wrappedBlob, kekRef, wrapFormat, context, signal }) {
+    async unwrap({ wrappedBlob, kekRef, wrapFormat, context, signal, deadlineMs }) {
       if (wrapFormat !== AZURE_KV_WRAP_FORMAT) {
         throw new EnterpriseKmsError('envelope_corrupted', '[internal] Unsupported Azure Key Vault wrap format.')
       }
       const client = getClient(kekRef)
       try {
-        const result = await client.unwrapKey(AZURE_KV_WRAP_ALGORITHM, wrappedBlob, { abortSignal: signal })
+        const result = await client.unwrapKey(AZURE_KV_WRAP_ALGORITHM, wrappedBlob, { abortSignal: withTimeoutSignal(signal, deadlineMs) })
         verifyResponseKeyId(result.keyID, kekRef)
         const unwrappedFrame = Buffer.from(result.result)
         return unpackContextBoundDekFrame(unwrappedFrame, context)
@@ -366,7 +371,7 @@ export function createAzureKeyVaultEnvelopeAdapter(
       }
     },
 
-    async probe({ signal }) {
+    async probe({ signal, deadlineMs }) {
       const sample = crypto.randomBytes(DEK_BYTE_LENGTH)
       const probeContext = buildCanonicalEnvelopeContext({
         deploymentNamespace: settings.deploymentNamespace,
@@ -379,9 +384,9 @@ export function createAzureKeyVaultEnvelopeAdapter(
       const frame = packContextBoundDekFrame(sample, probeContext)
       const client = getClient(settings.keyUri)
       try {
-        const wrapped = await client.wrapKey(AZURE_KV_WRAP_ALGORITHM, frame, { abortSignal: signal })
+        const wrapped = await client.wrapKey(AZURE_KV_WRAP_ALGORITHM, frame, { abortSignal: withTimeoutSignal(signal, deadlineMs) })
         verifyResponseKeyId(wrapped.keyID, settings.keyUri)
-        const unwrapped = await client.unwrapKey(AZURE_KV_WRAP_ALGORITHM, wrapped.result, { abortSignal: signal })
+        const unwrapped = await client.unwrapKey(AZURE_KV_WRAP_ALGORITHM, wrapped.result, { abortSignal: withTimeoutSignal(signal, deadlineMs) })
         verifyResponseKeyId(unwrapped.keyID, settings.keyUri)
         const recovered = unpackContextBoundDekFrame(Buffer.from(unwrapped.result), probeContext)
         if (!crypto.timingSafeEqual(recovered, sample)) {

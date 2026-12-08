@@ -589,22 +589,56 @@ export class OpenBaoKmsClient {
   async probe(options: { signal: AbortSignal; deadlineMs: number }): Promise<void> {
     this.ensureOpen()
     const probeBytes = crypto.randomBytes(DEK_BYTE_LENGTH)
-    const probeBase64 = probeBytes.toString('base64')
-    const probeAad = Buffer.from(
-      JSON.stringify({ v: 1, probe: true, ns: this.deploymentNamespace, tk: this.transitKeyName }),
-      'utf8',
-    ).toString('base64')
+    try {
+      const probeBase64 = probeBytes.toString('base64')
+      const probeAad = Buffer.from(
+        JSON.stringify({ v: 1, probe: true, ns: this.deploymentNamespace, tk: this.transitKeyName }),
+        'utf8',
+      ).toString('base64')
+      const wrongProbeAad = Buffer.from(
+        JSON.stringify({ v: 1, probe: true, wrongContext: true, ns: this.deploymentNamespace, tk: this.transitKeyName }),
+        'utf8',
+      ).toString('base64')
 
-    const ciphertext = await this.transitEncrypt(probeBase64, probeAad, {
-      signal: options.signal,
-      deadlineMs: options.deadlineMs,
-    })
-    const roundTripped = await this.transitDecrypt(ciphertext, probeAad, {
-      signal: options.signal,
-      deadlineMs: options.deadlineMs,
-    })
-    if (!crypto.timingSafeEqual(Buffer.from(roundTripped, 'base64'), probeBytes)) {
-      throw new OpenBaoKmsError('transit_error', '[internal] OpenBao Transit probe round-trip verification failed.')
+      const ciphertext = await this.transitEncrypt(probeBase64, probeAad, {
+        signal: options.signal,
+        deadlineMs: options.deadlineMs,
+      })
+      const roundTripped = await this.transitDecrypt(ciphertext, probeAad, {
+        signal: options.signal,
+        deadlineMs: options.deadlineMs,
+      })
+      const roundTrippedBytes = Buffer.from(roundTripped, 'base64')
+      try {
+        if (roundTrippedBytes.length !== probeBytes.length || !crypto.timingSafeEqual(roundTrippedBytes, probeBytes)) {
+          throw new OpenBaoKmsError('transit_error', '[internal] OpenBao Transit probe round-trip verification failed.')
+        }
+      } finally {
+        roundTrippedBytes.fill(0)
+      }
+
+      // Verify Transit AEAD rejects decrypt under a mismatched associated_data context
+      let wrongContextRejected = false
+      try {
+        await this.transitDecrypt(ciphertext, wrongProbeAad, {
+          signal: options.signal,
+          deadlineMs: options.deadlineMs,
+        })
+      } catch (error) {
+        if (error instanceof OpenBaoKmsError && (error.code === 'transit_error' || error.code === 'scope_mismatch')) {
+          wrongContextRejected = true
+        } else {
+          throw error
+        }
+      }
+      if (!wrongContextRejected) {
+        throw new OpenBaoKmsError(
+          'transit_error',
+          '[internal] OpenBao Transit probe expected wrong-context decryption to be rejected.',
+        )
+      }
+    } finally {
+      probeBytes.fill(0)
     }
 
     const { status } = await this.requestJson(this.kvDataUrl('__readiness_probe__'), {

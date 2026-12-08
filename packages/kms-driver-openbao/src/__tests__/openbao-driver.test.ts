@@ -410,4 +410,42 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('probe verifies Transit AEAD round-trip and rejects a Transit server that ignores associated_data', async () => {
+    const client = makeClient()
+    await expect(client.probe({ signal: new AbortController().signal, deadlineMs: 2_000 })).resolves.toBeUndefined()
+    expect(kv.size).toBe(0)
+
+    // Stub a broken Transit server that returns the plaintext even on mismatched associated_data
+    const brokenFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+      if (url.includes('/transit/encrypt/')) {
+        return new Response(JSON.stringify({ data: { ciphertext: `vault:v1:${String(body.plaintext)}` } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/transit/decrypt/')) {
+        const raw = String(body.ciphertext).replace(/^vault:v1:/, '')
+        return new Response(JSON.stringify({ data: { plaintext: raw } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ errors: [] }), { status: 404 })
+    }
+
+    const brokenClient = new OpenBaoKmsClient({
+      openBaoAddr: addr,
+      openBaoToken: 'bao-runtime-token',
+      deploymentNamespace: 'prod-eu',
+      transitKeyName: 'mercato-kek',
+      fetchImpl: brokenFetch,
+      maxRetries: 0,
+    })
+    await expect(brokenClient.probe({ signal: new AbortController().signal, deadlineMs: 2_000 })).rejects.toMatchObject({
+      code: 'transit_error',
+    })
+  })
 })

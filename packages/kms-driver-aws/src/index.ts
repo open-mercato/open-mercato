@@ -146,6 +146,11 @@ export function createAwsKmsEnvelopeAdapter(
   requireEnterpriseKmsEnabled(options.env)
 
   const allowedSet = new Set<string>([settings.keyArn, ...settings.allowedHistoricalKeyArns])
+  const withTimeoutSignal = (signal: AbortSignal | undefined, deadlineMs?: number): AbortSignal => {
+    const effectiveMs = Math.max(1, Math.min(deadlineMs ?? settings.requestTimeoutMs, settings.requestTimeoutMs))
+    const timeoutSignal = AbortSignal.timeout(effectiveMs)
+    return signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  }
   const client: AwsKmsClientLike = options.client ?? new KMSClient({
     region: settings.region,
     maxAttempts: settings.maxAttempts,
@@ -161,7 +166,7 @@ export function createAwsKmsEnvelopeAdapter(
     kekIdentity: settings.keyArn,
     allowedKekRefs: [...allowedSet],
 
-    async wrap({ dekBytes, context, signal }) {
+    async wrap({ dekBytes, context, signal, deadlineMs }) {
       assertValidDekBytes(dekBytes)
       try {
         const response = await client.send(
@@ -170,7 +175,7 @@ export function createAwsKmsEnvelopeAdapter(
             Plaintext: dekBytes,
             EncryptionContext: { ...context.awsEncryptionContext },
           }),
-          { abortSignal: signal },
+          { abortSignal: withTimeoutSignal(signal, deadlineMs) },
         )
         const returnedKeyId = response.KeyId?.trim() ?? ''
         const ciphertext = response.CiphertextBlob
@@ -194,7 +199,7 @@ export function createAwsKmsEnvelopeAdapter(
       }
     },
 
-    async unwrap({ wrappedBlob, kekRef, wrapFormat, context, signal }) {
+    async unwrap({ wrappedBlob, kekRef, wrapFormat, context, signal, deadlineMs }) {
       if (wrapFormat !== AWS_KMS_WRAP_FORMAT) {
         throw new EnterpriseKmsError('envelope_corrupted', '[internal] Unsupported AWS KMS envelope wrap format.')
       }
@@ -211,7 +216,7 @@ export function createAwsKmsEnvelopeAdapter(
             CiphertextBlob: wrappedBlob,
             EncryptionContext: { ...context.awsEncryptionContext },
           }),
-          { abortSignal: signal },
+          { abortSignal: withTimeoutSignal(signal, deadlineMs) },
         )
         const returnedKeyId = response.KeyId?.trim() ?? ''
         if (returnedKeyId !== kekRef) {
@@ -232,7 +237,7 @@ export function createAwsKmsEnvelopeAdapter(
       }
     },
 
-    async probe({ signal }) {
+    async probe({ signal, deadlineMs }) {
       const sample = crypto.randomBytes(DEK_BYTE_LENGTH)
       const probeContext = {
         om_kms_probe: '1',
@@ -245,7 +250,7 @@ export function createAwsKmsEnvelopeAdapter(
             Plaintext: sample,
             EncryptionContext: probeContext,
           }),
-          { abortSignal: signal },
+          { abortSignal: withTimeoutSignal(signal, deadlineMs) },
         )
         if (!encrypted.CiphertextBlob || encrypted.KeyId !== settings.keyArn) {
           throw new EnterpriseKmsError('unavailable', '[internal] AWS KMS probe encrypt verification failed.')
@@ -256,7 +261,7 @@ export function createAwsKmsEnvelopeAdapter(
             CiphertextBlob: encrypted.CiphertextBlob,
             EncryptionContext: probeContext,
           }),
-          { abortSignal: signal },
+          { abortSignal: withTimeoutSignal(signal, deadlineMs) },
         )
         if (!decrypted.Plaintext || !crypto.timingSafeEqual(Buffer.from(decrypted.Plaintext), sample)) {
           throw new EnterpriseKmsError('unavailable', '[internal] AWS KMS probe decrypt verification failed.')
