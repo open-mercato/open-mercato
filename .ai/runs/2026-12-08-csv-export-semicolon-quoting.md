@@ -24,10 +24,12 @@ The exporter is shared by server and browser callers. Keep the change limited to
 
 ## Progress
 
+PR: #11951
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: CSV export
 
-- [ ] 1.1 Add CSV quoting regression cases
-- [ ] 1.2 Quote semicolons in exported cells
+- [x] 1.1 Add CSV quoting regression cases — 87564e5823
+- [x] 1.2 Quote semicolons in exported cells — 87564e5823
 - [ ] 1.3 Run repository validation
