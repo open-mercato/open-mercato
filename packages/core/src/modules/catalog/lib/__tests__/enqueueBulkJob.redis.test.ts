@@ -223,12 +223,14 @@ describeWithRedis('enqueueBulkJob — Redis down-then-up (real BullMQ)', () => {
     const parsedTarget = new URL(redisUrl!)
     const targetHost = parsedTarget.hostname || '127.0.0.1'
     const targetPort = Number(parsedTarget.port || '6379')
-    const dbPath = parsedTarget.pathname || '/0'
     const proxyPort = await allocateClosedPort()
+    const proxyUrl = new URL(redisUrl!)
+    proxyUrl.hostname = '127.0.0.1'
+    proxyUrl.port = String(proxyPort)
     const queueName = `catalog-bulk-down-up-${crypto.randomUUID()}`
 
     const producer = createQueue<Record<string, unknown>>(queueName, 'async', {
-      connection: { url: `redis://127.0.0.1:${proxyPort}${dbPath}` },
+      connection: { url: proxyUrl.toString() },
     })
     const consumer = createQueue<CatalogProductBulkDeleteJobPayload>(queueName, 'async', {
       connection: { url: redisUrl },
@@ -316,12 +318,19 @@ describeWithRedis('enqueueBulkJob — Redis down-then-up (real BullMQ)', () => {
       expect(rows.get(progressJob.id)?.errorMessage).toBe(uncertainMessage)
       expect(events.some((entry) => entry.event === PROGRESS_EVENTS.JOB_STARTED)).toBe(false)
     } finally {
-      await consumer.close()
-      await producer.close()
-      if (proxy) await proxy.close()
+      await Promise.allSettled([
+        consumer.close(),
+        producer.close(),
+      ])
+      if (proxy) {
+        await proxy.close().catch(() => undefined)
+      }
       const cleaner = createQueue(queueName, 'async', { connection: { url: redisUrl } })
-      await cleaner.clear()
-      await cleaner.close()
+      try {
+        await cleaner.clear()
+      } finally {
+        await cleaner.close().catch(() => undefined)
+      }
     }
   }, 30_000)
 })

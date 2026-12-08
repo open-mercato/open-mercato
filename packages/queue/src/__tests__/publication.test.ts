@@ -4,7 +4,11 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createQueue } from '../factory'
-import { isQueuePublicationTimeoutError, QueuePublicationTimeoutError } from '../publication'
+import {
+  isQueuePublicationTimeoutError,
+  QUEUE_PUBLICATION_TIMEOUT_CODE,
+  QueuePublicationTimeoutError,
+} from '../publication'
 import type { EnqueueOptions, Queue } from '../types'
 
 function deferred() {
@@ -126,6 +130,11 @@ describe.each(strategies)('keyed %s publication', (strategy) => {
       expect(caught).toBeInstanceOf(QueuePublicationTimeoutError)
       expect(isQueuePublicationTimeoutError(caught)).toBe(true)
       expect((caught as Error).message).toContain('outcome is uncertain')
+      const crossRealmError = Object.assign(new Error('timeout'), { code: QUEUE_PUBLICATION_TIMEOUT_CODE })
+      expect(isQueuePublicationTimeoutError(crossRealmError)).toBe(true)
+      expect(isQueuePublicationTimeoutError(new Error('other'))).toBe(false)
+      expect(isQueuePublicationTimeoutError({ code: QUEUE_PUBLICATION_TIMEOUT_CODE })).toBe(false)
+      expect(isQueuePublicationTimeoutError(null)).toBe(false)
     } finally {
       if (strategy === 'local') fs.rmSync(lockDir, { recursive: true, force: true })
     }

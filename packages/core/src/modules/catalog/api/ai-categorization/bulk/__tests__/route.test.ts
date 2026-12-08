@@ -161,6 +161,7 @@ describe('catalog ai-categorization bulk route', () => {
       {
         errorMessage: 'Bulk AI categorization could not be queued',
         nonRestartable: true,
+        onlyFromPending: true,
         meta: { enqueueOutcome: 'failed' },
       },
       { tenantId, organizationId, userId },
@@ -181,6 +182,7 @@ describe('catalog ai-categorization bulk route', () => {
       {
         errorMessage: 'Could not confirm bulk AI categorization was queued in time. It will not run — please try again.',
         nonRestartable: true,
+        onlyFromPending: true,
         meta: { enqueueOutcome: 'uncertain' },
       },
       { tenantId, organizationId, userId },

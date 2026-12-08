@@ -334,4 +334,70 @@ describe('enqueueBulkJob — publication timeout and late delivery guard', () =>
     const recovered = await progressService.startJob(staleSwept.id, progressContext)
     expect(recovered.status).toBe('running')
   })
+
+  it.each(['running', 'completed'] as const)(
+    'returns ok without clobbering the job when a worker already moved it to %s before the timeout handler runs',
+    async (alreadyStatus) => {
+      const { progressService, rows } = createInMemoryProgressHarness()
+      const progressContext: ProgressServiceContext = { ...scope }
+      const job = await progressService.createJob(
+        { jobType: 'catalog.products.bulk_delete', name: 'Delete selected products', totalCount: 1 },
+        progressContext,
+      )
+
+      const result = await enqueueBulkJob({
+        queueName: 'queue-race',
+        getQueue: () => ({
+          enqueue: (_payload, options) =>
+            publishWithTimeout(async () => {
+              // Worker pops the job and starts (or completes) it right before the enqueue deadline expires.
+              await progressService.startJob(job.id, progressContext)
+              if (alreadyStatus === 'completed') {
+                await progressService.completeJob(job.id, { resultSummary: { affectedCount: 1 } }, progressContext)
+              }
+              return new Promise<string>(() => {})
+            }, options?.timeoutMs),
+        }),
+        payload: { progressJobId: job.id },
+        progressService,
+        progressContext,
+        failureMessage: 'The bulk operation could not be queued',
+        uncertainFailureMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+        timeoutMs: 30,
+      })
+
+      expect(result).toEqual({ ok: true })
+      expect(rows.get(job.id)?.status).toBe(alreadyStatus)
+      expect(rows.get(job.id)?.meta?.[PROGRESS_JOB_NON_RESTARTABLE_META_KEY]).toBeUndefined()
+    },
+  )
+
+  it('falls back to failureMessage when failJob throws on a publication timeout so it does not claim the job will not run', async () => {
+    const progressContext: ProgressServiceContext = { ...scope }
+    const progressService = {
+      failJob: jest.fn(async () => {
+        throw new Error('[internal] database unavailable')
+      }),
+    }
+
+    const result = await enqueueBulkJob({
+      queueName: 'queue-db-down',
+      getQueue: () => ({
+        enqueue: (_payload, options) =>
+          publishWithTimeout(() => new Promise<string>(() => {}), options?.timeoutMs),
+      }),
+      payload: { progressJobId: '00000000-0000-4000-8000-000000000099' },
+      progressService: progressService as never,
+      progressContext,
+      failureMessage: 'The bulk operation could not be queued',
+      uncertainFailureMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+      timeoutMs: 20,
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      outcomeUncertain: true,
+      message: 'The bulk operation could not be queued',
+    })
+  })
 })

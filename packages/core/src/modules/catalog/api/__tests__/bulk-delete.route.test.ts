@@ -102,6 +102,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
       {
         errorMessage: 'The bulk operation could not be queued',
         nonRestartable: true,
+        onlyFromPending: true,
         meta: { enqueueOutcome: 'failed' },
       },
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
@@ -130,6 +131,7 @@ describe('catalog bulk-delete route — organization scoping', () => {
       {
         errorMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
         nonRestartable: true,
+        onlyFromPending: true,
         meta: { enqueueOutcome: 'uncertain' },
       },
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
