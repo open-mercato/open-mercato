@@ -143,9 +143,8 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
 }
 
 /**
- * Acquires the shared transaction-scoped advisory lock used during `legacy_v1_with_shadow`
- * to serialize colliding `(entity_type, entity_id)` writes between live dual-write and
- * shadow-table backfill (zero overhead once swapped to `compact_v2`).
+ * Acquires the transaction-scoped advisory lock shared by live mutations, shadow backfill,
+ * and compact rekey for the same `(entity_type, entity_id)`.
  */
 export async function acquireSearchTokenShadowLock(
   trx: SearchTokenExecutor,
@@ -996,7 +995,7 @@ export async function replaceSearchTokensForRecord(
         guardCiphertext,
         ciphertextFields,
         fieldPairs,
-        useShadowLock: false,
+        useShadowLock: true,
         skipUnchangedCompare: false,
       })
       return
@@ -1073,7 +1072,15 @@ export async function deleteSearchTokensForRecord(
 
   await withSearchTokenStorageModeRetry(executor, async (mode: SearchTokenStorageMode) => {
     if (mode === 'compact_v2') {
-      await deleteCompactRecordFromTable(db, executor, 'search_tokens', params, false)
+      if (!isSearchTokenUuid(String(params.recordId))) {
+        logNonUuidSearchTokenSkip(params.entityType)
+        return
+      }
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
+      const remove = (trx: SearchTokenExecutor) =>
+        deleteCompactRecordFromTable(db, trx, 'search_tokens', params, true, entityTypeId)
+      if (options?.trx) await remove(options.trx)
+      else await db.transaction().execute(remove)
       return
     }
 
@@ -1657,7 +1664,7 @@ export async function replaceSearchTokensForBatch(
           config,
           guardFor,
           preservedRecordIds,
-          useShadowLock: false,
+          useShadowLock: true,
           skipUnchangedCompare: false,
         })
       }

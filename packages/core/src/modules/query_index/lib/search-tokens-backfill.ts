@@ -47,7 +47,6 @@ import {
   isSearchTokenUuid,
   isTokenExcludedEntityType,
   logNonUuidSearchTokenSkip,
-  replaceSearchTokensForBatch,
   resolveEncryptedFieldsForTokenPolicy,
   type CompactSearchTokenRow,
 } from './search-tokens'
@@ -404,6 +403,8 @@ async function upsertBackfillStateRow(
   db: Kysely<any>,
   params: {
     entityType: string
+    scopeKey?: string
+    targetKeyVersion?: number
     partitionIndex: number
     partitionCount?: number
     tenantId?: string | null
@@ -421,7 +422,7 @@ async function upsertBackfillStateRow(
 ): Promise<void> {
   const isSentinel = params.entityType === SEARCH_TOKENS_MIGRATION_SENTINEL
   const partitionCount = params.partitionCount ?? 1
-  const scopeKey = buildBackfillScopeKey(params.entityType, params.partitionIndex, partitionCount, params.tenantId)
+  const scopeKey = params.scopeKey ?? buildBackfillScopeKey(params.entityType, params.partitionIndex, partitionCount, params.tenantId)
   const phase = isSentinel
     ? (params.phase ?? 'backfilling')
     : (params.status ?? params.phase ?? 'running')
@@ -449,6 +450,7 @@ async function upsertBackfillStateRow(
       "partition_index",
       "partition_count",
       "last_entity_id",
+      "target_key_version",
       "records_processed",
       "tokens_written",
       "error_message",
@@ -464,6 +466,7 @@ async function upsertBackfillStateRow(
       ${params.partitionIndex},
       ${partitionCount},
       ${lastEntityId}::uuid,
+      ${params.targetKeyVersion ?? null},
       ${recordsProcessed},
       ${tokensWritten},
       ${errorMessage},
@@ -473,6 +476,7 @@ async function upsertBackfillStateRow(
     )
     on conflict ("scope_key") do update set
       "phase" = excluded."phase",
+      "target_key_version" = excluded."target_key_version",
       "last_entity_id" = ${params.resetCursor ? sql`excluded."last_entity_id"` : sql`coalesce(excluded."last_entity_id", "search_token_backfill_state"."last_entity_id")`},
       "records_processed" = excluded."records_processed",
       "tokens_written" = excluded."tokens_written",
@@ -874,16 +878,13 @@ async function backfillLockedCandidateBatch(params: {
   // Allocate entityTypeId on non-transactional `db` so a rolled-back batch can never poison
   // the process-global dictionary cache with phantom IDs.
   const entityTypeId = await ensureSearchTokenEntityTypeId(db, target.entityType)
-  const useShadowLock = targetTable === 'search_tokens_v2'
   const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
 
   return await db
     .transaction()
     .setIsolationLevel('read committed')
     .execute(async (trx) => {
-      if (useShadowLock) {
-        await acquireSearchTokenShadowLocks(trx, entityTypeId, sortedIds)
-      }
+      await acquireSearchTokenShadowLocks(trx, entityTypeId, sortedIds)
 
       let baseQuery = trx
         .selectFrom(qualifiedTable as any)
@@ -1100,6 +1101,7 @@ export async function getSearchTokensStatus(
       }
       continue
     }
+    if (row.scope_key.startsWith('rekey:')) continue
     totalPartitions += 1
     processedRows += Number(row.records_processed ?? 0)
     if (row.phase === 'completed') completedPartitions += 1
@@ -1310,6 +1312,7 @@ export async function backfillSearchTokens(
       let clearPartitionsQuery = db
         .deleteFrom('search_token_backfill_state' as any)
         .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+        .where('scope_key' as any, 'not like', 'rekey:%')
         .where('entity_type' as any, '=', target.entityType)
       if (typeof options.tenantId === 'string') {
         clearPartitionsQuery = clearPartitionsQuery.where('tenant_id' as any, '=', options.tenantId)
@@ -1584,6 +1587,7 @@ async function assertBackfillCompleteForCutover(
     .selectFrom('search_token_backfill_state' as any)
     .select(['scope_key' as any, 'entity_type' as any, 'tenant_id' as any, 'partition_index' as any, 'partition_count' as any, 'phase' as any])
     .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .where('scope_key' as any, 'not like', 'rekey:%')
     .execute() as Array<{
       scope_key: string
       entity_type: string | null
@@ -1924,6 +1928,7 @@ export async function rekeySearchTokens(
   const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   const optionalTables = await detectOptionalBackfillTables(db)
 
+  const checkpointKeys: string[] = []
   let recordsScanned = 0
   let recordsRekeyed = 0
 
@@ -1934,11 +1939,18 @@ export async function rekeySearchTokens(
     const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
 
     for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
-      let cursorId: string | null = null
+      const scopeKey = `rekey:${options.force ? 'force:' : ''}${buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)}`
+      const checkpoint = await db.selectFrom('search_token_backfill_state')
+        .select('last_entity_id')
+        .where('scope_key', '=', scopeKey)
+        .where('target_key_version', '=', targetKeyVersion)
+        .executeTakeFirst() as { last_entity_id: string | null } | undefined
+      checkpointKeys.push(scopeKey)
+      let cursorId = checkpoint?.last_entity_id ?? null
       while (true) {
         let query = db
           .selectFrom(qualifiedTable as any)
-          .selectAll()
+          .select('id')
           .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
           .limit(batchSize)
 
@@ -1959,7 +1971,7 @@ export async function rekeySearchTokens(
           query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${partitionIndex}`)
         }
 
-        const rows = await query.execute() as Array<Record<string, unknown>>
+        const rows = await query.execute() as Array<{ id: unknown }>
         if (!rows.length) break
         cursorId = String(rows[rows.length - 1]!.id)
         recordsScanned += rows.length
@@ -1969,10 +1981,6 @@ export async function rekeySearchTokens(
           const uuidIds = rows
             .map((row) => String(row.id))
             .filter((id) => isSearchTokenUuid(id))
-          if (!uuidIds.length) {
-            if (rows.length < batchSize) break
-            continue
-          }
           const tenantPredicate = options.tenantId === null
             ? sql<boolean>`tenant_id is null`
             : sql<boolean>`tenant_id = ${options.tenantId}`
@@ -1985,45 +1993,47 @@ export async function rekeySearchTokens(
               and key_version <> ${targetKeyVersion}
           `.execute(db)
           const staleSet = new Set(staleResult.rows.map((row) => row.entity_id))
-          if (!staleSet.size) {
-            if (rows.length < batchSize) break
-            continue
-          }
           rowsToRewrite = rows.filter((row) => staleSet.has(String(row.id)))
         }
 
-        const prepared = await loadBackfillDocsForChunk({
+        const result = await backfillLockedCandidateBatch({
           em,
           db,
+          targetTable: 'search_tokens',
           target,
-          rows: rowsToRewrite,
+          candidateIds: rowsToRewrite.map((row) => String(row.id)),
+          tenantFilter: options.tenantId,
           optionalTables,
           encryption,
           decryptDoc,
           ciphertextGuard,
           gateQueryEngine,
-        })
-
-        const payloads: Parameters<typeof replaceSearchTokensForBatch>[1] = prepared.map((item) => ({
-          entityType: target.entityType,
-          recordId: item.recordId,
-          tenantId: item.tenantId,
-          organizationId: item.organizationId,
-          doc: item.doc,
-          guardCiphertext: item.guardCiphertext,
-          encryptedFields: item.encryptedFields,
-          multilineCustomFields: item.multilineCustomFields,
           keyDeps,
-        }))
+        })
+        recordsRekeyed += result.written + result.cleared
 
-        if (payloads.length > 0) {
-          await replaceSearchTokensForBatch(db, payloads)
-          recordsRekeyed += payloads.length
+        if (target.idIsUuid) {
+          await upsertBackfillStateRow(db, {
+            scopeKey,
+            entityType: target.entityType,
+            tenantId: options.tenantId,
+            partitionIndex,
+            partitionCount: partitions,
+            targetKeyVersion,
+            lastEntityId: cursorId,
+          })
         }
 
         if (rows.length < batchSize) break
       }
     }
+  }
+
+  if (checkpointKeys.length > 0) {
+    await db.deleteFrom('search_token_backfill_state')
+      .where('scope_key', 'in', checkpointKeys)
+      .where('target_key_version', '=', targetKeyVersion)
+      .execute()
   }
 
   if (options.eventBus) {

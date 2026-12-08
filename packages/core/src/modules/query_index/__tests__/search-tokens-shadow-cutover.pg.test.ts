@@ -491,6 +491,74 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       })
       expect(crossTenant).toEqual({ matched: true, ids: [] })
 
+      const createdAfterCutover = randomUUID()
+      await sql`update customer_entities set display_name = 'Updated After Cutover' where id = ${custA1}::uuid`.execute(db)
+      await sql`delete from customer_entities where id = ${custA3}::uuid`.execute(db)
+      await sql`
+        insert into customer_entities (id, tenant_id, organization_id, kind, display_name, status, is_active, created_at, updated_at)
+        values (${createdAfterCutover}::uuid, ${tenantA}::uuid, ${orgA}::uuid, 'person', 'Created After Cutover', 'active', true, now(), now())
+      `.execute(db)
+
+      await db.transaction().execute(async (trx) => {
+        await sql`alter table search_tokens rename to search_tokens_v2`.execute(trx)
+        for (const suffix of ['covering_lookup_idx', 'entity_idx', 'presence_idx']) {
+          await sql`alter index ${sql.id('search_tokens_' + suffix)} rename to ${sql.id('search_tokens_v2_' + suffix)}`.execute(trx)
+        }
+        await sql`alter table search_tokens_legacy rename to search_tokens`.execute(trx)
+        await sql`alter table search_tokens rename constraint search_tokens_legacy_pkey to search_tokens_pkey`.execute(trx)
+        for (const suffix of ['lookup_idx', 'entity_idx', 'tenant_token_hash_idx', 'presence_idx']) {
+          await sql`alter index ${sql.id('search_tokens_legacy_' + suffix)} rename to ${sql.id('search_tokens_' + suffix)}`.execute(trx)
+        }
+        await sql`update search_token_backfill_state set phase = 'ready_to_swap' where scope_key = '__migration__'`.execute(trx)
+        await sql`truncate search_tokens`.execute(trx)
+      })
+
+      invalidateAllSearchTokenSchemaCaches()
+      const currentCustomers = await sql<{
+        id: string
+        tenant_id: string
+        organization_id: string
+        display_name: string
+      }>`select id, tenant_id, organization_id, display_name from customer_entities`.execute(db)
+      for (const current of currentCustomers.rows) {
+        await replaceSearchTokensForRecord(db, {
+          entityType: CUSTOMER_ENTITY,
+          recordId: current.id,
+          tenantId: current.tenant_id,
+          organizationId: current.organization_id,
+          doc: { display_name: current.display_name },
+          keyDeps: { kmsService: kmsHarness.kms },
+        })
+      }
+
+      const assertRollbackSearch = async () => {
+        const search = (query: string) => findEntityIdsBySearchTokens({
+          db,
+          entityType: CUSTOMER_ENTITY,
+          query,
+          fields: ['display_name'],
+          scope: { tenantId: tenantA, organizationIds: [orgA] },
+          config: resolveSearchConfig(),
+          keyDeps: { kmsService: kmsHarness.kms },
+        })
+        expect(await search('Updated')).toEqual({ matched: true, ids: [custA1] })
+        expect(await search('Created')).toEqual({ matched: true, ids: [createdAfterCutover] })
+        expect(await search('DualWrite')).toEqual({ matched: true, ids: [] })
+      }
+      await assertRollbackSearch()
+
+      await sql`truncate search_tokens_v2`.execute(db)
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        force: true,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em)
+      await assertRollbackSearch()
+
       // 8. Drop legacy table
       const dropResult = await dropLegacySearchTokensTable(orm.em)
       expect(dropResult.dropped).toBe(true)
@@ -885,7 +953,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
     }
   }, 60_000)
 
-  test('lock-before-read interleaving (d): live tx holding acquireSearchTokenShadowLock blocks backfill until commit, and backfill reads post-commit state', async () => {
+  test.each(['backfill', 'rekey'] as const)('%s reads fresh source data after waiting for a live writer', async (operation) => {
     const { orm, db, kmsHarness, tenantId, orgId, writeKey } = await initDualWriteCustomerFixture('st_interleave_lock')
     let releaseLiveTx = () => {}
     try {
@@ -903,6 +971,17 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       })
       await em.flush()
 
+      if (operation === 'rekey') {
+        await backfillSearchTokens(orm.em, {
+          entityType: CUSTOMER_ENTITY,
+          partitions: 1,
+          skipIndexes: true,
+          kmsService: kmsHarness.kms,
+        })
+        await buildSearchTokenIndexes(orm.em, { concurrently: false })
+        await swapSearchTokensTables(orm.em)
+      }
+
       const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
       const lockKey = `om:st:${entityTypeId}:${custLocked}`
 
@@ -913,14 +992,6 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       const liveCommitGate = new Promise<void>((resolve) => {
         releaseLiveTx = resolve
       })
-      let markCandidatesReached!: () => void
-      const candidatesReached = new Promise<void>((resolve) => {
-        markCandidatesReached = resolve
-      })
-
-      // Live transaction acquires the shared advisory lock and holds it until backfill is
-      // visibly blocked on pg_locks; it then updates ONLY customer_entities (not search_tokens_v2)
-      // and commits so only a post-lock READ COMMITTED read by backfill can observe the new name.
       const liveTxPromise = db.transaction().execute(async (liveTrx) => {
         await acquireSearchTokenShadowLock(liveTrx, entityTypeId, custLocked)
         markLockHeld()
@@ -936,20 +1007,15 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
 
       await lockHeld
 
-      const backfillPromise = backfillSearchTokens(orm.em, {
+      const maintenanceOptions = {
         entityType: CUSTOMER_ENTITY,
         batchSize: 1,
         partitions: 1,
-        skipIndexes: true,
         kmsService: kmsHarness.kms,
-        onCandidatesEnumerated: async ({ phase, candidateIds }) => {
-          if (phase === 'partition' && candidateIds.includes(custLocked)) {
-            markCandidatesReached()
-          }
-        },
-      })
-
-      await candidatesReached
+      }
+      const maintenance = operation === 'backfill'
+        ? backfillSearchTokens(orm.em, { ...maintenanceOptions, skipIndexes: true })
+        : rekeySearchTokens(orm.em, { ...maintenanceOptions, tenantId, force: true })
 
       // Poll pg_locks until backfill is actually waiting on the exact 64-bit advisory lock.
       let blockedOnAdvisoryLock = false
@@ -972,12 +1038,14 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
 
       releaseLiveTx()
 
-      const [, backfillResult] = await Promise.all([liveTxPromise, backfillPromise])
+      await Promise.all([liveTxPromise, maintenance])
 
       expect(blockedOnAdvisoryLock).toBe(true)
-      expect(backfillResult.rowsWritten).toBeGreaterThanOrEqual(1)
-
-      const hashes = await readShadowHashesForRecord(db, custLocked)
+      const table = operation === 'backfill' ? 'search_tokens_v2' : 'search_tokens'
+      const result = await sql<{ token_hash: string }>`
+        select token_hash::text from ${sql.table(table)} where entity_id = ${custLocked}::uuid
+      `.execute(db)
+      const hashes = new Set(result.rows.map((row) => row.token_hash))
       expect(hashes.has(hashSearchToken('postlockcommittedname', writeKey).hash)).toBe(true)
       expect(hashes.has(hashSearchToken('prelockstalename', writeKey).hash)).toBe(false)
     } finally {
