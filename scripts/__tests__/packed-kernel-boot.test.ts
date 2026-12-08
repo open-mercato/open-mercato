@@ -11,7 +11,8 @@ import {
   SEPARATE_BUSINESS_PACKAGES,
 } from '../lib/packed-kernel-modules.ts'
 
-const coreModulesDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../packages/core/src/modules')
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const coreModulesDir = path.join(repoRoot, 'packages/core/src/modules')
 const coreModuleDirectories = fs.readdirSync(coreModulesDir, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name)
@@ -51,4 +52,14 @@ test('every core module directory is kept, moved out, or explicitly excluded fro
   assert.deepEqual(unclassified, [], 'Classify new core module directories for the packed kernel boot')
   const overlap = coreModuleDirectories.filter((id) => kept.has(id) && movedOut.has(id.replace(/_/g, '-')))
   assert.deepEqual(overlap, [])
+})
+
+test('the create-app template installs no separately distributed business package', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'packages/create-app/template/package.json.template'), 'utf8')) as {
+    dependencies?: Record<string, string>
+    devDependencies?: Record<string, string>
+  }
+  const declared = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})])
+  const installed = SEPARATE_BUSINESS_PACKAGES.filter((name) => declared.has(`@open-mercato/${name}`))
+  assert.deepEqual(installed, [], 'A scaffold must install business packages only when it enables them')
 })

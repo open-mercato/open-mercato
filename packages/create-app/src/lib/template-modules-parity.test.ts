@@ -72,3 +72,26 @@ test('Discord opt-in instructions include installation before registration', () 
   assert.match(source, /yarn add @open-mercato\/channel-discord/)
   assert.match(source, /uncomment the registration/)
 })
+
+const OPT_IN_MOVED_CORE_PACKAGES: Record<string, string> = {
+  customer_groups: '@open-mercato/customer-groups',
+  availability: '@open-mercato/availability',
+  ecommerce: '@open-mercato/ecommerce',
+  promotions: '@open-mercato/promotions',
+  cart: '@open-mercato/cart',
+  assisted_selling: '@open-mercato/assisted-selling',
+}
+
+test('opt-in eCommerce registrations do not install their inactive packages', () => {
+  const manifest = JSON.parse(fs.readFileSync(
+    path.join(REPO_ROOT, 'packages/create-app/template/package.json.template'),
+    'utf8',
+  )) as { dependencies: Record<string, string> }
+  const source = TEMPLATE_CONTENT_TRANSFORMS['modules.ts'](fs.readFileSync(APP_MODULES_FILE, 'utf8'))
+
+  for (const [moduleId, packageName] of Object.entries(OPT_IN_MOVED_CORE_PACKAGES)) {
+    assert.equal(Object.hasOwn(manifest.dependencies, packageName), false, `${packageName} must not be a template dependency`)
+    assert.match(source, new RegExp(`yarn add ${escapeForRegExp(packageName)}, then uncomment`), `${moduleId} opt-in instructions must install ${packageName} first`)
+    assert.match(source, new RegExp(`^\\s*// \\{ id: '${moduleId}', from: '${escapeForRegExp(packageName)}' \\},`, 'm'))
+  }
+})
