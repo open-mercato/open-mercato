@@ -26,6 +26,12 @@ function createAliasCapturingBuilder(aliases: string[]): any {
     {},
     {
       get(_target, prop) {
+        if (prop === 'where') {
+          return (expression: unknown) => {
+            if (typeof expression === 'function') expression(builder)
+            return builder
+          }
+        }
         if (prop === 'selectFrom') {
           return (raw: unknown) => {
             const match = /search_tokens\s+as\s+(\S+)/i.exec(String(raw))
