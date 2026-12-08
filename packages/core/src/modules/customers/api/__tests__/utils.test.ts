@@ -398,12 +398,18 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     ['the query is blank', '   ', {}],
     ['no fragment is long enough to tokenize', 'a', {}],
     ['search is disabled', 'ada', { OM_SEARCH_ENABLED: 'false' }],
-    ['ILIKE is enabled for non-encrypted fields', 'ada', { OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: 'true' }],
   ])('keeps the text filter when %s', async (_case, query, env) => {
     Object.assign(process.env, env)
     const { ctx } = createScopedCtx({})
 
     await expect(resolve(ctx, query)).resolves.toBeNull()
+  })
+
+  it('returns an empty list even when OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS is enabled (#11862)', async () => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    const { ctx } = createScopedCtx({})
+
+    await expect(resolve(ctx, 'ada')).resolves.toEqual([])
   })
 
   it.each([
@@ -435,10 +441,10 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
         },
       } as AdvancedFilterTree,
     ],
-  ])('keeps the text filter for %s', async (_case, listQuery, tree) => {
+  ])('returns an empty list without text fallback for %s (#11862)', async (_case, listQuery, tree) => {
     const { ctx } = createScopedCtx({})
 
-    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toBeNull()
+    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toEqual([])
   })
 
   it('stays empty for a base field sort and advanced rule', async () => {

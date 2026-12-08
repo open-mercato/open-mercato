@@ -16,6 +16,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
 import type { CrudWriteGuardConfig } from '@open-mercato/shared/lib/crud/write-payload'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -2370,6 +2371,21 @@ describe('CRUD Factory', () => {
     expect(res.status).toBe(503)
     expect(res.headers.get('Retry-After')).toBe('30')
     await expect(res.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  it('returns a generic 503 when an encrypted write cannot re-seal a stored value', async () => {
+    mockTranslate.mockImplementationOnce(() => 'Service temporarily unavailable')
+    commandBus.execute.mockRejectedValue(
+      new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Could not re-seal the value'),
+    )
+
+    const res = await postInterceptorErrorRequest(interceptorErrorRoute())
+
+    expect(res.status).toBe(503)
+    await expect(res.json()).resolves.toEqual({
+      error: 'Service temporarily unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
   })
 
   // `translateZodIssues` (factory.ts) is the opt-in mechanism that routes a `.refine()`/

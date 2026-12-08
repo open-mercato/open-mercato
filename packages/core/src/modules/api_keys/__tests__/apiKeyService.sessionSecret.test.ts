@@ -23,6 +23,7 @@ import * as aes from '@open-mercato/shared/lib/encryption/aes'
 import { generateDek, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   createApiKey,
   createSessionApiKey,
@@ -87,6 +88,8 @@ async function roundTrip(): Promise<{ stored: unknown; recovered: string | null 
 
 beforeEach(() => {
   jest.clearAllMocks()
+  ;(jest.requireActual('@open-mercato/shared/lib/encryption/kms') as typeof import('@open-mercato/shared/lib/encryption/kms'))
+    .resetKmsServiceForTests()
 })
 
 afterEach(() => {
@@ -266,7 +269,7 @@ describe('session secret through a Vault outage on the process KMS', () => {
   it.each([
     ['with a derived-key fallback', 'fallback-secret-for-cold-cache-test'],
     ['with Vault only', undefined],
-  ])('recovers a Vault-sealed session from another process during cooldown (%s)', async (_label, fallbackSecret) => {
+  ])('sends no Vault read for a session from another process while the process KMS cools down (%s)', async (_label, fallbackSecret) => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.VAULT_ADDR = 'http://vault.test'
     process.env.VAULT_TOKEN = 'token'
@@ -277,21 +280,154 @@ describe('session secret through a Vault outage on the process KMS', () => {
     const fetchMock = stubVault(generateDek())
     mockCreateKmsService.mockImplementation(actualKms.createKmsService)
     const { em } = buildEm()
-    const { secret } = await createSessionApiKey(em as never, {
+    await createSessionApiKey(em as never, {
       sessionToken: 'sess_alice',
       userId: 'user-alice',
       userRoles: ['admin'],
       tenantId: TENANT,
       organizationId: 'org-1',
     })
+    actualKms.resetKmsServiceForTests()
+    ;(jest.requireActual('@open-mercato/shared/lib/encryption/tenantDataEncryptionService') as typeof import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService'))
+      .TenantDataEncryptionService.resetProcessKeyCachesForTests()
     const kms = actualKms.createKmsService()
     await kms.getTenantDek('tenant-whose-read-fails')
     const vaultReadsBeforeLookup = fetchMock.mock.calls.length
 
-    const result = await findSessionApiKeyWithSecret(em as never, 'sess_alice', { kms, retryWithFreshKms: true })
+    const duringCooldown = await lookupSessionApiKeyWithSecret(em as never, 'sess_alice', { kms, retryWithFreshKms: true })
 
-    expect(result?.secret).toBe(secret)
-    expect(fetchMock.mock.calls.length).toBe(vaultReadsBeforeLookup + 1)
+    expect(duringCooldown).toEqual({ status: 'unavailable', reason: 'key-unavailable' })
+    expect(fetchMock.mock.calls.length).toBe(vaultReadsBeforeLookup)
+  })
+})
+
+describe('session secret through the encryption service (D55)', () => {
+  const actualKms = jest.requireActual('@open-mercato/shared/lib/encryption/kms') as typeof import('@open-mercato/shared/lib/encryption/kms')
+  const { TenantDataEncryptionService } = jest.requireActual(
+    '@open-mercato/shared/lib/encryption/tenantDataEncryptionService',
+  ) as typeof import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
+  const originalFetch = globalThis.fetch
+  const envKeys = ['VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_RECOVERY_COOLDOWN_MS', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY'] as const
+  const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
+  const sessionInput = {
+    sessionToken: 'sess_alice',
+    userId: 'user-alice',
+    userRoles: ['admin'],
+    tenantId: TENANT,
+    organizationId: 'org-1',
+  }
+
+  function forgetProcessWideKey(): void {
+    new TenantDataEncryptionService({} as never, {
+      kms: { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null },
+      defaultEncryptionMaps: [],
+    }).invalidateDek(TENANT)
+  }
+
+  beforeEach(() => {
+    forgetProcessWideKey()
+  })
+
+  afterEach(() => {
+    ;(globalThis as { fetch?: typeof fetch }).fetch = originalFetch
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = previousEnv[key]
+    }
+    forgetProcessWideKey()
+  })
+
+  it('seals with the service write key for a secret and builds no KMS for the write', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const dek = generateDek()
+    const requireWriteDek = jest.fn(async (tenantId: string | null | undefined) =>
+      tenantId ? { tenantId, key: dek, fetchedAt: Date.now() } : null)
+    const { em, created } = buildEm()
+
+    const { secret } = await createSessionApiKey(em as never, sessionInput, { encryptionService: { requireWriteDek } })
+
+    expect(requireWriteDek).toHaveBeenCalledWith(TENANT, { secret: true })
+    expect(mockCreateKmsService).not.toHaveBeenCalled()
+    expect(aes.decryptWithAesGcm(String(created[0].sessionSecretEncrypted), dek)).toBe(secret)
+  })
+
+  it('seals through the D42 bridge for a getDek/createDek-only replacement service', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const dek = generateDek()
+    const getDek = jest.fn(async () => null)
+    const createDek = jest.fn(async (tenantId: string) => ({ tenantId, key: dek, fetchedAt: Date.now() }))
+    const { em, created } = buildEm()
+
+    const { secret } = await createSessionApiKey(em as never, sessionInput, { encryptionService: { getDek, createDek } })
+
+    expect(getDek).toHaveBeenCalledWith(TENANT)
+    expect(createDek).toHaveBeenCalledWith(TENANT)
+    expect(mockCreateKmsService).not.toHaveBeenCalled()
+    expect(created[0].sessionSecretEncrypted).not.toBeNull()
+    expect(aes.decryptWithAesGcm(String(created[0].sessionSecretEncrypted), dek)).toBe(secret)
+  })
+
+  it('stores no secret instead of failing the create when the service has no key', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const requireWriteDek = jest.fn(async () => {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+    })
+    const { em, created } = buildEm()
+    const reported = jest.spyOn(telemetryRuntime, 'reportTelemetryError')
+
+    try {
+      await createSessionApiKey(em as never, sessionInput, { encryptionService: { requireWriteDek } })
+
+      expect(created[0].sessionSecretEncrypted).toBeNull()
+      expect(reported).toHaveBeenCalledWith(
+        expect.any(EncryptionUnavailableError),
+        expect.objectContaining({ module: 'api_keys', code: 'api_keys.session_secret_key_unavailable' }),
+      )
+    } finally {
+      reported.mockRestore()
+    }
+  })
+
+  it('stores the secret as is without asking the service while encryption is off', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    const requireWriteDek = jest.fn(async () => null)
+    const { em, created } = buildEm()
+
+    const { secret } = await createSessionApiKey(em as never, sessionInput, { encryptionService: { requireWriteDek } })
+
+    expect(requireWriteDek).not.toHaveBeenCalled()
+    expect(created[0].sessionSecretEncrypted).toBe(secret)
+  })
+
+  it('seals a session during a Vault outage with the key the process holds, with a new KmsService per request', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.VAULT_ADDR = 'http://vault.test'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = String(60 * 60 * 1000)
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    const vaultKey = generateDek()
+    const requestService = () => {
+      actualKms.resetKmsServiceForTests()
+      return new TenantDataEncryptionService({} as never, {
+        kms: actualKms.createKmsService(),
+        defaultEncryptionMaps: [],
+      })
+    }
+    ;(globalThis as { fetch?: typeof fetch }).fetch = jest.fn(async (url: string) => (url.endsWith(`tenant_key_${TENANT}`)
+      ? { ok: true, status: 200, json: async () => ({ data: { data: { key: vaultKey } } }) }
+      : { ok: false, status: 404, json: async () => ({}) })) as unknown as typeof fetch
+    await createSessionApiKey(buildEm().em as never, sessionInput, { encryptionService: requestService() })
+
+    const outageFetch = jest.fn(async () => {
+      throw new Error('[internal] vault unreachable')
+    })
+    ;(globalThis as { fetch?: typeof fetch }).fetch = outageFetch as unknown as typeof fetch
+    const { em, created } = buildEm()
+    const { secret } = await createSessionApiKey(em as never, sessionInput, { encryptionService: requestService() })
+
+    expect(aes.decryptWithAesGcm(String(created[0].sessionSecretEncrypted), vaultKey)).toBe(secret)
+    expect(outageFetch).not.toHaveBeenCalled()
   })
 })
 
@@ -341,12 +477,15 @@ describe('session secret read keys', () => {
 
   it.each([
     ['sealed with the Vault key', true],
-    ['sealed with the derived key during a Vault outage', false],
+    ['sealed with the derived key before Phase 3', false],
   ])('reads back a secret %s once Vault is up, without rewriting it', async (_label, vaultUpAtWrite) => {
     configureVaultWithFallback()
     const vaultKey = generateDek()
     setVault(vaultUpAtWrite ? vaultKey : null)
-    const { em, created, secret } = await mintSessionKey(actualKms.createKmsService())
+    const writeKms = vaultUpAtWrite
+      ? actualKms.createKmsService()
+      : actualKms.createDerivedKeyKmsService(String(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY))
+    const { em, created, secret } = await mintSessionKey(writeKms)
     const stored = created[0].sessionSecretEncrypted
     expect(looksLikeEncryptedPayload(stored)).toBe(true)
     expect(aes.decryptWithAesGcm(stored as string, vaultKey)).toBe(vaultUpAtWrite ? secret : null)
@@ -360,6 +499,15 @@ describe('session secret read keys', () => {
     expect(created[0].sessionSecretEncrypted).toBe(stored)
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('stores no session secret when it is opened during a Vault+fallback outage, and the session answers unavailable (D59)', async () => {
+    configureVaultWithFallback()
+    setVault(null)
+    const { em, created } = await mintSessionKey(actualKms.createKmsService())
+    expect(created[0].sessionSecretEncrypted ?? null).toBeNull()
+    await expect(lookupSessionApiKeyWithSecret(em as never, 'sess_alice', { kms: actualKms.createKmsService() }))
+      .resolves.toEqual({ status: 'unavailable', reason: 'secret-missing' })
   })
 
   it.each([
