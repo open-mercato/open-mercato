@@ -6,6 +6,7 @@ import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   clearRegisteredIntegrations,
   registerIntegrations,
@@ -56,6 +57,9 @@ const VAULT_ENV_NAMES = ['VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_REQUEST_TIMEOUT_MS'
 const BEFORE_OUTAGE_ID = 'zz_recovery_before_outage'
 const DURING_OUTAGE_ID = 'zz_recovery_during_outage'
 const OTHER_KEY_ID = 'zz_recovery_other_key'
+const PROCESS_KEY_ID = 'zz_recovery_process_key'
+const MASKED_MERGE_ID = 'zz_recovery_masked_merge'
+const NO_VAULT_KEY_ID = 'zz_recovery_no_vault_key'
 
 const credentialsSchema: IntegrationDefinition['credentials'] = {
   fields: [
@@ -95,9 +99,15 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
   }
 
   function startAppProcess(): KmsService {
+    actualKms.resetKmsServiceForTests()
     const kms = actualKms.createKmsService()
     harness().setKms(kms)
     return kms
+  }
+
+  /** A process from before Phase 3: every write, the ORM layer included, seals with the derived key. */
+  function startLegacyDerivedProcess(): void {
+    harness().setKms(actualKms.createDerivedKeyKmsService(String(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY)))
   }
 
   function routeContext(id: string) {
@@ -161,19 +171,38 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     if (!derived) throw new Error('[internal] derived key fixture missing')
     derivedKey = derived.key
     clearRegisteredIntegrations()
-    registerIntegrations([BEFORE_OUTAGE_ID, DURING_OUTAGE_ID, OTHER_KEY_ID].map((id) => ({
+    registerIntegrations([BEFORE_OUTAGE_ID, DURING_OUTAGE_ID, OTHER_KEY_ID, PROCESS_KEY_ID, MASKED_MERGE_ID, NO_VAULT_KEY_ID].map((id) => ({
       id,
       title: id,
       credentials: credentialsSchema,
     })))
     mockGetAuthFromRequest.mockResolvedValue({ sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId } as never)
-    mockCreateRequestContainer.mockImplementation(async () => ({
+    mockCreateRequestContainer.mockImplementation(appProcessContainer)
+  }, 120_000)
+
+  async function appProcessContainer() {
+    return {
       resolve: (key: string) => {
         if (key === 'integrationCredentialsService') return createCredentialsService(fork(), harness().encryption)
         throw new Error(`[internal] unexpected resolve(${key})`)
       },
-    }) as never)
-  }, 120_000)
+    } as never
+  }
+
+  /** The default runtime: `bootstrap()` per request calls `createKmsService()` (the process KMS since #11821) and builds a new encryption service. */
+  async function perRequestKmsContainer() {
+    const requestEm = fork()
+    const requestService = new TenantDataEncryptionService(requestEm, {
+      kms: actualKms.createKmsService(),
+      defaultEncryptionMaps: [],
+    })
+    return {
+      resolve: (key: string) => {
+        if (key === 'integrationCredentialsService') return createCredentialsService(requestEm, requestService)
+        throw new Error(`[internal] unexpected resolve(${key})`)
+      },
+    } as never
+  }
 
   afterAll(async () => {
     clearRegisteredIntegrations()
@@ -185,29 +214,44 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     await pg?.close()
   }, 30_000)
 
-  it('reads credentials sealed during the outage after Vault recovers and re-seals them on the next save', async () => {
+  async function statusOf(response: Promise<Response>): Promise<number> {
+    try {
+      return (await response).status
+    } catch (err) {
+      if (err instanceof EncryptionUnavailableError) return err.status
+      throw err
+    }
+  }
+
+  it('refuses a save during the outage, reads a derived-sealed blob, and re-seals it under the Vault key after recovery (Phase 3)', async () => {
     const beforeOutage = startAppProcess()
     await beforeOutage.createTenantDek(scope.tenantId)
     expect((await putCredentials(BEFORE_OUTAGE_ID, { apiUrl: 'https://before.example', apiKey: 'before-secret' })).status).toBe(200)
     expect(await storedSealing(BEFORE_OUTAGE_ID)).toEqual({ outer: 'vault', envelope: 'vault' })
-
-    fakeVault().setMode('hang')
-    startAppProcess()
+    startLegacyDerivedProcess()
     expect((await putCredentials(DURING_OUTAGE_ID, { apiUrl: 'https://outage.example', apiKey: 'outage-secret' })).status).toBe(200)
     expect(await storedSealing(DURING_OUTAGE_ID)).toEqual({ outer: 'derived', envelope: 'derived' })
 
+    fakeVault().setMode('hang')
+    startAppProcess()
+    const derivedSealed = await readStoredColumn(DURING_OUTAGE_ID)
+    expect(await statusOf(putCredentials(DURING_OUTAGE_ID, { apiUrl: 'https://outage.example', apiKey: 'replaced-in-outage' }))).toBe(503)
+    expect(await readStoredColumn(DURING_OUTAGE_ID)).toBe(derivedSealed)
+    const derivedRead = await getCredentials(DURING_OUTAGE_ID)
+    expect(derivedRead.status).toBe(200)
+    expect(await derivedRead.json() as CredentialsBody).toMatchObject({
+      credentials: { apiUrl: 'https://outage.example', apiKey: MASKED_SECRET_VALUE },
+    })
+
     const vaultSealedBefore = await readStoredColumn(BEFORE_OUTAGE_ID)
-    await expect(getCredentials(BEFORE_OUTAGE_ID)).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    const outageRead = await getCredentials(BEFORE_OUTAGE_ID)
+    expect(outageRead.status).toBe(503)
+    expect(outageRead.headers.get('Retry-After')).toBeTruthy()
+    expect(await outageRead.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(await readStoredColumn(BEFORE_OUTAGE_ID)).toBe(vaultSealedBefore)
 
     fakeVault().setMode('up')
     startAppProcess()
-    const recovered = await getCredentials(DURING_OUTAGE_ID)
-    expect(recovered.status).toBe(200)
-    expect(await recovered.json() as CredentialsBody).toMatchObject({
-      credentials: { apiUrl: 'https://outage.example', apiKey: MASKED_SECRET_VALUE },
-      secretFieldsConfigured: { apiKey: true },
-    })
     const beforeRead = await getCredentials(BEFORE_OUTAGE_ID)
     expect(beforeRead.status).toBe(200)
     expect(await beforeRead.json() as CredentialsBody).toMatchObject({
@@ -223,7 +267,8 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
   it('with the Vault key in hand, loads the form empty for a blob no key opens, refuses a masked merge and saves a full replacement', async () => {
     startAppProcess()
     const otherKeyKms = createTestKms({ deks: new Map([[scope.tenantId, generateDek()]]) })
-    await createCredentialsService(fork(), harness().encryption, { kms: otherKeyKms })
+    const mapInvalidatorOnly = { invalidateMap: harness().encryption.invalidateMap.bind(harness().encryption) }
+    await createCredentialsService(fork(), mapInvalidatorOnly, { kms: otherKeyKms })
       .save(OTHER_KEY_ID, { apiUrl: 'https://other.example', apiKey: 'other-secret' }, scope)
     expect((await storedSealing(OTHER_KEY_ID)).envelope).toBe('other')
     const unreadable = await readStoredColumn(OTHER_KEY_ID)
@@ -244,5 +289,73 @@ describeWithPostgres('integration credentials sealed with the env fallback key d
     expect(await storedSealing(OTHER_KEY_ID)).toEqual({ outer: 'vault', envelope: 'vault' })
     await expect(createCredentialsService(fork(), harness().encryption).getRaw(OTHER_KEY_ID, scope))
       .resolves.toEqual({ apiUrl: 'https://other.example', apiKey: 'retyped-secret' })
+  }, CASE_TIMEOUT_MS)
+
+  it('saves during a Vault outage with the Vault key the process already holds, with createKmsService() per request (D55)', async () => {
+    startAppProcess()
+    mockCreateRequestContainer.mockImplementation(perRequestKmsContainer)
+    try {
+      expect((await putCredentials(PROCESS_KEY_ID, { apiUrl: 'https://warm.example', apiKey: 'warm-secret' })).status).toBe(200)
+      expect((await storedSealing(PROCESS_KEY_ID)).envelope).toBe('vault')
+
+      fakeVault().setMode('hang')
+      const vaultRequestsBeforeSave = fakeVault().requestCount()
+      const outageRequest = await createRequestContainer()
+      const outageService = outageRequest.resolve('integrationCredentialsService') as ReturnType<typeof createCredentialsService>
+      await outageService.save(PROCESS_KEY_ID, { apiUrl: 'https://outage.example', apiKey: 'outage-secret' }, scope)
+
+      expect(fakeVault().requestCount()).toBe(vaultRequestsBeforeSave)
+      expect((await storedSealing(PROCESS_KEY_ID)).envelope).toBe('vault')
+    } finally {
+      fakeVault().setMode('up')
+      mockCreateRequestContainer.mockImplementation(appProcessContainer)
+    }
+    await expect(createCredentialsService(fork(), harness().encryption).getRaw(PROCESS_KEY_ID, scope))
+      .resolves.toEqual({ apiUrl: 'https://outage.example', apiKey: 'outage-secret' })
+  }, CASE_TIMEOUT_MS)
+
+  it('merges a masked PUT during an outage for a Vault-sealed row whose key the process holds, with createKmsService() per request (sibling note 3)', async () => {
+    startAppProcess()
+    mockCreateRequestContainer.mockImplementation(perRequestKmsContainer)
+    try {
+      expect((await putCredentials(MASKED_MERGE_ID, { apiUrl: 'https://merge.example', apiKey: 'merge-secret' })).status).toBe(200)
+      expect(await storedSealing(MASKED_MERGE_ID)).toEqual({ outer: 'vault', envelope: 'vault' })
+
+      fakeVault().setMode('hang')
+      const merged = await putCredentials(MASKED_MERGE_ID, { apiUrl: 'https://merge.example', apiKey: MASKED_SECRET_VALUE })
+      expect(merged.status).toBe(200)
+      expect(await storedSealing(MASKED_MERGE_ID)).toEqual({ outer: 'vault', envelope: 'vault' })
+    } finally {
+      fakeVault().setMode('up')
+      mockCreateRequestContainer.mockImplementation(appProcessContainer)
+    }
+    await expect(createCredentialsService(fork(), harness().encryption).getRaw(MASKED_MERGE_ID, scope))
+      .resolves.toEqual({ apiUrl: 'https://merge.example', apiKey: 'merge-secret' })
+  }, CASE_TIMEOUT_MS)
+
+  it('answers no-dek for a blob no read key opens while the tenant has no Vault key, then undecryptable once a write created it (D20)', async () => {
+    const fresh = { tenantId: randomUUID(), organizationId: randomUUID() }
+    startAppProcess()
+    mockGetAuthFromRequest.mockResolvedValue({ sub: randomUUID(), tenantId: fresh.tenantId, orgId: fresh.organizationId } as never)
+    try {
+      startLegacyDerivedProcess()
+      const otherKeyKms = createTestKms({ deks: new Map([[fresh.tenantId, generateDek()]]) })
+      const mapInvalidatorOnly = { invalidateMap: harness().encryption.invalidateMap.bind(harness().encryption) }
+      await createCredentialsService(fork(), mapInvalidatorOnly, { kms: otherKeyKms })
+        .save(NO_VAULT_KEY_ID, { apiUrl: 'https://nokey.example', apiKey: 'nokey-secret' }, fresh)
+      expect(fakeVault().keyFor(fresh.tenantId)).toBeNull()
+
+      startAppProcess()
+      expect(await statusOf(getCredentials(NO_VAULT_KEY_ID))).toBe(503)
+      expect(fakeVault().keyFor(fresh.tenantId)).toBeNull()
+
+      await harness().encryption.requireWriteDek(fresh.tenantId)
+      expect(fakeVault().keyFor(fresh.tenantId)).toEqual(expect.any(String))
+      const formLoad = await getCredentials(NO_VAULT_KEY_ID)
+      expect(formLoad.status).toBe(200)
+      expect(await formLoad.json() as CredentialsBody).toMatchObject({ credentials: {}, secretFieldsConfigured: { apiKey: false } })
+    } finally {
+      mockGetAuthFromRequest.mockResolvedValue({ sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId } as never)
+    }
   }, CASE_TIMEOUT_MS)
 })

@@ -19,10 +19,13 @@ jest.mock('@open-mercato/shared/lib/ratelimit/service', () => ({
     destroy() { return Promise.resolve() }
   },
 }))
-jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
-  createKmsService: jest.fn(() => ({ isHealthy: () => true })),
-  writeKmsBootBanner: jest.fn(),
-}))
+jest.mock('@open-mercato/shared/lib/encryption/kms', () => {
+  const processKms = { isHealthy: () => true }
+  return {
+    createKmsService: jest.fn(() => processKms),
+    writeKmsBootBanner: jest.fn(),
+  }
+})
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: class {
     constructor(readonly em: unknown, readonly options: unknown) {}

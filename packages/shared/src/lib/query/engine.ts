@@ -2,7 +2,7 @@ import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredi
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql, type RawBuilder } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
 import {
   applyJoinFilters,
   normalizeFilters,
@@ -21,7 +21,7 @@ import {
   type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '../search/availability'
-import { tokenizeText } from '../search/tokenize'
+import { tokenizeStrictQuery } from '../search/tokenize'
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
@@ -619,7 +619,7 @@ export class BasicQueryEngine implements QueryEngine {
         })
       }
       const fallbackFields = searchFilters
-        .filter((filter) => !searchActive || typeof filter.value !== 'string' || tokenizeText(filter.value, searchConfig).hashes.length === 0)
+        .filter((filter) => !searchActive || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
         .map((filter) => String(filter.field))
       if (fallbackFields.length) {
         await warnOnCiphertextLikeFallback({
@@ -646,7 +646,7 @@ export class BasicQueryEngine implements QueryEngine {
         ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
         : false
       const fallbackFields = filters
-        .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeText(filter.value, searchConfig).hashes.length === 0)
+        .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
         .map((filter) => filter.column)
       if (!fallbackFields.length) continue
       await warnOnCiphertextLikeFallback({
@@ -676,7 +676,7 @@ export class BasicQueryEngine implements QueryEngine {
         // `display_name`, and a raw comparison would misread that ciphertext column as plaintext.
         (encryptedLikeFields === null || isEncryptedLikeField(encryptedLikeFields, fieldName))
       ) {
-        const tokens = tokenizeText(String(value), searchConfig)
+        const tokens = tokenizeStrictQuery(String(value), searchConfig)
         const hashes = tokens.hashes
         if (hashes.length) {
           const result = this.applySearchTokens(builder, {
@@ -751,7 +751,7 @@ export class BasicQueryEngine implements QueryEngine {
       const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
       if (!searchAvailable) return { applied: false, builder }
 
-      const tokens = tokenizeText(String(filter.value), searchConfig)
+      const tokens = tokenizeStrictQuery(String(filter.value), searchConfig)
       if (!tokens.hashes.length) {
         // Same rule as the base columns: a joined column the joined entity's map KNOWS is
         // encrypted cannot answer the ILIKE fallback, so the term matches nothing (#11748).
@@ -1306,7 +1306,7 @@ export class BasicQueryEngine implements QueryEngine {
         const expr = cfValueExprByKey[key]
         if (!isCountProjection && !expr) continue
         if ((f.op === 'like' || f.op === 'ilike') && searchActive && typeof f.value === 'string') {
-          const tokens = tokenizeText(String(f.value), searchConfig)
+          const tokens = tokenizeStrictQuery(String(f.value), searchConfig)
           const hashes = tokens.hashes
           if (hashes.length) {
             const result = this.applySearchTokens(q, {
@@ -2102,33 +2102,35 @@ export class BasicQueryEngine implements QueryEngine {
       organizationScope: opts.organizationScope,
       combineWith: opts.combineWith ?? 'and',
     })
-    const buildSub = (eb: any) => {
-      let sub: AnyBuilder = eb
+    const buildSub = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      let sub = expressionBuilder
         .selectFrom(`search_tokens as ${alias}`)
-        .select(sql<number>`1`.as('one'))
+        .select(`${alias}.entity_id`)
         .where(`${alias}.entity_type`, '=', opts.entity)
         .where(`${alias}.field`, '=', opts.field)
-        .where(sql<boolean>`${sql.ref(`${alias}.entity_id`)} = ${sql.ref(opts.recordIdColumn)}::text`)
         .where(`${alias}.token_hash`, 'in', opts.hashes)
-        .groupBy([`${alias}.entity_id`, `${alias}.field`])
+        .groupBy(`${alias}.entity_id`)
         .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${opts.hashes.length}`)
       if (opts.tenantId !== undefined) {
-        sub = sub.where(sql<boolean>`${sql.ref(`${alias}.tenant_id`)} is not distinct from ${opts.tenantId ?? null}`)
+        sub = opts.tenantId === null
+          ? sub.where(`${alias}.tenant_id`, 'is', null)
+          : sub.where(`${alias}.tenant_id`, '=', opts.tenantId)
       }
       if (opts.organizationScope) {
         sub = engine.applyOrganizationScope(sub, `${alias}.organization_id`, opts.organizationScope)
       }
       return sub
     }
+    const buildPredicate = (expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+      sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${buildSub(expressionBuilder)}`
     const combiner = opts.combineWith === 'or' ? 'or' : 'and'
     if (combiner === 'or') {
-      // When OR combining, caller expects a raw predicate to include in eb.or([...]).
-      // We keep the same semantics as the previous knex orWhereExists by mutating the outer builder with a WHERE EXISTS.
-      // Return the mutated builder; callers that need per-predicate control should build the sub themselves.
-      const next = q.where((eb: any) => eb.or([eb.exists(buildSub(eb))]))
+      const next = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) =>
+        expressionBuilder.or([buildPredicate(expressionBuilder)]),
+      )
       return { applied: true, builder: next }
     }
-    const next = q.where((eb: any) => eb.exists(buildSub(eb)))
+    const next = q.where(buildPredicate)
     return { applied: true, builder: next }
   }
 
@@ -2149,7 +2151,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
   ): AnyBuilder {
     if ((opts.op === 'like' || opts.op === 'ilike') && opts.searchActive && typeof opts.value === 'string') {
-      const tokens = tokenizeText(String(opts.value), opts.searchConfig)
+      const tokens = tokenizeStrictQuery(String(opts.value), opts.searchConfig)
       const hashes = tokens.hashes
       if (hashes.length) {
         const result = this.applySearchTokens(q, {
