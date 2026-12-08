@@ -122,8 +122,13 @@ export class Migration20261208000000_query_index_compact_search_tokens extends M
           return;
         end if;
 
-        lock table "search_tokens" in access exclusive mode;
         select exists(select 1 from "search_tokens" limit 1) into v_has_rows;
+
+        if not v_has_rows then
+          perform set_config('lock_timeout', '5000ms', true);
+          lock table "search_tokens" in access exclusive mode;
+          select exists(select 1 from "search_tokens" limit 1) into v_has_rows;
+        end if;
 
         if not v_has_rows then
           drop table "search_tokens";
@@ -172,7 +177,6 @@ export class Migration20261208000000_query_index_compact_search_tokens extends M
 
   override down(): void | Promise<void> {
     this.addSql(`drop table if exists "search_tokens_v2";`);
-    this.addSql(`drop table if exists "search_token_backfill_state";`);
     this.addSql(`
       do $$
       declare
@@ -191,6 +195,7 @@ export class Migration20261208000000_query_index_compact_search_tokens extends M
         limit 1;
 
         if v_hash_type is distinct from 'bigint' then
+          drop table if exists "search_token_backfill_state";
           drop table if exists "search_token_fields";
           drop table if exists "search_token_entity_types";
         end if;
