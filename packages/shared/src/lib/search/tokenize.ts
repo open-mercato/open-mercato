@@ -213,5 +213,12 @@ export function tokenizeQueryForField(
   if (options?.isLongText) {
     return tokenizeQuery(text, cfg, options.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined)
   }
-  return tokenizeStrictQuery(text, cfg)
+  const result = tokenizeStrictQuery(text, cfg)
+  if (options?.maxTerms && options.maxTerms > 0 && result.tokens.length > options.maxTerms) {
+    return {
+      tokens: result.tokens.slice(0, options.maxTerms),
+      hashes: result.hashes.slice(0, options.maxTerms),
+    }
+  }
+  return result
 }

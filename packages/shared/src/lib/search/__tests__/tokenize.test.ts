@@ -1,5 +1,5 @@
 import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig, resolveSearchMaxQueryTerms, type SearchConfig } from '../config'
-import { hashToken, tokenizeQuery, tokenizeText } from '../tokenize'
+import { hashToken, tokenizeQuery, tokenizeQueryForField, tokenizeText } from '../tokenize'
 
 const baseConfig: SearchConfig = {
   enabled: true,
@@ -240,6 +240,13 @@ describe('tokenizeQuery maxTerms (#11484)', () => {
   it('applies no extra limit when maxTerms is 0 or unset', () => {
     expect(tokenizeQuery(words.join(' '), config, { maxTerms: 0 }).tokens).toEqual(words)
     expect(tokenizeQuery(words.join(' '), config).tokens).toEqual(words)
+  })
+
+  it('bounds short/prefix-indexed queries in tokenizeQueryForField when maxTerms is set', () => {
+    const unlimitedTokensConfig: SearchConfig = { ...config, maxTokensPerField: 0 }
+    const result = tokenizeQueryForField(words.join(' '), unlimitedTokensConfig, { isLongText: false, maxTerms: 3 })
+    expect(result.tokens).toEqual(words.slice(0, 3))
+    expect(result.hashes).toHaveLength(3)
   })
 })
 
