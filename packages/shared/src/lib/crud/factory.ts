@@ -100,6 +100,7 @@ import {
   readPgSqlState,
 } from '../db/pg-errors'
 import { isDatabaseRuntimeEnabled } from '../db/runtime'
+import { hasRoutedReadsInScope, withReadReplica } from '../db/read-routing'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import {
   createBoundedPendingOperationTracker,
@@ -1963,7 +1964,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     )
   }
 
-  async function GET(request: Request) {
+  function GET(request: Request) {
+    return withReadReplica(() => handleGet(request), { source: 'api' })
+  }
+
+  async function handleGet(request: Request) {
     const profiler = createCrudProfiler(resourceKind, 'list')
     const requestMeta: Record<string, unknown> = { method: request.method }
     try {
@@ -2120,6 +2125,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const tenantForScope = ctx.auth?.tenantId ?? null
       const maybeStoreCrudCache = async (payload: any) => {
         if (!cacheEnabled || !cache || !cacheKey) return
+        if (hasRoutedReadsInScope()) return
         if (!payload || typeof payload !== 'object') return
         if (Array.isArray(payload)) return
         const items = Array.isArray((payload as any).items) ? (payload as any).items : []
