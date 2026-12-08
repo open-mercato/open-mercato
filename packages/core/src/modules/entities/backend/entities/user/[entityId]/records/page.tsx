@@ -235,16 +235,16 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     const safeEntityId = entityId.replace(/[^a-z0-9_-]/gi, '_') || 'records'
     return {
       view: {
-        description: 'Exports the current list respecting filters and column visibility.',
+        description: t('entities.userEntities.records.export.viewDescription'),
         prepare: (_format, view) => view ? { prepared: view, filename: `${safeEntityId}_view` } : null,
       },
       full: {
-        description: 'Exports raw records with every field and custom field included.',
+        description: t('entities.userEntities.records.export.fullDescription'),
         getUrl: (format: DataTableExportFormat) => buildFullExportUrl(format),
         filename: () => `${safeEntityId}_full`,
       },
     }
-  }, [buildFullExportUrl, entityId])
+  }, [buildFullExportUrl, entityId, t])
 
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
