@@ -6,6 +6,8 @@ import {
   lookupSearchTokenFieldIds,
   SEARCH_TOKEN_DICTIONARY_MAX_ID,
   SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+  SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID,
+  SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD,
   SearchTokenDictionaryOverflowError,
 } from '../dictionary'
 
@@ -122,22 +124,36 @@ describe('search token dictionary cache & upsert', () => {
     expect(afterClear.size).toBe(0)
   })
 
-  it('throws SearchTokenDictionaryOverflowError when smallint capacity is exceeded (22003 or > 32767)', async () => {
+  it('throws SearchTokenDictionaryOverflowError when dictionary capacity is exceeded (smallint for entity_type, integer for field)', async () => {
     const overflowOnInsert = createFakeDictionaryDb({ throwRangeOverflow: true })
     await expect(ensureSearchTokenEntityTypeId(overflowOnInsert.db, 'mod:overflow')).rejects.toBeInstanceOf(
       SearchTokenDictionaryOverflowError,
     )
 
-    const beyondMax = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_MAX_ID + 1 })
-    await expect(ensureSearchTokenFieldIds(beyondMax.db, ['over_max_field'])).rejects.toBeInstanceOf(
+    const beyondEntityTypeMax = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_MAX_ID + 1 })
+    await expect(ensureSearchTokenEntityTypeId(beyondEntityTypeMax.db, 'mod:over_max')).rejects.toBeInstanceOf(
+      SearchTokenDictionaryOverflowError,
+    )
+
+    // Field dictionary is integer (int4) so IDs above 32,767 are valid and only > 2,147,483,647 overflow.
+    const aboveSmallintField = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_MAX_ID + 100 })
+    const mapAboveSmallint = await ensureSearchTokenFieldIds(aboveSmallintField.db, ['cf:custom_field_33000'])
+    expect(mapAboveSmallint.get('cf:custom_field_33000')).toBe(SEARCH_TOKEN_DICTIONARY_MAX_ID + 100)
+
+    const beyondFieldMax = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID + 1 })
+    await expect(ensureSearchTokenFieldIds(beyondFieldMax.db, ['over_max_field'])).rejects.toBeInstanceOf(
       SearchTokenDictionaryOverflowError,
     )
   })
 
-  it('allows IDs at warning threshold (>= 25000) without failing', async () => {
-    const nearCap = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD })
-    const map = await ensureSearchTokenFieldIds(nearCap.db, ['near_cap_field'])
-    expect(map.get('near_cap_field')).toBe(SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD)
+  it('allows IDs at warning threshold without failing', async () => {
+    const nearEntityCap = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD })
+    const entityId = await ensureSearchTokenEntityTypeId(nearEntityCap.db, 'mod:near_cap')
+    expect(entityId).toBe(SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD)
+
+    const nearFieldCap = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD })
+    const map = await ensureSearchTokenFieldIds(nearFieldCap.db, ['near_cap_field'])
+    expect(map.get('near_cap_field')).toBe(SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD)
   })
 
   it('throws SearchTokenDictionaryOverflowError on PostgreSQL 2200H sequence limit exceeded (including wrapped cause)', async () => {

@@ -6,6 +6,27 @@ const logger = createLogger('search').child({ component: 'dictionary' })
 
 export const SEARCH_TOKEN_DICTIONARY_MAX_ID = 32_767
 export const SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD = 25_000
+export const SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID = 2_147_483_647
+export const SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD = 1_500_000_000
+
+export function getSearchTokenDictionaryCapacity(kind: SearchTokenDictionaryKind): {
+  maxId: number
+  warnThreshold: number
+  sqlType: 'smallint' | 'integer'
+} {
+  if (kind === 'field') {
+    return {
+      maxId: SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID,
+      warnThreshold: SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD,
+      sqlType: 'integer',
+    }
+  }
+  return {
+    maxId: SEARCH_TOKEN_DICTIONARY_MAX_ID,
+    warnThreshold: SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+    sqlType: 'smallint',
+  }
+}
 
 const DICTIONARY_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-dictionary-cache')
 const DICTIONARY_NEGATIVE_CACHE_TTL_MS = 5_000
@@ -18,8 +39,9 @@ export class SearchTokenDictionaryOverflowError extends Error {
   readonly dictionaryKind: SearchTokenDictionaryKind
 
   constructor(kind: SearchTokenDictionaryKind, cause?: unknown) {
+    const { maxId, sqlType } = getSearchTokenDictionaryCapacity(kind)
     super(
-      `[internal] Search token ${kind} dictionary exceeded smallint capacity (${SEARCH_TOKEN_DICTIONARY_MAX_ID})`,
+      `[internal] Search token ${kind} dictionary exceeded ${sqlType} capacity (${maxId})`,
       cause !== undefined ? { cause } : undefined,
     )
     this.name = 'SearchTokenDictionaryOverflowError'
@@ -114,8 +136,9 @@ function recordEntry(
   rawId: number | string,
   cacheEntry = true,
 ): number {
+  const { maxId, warnThreshold, sqlType } = getSearchTokenDictionaryCapacity(kind)
   const id = typeof rawId === 'number' ? rawId : Number(rawId)
-  if (!Number.isInteger(id) || id < 1 || id > SEARCH_TOKEN_DICTIONARY_MAX_ID) {
+  if (!Number.isInteger(id) || id < 1 || id > maxId) {
     const err = new SearchTokenDictionaryOverflowError(kind)
     safeReportDictionaryError(err, { kind, id })
     throw err
@@ -128,13 +151,13 @@ function recordEntry(
     bucket.missingUntil.delete(name)
   }
 
-  if (id >= SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD && !state.warnedCapacity.has(kind)) {
+  if (id >= warnThreshold && !state.warnedCapacity.has(kind)) {
     state.warnedCapacity.add(kind)
-    logger.warn('Search token dictionary approaching smallint capacity', {
+    logger.warn(`Search token dictionary approaching ${sqlType} capacity`, {
       kind,
       highestId: id,
-      maxCapacity: SEARCH_TOKEN_DICTIONARY_MAX_ID,
-      warnThreshold: SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+      maxCapacity: maxId,
+      warnThreshold,
     })
   }
   return id

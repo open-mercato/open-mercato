@@ -1,5 +1,9 @@
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import {
+  clearSearchTokenKeyCache,
   hashSearchToken,
   resolveSearchTokenWriteKey,
 } from '@open-mercato/shared/lib/search/tokenKey'
@@ -12,6 +16,7 @@ import {
   collectNormalizedSearchTokens,
   isSearchTokenUuid,
   isTokenExcludedEntityType,
+  replaceSearchTokensForRecord,
   resolveEncryptedFieldsForTokenPolicy,
 } from '../lib/search-tokens'
 
@@ -352,12 +357,12 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       }),
     } as any
 
-    await acquireSearchTokenShadowLocks(fakeExecutor, 4, [])
+    await acquireSearchTokenShadowLocks(fakeExecutor, 'customers:customer_entity', [])
     expect(executed).toHaveLength(0)
 
     const uuidA = '33333333-3333-4333-8333-33333333333A'
     const uuidB = '44444444-4444-4444-8444-444444444444'
-    await acquireSearchTokenShadowLocks(fakeExecutor, 4, [uuidA, uuidA.toLowerCase(), uuidB])
+    await acquireSearchTokenShadowLocks(fakeExecutor, 'customers:customer_entity', [uuidA, uuidA.toLowerCase(), uuidB])
 
     expect(executed).toHaveLength(1)
     const normalizedSql = executed[0]!.sql.replace(/\s+/g, ' ').toLowerCase()
@@ -365,7 +370,81 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
     expect(normalizedSql).toContain('select distinct hashtextextended(lock_key, 0) as k')
     expect(normalizedSql).toContain('from unnest(?::text[]) as lock_key')
     expect(normalizedSql).toContain('order by 1 asc')
-    expect(executed[0]!.parameters).toEqual([[`om:st:4:${uuidA.toLowerCase()}`, `om:st:4:${uuidB}`]])
+    expect(executed[0]!.parameters).toEqual([[
+      `om:st:customers:customer_entity:${uuidA.toLowerCase()}`,
+      `om:st:customers:customer_entity:${uuidB}`,
+    ]])
+  })
+
+  it('propagates a sanitized EncryptionUnavailableError without leaking raw KMS secrets into indexer_error_logs', async () => {
+    const prevMode = process.env.OM_ENCRYPTION_MODE
+    process.env.OM_ENCRYPTION_MODE = 'vault'
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+    const sensitiveSecret = 'hvs.SUPER_SECRET_VAULT_TOKEN_99999'
+    const insertedErrorRows: Array<Record<string, unknown>> = []
+    const fakeDb = {
+      insertInto: () => ({
+        values: (row: Record<string, unknown>) => {
+          insertedErrorRows.push(row)
+          return { execute: async () => [] }
+        },
+      }),
+    } as any
+
+    try {
+      let caught: unknown
+      try {
+        await replaceSearchTokensForRecord(fakeDb, {
+          entityType: 'customers:customer_entity',
+          recordId: RECORD_UUID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          doc: { display_name: 'Confidential Person' },
+          keyDeps: {
+            kmsService: {
+              isConfigured: () => true,
+              getTenantDek: async () => {
+                throw new Error(`Vault HTTP 503 auth header=${sensitiveSecret}`)
+              },
+            } as any,
+          },
+        })
+      } catch (err) {
+        caught = err
+      }
+
+      expect(isEncryptionUnavailableError(caught)).toBe(true)
+      const errObj = caught as Error & { cause?: unknown }
+      expect(errObj.message).toBe('api.errors.serviceUnavailable')
+      expect(errObj.cause).toBeUndefined()
+      expect(JSON.stringify(errObj)).not.toContain(sensitiveSecret)
+
+      await recordIndexerError(
+        { db: fakeDb },
+        {
+          source: 'query_index',
+          handler: 'query_index.upsert.search_tokens',
+          entityType: 'customers:customer_entity',
+          recordId: RECORD_UUID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          error: caught,
+        },
+      )
+
+      expect(insertedErrorRows).toHaveLength(1)
+      expect(insertedErrorRows[0]?.payload).toBeNull()
+      expect(insertedErrorRows[0]?.message).toBe('api.errors.serviceUnavailable')
+      expect(String(insertedErrorRows[0]?.message ?? '')).not.toContain(sensitiveSecret)
+      expect(String(insertedErrorRows[0]?.stack ?? '')).not.toContain(sensitiveSecret)
+      expect(String(insertedErrorRows[0]?.message ?? '')).not.toContain('Confidential Person')
+    } finally {
+      setSearchTokenStorageModeForTests(null)
+      clearSearchTokenKeyCache()
+      if (prevMode === undefined) delete process.env.OM_ENCRYPTION_MODE
+      else process.env.OM_ENCRYPTION_MODE = prevMode
+    }
   })
 
   it('validates search-tokens CLI numeric flags and rejects --global combined with --tenant with exitCode 1', async () => {

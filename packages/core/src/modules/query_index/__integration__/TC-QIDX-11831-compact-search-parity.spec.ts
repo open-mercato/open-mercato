@@ -80,7 +80,7 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
         expect(typeByColumn.get('token_hash')).toBe('bigint')
         expect(typeByColumn.get('entity_id')).toBe('uuid')
         expect(typeByColumn.get('entity_type')).toBe('smallint')
-        expect(typeByColumn.get('field')).toBe('smallint')
+        expect(typeByColumn.get('field')).toBe('integer')
         expect(typeByColumn.get('key_version')).toBe('smallint')
       })
 

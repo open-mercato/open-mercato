@@ -293,8 +293,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(lockStatements).toHaveLength(1)
     expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(lockStatements[0]!.parameters[0]).toEqual([
-      `om:st:12:${idLow}`,
-      `om:st:12:${idHigh}`,
+      `om:st:example:todo:${idLow}`,
+      `om:st:example:todo:${idHigh}`,
     ])
     const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
     expect(shadowDelete).toBeDefined()
@@ -328,8 +328,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(lockStatements).toHaveLength(1)
     expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(lockStatements[0]!.parameters[0]).toEqual([
-      `om:st:19:${idLow}`,
-      `om:st:19:${idHigh}`,
+      `om:st:feature_toggles:feature_toggle:${idLow}`,
+      `om:st:feature_toggles:feature_toggle:${idHigh}`,
     ])
     const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
     expect(shadowDelete).toBeDefined()
@@ -359,8 +359,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(orphanLocks).toHaveLength(1)
     expect(orphanLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(orphanLocks[0]!.parameters[0]).toEqual([
-      `om:st:21:${idLow}`,
-      `om:st:21:${idHigh}`,
+      `om:st:example:todo:${idLow}`,
+      `om:st:example:todo:${idHigh}`,
     ])
     const orphanDelete = orphanRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
     expect(orphanDelete).toBeDefined()
@@ -390,8 +390,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(retireLocks).toHaveLength(1)
     expect(retireLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(retireLocks[0]!.parameters[0]).toEqual([
-      `om:st:22:${idLow}`,
-      `om:st:22:${idHigh}`,
+      `om:st:feature_toggles:feature_toggle:${idLow}`,
+      `om:st:feature_toggles:feature_toggle:${idHigh}`,
     ])
     const retireDelete = retireRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
     expect(retireDelete).toBeDefined()

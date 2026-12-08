@@ -1552,7 +1552,7 @@
         },
         "id": {
           "name": "id",
-          "type": "smallint",
+          "type": "integer",
           "unsigned": false,
           "autoincrement": true,
           "primary": true,
@@ -1564,7 +1564,7 @@
           "default": null,
           "comment": null,
           "enumItems": [],
-          "mappedType": "smallint",
+          "mappedType": "integer",
           "generated": "by default as identity"
         },
         "name": {

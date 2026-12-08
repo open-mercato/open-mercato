@@ -33,6 +33,10 @@ import { hashToken, tokenizeIndexField } from '@open-mercato/shared/lib/search/t
 import { fieldNameCandidates } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import {
+  EncryptionUnavailableError,
+  isEncryptionUnavailableError,
+} from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -161,13 +165,17 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
 /**
  * Acquires the transaction-scoped advisory lock shared by live mutations, shadow backfill,
  * and compact rekey for the same `(entity_type, entity_id)`.
+ *
+ * Uses the canonical `entityType` string (not a numeric dictionary ID) so deletes and
+ * zero-token writes serialize with concurrent backfill/rekey without ever allocating a
+ * `smallint` ID in `search_token_entity_types`.
  */
 export async function acquireSearchTokenShadowLock(
   trx: SearchTokenExecutor,
-  entityTypeId: number,
+  entityType: string,
   entityId: string,
 ): Promise<void> {
-  const lockKey = `om:st:${entityTypeId}:${normalizeSearchTokenUuid(entityId)}`
+  const lockKey = `om:st:${entityType}:${normalizeSearchTokenUuid(entityId)}`
   await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx)
 }
 
@@ -178,12 +186,12 @@ export async function acquireSearchTokenShadowLock(
  */
 export async function acquireSearchTokenShadowLocks(
   trx: SearchTokenExecutor,
-  entityTypeId: number,
+  entityType: string,
   entityIds: Iterable<string>,
 ): Promise<void> {
   const lockKeys = Array.from(
     new Set(
-      Array.from(entityIds, (id) => `om:st:${entityTypeId}:${normalizeSearchTokenUuid(id)}`),
+      Array.from(entityIds, (id) => `om:st:${entityType}:${normalizeSearchTokenUuid(id)}`),
     ),
   ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   if (!lockKeys.length) return
@@ -700,25 +708,41 @@ function applyNullableScope<T extends NullableScopeWhereBuilder<T>>(
   return value === null ? query.where(column, 'is', null) : query.where(column, '=', value)
 }
 
-async function resolveWriteKeyOrSkip(
+function sanitizeWriteKeyUnavailableError(error: unknown): EncryptionUnavailableError {
+  let retryAfterSeconds: number | null = null
+  if (isEncryptionUnavailableError(error)) {
+    const rawRetryAfter = error.headers?.['Retry-After'] ?? error.headers?.['retry-after']
+    const parsed = rawRetryAfter !== undefined ? Number(rawRetryAfter) : Number.NaN
+    if (Number.isFinite(parsed) && parsed > 0) {
+      retryAfterSeconds = parsed
+    }
+  }
+  // Construct a clean EncryptionUnavailableError without forwarding raw KMS/Vault `cause`
+  // so downstream error logs (`indexer_error_logs`, Pino) never persist credentials or
+  // upstream transport payloads alongside the fixed `api.errors.serviceUnavailable` message.
+  return new EncryptionUnavailableError({ retryAfterSeconds })
+}
+
+async function resolveWriteKeyOrThrow(
   tenantId: string | null,
   entityType: string,
   keyDeps?: SearchTokenKeyDeps,
-): Promise<SearchTokenKeyMaterial | null> {
+): Promise<SearchTokenKeyMaterial> {
   try {
     return await resolveSearchTokenWriteKey({ tenantId }, keyDeps)
   } catch (error) {
-    logger.warn('Search token write skipped because HMAC key material is unavailable', {
+    const sanitized = sanitizeWriteKeyUnavailableError(error)
+    logger.warn('Search token write failed because HMAC key material is unavailable', {
       entityType,
       hasTenant: tenantId !== null,
-      err: error,
+      code: sanitized.code,
     })
-    reportTelemetryError(error, {
+    reportTelemetryError(sanitized, {
       module: 'query_index',
       code: 'query_index.search_token_key_unavailable',
       attributes: { entityType },
     })
-    return null
+    throw sanitized
   }
 }
 
@@ -754,12 +778,12 @@ async function writeCompactRecordToTable(
 
   if (!normalized.length) {
     if (options.useShadowLock) {
-      // Reuse caller `options.trx` when active to avoid checking out a second pool connection
-      // (self-deadlock under pool pressure); dictionary.ts already skips caching uncommitted IDs
-      // on transactional executors. When no caller trx is active, `reader === db`.
-      const entityTypeId = await ensureSearchTokenEntityTypeId(reader, params.entityType)
       const runDelete = async (executor: SearchTokenExecutor): Promise<void> => {
-        await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
+        await acquireSearchTokenShadowLock(executor, params.entityType, recordId)
+        const entityTypeId = await lookupSearchTokenEntityTypeId(executor, params.entityType, {
+          bypassNegativeCache: true,
+        })
+        if (entityTypeId === null) return
         let deleteFieldIds: number[] | null = null
         if (options.ciphertextFields.size > 0) {
           if (!options.fieldPairs.length) return
@@ -852,8 +876,7 @@ async function writeCompactRecordToTable(
     return
   }
 
-  const keyMaterial = await resolveWriteKeyOrSkip(tenantId, params.entityType, params.keyDeps)
-  if (!keyMaterial) return
+  const keyMaterial = await resolveWriteKeyOrThrow(tenantId, params.entityType, params.keyDeps)
 
   // Allocate dictionary IDs on `reader` (`options.trx` when caller owns a transaction so we never
   // acquire a second pool connection and self-deadlock; `db` otherwise so IDs stay outside our
@@ -884,7 +907,7 @@ async function writeCompactRecordToTable(
 
   const writeRows = async (executor: SearchTokenExecutor): Promise<void> => {
     if (options.useShadowLock) {
-      await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
+      await acquireSearchTokenShadowLock(executor, params.entityType, recordId)
     }
     const deleteFieldIds = await resolveCompactDeleteFieldIds(
       executor,
@@ -1115,7 +1138,7 @@ export async function replaceSearchTokensForRecord(
 }
 
 async function deleteCompactRecordFromTable(
-  db: Kysely<any>,
+  _db: Kysely<any>,
   executor: SearchTokenExecutor,
   targetTable: 'search_tokens' | 'search_tokens_v2',
   params: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null },
@@ -1128,17 +1151,13 @@ async function deleteCompactRecordFromTable(
     return
   }
   const recordId = normalizeSearchTokenUuid(rawRecordId)
+  if (useShadowLock) {
+    await acquireSearchTokenShadowLock(executor, params.entityType, recordId)
+  }
   const entityTypeId = preResolvedEntityTypeId !== undefined
     ? preResolvedEntityTypeId
-    : isTokenExcludedEntityType(params.entityType)
-      ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
-      : useShadowLock
-        ? await ensureSearchTokenEntityTypeId(executor, params.entityType)
-        : await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
+    : await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
   if (entityTypeId === null) return
-  if (useShadowLock) {
-    await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
-  }
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
   let deleteQuery = applyNullableScope(
@@ -1164,7 +1183,6 @@ export async function deleteSearchTokensForRecord(
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
   const executor = options?.trx ?? db
-  const isExcluded = isTokenExcludedEntityType(params.entityType)
 
   await withSearchTokenStorageModeRetry(executor, async (mode: SearchTokenStorageMode) => {
     if (mode === 'compact_v2') {
@@ -1172,12 +1190,8 @@ export async function deleteSearchTokensForRecord(
         logNonUuidSearchTokenSkip(params.entityType)
         return
       }
-      const entityTypeId = isExcluded
-        ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
-        : await ensureSearchTokenEntityTypeId(executor, params.entityType)
-      if (entityTypeId === null) return
       const remove = (trx: SearchTokenExecutor) =>
-        deleteCompactRecordFromTable(db, trx, 'search_tokens', params, true, entityTypeId)
+        deleteCompactRecordFromTable(db, trx, 'search_tokens', params, true)
       if (options?.trx) await remove(options.trx)
       else await runReadCommittedTransaction(db, remove)
       return
@@ -1203,15 +1217,8 @@ export async function deleteSearchTokensForRecord(
         logNonUuidSearchTokenSkip(params.entityType)
         return
       }
-      // Allocate entityTypeId on `executor` (`options.trx` when active to prevent pool self-deadlock,
-      // or non-transactional `db` otherwise) before acquiring the shadow lock so deletes always
-      // serialize with concurrent shadow backfill while avoiding smallint allocation for excluded entities.
-      const entityTypeId = isExcluded
-        ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
-        : await ensureSearchTokenEntityTypeId(executor, params.entityType)
-      if (entityTypeId === null) return
       const remove = (trx: SearchTokenExecutor) =>
-        deleteCompactRecordFromTable(db, trx, 'search_tokens_v2', params, true, entityTypeId)
+        deleteCompactRecordFromTable(db, trx, 'search_tokens_v2', params, true)
       if (options?.trx) await remove(options.trx)
       else await runReadCommittedTransaction(db, remove)
     }
@@ -1249,10 +1256,6 @@ async function writeCompactBatchToTable(
 
   const hasAnyTokens = normalizedByPayload.some((entry) => entry.tokens.length > 0)
   if (!hasAnyTokens) {
-    const entityTypeId = options.useShadowLock
-      ? await ensureSearchTokenEntityTypeId(db, entityType)
-      : await lookupSearchTokenEntityTypeId(db, entityType)
-    if (entityTypeId === null) return
     const emptyBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: string[] }>()
     for (const payload of validPayloads) {
       const organizationId = payload.organizationId ?? null
@@ -1268,8 +1271,12 @@ async function writeCompactBatchToTable(
     const allIds = validPayloads.map((p) => normalizeSearchTokenUuid(String(p.recordId)))
     const runEmptyDelete = async (executor: SearchTokenExecutor): Promise<void> => {
       if (options.useShadowLock) {
-        await acquireSearchTokenShadowLocks(executor, entityTypeId, allIds)
+        await acquireSearchTokenShadowLocks(executor, entityType, allIds)
       }
+      const entityTypeId = await lookupSearchTokenEntityTypeId(executor, entityType, {
+        bypassNegativeCache: true,
+      })
+      if (entityTypeId === null) return
       for (const bucket of emptyBuckets.values()) {
         if (!bucket.ids.length) continue
         let deleteQuery = executor
@@ -1289,8 +1296,9 @@ async function writeCompactBatchToTable(
     return
   }
 
-  // Resolve write keys per distinct tenantId once per batch; fail-closed per tenant
-  const tenantKeys = new Map<string, SearchTokenKeyMaterial | null>()
+  // Resolve write keys per distinct tenantId once per batch; fail-closed by propagating
+  // sanitized `EncryptionUnavailableError` so callers record token maintenance failures.
+  const tenantKeys = new Map<string, SearchTokenKeyMaterial>()
   const activePayloads: Array<{
     payload: BuildTokenOptions & { doc: Record<string, unknown> }
     tokens: NormalizedSearchToken[]
@@ -1300,14 +1308,11 @@ async function writeCompactBatchToTable(
   for (const entry of normalizedByPayload) {
     const tenantId = entry.payload.tenantId ?? null
     const tenantKeyCacheKey = tenantId ?? '__null__'
-    let keyMaterial: SearchTokenKeyMaterial | null
-    if (tenantKeys.has(tenantKeyCacheKey)) {
-      keyMaterial = tenantKeys.get(tenantKeyCacheKey) ?? null
-    } else {
-      keyMaterial = await resolveWriteKeyOrSkip(tenantId, entityType, entry.payload.keyDeps)
+    let keyMaterial = tenantKeys.get(tenantKeyCacheKey)
+    if (!keyMaterial) {
+      keyMaterial = await resolveWriteKeyOrThrow(tenantId, entityType, entry.payload.keyDeps)
       tenantKeys.set(tenantKeyCacheKey, keyMaterial)
     }
-    if (!keyMaterial) continue
     activePayloads.push({ ...entry, keyMaterial })
   }
   if (!activePayloads.length) return
@@ -1366,7 +1371,7 @@ async function writeCompactBatchToTable(
 
   await runReadCommittedTransaction(db, async (trx) => {
     if (options.useShadowLock) {
-      await acquireSearchTokenShadowLocks(trx, entityTypeId, allEntityIds)
+      await acquireSearchTokenShadowLocks(trx, entityType, allEntityIds)
     }
 
     const changedIdsByBucket = new Map<string, Set<string>>()
@@ -1664,6 +1669,7 @@ export async function replaceSearchTokensForBatch(
               ? 'search_tokens_v2'
               : null
         const compactByEntityType = new Map<string, {
+          entityType: string
           entityTypeId: number
           allUuidIds: Set<string>
           buckets: Array<{ organizationId: string | null; tenantId: string | null; uuidIds: string[] }>
@@ -1694,7 +1700,7 @@ export async function replaceSearchTokensForBatch(
             if (!uuidIds.length) continue
             let entry = compactByEntityType.get(bucket.entityType)
             if (!entry) {
-              entry = { entityTypeId, allUuidIds: new Set(), buckets: [] }
+              entry = { entityType: bucket.entityType, entityTypeId, allUuidIds: new Set(), buckets: [] }
               compactByEntityType.set(bucket.entityType, entry)
             }
             for (const id of uuidIds) entry.allUuidIds.add(id)
@@ -1708,10 +1714,10 @@ export async function replaceSearchTokensForBatch(
 
         if (compactTargetTable !== null && compactByEntityType.size > 0) {
           const orderedEntries = Array.from(compactByEntityType.values()).sort(
-            (a, b) => a.entityTypeId - b.entityTypeId,
+            (a, b) => (a.entityType < b.entityType ? -1 : a.entityType > b.entityType ? 1 : 0),
           )
           for (const entry of orderedEntries) {
-            await acquireSearchTokenShadowLocks(trx, entry.entityTypeId, entry.allUuidIds)
+            await acquireSearchTokenShadowLocks(trx, entry.entityType, entry.allUuidIds)
             for (const bucket of entry.buckets) {
               await applyNullableScope(
                 applyNullableScope(

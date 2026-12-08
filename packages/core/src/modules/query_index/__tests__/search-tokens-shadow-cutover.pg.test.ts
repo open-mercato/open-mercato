@@ -243,8 +243,8 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         { column_name: 'tenant_id', data_type: 'uuid' },
         { column_name: 'organization_id', data_type: 'uuid' },
         { column_name: 'entity_id', data_type: 'uuid' },
+        { column_name: 'field', data_type: 'integer' },
         { column_name: 'entity_type', data_type: 'smallint' },
-        { column_name: 'field', data_type: 'smallint' },
         { column_name: 'key_version', data_type: 'smallint' },
       ])
 
@@ -1001,8 +1001,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         await swapSearchTokensTables(orm.em)
       }
 
-      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
-      const lockKey = `om:st:${entityTypeId}:${custLocked}`
+      const lockKey = `om:st:${CUSTOMER_ENTITY}:${custLocked}`
 
       let markLockHeld!: () => void
       const lockHeld = new Promise<void>((resolve) => {
@@ -1012,7 +1011,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         releaseLiveTx = resolve
       })
       const liveTxPromise = db.transaction().execute(async (liveTrx) => {
-        await acquireSearchTokenShadowLock(liveTrx, entityTypeId, custLocked)
+        await acquireSearchTokenShadowLock(liveTrx, CUSTOMER_ENTITY, custLocked)
         markLockHeld()
         await liveCommitGate
         await sql`
@@ -1310,8 +1309,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       await buildSearchTokenIndexes(orm.em, { concurrently: false })
       await swapSearchTokensTables(orm.em, { dropLegacy: true })
 
-      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
-      const lockKey = `om:st:${entityTypeId}:${custId.toLowerCase()}`
+      const lockKey = `om:st:${CUSTOMER_ENTITY}:${custId.toLowerCase()}`
 
       let markLockHeld!: () => void
       const lockHeld = new Promise<void>((resolve) => {
@@ -1324,7 +1322,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       // Competing writer/rekey holds the advisory lock and writes 'BobConcurrent' uncommitted while
       // 'AliceOriginal' is still the committed state in search_tokens.
       const competingTxPromise = db.transaction().execute(async (trx) => {
-        await acquireSearchTokenShadowLock(trx, entityTypeId, custId)
+        await acquireSearchTokenShadowLock(trx, CUSTOMER_ENTITY, custId)
         await replaceSearchTokensForRecord(
           db,
           {
@@ -1430,8 +1428,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
 
       // Rotate key to v2, then race a real deleteSearchTokensForRecord against rekeySearchTokens
       kmsHarness.rotate(tenantId)
-      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
-      const lockKey = `om:st:${entityTypeId}:${custId.toLowerCase()}`
+      const lockKey = `om:st:${CUSTOMER_ENTITY}:${custId.toLowerCase()}`
 
       let markDeleteLockHeld!: () => void
       const deleteLockHeld = new Promise<void>((resolve) => {

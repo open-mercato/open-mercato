@@ -200,8 +200,8 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(compactLocks).toHaveLength(1)
     expect(compactLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(compactLocks[0]!.parameters[0]).toEqual([
-      `om:st:17:${idLow}`,
-      `om:st:17:${idHigh}`,
+      `om:st:demo:item:${idLow}`,
+      `om:st:demo:item:${idHigh}`,
     ])
     const compactSelect = compact.executed.find((q) =>
       q.sql.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens"'),
@@ -237,8 +237,8 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(lockQueries).toHaveLength(1)
     expect(lockQueries[0]!.sql.toLowerCase()).toContain('order by 1 asc')
     expect(lockQueries[0]!.parameters[0]).toEqual([
-      `om:st:17:${idLow}`,
-      `om:st:17:${idHigh}`,
+      `om:st:demo:item:${idLow}`,
+      `om:st:demo:item:${idHigh}`,
     ])
     const shadowDelIdx = dual.executed.findIndex((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens_v2"'))
     expect(dual.executed[shadowDelIdx]?.sql.toLowerCase()).toContain('entity_type = $1::smallint')

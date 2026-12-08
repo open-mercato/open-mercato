@@ -140,7 +140,7 @@ async function purgeOrphanTokensFromTable(
 
     if (candidateIds.length > 0) {
       await runReadCommittedTransaction(db, async (trx) => {
-        await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+        await acquireSearchTokenShadowLocks(trx, options.entityType, candidateIds)
         await applyPurgeOrphanPredicates(
           trx.deleteFrom(targetTable as any),
           targetTable,
@@ -311,7 +311,7 @@ async function retireScopedTokensFromTable(
 
     if (candidateIds.length > 0) {
       await runReadCommittedTransaction(db, async (trx) => {
-        await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+        await acquireSearchTokenShadowLocks(trx, options.entityType, candidateIds)
         await applyRetireScopedPredicates(
           trx.deleteFrom(targetTable as any),
           targetTable,

@@ -23,6 +23,8 @@ import {
   lookupSearchTokenEntityTypeId,
   SEARCH_TOKEN_DICTIONARY_MAX_ID,
   SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+  SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID,
+  SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD,
 } from '@open-mercato/shared/lib/search/dictionary'
 import { resolveEntitySearchFieldPolicy } from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
@@ -941,7 +943,7 @@ async function backfillLockedCandidateBatch(params: {
     .transaction()
     .setIsolationLevel('read committed')
     .execute(async (trx) => {
-      await acquireSearchTokenShadowLocks(trx, entityTypeId, sortedIds)
+      await acquireSearchTokenShadowLocks(trx, target.entityType, sortedIds)
 
       let baseQuery = trx
         .selectFrom(qualifiedTable as any)
@@ -1278,8 +1280,8 @@ export async function getSearchTokensStatus(
       },
       fields: {
         count: fieldCount,
-        capacity: SEARCH_TOKEN_DICTIONARY_MAX_ID,
-        warning: fieldHighWater >= SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+        capacity: SEARCH_TOKEN_FIELD_DICTIONARY_MAX_ID,
+        warning: fieldHighWater >= SEARCH_TOKEN_FIELD_DICTIONARY_WARN_THRESHOLD,
       },
     },
     shadowIndexes,
@@ -2358,8 +2360,8 @@ export async function rekeySearchTokens(
       while (true) {
         const cursorPredicate = catchUpCursor !== null
           ? sql<boolean>`and entity_id > ${catchUpCursor}::uuid`
-          : sql``
-        const staleRows = await sql<{ entity_id: string }>`
+          : sql<boolean>``
+        const staleRows: { rows: Array<{ entity_id: string }> } = await sql<{ entity_id: string }>`
           select entity_id::text as entity_id
           from (
             select distinct entity_id
@@ -2375,7 +2377,7 @@ export async function rekeySearchTokens(
 
         if (!staleRows.rows.length) break
         passFoundAny = true
-        const staleIds = staleRows.rows.map((row) => normalizeSearchTokenUuid(row.entity_id))
+        const staleIds: string[] = staleRows.rows.map((row) => normalizeSearchTokenUuid(row.entity_id))
         catchUpCursor = staleIds[staleIds.length - 1]!
 
         const catchUpResult = await backfillLockedCandidateBatch({

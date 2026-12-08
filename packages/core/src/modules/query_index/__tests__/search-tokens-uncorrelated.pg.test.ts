@@ -157,8 +157,8 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         tenant_id uuid,
         organization_id uuid,
         entity_id uuid not null,
+        field integer not null,
         entity_type smallint not null,
-        field smallint not null,
         key_version smallint not null default 0
       )
     `.execute(ddlDb)

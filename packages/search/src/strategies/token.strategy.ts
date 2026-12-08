@@ -1007,7 +1007,7 @@ export class TokenSearchStrategy implements SearchStrategy {
 
         if (candidateIds.length > 0) {
           await runReadCommittedTransaction(typedDb as unknown as Kysely<any>, async (trx) => {
-            await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+            await acquireSearchTokenShadowLocks(trx, entityId, candidateIds)
             await deleteFromTable(
               trx as unknown as Transaction<SearchTokensPurgeDatabase>,
               tableName,

@@ -285,7 +285,7 @@ async function findCompactEntityIdsCrossTenant(params: {
     if (params.fieldFilter.ids.length === 1) {
       return [sql<boolean>`st.field = ${params.fieldFilter.ids[0]}`]
     }
-    return [sql<boolean>`st.field = any(${sql.val(params.fieldFilter.ids)}::smallint[])`]
+    return [sql<boolean>`st.field = any(${sql.val(params.fieldFilter.ids)}::int[])`]
   }
 
   let cursor: string | null = null
@@ -503,7 +503,7 @@ export async function findEntityIdsBySearchTokens<DB = SearchTokenDatabase>({
       predicates.push(
         fieldFilter.ids.length === 1
           ? sql<boolean>`st.field = ${fieldFilter.ids[0]}`
-          : sql<boolean>`st.field = any(${sql.val(fieldFilter.ids)}::smallint[])`,
+          : sql<boolean>`st.field = any(${sql.val(fieldFilter.ids)}::int[])`,
       )
     }
 
@@ -708,7 +708,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
           basePredicates.push(
             fieldIds.length === 1
               ? sql<boolean>`st.field = ${fieldIds[0]}`
-              : sql<boolean>`st.field = any(${sql.val(fieldIds)}::smallint[])`,
+              : sql<boolean>`st.field = any(${sql.val(fieldIds)}::int[])`,
           )
         }
         appendOrganizationPredicates(basePredicates, sql.ref('st.organization_id'), scope, orgIds)
@@ -877,7 +877,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
         predicates.push(
           fieldIds.length === 1
             ? sql<boolean>`st.field = ${fieldIds[0]}`
-            : sql<boolean>`st.field = any(${sql.val(fieldIds)}::smallint[])`,
+            : sql<boolean>`st.field = any(${sql.val(fieldIds)}::int[])`,
         )
       }
 

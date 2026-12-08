@@ -270,8 +270,8 @@ export class SearchToken {
   tenantId?: string | null
   organizationId?: string | null
   entityId!: string
-  entityType!: number
   field!: number
+  entityType!: number
   keyVersion: number = 0
 }
 
@@ -290,7 +290,7 @@ export class SearchTokenEntityType {
 
 @Entity({ tableName: 'search_token_fields' })
 export class SearchTokenField {
-  @PrimaryKey({ type: 'smallint', generated: 'by default as identity' })
+  @PrimaryKey({ type: 'integer', generated: 'by default as identity' })
   id!: number
 
   @Property({ name: 'name', type: 'text' })

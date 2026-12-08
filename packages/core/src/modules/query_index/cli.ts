@@ -1303,7 +1303,7 @@ const searchTokensStatus: ModuleCli = {
         `search_tokens_legacy=${report.tables.hasLegacyTable ? 'present' : 'absent'}`,
       )
       const entityWarn = report.dictionary.entityTypes.warning ? ' [WARNING: nearing smallint capacity]' : ''
-      const fieldWarn = report.dictionary.fields.warning ? ' [WARNING: nearing smallint capacity]' : ''
+      const fieldWarn = report.dictionary.fields.warning ? ' [WARNING: nearing integer capacity]' : ''
       console.log(
         `Dictionaries: entity_types=${report.dictionary.entityTypes.count}/${report.dictionary.entityTypes.capacity}${entityWarn}, ` +
         `fields=${report.dictionary.fields.count}/${report.dictionary.fields.capacity}${fieldWarn}`,
