@@ -13,6 +13,11 @@ import { buildChannelInboxPredicate } from '../../../communication_channels/lib/
 import { ensureChannelInboxRecipient } from '../channelInboxRecipient'
 
 const canUseChannelThreadFallbackMock = jest.fn()
+const findOneWithDecryptionMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
+}))
 
 jest.mock('../routeHelpers', () => ({
   canUseChannelThreadFallback: (...args: unknown[]) => canUseChannelThreadFallbackMock(...args),
@@ -56,8 +61,8 @@ function makeHarness(options: { eligible: boolean; flushError?: Error; existingA
   const em = {
     getKysely: () => db,
     fork: jest.fn(() => writeEm),
-    findOne: jest.fn(async () => options.existingAfter ?? null),
   }
+  findOneWithDecryptionMock.mockResolvedValue(options.existingAfter ?? null)
   return { em, writeEm, recorded, created }
 }
 
@@ -92,11 +97,13 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
       { messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, recipientType: 'to', status: 'unread' },
     ])
     expect(harness.writeEm.flush).toHaveBeenCalledTimes(1)
-    expect(harness.em.findOne).toHaveBeenCalledWith(MessageRecipient, {
-      messageId: MESSAGE_ID,
-      recipientUserId: SCOPE.userId,
-      deletedAt: null,
-    })
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      harness.em,
+      MessageRecipient,
+      { messageId: MESSAGE_ID, recipientUserId: SCOPE.userId, deletedAt: null },
+      undefined,
+      SCOPE,
+    )
     expect(recipient).toEqual({ id: 'recipient-1' })
   })
 

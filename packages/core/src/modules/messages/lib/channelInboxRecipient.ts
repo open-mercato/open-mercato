@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
 import { MessageRecipient } from '../data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { resolveChannelInboxPredicate } from './channelThreadWidening'
 import { channelInboxWideningClause, type MessagesParticipantScopeDatabase } from './participantScope'
@@ -59,6 +60,7 @@ export async function ensureChannelInboxRecipient(
   if (!eligible) return null
 
   try {
+    // Isolate the insert so a concurrent first open cannot leave a failed write in the caller's EntityManager.
     const writeEm = em.fork()
     writeEm.persist(
       writeEm.create(MessageRecipient, {
@@ -76,9 +78,11 @@ export async function ensureChannelInboxRecipient(
     if (!isUniqueViolation(err)) throw err
   }
 
-  return em.findOne(MessageRecipient, {
-    messageId,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
+  return findOneWithDecryption(
+    em,
+    MessageRecipient,
+    { messageId, recipientUserId: scope.userId, deletedAt: null },
+    undefined,
+    scope,
+  )
 }
