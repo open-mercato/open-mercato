@@ -748,3 +748,537 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(payloadB.encryptedFields?.has('cf:org_secret')).toBe(false)
   })
 })
+
+type CapturedInsertRow = {
+  token_hash: string
+  tenant_id: string | null
+  organization_id: string | null
+  entity_id: string
+  entity_type: number
+  field: number
+  key_version: number
+}
+
+function parseInsertedCompactTokenRows(
+  executed: ReadonlyArray<{ sql: string; parameters: readonly unknown[] }>,
+  tableName: 'search_tokens' | 'search_tokens_v2' = 'search_tokens',
+): CapturedInsertRow[] {
+  const rows: CapturedInsertRow[] = []
+  const prefix = `insert into "${tableName}" (`
+  for (const query of executed) {
+    const lower = query.sql.toLowerCase()
+    if (!lower.startsWith(prefix)) continue
+    const colStart = query.sql.indexOf('(')
+    const colEnd = query.sql.indexOf(')', colStart)
+    const cols = query.sql
+      .slice(colStart + 1, colEnd)
+      .split(',')
+      .map((col) => col.trim().replace(/^"|"$/g, ''))
+    // `created_at` uses raw `now()` (not a bound parameter), so bound columns exclude it.
+    const boundCols = cols.filter((col) => col !== 'created_at')
+    const stride = boundCols.length
+    for (let i = 0; i < query.parameters.length; i += stride) {
+      const row: Record<string, unknown> = {}
+      for (let c = 0; c < stride; c += 1) {
+        row[boundCols[c]!] = query.parameters[i + c]
+      }
+      rows.push(row as CapturedInsertRow)
+    }
+  }
+  return rows
+}
+
+describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction safety', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    registerSearchModuleConfigs([])
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+    delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
+    delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'tenant-fallback-secret'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'instance-global-secret'
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    registerSearchModuleConfigs([])
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests(null)
+    jest.restoreAllMocks()
+  })
+
+  it('H1: org-scoped encrypted CF matching enumFields retains tokens in index() and bulkIndex()', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantId = '00000000-0000-4000-8000-000000000101'
+    const orgId = '00000000-0000-4000-8000-000000000201'
+    const recordId1 = '00000000-0000-4000-8000-000000000301'
+    const recordId2 = '00000000-0000-4000-8000-000000000302'
+
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId,
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            fieldPolicy: {
+              enumFields: ['cf:tier_code'],
+            },
+          },
+        ],
+      },
+    ])
+
+    const cfDefRows = [
+      {
+        key: 'tier_code',
+        kind: 'text',
+        config_json: { encrypted: true },
+        organization_id: orgId,
+        tenant_id: tenantId,
+        updated_at: null,
+      },
+    ]
+
+    const makeDb = () => createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) return cfDefRows
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [
+          { id: 10, name: 'first_name' },
+          { id: 11, name: 'cf:tier_code' },
+        ]
+      }
+      return []
+    })
+
+    // 1. index() path
+    const single = makeDb()
+    await new TokenSearchStrategy(single.db).index({
+      entityId,
+      recordId: recordId1,
+      tenantId,
+      organizationId: orgId,
+      fields: { first_name: 'Ada', cf_tier_code: 'platinum' },
+    })
+
+    const singleCfQuery = single.executed.find((q) => q.sql.includes('from "custom_field_defs"'))
+    expect(singleCfQuery).toBeDefined()
+    expect(singleCfQuery!.sql.toLowerCase()).toContain('"organization_id" in')
+    expect(singleCfQuery!.sql.toLowerCase()).toContain('"organization_id" is null')
+    expect(singleCfQuery!.parameters).toContain(orgId)
+
+    const singleInserted = parseInsertedCompactTokenRows(single.executed)
+    const singleTierRows = singleInserted.filter((row) => row.field === 11)
+    expect(singleTierRows.length).toBeGreaterThan(0)
+    expect(singleTierRows.every((row) => row.organization_id === orgId && row.tenant_id === tenantId)).toBe(true)
+
+    // 2. bulkIndex() path
+    clearSearchTokenDictionaryCache()
+    const batch = makeDb()
+    await new TokenSearchStrategy(batch.db).bulkIndex([
+      {
+        entityId,
+        recordId: recordId2,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Grace', cf_tier_code: 'diamond' },
+      },
+    ])
+
+    const batchCfQuery = batch.executed.find((q) => q.sql.includes('from "custom_field_defs"'))
+    expect(batchCfQuery).toBeDefined()
+    expect(batchCfQuery!.sql.toLowerCase()).toContain('"organization_id" in')
+    expect(batchCfQuery!.parameters).toContain(orgId)
+
+    const batchInserted = parseInsertedCompactTokenRows(batch.executed)
+    const batchTierRows = batchInserted.filter((row) => row.field === 11)
+    expect(batchTierRows.length).toBeGreaterThan(0)
+    expect(batchTierRows.every((row) => row.entity_id === recordId2 && row.organization_id === orgId)).toBe(true)
+  })
+
+  it('H1: org-scoped multiline CF uses whole-word tokenization (no prefix expansion) while non-multiline org keeps partials', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantId = '00000000-0000-4000-8000-000000000102'
+    const orgMultiline = '00000000-0000-4000-8000-000000000202'
+    const orgPlain = '00000000-0000-4000-8000-000000000203'
+    const recMultiline = '00000000-0000-4000-8000-000000000303'
+    const recPlain = '00000000-0000-4000-8000-000000000304'
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        return [
+          {
+            key: 'bio',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: orgMultiline,
+            tenant_id: tenantId,
+            updated_at: null,
+          },
+        ]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) return [{ id: 12, name: 'cf:bio' }]
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db)
+    await strategy.bulkIndex([
+      {
+        entityId,
+        recordId: recMultiline,
+        tenantId,
+        organizationId: orgMultiline,
+        fields: { cf_bio: 'elephant' },
+      },
+      {
+        entityId,
+        recordId: recPlain,
+        tenantId,
+        organizationId: orgPlain,
+        fields: { cf_bio: 'elephant' },
+      },
+    ])
+
+    const inserted = parseInsertedCompactTokenRows(executed)
+    const multilineRows = inserted.filter((row) => row.entity_id === recMultiline && row.field === 12)
+    const plainRows = inserted.filter((row) => row.entity_id === recPlain && row.field === 12)
+
+    // Whole-word only for orgMultiline: just 'elephant' (1 token)
+    expect(multilineRows).toHaveLength(1)
+    // Prefix expansion for orgPlain ('ele', 'elep', 'eleph', 'elepha', 'elephan', 'elephant' = 6 tokens)
+    expect(plainRows.length).toBeGreaterThan(1)
+
+    // Verify single-record index() also honors org-scoped multiline CF
+    const single = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        return [
+          {
+            key: 'bio',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: orgMultiline,
+            tenant_id: tenantId,
+            updated_at: null,
+          },
+        ]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) return [{ id: 12, name: 'cf:bio' }]
+      return []
+    })
+    await new TokenSearchStrategy(single.db).index({
+      entityId,
+      recordId: recMultiline,
+      tenantId,
+      organizationId: orgMultiline,
+      fields: { cf_bio: 'elephant' },
+    })
+    const singleInserted = parseInsertedCompactTokenRows(single.executed).filter((row) => row.field === 12)
+    expect(singleInserted).toHaveLength(1)
+  })
+
+  it('H1: multi-tenant bulkIndex does not bleed Tenant A CF definitions (tenant-scoped or org-scoped) into Tenant B', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantA = '00000000-0000-4000-8000-000000000111'
+    const tenantB = '00000000-0000-4000-8000-000000000222'
+    const orgA = '00000000-0000-4000-8000-000000000a01'
+    const orgB = '00000000-0000-4000-8000-000000000b01'
+    const recA = '00000000-0000-4000-8000-000000000a99'
+    const recAOtherOrg = '00000000-0000-4000-8000-000000000a98'
+    const orgA2 = '00000000-0000-4000-8000-000000000a02'
+    const recB = '00000000-0000-4000-8000-000000000b99'
+
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId,
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            fieldPolicy: {
+              enumFields: ['cf:tier_code'],
+            },
+          },
+        ],
+      },
+    ])
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        // Only Tenant A has definitions (one tenant-scoped encrypted, one org-scoped multiline on orgA).
+        return [
+          {
+            key: 'tier_code',
+            kind: 'text',
+            config_json: { encrypted: true },
+            organization_id: null,
+            tenant_id: tenantA,
+            updated_at: null,
+          },
+          {
+            key: 'bio',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: orgA,
+            tenant_id: tenantA,
+            updated_at: null,
+          },
+        ]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [
+          { id: 21, name: 'cf:tier_code' },
+          { id: 22, name: 'cf:bio' },
+        ]
+      }
+      return []
+    })
+
+    await new TokenSearchStrategy(db).bulkIndex([
+      {
+        entityId,
+        recordId: recA,
+        tenantId: tenantA,
+        organizationId: orgA,
+        fields: { cf_tier_code: 'platinum', cf_bio: 'elephant' },
+      },
+      {
+        entityId,
+        recordId: recAOtherOrg,
+        tenantId: tenantA,
+        organizationId: orgA2,
+        fields: { cf_tier_code: 'platinum', cf_bio: 'elephant' },
+      },
+      {
+        entityId,
+        recordId: recB,
+        tenantId: tenantB,
+        organizationId: orgB,
+        fields: { cf_tier_code: 'platinum', cf_bio: 'elephant' },
+      },
+    ])
+
+    const inserted = parseInsertedCompactTokenRows(executed)
+
+    // Tenant A / orgA: retains tenant-scoped encrypted enum CF + orgA whole-word multiline CF
+    const tenantATier = inserted.filter((row) => row.entity_id === recA && row.field === 21)
+    const tenantABio = inserted.filter((row) => row.entity_id === recA && row.field === 22)
+    expect(tenantATier.length).toBeGreaterThan(0)
+    expect(tenantABio).toHaveLength(1)
+
+    // Tenant A / orgA2: inherits tenant-scoped encrypted enum CF, but orgA's multiline def does NOT bleed into orgA2
+    const tenantA2Tier = inserted.filter((row) => row.entity_id === recAOtherOrg && row.field === 21)
+    const tenantA2Bio = inserted.filter((row) => row.entity_id === recAOtherOrg && row.field === 22)
+    expect(tenantA2Tier.length).toBeGreaterThan(0)
+    expect(tenantA2Bio.length).toBeGreaterThan(1)
+
+    // Tenant B: enum CF omitted (NOT encrypted for Tenant B) + prefix-expanded bio (NOT multiline for Tenant B)
+    const tenantBTier = inserted.filter((row) => row.entity_id === recB && row.field === 21)
+    const tenantBBio = inserted.filter((row) => row.entity_id === recB && row.field === 22)
+    expect(tenantBTier).toHaveLength(0)
+    expect(tenantBBio.length).toBeGreaterThan(1)
+  })
+
+  it('M6: already-transactional db (isTransaction: true) executes index, bulkIndex, delete, and purge without nested db.transaction()', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantId = '00000000-0000-4000-8000-000000000150'
+    const orgId = '00000000-0000-4000-8000-000000000250'
+    const recId1 = '00000000-0000-4000-8000-000000000351'
+    const recId2 = '00000000-0000-4000-8000-000000000352'
+
+    const { db, executed, transactions } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        return [
+          {
+            key: 'bio',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: orgId,
+            tenant_id: tenantId,
+            updated_at: null,
+          },
+        ]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [
+          { id: 30, name: 'first_name' },
+          { id: 31, name: 'cf:bio' },
+        ]
+      }
+      if (sqlText.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens"')) {
+        return [{ entity_id: recId1 }, { entity_id: recId2 }]
+      }
+      return []
+    })
+
+    await db.transaction().execute(async (trx) => {
+      expect(trx.isTransaction).toBe(true)
+      const strategy = new TokenSearchStrategy(trx)
+
+      await strategy.index({
+        entityId,
+        recordId: recId1,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Ada', cf_bio: 'elephant' },
+      })
+
+      await strategy.bulkIndex([
+        {
+          entityId,
+          recordId: recId2,
+          tenantId,
+          organizationId: orgId,
+          fields: { first_name: 'Grace', cf_bio: 'elephant' },
+        },
+      ])
+
+      await strategy.delete(entityId, recId1, tenantId)
+      await strategy.purge(entityId, tenantId, orgId)
+    })
+
+    // Only the single outer transaction began and committed — zero nested db.transaction() errors
+    expect(transactions).toEqual(['begin', 'commit'])
+    const savepoints = executed.filter((q) => q.sql.toUpperCase().startsWith('SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
+    const releases = executed.filter((q) => q.sql.toUpperCase().startsWith('RELEASE SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
+    expect(savepoints).toHaveLength(2)
+    expect(releases).toHaveLength(2)
+    expect(executed.filter((q) => q.sql.includes('pg_advisory_xact_lock')).length).toBeGreaterThanOrEqual(4)
+
+    // Also verify legacy_v1_with_shadow executes index, bulkIndex, delete, and purge inside an active tx
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const dual = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) return []
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) return [{ id: 30, name: 'first_name' }]
+      if (sqlText.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens_v2"')) {
+        return [{ entity_id: recId1 }]
+      }
+      return []
+    })
+    await dual.db.transaction().execute(async (trx) => {
+      const strategy = new TokenSearchStrategy(trx)
+      await strategy.index({
+        entityId,
+        recordId: recId1,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Ada' },
+      })
+      await strategy.bulkIndex([
+        {
+          entityId,
+          recordId: recId2,
+          tenantId,
+          organizationId: orgId,
+          fields: { first_name: 'Grace' },
+        },
+      ])
+      await strategy.delete(entityId, recId1, tenantId)
+      await strategy.purge(entityId, tenantId, orgId)
+    })
+    expect(dual.transactions).toEqual(['begin', 'commit'])
+  })
+
+  it('M6: CF query error inside isTransaction: true rolls back SAVEPOINT and fails closed without poisoning the outer tx', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantId = '00000000-0000-4000-8000-000000000160'
+    const orgId = '00000000-0000-4000-8000-000000000260'
+    const recId = '00000000-0000-4000-8000-000000000360'
+
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId,
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            fieldPolicy: {
+              enumFields: ['cf:tier_code'],
+            },
+          },
+        ],
+      },
+    ])
+
+    const { db, executed, transactions } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        const err = new Error('relation "custom_field_defs" does not exist') as Error & { code: string }
+        err.code = '42P01'
+        throw err
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) return [{ id: 2, name: entityId }]
+      if (sqlText.includes('from "search_token_fields"')) return [{ id: 40, name: 'cf:tier_code' }]
+      return []
+    })
+
+    await db.transaction().execute(async (trx) => {
+      await new TokenSearchStrategy(trx).index({
+        entityId,
+        recordId: recId,
+        tenantId,
+        organizationId: orgId,
+        fields: { cf_tier_code: 'platinum' },
+      })
+    })
+
+    expect(transactions).toEqual(['begin', 'commit'])
+    const sqlTexts = executed.map((q) => q.sql.toUpperCase())
+    const spIdx = sqlTexts.findIndex((s) => s.startsWith('SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
+    const rbIdx = sqlTexts.findIndex((s) => s.startsWith('ROLLBACK TO SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
+    const relIdx = sqlTexts.findIndex((s) => s.startsWith('RELEASE SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
+    expect(spIdx).toBeGreaterThanOrEqual(0)
+    expect(rbIdx).toBeGreaterThan(spIdx)
+    expect(relIdx).toBeGreaterThan(rbIdx)
+
+    // Fail-closed: enum CF tokens were retained because CF metadata load failed while encryption is enabled
+    const inserted = parseInsertedCompactTokenRows(executed)
+    expect(inserted.some((row) => row.entity_id === recId && row.field === 40)).toBe(true)
+  })
+
+  it('M6: rethrows CF query error inside isTransaction: true when SAVEPOINT cannot recover the outer transaction', async () => {
+    const entityId = 'customers:customer_person_profile'
+    const tenantId = '00000000-0000-4000-8000-000000000170'
+    const orgId = '00000000-0000-4000-8000-000000000270'
+    const recId = '00000000-0000-4000-8000-000000000370'
+
+    const { db, transactions } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        const err = new Error('canceling statement due to statement timeout') as Error & { code: string }
+        err.code = '57014'
+        throw err
+      }
+      if (sqlText.toUpperCase().startsWith('ROLLBACK TO SAVEPOINT')) {
+        const err = new Error('current transaction is aborted') as Error & { code: string }
+        err.code = '25P02'
+        throw err
+      }
+      return []
+    })
+
+    await expect(
+      db.transaction().execute(async (trx) => {
+        await new TokenSearchStrategy(trx).index({
+          entityId,
+          recordId: recId,
+          tenantId,
+          organizationId: orgId,
+          fields: { cf_tier_code: 'platinum' },
+        })
+      }),
+    ).rejects.toThrow('canceling statement due to statement timeout')
+
+    expect(transactions).toEqual(['begin', 'rollback'])
+  })
+})

@@ -30,6 +30,7 @@ import {
 } from '../search/tokenLookup'
 import {
   detectSearchTokenStorageMode,
+  invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
   type SearchTokenStorageMode,
 } from '../search/storageMode'
@@ -717,7 +718,6 @@ export class BasicQueryEngine implements QueryEngine {
       return fieldNameCandidates(fieldName).some((candidate) => isPlaintextBypassField(entityFieldPolicy, candidate))
     }
     const isCfPlaintextPolicyBypass = (fieldName: string): boolean => {
-      if (searchConfig.useIlikeForNonEncryptedFields === true) return false
       if (encryptedCustomFieldKeys === null) return false
       const bareKey = fieldName.replace(/^cf[:_]/, '')
       if (encryptedCustomFieldKeys.has(bareKey)) return false
@@ -1941,8 +1941,11 @@ export class BasicQueryEngine implements QueryEngine {
         && usedSearchTokens
         && observedSearchTokenModes.size > 0
         && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
-        && (db as { isTransaction?: boolean }).isTransaction !== true
       ) {
+        if ((db as { isTransaction?: boolean }).isTransaction === true) {
+          invalidateAllSearchTokenSchemaCaches()
+          throw err
+        }
         const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
         if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
           clearSearchTokenDictionaryCache()
@@ -2262,7 +2265,10 @@ export class BasicQueryEngine implements QueryEngine {
       const service = this.getEncryptionService()
       const readEncryptedFieldNames = service?.getEncryptedFieldNames?.bind(service)
       if (readEncryptedFieldNames) {
-        const parentEntityId = resolveEntityTokenParentSource(entity)?.entityId ?? null
+        const parentEntityId = resolveEntityTokenParentSource(entity)?.entityId
+          ?? (entity === 'customers:customer_person_profile' || entity === 'customers:customer_company_profile'
+            ? 'customers:customer_entity'
+            : null)
         const cacheEntityKey = parentEntityId && parentEntityId !== entity
           ? `${entity}+${parentEntityId}`
           : entity

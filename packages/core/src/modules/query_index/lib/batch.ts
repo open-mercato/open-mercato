@@ -280,6 +280,15 @@ export async function upsertIndexBatch(
           normalizeScopedValue(scope.tenantId),
         ].filter((id): id is string => typeof id === 'string' && id.length > 0),
       ))
+      const batchOrgIds = Array.from(new Set(
+        [
+          normalizeScopedValue(scope.orgId),
+          ...rows.flatMap((row) => [
+            options?.deriveOrganizationId ? normalizeScopedValue(options.deriveOrganizationId(row)) : undefined,
+            normalizeScopedValue((row as AnyRow).organization_id),
+          ]),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
       let defQuery = db
         .selectFrom('custom_field_defs' as any)
         .select([
@@ -295,6 +304,14 @@ export async function upsertIndexBatch(
         .where('key' as any, 'in', Array.from(cfFieldKeysSet))
         .where('is_active' as any, '=', true)
         .where('deleted_at' as any, 'is', null)
+      if (batchOrgIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id', 'in', batchOrgIds),
+          eb('organization_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null)
+      }
       if (batchTenantIds.length > 0) {
         defQuery = defQuery.where((eb: any) => eb.or([
           eb('tenant_id', 'in', batchTenantIds),
@@ -303,13 +320,6 @@ export async function upsertIndexBatch(
       } else {
         defQuery = defQuery.where('tenant_id' as any, 'is', null)
       }
-      const batchOrgIds = Array.from(new Set(
-        [
-          ...rows.map((row) => normalizeScopedValue((row as AnyRow).organization_id)),
-          ...rows.map((row) => (options.deriveOrganizationId ? normalizeScopedValue(options.deriveOrganizationId(row)) : null)),
-          normalizeScopedValue(scope.orgId),
-        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
-      ))
       const defRows = await defQuery.execute() as Array<Record<string, any>>
       cfDefinitionIndex = buildCustomFieldDefinitionIndexFromRows(
         defRows.map((row): CustomFieldDefinitionRow => ({

@@ -422,6 +422,7 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
     const fieldLookups: Array<{ via: string; names: string[] }> = []
     const entityTypeQueries: Array<{ via: string; op: string }> = []
     const deleteCalls: Array<{ table: string; via: string; wheres: Array<[string, string, unknown]> }> = []
+    const tokenReads: Array<{ table: string; via: string; kind: 'count' | 'rows'; limit: number | null; rowCount: number }> = []
 
     const matchWhere = (row: Record<string, unknown>, [col, op, val]: [string, string, unknown]): boolean => {
       if (op === 'is') return (row[col] ?? null) === val
@@ -442,6 +443,7 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
         selectFrom: (table: string) => {
           const wheres: Array<[string, string, unknown]> = []
           let isCount = false
+          let limit: number | null = null
           const chain: any = {
             select: (sel: unknown) => {
               if (!Array.isArray(sel)) isCount = true
@@ -451,7 +453,10 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
               wheres.push([col, op, val])
               return chain
             },
-            limit: () => chain,
+            limit: (count: number) => {
+              limit = count
+              return chain
+            },
             execute: async () => {
               if (table === 'search_token_entity_types') {
                 entityTypeQueries.push({ via, op: 'select' })
@@ -471,8 +476,13 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
               }
               if (table === 'search_tokens' || table === 'search_tokens_v2') {
                 const matched = tokenRows.filter((row) => wheres.every((w) => matchWhere(row, w)))
-                if (isCount) return [{ token_count: String(matched.length) }]
-                return matched
+                if (isCount) {
+                  tokenReads.push({ table, via, kind: 'count', limit, rowCount: 1 })
+                  return [{ token_count: String(matched.length) }]
+                }
+                const limited = limit === null ? matched : matched.slice(0, limit)
+                tokenReads.push({ table, via, kind: 'rows', limit, rowCount: limited.length })
+                return limited
               }
               return []
             },
@@ -546,6 +556,7 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
       fieldLookups,
       entityTypeQueries,
       deleteCalls,
+      tokenReads,
       fields,
       entityTypes,
       ensureField: (name: string) => {
@@ -909,5 +920,111 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
     })
     expect(store.deleteCalls).toHaveLength(1)
     expect(store.tokenRows.map((r) => r.token_hash)).not.toEqual(plaintextRows.map((r) => r.token_hash))
+  })
+
+  it('B1: folds compact_v2 unchanged compare into a single LIMIT (rows.length + 1) SELECT inside the shadow-locked tx', async () => {
+    const store = createCompactStore()
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+    const expectedCount = store.tokenRows.length
+    expect(expectedCount).toBeGreaterThan(0)
+
+    // Unchanged rewrite: exactly one SELECT with LIMIT (rows.length + 1), zero count(*), zero DELETEs.
+    store.tokenReads.length = 0
+    store.deleteCalls.length = 0
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    expect(store.tokenReads).toEqual([
+      {
+        table: 'search_tokens',
+        via: 'own-trx',
+        kind: 'rows',
+        limit: expectedCount + 1,
+        rowCount: expectedCount,
+      },
+    ])
+    expect(store.deleteCalls).toEqual([])
+
+    // Runaway extra stored rows: single LIMIT (rows.length + 1) read detects surplus without scanning all rows and rewrites.
+    const entityTypeId = store.entityTypes.get(ENTITY_TYPE)!
+    const titleFieldId = store.fields.get('title')!
+    for (let i = 0; i < 50; i += 1) {
+      store.tokenRows.push({
+        token_hash: String(10_000 + i),
+        tenant_id: TENANT_UUID,
+        organization_id: ORG_UUID,
+        entity_id: RECORD_UUID,
+        entity_type: entityTypeId,
+        field: titleFieldId,
+        key_version: 1,
+      })
+    }
+
+    store.tokenReads.length = 0
+    store.deleteCalls.length = 0
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    expect(store.tokenReads).toEqual([
+      {
+        table: 'search_tokens',
+        via: 'own-trx',
+        kind: 'rows',
+        limit: expectedCount + 1,
+        rowCount: expectedCount + 1,
+      },
+    ])
+    expect(store.deleteCalls).toHaveLength(1)
+    expect(store.tokenRows).toHaveLength(expectedCount)
+
+    // Same row count but stale hash content: single LIMIT (rows.length + 1) read detects tally mismatch and rewrites.
+    store.tokenRows[0] = { ...store.tokenRows[0], token_hash: '999999999' }
+    store.tokenReads.length = 0
+    store.deleteCalls.length = 0
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    expect(store.tokenReads).toEqual([
+      {
+        table: 'search_tokens',
+        via: 'own-trx',
+        kind: 'rows',
+        limit: expectedCount + 1,
+        rowCount: expectedCount,
+      },
+    ])
+    expect(store.deleteCalls).toHaveLength(1)
+    expect(store.tokenRows.some((r) => r.token_hash === '999999999')).toBe(false)
+    expect(store.tokenRows).toHaveLength(expectedCount)
   })
 })

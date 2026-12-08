@@ -54,6 +54,10 @@ export function canReadSearchEntity(
   options: SearchEntityAccessOptions = {},
 ): boolean {
   const config = lookup.getEntityConfig(entityId)
+  if (config?.enabled === false) {
+    options.onDeny?.(entityId, 'unconfigured')
+    return false
+  }
   const mode = config?.aclFeaturesMode === undefined ? 'all' : config.aclFeaturesMode
   if (mode !== 'all' && mode !== 'any') {
     options.onDeny?.(entityId, 'insufficient-features')

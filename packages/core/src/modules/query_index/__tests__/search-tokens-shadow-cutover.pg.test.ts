@@ -2301,4 +2301,265 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       await orm.close(true)
     }
   }, 60_000)
+
+  it('H1: shadow backfill and rekey honor org-scoped encrypted and multiline custom_field_defs without cross-org leakage', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId: orgA } = await initDualWriteCustomerFixture('st_org_cf_defs_h1')
+    try {
+      process.env.OM_SEARCH_ENUM_FIELDS = `${CUSTOMER_ENTITY}@cf:org_enum`
+      clearSearchFieldPolicyCache()
+
+      const orgB = randomUUID()
+      const custOrgA = randomUUID()
+      const custOrgB = randomUUID()
+
+      const seedEm = orm.em.fork()
+      seedEm.create(CustomerEntity, {
+        id: custOrgA,
+        kind: 'person',
+        displayName: 'OrgA Contact',
+        primaryEmail: 'orga@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgA,
+        isActive: true,
+      })
+      seedEm.create(CustomerEntity, {
+        id: custOrgB,
+        kind: 'person',
+        displayName: 'OrgB Contact',
+        primaryEmail: 'orgb@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgB,
+        isActive: true,
+      })
+      // Org-scoped encrypted enum CF and org-scoped multiline CF defined ONLY for orgA
+      seedEm.create(CustomFieldDef, {
+        entityId: CUSTOMER_ENTITY,
+        tenantId,
+        organizationId: orgA,
+        key: 'org_enum',
+        kind: 'text',
+        configJson: { encrypted: true },
+        isActive: true,
+      })
+      seedEm.create(CustomFieldDef, {
+        entityId: CUSTOMER_ENTITY,
+        tenantId,
+        organizationId: orgA,
+        key: 'org_notes',
+        kind: 'multiline',
+        configJson: { encrypted: false },
+        isActive: true,
+      })
+      // Both orgA and orgB records carry values for both CFs (stored in value_text so only
+      // custom_field_defs.kind === 'multiline' suppresses prefix expansion on org_notes).
+      seedEm.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custOrgA,
+        tenantId,
+        organizationId: orgA,
+        fieldKey: 'org_enum',
+        valueText: 'classified',
+      })
+      seedEm.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custOrgA,
+        tenantId,
+        organizationId: orgA,
+        fieldKey: 'org_notes',
+        valueText: 'stakeholder',
+      })
+      seedEm.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custOrgB,
+        tenantId,
+        organizationId: orgB,
+        fieldKey: 'org_enum',
+        valueText: 'classified',
+      })
+      seedEm.create(CustomFieldValue, {
+        entityId: CUSTOMER_ENTITY,
+        recordId: custOrgB,
+        tenantId,
+        organizationId: orgB,
+        fieldKey: 'org_notes',
+        valueText: 'stakeholder',
+      })
+      await seedEm.flush()
+
+      const initialKeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
+      const assertOrgCfTokens = async (
+        tableName: 'search_tokens_v2' | 'search_tokens',
+        keySet: Awaited<ReturnType<typeof resolveSearchTokenWriteKeySet>>,
+      ) => {
+        const readHashes = async (entityId: string) => {
+          const res = await sql<{ token_hash: string }>`
+            select token_hash::text as token_hash
+            from ${sql.table(tableName)}
+            where entity_id = ${entityId}::uuid
+          `.execute(db)
+          return new Set(res.rows.map((r) => r.token_hash))
+        }
+        const hashesA = await readHashes(custOrgA)
+        const hashesB = await readHashes(custOrgB)
+
+        // OrgA: org-scoped encrypted enum CF MUST be retained under the encrypted HKDF domain;
+        // org-scoped multiline CF MUST stay whole-word only under the plaintext HKDF domain.
+        expect(hashesA.has(hashSearchToken('classified', keySet.encrypted).hash)).toBe(true)
+        expect(hashesA.has(hashSearchToken('classified', keySet.plaintext).hash)).toBe(false)
+        expect(hashesA.has(hashSearchToken('stakeholder', keySet.plaintext).hash)).toBe(true)
+        expect(hashesA.has(hashSearchToken('stake', keySet.plaintext).hash)).toBe(false)
+
+        // OrgB: must NOT inherit OrgA's org-scoped defs (plaintext enum omitted; non-multiline prefix-expanded).
+        expect(hashesB.has(hashSearchToken('classified', keySet.encrypted).hash)).toBe(false)
+        expect(hashesB.has(hashSearchToken('classified', keySet.plaintext).hash)).toBe(false)
+        expect(hashesB.has(hashSearchToken('stakeholder', keySet.plaintext).hash)).toBe(true)
+        expect(hashesB.has(hashSearchToken('stake', keySet.plaintext).hash)).toBe(true)
+      }
+
+      // 1. Shadow backfill
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        batchSize: 10,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await assertOrgCfTokens('search_tokens_v2', initialKeySet)
+
+      // 2. Cutover + rotate + rekey must also preserve org-scoped CF defs across both HKDF domains
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      kmsHarness.rotate(tenantId)
+      const rotatedKeySet = await resolveSearchTokenWriteKeySet({ tenantId }, { kmsService: kmsHarness.kms })
+      const rekeyRes = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        batchSize: 10,
+        kmsService: kmsHarness.kms,
+      })
+      expect(rekeyRes.remainingStaleRows).toBe(0)
+      await assertOrgCfTokens('search_tokens', rotatedKeySet)
+    } finally {
+      clearSearchFieldPolicyCache()
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('M7: backfillSearchTokens and rekeySearchTokens shard cleanly across --partitions N --partition-index i', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_sharded_m7')
+    try {
+      // Seed 12 records so 2 hash partitions are guaranteed non-empty.
+      const recordIds: string[] = []
+      const seedEm = orm.em.fork()
+      for (let i = 0; i < 12; i += 1) {
+        const id = randomUUID()
+        recordIds.push(id)
+        seedEm.create(CustomerEntity, {
+          id,
+          kind: 'person',
+          displayName: `Sharded Contact ${i + 1}`,
+          primaryEmail: `shard-${i + 1}@acme.example`,
+          status: 'active',
+          tenantId,
+          organizationId: orgId,
+          isActive: true,
+        })
+      }
+      await seedEm.flush()
+
+      const bucketRes = await sql<{ id: string; bucket: number }>`
+        select id::text as id, mod(abs(hashtext(id::text)::bigint), 2)::int as bucket
+        from customer_entities
+      `.execute(db)
+      const shard0Ids = bucketRes.rows.filter((r) => Number(r.bucket) === 0).map((r) => r.id).sort()
+      const shard1Ids = bucketRes.rows.filter((r) => Number(r.bucket) === 1).map((r) => r.id).sort()
+      expect(shard0Ids.length).toBeGreaterThan(0)
+      expect(shard1Ids.length).toBeGreaterThan(0)
+      expect(shard0Ids.length + shard1Ids.length).toBe(recordIds.length)
+
+      // 1. Run shard 0 of 2 (unscoped entity/tenant, skipIndexes omitted -> must NOT prematurely build indexes)
+      const shard0Res = await backfillSearchTokens(orm.em, {
+        partitions: 2,
+        partitionIndex: 0,
+        batchSize: 3,
+        kmsService: kmsHarness.kms,
+      })
+      expect(shard0Res.indexesBuilt).toBe(false)
+      expect(shard0Res.rowsScanned).toBe(shard0Ids.length)
+
+      const shadowAfterShard0 = await sql<{ entity_id: string }>`
+        select distinct entity_id::text as entity_id from search_tokens_v2 order by entity_id
+      `.execute(db)
+      expect(shadowAfterShard0.rows.map((r) => r.entity_id)).toEqual(shard0Ids)
+
+      // Building indexes before shard 1 completes must fail closed.
+      await expect(buildSearchTokenIndexes(orm.em, { concurrently: false })).rejects.toThrow(/unscoped backfill has not completed/i)
+
+      // 2. Run shard 1 of 2 -> both shards complete, all 12 records present
+      const shard1Res = await backfillSearchTokens(orm.em, {
+        partitions: 2,
+        partitionIndex: 1,
+        batchSize: 3,
+        kmsService: kmsHarness.kms,
+      })
+      expect(shard1Res.indexesBuilt).toBe(false)
+      expect(shard1Res.rowsScanned).toBe(shard1Ids.length)
+
+      const shadowAfterBoth = await sql<{ entity_id: string }>`
+        select distinct entity_id::text as entity_id from search_tokens_v2 order by entity_id
+      `.execute(db)
+      expect(shadowAfterBoth.rows.map((r) => r.entity_id)).toEqual([...recordIds].sort())
+
+      // 3. Build indexes + swap succeeds once both partitions are completed
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      const swapRes = await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      expect(swapRes.swapped).toBe(true)
+
+      // 4. Rotate tenant key and rekey shard 0 then shard 1 independently
+      const oldKey = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      kmsHarness.rotate(tenantId)
+      const newKey = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      expect(newKey.keyVersion).not.toBe(oldKey.keyVersion)
+
+      const rekeyShard0 = await rekeySearchTokens(orm.em, {
+        tenantId,
+        partitions: 2,
+        partitionIndex: 0,
+        batchSize: 2,
+        kmsService: kmsHarness.kms,
+      })
+      expect(rekeyShard0.recordsScanned).toBe(shard0Ids.length)
+      expect(rekeyShard0.remainingStaleRows).toBe(0)
+
+      // Shard 0 rows are on newKey, shard 1 rows are still on oldKey
+      const versionsShard0 = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where entity_id = any(${sql.val(shard0Ids)}::uuid[])
+      `.execute(db)
+      expect(versionsShard0.rows.map((r) => Number(r.key_version))).toEqual([newKey.keyVersion])
+      const versionsShard1Before = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where entity_id = any(${sql.val(shard1Ids)}::uuid[])
+      `.execute(db)
+      expect(versionsShard1Before.rows.map((r) => Number(r.key_version))).toEqual([oldKey.keyVersion])
+
+      const rekeyShard1 = await rekeySearchTokens(orm.em, {
+        tenantId,
+        partitions: 2,
+        partitionIndex: 1,
+        batchSize: 2,
+        kmsService: kmsHarness.kms,
+      })
+      expect(rekeyShard1.recordsScanned).toBe(shard1Ids.length)
+      expect(rekeyShard1.remainingStaleRows).toBe(0)
+
+      const versionsAll = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where tenant_id = ${tenantId}::uuid
+      `.execute(db)
+      expect(versionsAll.rows.map((r) => Number(r.key_version))).toEqual([newKey.keyVersion])
+    } finally {
+      await orm.close(true)
+    }
+  }, 90_000)
 })

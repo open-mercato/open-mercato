@@ -645,9 +645,14 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
               ? sql<boolean>`${sql.ref(`m.${tenantColumn}`)} is null`
               : sql<boolean>`${sql.ref(`m.${tenantColumn}`)} = ${scope.tenantId}`,
           )
+        } else {
+          predicates.push(sql<boolean>`${sql.ref(`m.${tenantColumn}`)} is not distinct from st.tenant_id`)
         }
 
         appendOrganizationPredicates(predicates, sql.ref(`m.${organizationColumn}`), scope, orgIds)
+        if (organizationColumn) {
+          predicates.push(sql<boolean>`${sql.ref(`m.${organizationColumn}`)} is not distinct from st.organization_id`)
+        }
 
         return sql`select ${sql.ref(`m.${targetColumn}`)}::text as resolved_entity_id, st.token_hash from search_tokens st inner join ${sql.table(table)} as m on ${sql.ref(`m.${sourceColumn}`)}::text = st.entity_id where ${sql.join(predicates, sql` and `)}`
       })
@@ -767,6 +772,9 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
             }
             predicates.push(sql<boolean>`${sql.ref(`m.${mapped.tenantColumn}`)} = st.tenant_id`)
             appendOrganizationPredicates(predicates, sql.ref(`m.${mapped.organizationColumn}`), scope, orgIds)
+            if (mapped.organizationColumn) {
+              predicates.push(sql<boolean>`${sql.ref(`m.${mapped.organizationColumn}`)} is not distinct from st.organization_id`)
+            }
             return sql`
               select st.tenant_id, ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, v.word_slot
               from search_tokens st
@@ -832,6 +840,9 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
             }
             predicates.push(sql<boolean>`${sql.ref(`m.${mapped.tenantColumn}`)} is null`)
             appendOrganizationPredicates(predicates, sql.ref(`m.${mapped.organizationColumn}`), scope, orgIds)
+            if (mapped.organizationColumn) {
+              predicates.push(sql<boolean>`${sql.ref(`m.${mapped.organizationColumn}`)} is not distinct from st.organization_id`)
+            }
             return sql`
               select ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, (${wordSlotExpr})::integer as word_slot
               from search_tokens st
@@ -907,6 +918,9 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
       }
 
       appendOrganizationPredicates(predicates, sql.ref(`m.${organizationColumn}`), scope, orgIds)
+      if (organizationColumn) {
+        predicates.push(sql<boolean>`${sql.ref(`m.${organizationColumn}`)} is not distinct from st.organization_id`)
+      }
 
       // Compact `search_tokens.entity_id` is `uuid` — join directly without `::text` cast.
       return sql`select ${sql.ref(`m.${targetColumn}`)}::text as resolved_entity_id, st.token_hash from search_tokens st inner join ${sql.table(table)} as m on ${sql.ref(`m.${sourceColumn}`)} = st.entity_id where ${sql.join(predicates, sql` and `)}`

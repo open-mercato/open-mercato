@@ -61,6 +61,7 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
   detectSearchTokenStorageMode,
+  invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
   type SearchTokenStorageMode,
 } from '@open-mercato/shared/lib/search/storageMode'
@@ -472,7 +473,7 @@ function isPlaintextBasePolicyBypass(search: SearchRuntime | undefined, field: s
 }
 
 function isPlaintextCfPolicyBypass(search: SearchRuntime | undefined, key: string): boolean {
-  if (!search || search.config.useIlikeForNonEncryptedFields === true) return false
+  if (!search) return false
   if (!search.fieldPolicy || !isKnownPlaintextCustomField(search, key)) return false
   const normalizedKey = key.startsWith('cf:') ? key : `cf:${key.replace(/^cf[:_]/, '')}`
   return isPlaintextBypassField(search.fieldPolicy, normalizedKey)
@@ -1989,18 +1990,21 @@ export class HybridQueryEngine implements QueryEngine {
       })
       return result
     } catch (err) {
-      if (
+      const isSchemaMismatch =
         !retriedSearchTokenMode
         && usedSearchTokens
         && observedSearchTokenModes.size > 0
         && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
-        && this.canRetrySearchTokenSchemaMismatch()
-      ) {
-        const nextMode = await detectSearchTokenStorageMode(this.getDb(), { forceRefresh: true })
-        if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
-          clearSearchTokenDictionaryCache()
-          clearSearchTokenPresenceCache()
-          return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+      if (isSchemaMismatch) {
+        if (!this.canRetrySearchTokenSchemaMismatch()) {
+          invalidateAllSearchTokenSchemaCaches()
+        } else {
+          const nextMode = await detectSearchTokenStorageMode(this.getDb(), { forceRefresh: true })
+          if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
+            clearSearchTokenDictionaryCache()
+            clearSearchTokenPresenceCache()
+            return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+          }
         }
       }
       finishProfile({ result: 'error', error: err instanceof Error ? err.message : String(err) })
@@ -2972,6 +2976,7 @@ export class HybridQueryEngine implements QueryEngine {
       tenantId: opts.tenantId ?? null,
       mintAlias: createSearchAliasMinter(),
       encryptedCustomFieldKeys: encryptionService ? encryptedKeys : isTenantDataEncryptionEnabled() ? null : new Set(),
+      multilineCustomFieldKeys: ceNotIlikeMultilineKeys ?? undefined,
       baseIdIsUuid: false,
     }
     if (searchRuntime.enabled) {
@@ -2980,6 +2985,15 @@ export class HybridQueryEngine implements QueryEngine {
         && typeof filter.value === 'string'
         && !(plaintextFilters && isProtected(filter.field)),
       )
+      if (
+        ceNotIlikeMultilineKeys === null
+        && ceSearchFilters.some((filter) => String(filter.field).startsWith('cf:'))
+      ) {
+        ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null)).multilineKeys
+      }
+      if (ceNotIlikeMultilineKeys) {
+        searchRuntime.multilineCustomFieldKeys = ceNotIlikeMultilineKeys
+      }
       const needsCeCompactContext = ceSearchFilters.some((filter) => {
         const fieldName = String(filter.field)
         if (fieldName.startsWith('cf:') && isPlaintextCfPolicyBypass(searchRuntime, fieldName)) return false

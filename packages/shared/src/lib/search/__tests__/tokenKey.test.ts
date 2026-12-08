@@ -1110,4 +1110,195 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     expect(cachedB.plaintext.key.length).toBe(32)
     delete process.env.OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES
   })
+
+  it('M1: works for tenantId: null when TENANT_DATA_ENCRYPTION=false with leftover VAULT_ADDR and LOOKUP_HASH_PEPPER, while still failing closed in mode=none', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    process.env.VAULT_ADDR = 'https://leftover-vault.example.internal'
+    process.env.LOOKUP_HASH_PEPPER = 'pepper-disabled-mode-secret'
+
+    const writeKey = await resolveSearchTokenWriteKey({ tenantId: null })
+    const readKeys = await resolveSearchTokenReadKeys({ tenantId: null })
+    const expectedSet = deriveSearchTokenKeySet(
+      crypto.createHash('sha256').update('pepper-disabled-mode-secret', 'utf8').digest(),
+      { tenantId: null },
+    )
+    expect(writeKey.scope).toBe('instance')
+    expect(writeKey.key.equals(expectedSet.plaintext.key)).toBe(true)
+    expect(readKeys).toHaveLength(2)
+    expect(readKeys[0].key.equals(expectedSet.plaintext.key)).toBe(true)
+    expect(readKeys[1].key.equals(expectedSet.encrypted.key)).toBe(true)
+
+    // With encryption enabled and VAULT_ADDR set without VAULT_TOKEN (mode='none'), null-tenant MUST still fail closed.
+    clearSearchTokenKeyCache()
+    resetKmsServiceForTests()
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    await expect(resolveSearchTokenWriteKey({ tenantId: null })).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(resolveSearchTokenReadKeys({ tenantId: null })).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('M2: dual-reads pre-Vault null-tenant rows in vault+env-fallback and includes raw oldEncryptionKey in Vault modes without weakening cold Vault 503', async () => {
+    const preVaultSecret = 'pre-vault-env-fallback-secret'
+    const oldEnvSecret = 'rotated-old-encryption-secret'
+    const vaultSystemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x91)
+
+    // 1. Write null-tenant token under env-key mode (before Vault migration)
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = preVaultSecret
+    const envWriteKeySet = await resolveSearchTokenWriteKeySet({ tenantId: null })
+    const preVaultHash = hashSearchToken('catalogue', envWriteKeySet.plaintext)
+    const preVaultEncryptedHash = hashSearchToken('catalogue', envWriteKeySet.encrypted)
+
+    // 2. Migrate to vault+env-fallback: healthy Vault primary + derived fallback + raw envSecret appended
+    clearSearchTokenKeyCache()
+    resetKmsServiceForTests()
+    let vaultDown = false
+    const vaultFallbackKms: KmsService = {
+      isHealthy: () => !vaultDown,
+      describeMode: () => 'vault+env-fallback',
+      isConfigured: () => true,
+      getStrictTenantReadDeks: async (keyId) => {
+        if (vaultDown) throw new Error('vault outage')
+        const derived = await deriveTenantDekWithSecret(preVaultSecret, keyId)
+        return derived ? [vaultSystemDek, derived] : [vaultSystemDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const dualReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms })
+    const expectedVaultKeySet = deriveSearchTokenKeySet(Buffer.from(vaultSystemDek.key, 'base64'), { tenantId: null })
+    expect(dualReadKeys[0].key.equals(expectedVaultKeySet.plaintext.key)).toBe(true)
+    expect(dualReadKeys[1].key.equals(expectedVaultKeySet.encrypted.key)).toBe(true)
+    expect(dualReadKeys.some((material) => material.key.equals(envWriteKeySet.plaintext.key))).toBe(true)
+    expect(dualReadKeys.some((material) => material.key.equals(envWriteKeySet.encrypted.key))).toBe(true)
+    expect(dualReadKeys.some((material) => hashSearchToken('catalogue', material).hash === preVaultHash.hash)).toBe(true)
+    expect(
+      dualReadKeys.some((material) => hashSearchToken('catalogue', material).hash === preVaultEncryptedHash.hash),
+    ).toBe(true)
+
+    // Warm cache kept the primary Vault key, NOT overwritten by envSecret (updateScopeWarmCache: false)
+    vaultDown = true
+    const warmOutageRead = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms })
+    expect(warmOutageRead[0].key.equals(expectedVaultKeySet.plaintext.key)).toBe(true)
+
+    // 3. Cold Vault outage in vault+env-fallback MUST still fail closed (503) — never return envSecret alone
+    clearSearchTokenKeyCache()
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultFallbackKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // 4. Vault mode with TENANT_DATA_ENCRYPTION_OLD_KEY includes BOTH raw SHA-256 IKM and PBKDF2-derived system DEK (both domains)
+    vaultDown = false
+    clearSearchTokenKeyCache()
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    process.env.TENANT_DATA_ENCRYPTION_OLD_KEY = oldEnvSecret
+    const pureVaultKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      getStrictTenantReadDeks: async () => [vaultSystemDek],
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const vaultOldReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: pureVaultKms })
+    const expectedOldRawKeySet = deriveSearchTokenKeySet(
+      crypto.createHash('sha256').update(oldEnvSecret, 'utf8').digest(),
+      { tenantId: null },
+    )
+    const oldDerivedSystemDek = await deriveTenantDekWithSecret(oldEnvSecret, SEARCH_TOKEN_SYSTEM_KEY_ID)
+    const expectedOldDerivedKeySet = deriveSearchTokenKeySet(Buffer.from(oldDerivedSystemDek!.key, 'base64'), {
+      tenantId: null,
+    })
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldRawKeySet.plaintext.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldRawKeySet.encrypted.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldDerivedKeySet.plaintext.key))).toBe(true)
+    expect(vaultOldReadKeys.some((material) => material.key.equals(expectedOldDerivedKeySet.encrypted.key))).toBe(true)
+  })
+
+  it('Low-2: rejects malformed non-32-byte DEKs in write and read key resolution', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const shortDek: TenantDek = {
+      tenantId: 'tenant-short-dek',
+      key: Buffer.alloc(16, 0xaa).toString('base64'),
+      fetchedAt: Date.now(),
+    }
+    const longDek: TenantDek = {
+      tenantId: 'tenant-long-dek',
+      key: Buffer.alloc(48, 0xbb).toString('base64'),
+      fetchedAt: Date.now(),
+    }
+    const shortKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async () => shortDek,
+      getStrictTenantReadDeks: async () => [shortDek],
+      getTenantDek: async () => shortDek,
+      createTenantDek: async () => shortDek,
+    }
+    const longKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async () => longDek,
+      getStrictTenantReadDeks: async () => [longDek],
+      getTenantDek: async () => longDek,
+      createTenantDek: async () => longDek,
+    }
+
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: 'tenant-short-dek' }, { kmsService: shortKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: 'tenant-short-dek' }, { kmsService: shortKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: 'tenant-long-dek' }, { kmsService: longKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: shortKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('Low-3: isolates literal tenantId "__instance__" from null scope in warm cache and invalidation', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    let fail = false
+    const instanceDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x1a)
+    const literalTenantDek = makeDek('__instance__', 0x2b)
+    const kms: KmsService = {
+      isHealthy: () => !fail,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async (keyId) => {
+        if (fail) throw new Error('vault outage')
+        return keyId === SEARCH_TOKEN_SYSTEM_KEY_ID ? instanceDek : literalTenantDek
+      },
+      getStrictTenantReadDeks: async (keyId) => {
+        if (fail) throw new Error('vault outage')
+        return [keyId === SEARCH_TOKEN_SYSTEM_KEY_ID ? instanceDek : literalTenantDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const nullKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kms })
+    const literalKey = await resolveSearchTokenWriteKey({ tenantId: '__instance__' }, { kmsService: kms })
+    expect(nullKey.scope).toBe('instance')
+    expect(literalKey.scope).toBe('tenant')
+    expect(nullKey.key.equals(literalKey.key)).toBe(false)
+
+    // During transient outage, each scope gets its own cached key
+    fail = true
+    expect((await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kms })).key.equals(nullKey.key)).toBe(true)
+    expect(
+      (await resolveSearchTokenWriteKey({ tenantId: '__instance__' }, { kmsService: kms })).key.equals(literalKey.key),
+    ).toBe(true)
+
+    // Invalidating literal "__instance__" tenant MUST NOT evict null-tenant warm cache
+    clearSearchTokenKeyCache('__instance__')
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: '__instance__' }, { kmsService: kms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    expect((await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kms })).key.equals(nullKey.key)).toBe(true)
+  })
 })

@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type Transaction, sql } from 'kysely'
 import {
   isSearchFieldBlocklisted,
@@ -104,6 +105,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   policy?: ResolvedEntitySearchFieldPolicy
   /** Unused; retained for signature compatibility. Encrypted base columns are always resolved when encryption is enabled. */
   candidateDoc?: Record<string, unknown> | null
+  em?: EntityManager
 }): Promise<Set<string> | null> {
   if (params.encryptedCustomFields === null) return null
   const result = new Set<string>()
@@ -122,10 +124,11 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     return null
   }
   const organizationId = params.organizationId ?? null
+  const lookupOptions: { ignoreRuntimeHealth: true; em?: EntityManager } = params.em
+    ? { ignoreRuntimeHealth: true, em: params.em }
+    : { ignoreRuntimeHealth: true }
   try {
-    const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, organizationId, {
-      ignoreRuntimeHealth: true,
-    })
+    const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, organizationId, lookupOptions)
     for (const field of ownFields) {
       for (const candidate of fieldNameCandidates(field)) {
         const normalized = normalizeSearchPolicyFieldName(candidate)
@@ -134,9 +137,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     }
     const parentEntityId = policy.tokenParentSource?.entityId
     if (parentEntityId && parentEntityId !== params.entityType) {
-      const parentFields = await encryption.getEncryptedFieldNames(parentEntityId, params.tenantId, organizationId, {
-        ignoreRuntimeHealth: true,
-      })
+      const parentFields = await encryption.getEncryptedFieldNames(parentEntityId, params.tenantId, organizationId, lookupOptions)
       for (const field of parentFields) {
         for (const candidate of fieldNameCandidates(field)) {
           const normalized = normalizeSearchPolicyFieldName(candidate)
@@ -868,24 +869,6 @@ async function resolveWriteKeySetOrThrow(
   }
 }
 
-function mergeBatchEncryptedFields(
-  payloads: ReadonlyArray<BuildTokenOptions>,
-): ReadonlySet<string> | null | undefined {
-  let merged: Set<string> | null = null
-  let sawDefined = false
-  for (const payload of payloads) {
-    if (payload.encryptedFields === null) return null
-    if (payload.encryptedFields === undefined) {
-      if (isTenantDataEncryptionEnabled()) return null
-      continue
-    }
-    sawDefined = true
-    if (!merged) merged = new Set<string>()
-    for (const field of payload.encryptedFields) merged.add(field)
-  }
-  return sawDefined ? merged! : undefined
-}
-
 async function writeCompactRecordToTable(
   db: Kysely<any>,
   targetTable: 'search_tokens' | 'search_tokens_v2',
@@ -1049,22 +1032,18 @@ async function writeCompactRecordToTable(
           return scoped
         }
 
-        const storedCountRows = await scopeCompactQuery(
-          executor.selectFrom(targetTable as any).select(sql<number>`count(*)`.as('token_count') as any),
-        ).execute()
-        const storedCount = Number((storedCountRows as any[])[0]?.token_count ?? 0)
-        let unchanged = storedCount === rows.length
-        if (unchanged && rows.length) {
-          const stored = await scopeCompactQuery(
-            executor.selectFrom(targetTable as any).select(['field' as any, 'token_hash' as any, 'key_version' as any]),
-          )
-            .limit(rows.length)
-            .execute()
-          unchanged = tallyEquals(
+        const stored = await scopeCompactQuery(
+          executor.selectFrom(targetTable as any).select(['field' as any, 'token_hash' as any, 'key_version' as any]),
+        )
+          .limit(rows.length + 1)
+          .execute()
+        const unchanged = (stored as any[]).length === rows.length && (
+          rows.length === 0
+          || tallyEquals(
             tallyOf(rows, compactTokenSignature),
             tallyOf(stored as any[], compactTokenSignature),
           )
-        }
+        )
         if (unchanged) {
           debug('record.skip', { entityType: params.entityType, recordId, tokenCount: rows.length })
           return
@@ -1352,9 +1331,14 @@ async function writeCompactBatchToTable(
   },
 ): Promise<void> {
   const validPayloads = payloads.filter((payload) => {
-    if (isSearchTokenUuid(String(payload.recordId))) return true
-    logNonUuidSearchTokenSkip(payload.entityType)
-    return false
+    if (!isSearchTokenUuid(String(payload.recordId))) {
+      logNonUuidSearchTokenSkip(payload.entityType)
+      return false
+    }
+    if (options.scopeDeleteToDocFields && Object.keys(payload.doc ?? {}).length === 0) {
+      return false
+    }
+    return true
   })
   if (!validPayloads.length) return
 
@@ -1363,18 +1347,94 @@ async function writeCompactBatchToTable(
   }
 
   const entityType = validPayloads[0].entityType
-  const batchFieldPairs: EntityFieldPair[] = []
-  let mergedEncryptedFields: ReadonlySet<string> | null | undefined
-  if (options.scopeDeleteToDocFields) {
-    const seenFields = new Set<string>()
+  const scopeKey = (org: string | null, tenant: string | null) => `${org ?? '__null__'}|${tenant ?? '__null__'}`
+
+  type CompactScopeBucket = {
+    organizationId: string | null
+    tenantId: string | null
+    ids: Set<string>
+    docFields: string[] | null
+  }
+
+  const buildCompactScopeBuckets = (knownFieldIds?: ReadonlyMap<string, number>) => {
+    const recordEntries = new Map<string, {
+      organizationId: string | null
+      tenantId: string | null
+      id: string
+      fields: Set<string> | null
+    }>()
     for (const payload of validPayloads) {
-      for (const field of Object.keys(payload.doc ?? {})) {
-        if (seenFields.has(field)) continue
-        seenFields.add(field)
-        batchFieldPairs.push(['', field])
+      const organizationId = payload.organizationId ?? null
+      const tenantId = payload.tenantId ?? null
+      const normalizedId = normalizeSearchTokenUuid(String(payload.recordId))
+      const recKey = `${scopeKey(organizationId, tenantId)}|${normalizedId}`
+      let entry = recordEntries.get(recKey)
+      if (!entry) {
+        entry = {
+          organizationId,
+          tenantId,
+          id: normalizedId,
+          fields: options.scopeDeleteToDocFields ? new Set<string>() : null,
+        }
+        recordEntries.set(recKey, entry)
+      }
+      if (options.scopeDeleteToDocFields && entry.fields) {
+        for (const field of Object.keys(payload.doc ?? {})) {
+          if (
+            knownFieldIds?.has(field)
+            || !isUnconditionallyNonIndexableSearchField(field, entityType, options.config, payload.encryptedFields)
+          ) {
+            entry.fields.add(field)
+          }
+        }
       }
     }
-    mergedEncryptedFields = mergeBatchEncryptedFields(validPayloads)
+
+    const buckets = new Map<string, CompactScopeBucket>()
+    const allIds = new Set<string>()
+    for (const entry of recordEntries.values()) {
+      const sortedFields = entry.fields ? Array.from(entry.fields).sort() : null
+      const bucketKey = sortedFields
+        ? `${scopeKey(entry.organizationId, entry.tenantId)}|${JSON.stringify(sortedFields)}`
+        : scopeKey(entry.organizationId, entry.tenantId)
+      const bucket = buckets.get(bucketKey) ?? {
+        organizationId: entry.organizationId,
+        tenantId: entry.tenantId,
+        ids: new Set<string>(),
+        docFields: sortedFields,
+      }
+      bucket.ids.add(entry.id)
+      allIds.add(entry.id)
+      buckets.set(bucketKey, bucket)
+    }
+    return { buckets, allIds }
+  }
+
+  const resolveBucketIncludeFieldIds = async (
+    executor: SearchTokenExecutor,
+    buckets: ReadonlyMap<string, CompactScopeBucket>,
+    knownFieldIds?: ReadonlyMap<string, number>,
+  ): Promise<Map<string, number[]>> => {
+    const result = new Map<string, number[]>()
+    if (!options.scopeDeleteToDocFields) return result
+    const toLookup = new Set<string>()
+    for (const bucket of buckets.values()) {
+      for (const field of bucket.docFields ?? []) {
+        if (!knownFieldIds?.has(field)) toLookup.add(field)
+      }
+    }
+    const lookedUp = toLookup.size > 0
+      ? await lookupSearchTokenFieldIds(executor, Array.from(toLookup))
+      : new Map<string, number>()
+    for (const [bucketKey, bucket] of buckets.entries()) {
+      const ids = new Set<number>()
+      for (const field of bucket.docFields ?? []) {
+        const id = knownFieldIds?.get(field) ?? lookedUp.get(field)
+        if (id !== undefined) ids.add(id)
+      }
+      result.set(bucketKey, Array.from(ids))
+    }
+    return result
   }
 
   const normalizedByPayload = validPayloads.map((payload) => ({
@@ -1388,47 +1448,40 @@ async function writeCompactBatchToTable(
 
   const hasAnyTokens = normalizedByPayload.some((entry) => entry.tokens.length > 0)
   if (!hasAnyTokens) {
-    if (options.scopeDeleteToDocFields && !batchFieldPairs.length) return
-    const emptyBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: string[] }>()
-    for (const payload of validPayloads) {
-      const organizationId = payload.organizationId ?? null
-      const tenantId = payload.tenantId ?? null
-      const bucketKey = `${organizationId ?? '__null__'}|${tenantId ?? '__null__'}`
-      let bucket = emptyBuckets.get(bucketKey)
-      if (!bucket) {
-        bucket = { organizationId, tenantId, ids: [] }
-        emptyBuckets.set(bucketKey, bucket)
+    const { buckets: emptyBuckets, allIds } = buildCompactScopeBuckets()
+    if (options.scopeDeleteToDocFields) {
+      let hasAnyCandidateField = false
+      for (const bucket of emptyBuckets.values()) {
+        if (bucket.docFields && bucket.docFields.length > 0) {
+          hasAnyCandidateField = true
+          break
+        }
       }
-      bucket.ids.push(normalizeSearchTokenUuid(String(payload.recordId)))
+      if (!hasAnyCandidateField) return
     }
-    const allIds = validPayloads.map((p) => normalizeSearchTokenUuid(String(p.recordId)))
+    const lockIds = options.scopeDeleteToDocFields
+      ? Array.from(emptyBuckets.values()).flatMap((bucket) => (bucket.docFields?.length ? Array.from(bucket.ids) : []))
+      : Array.from(allIds)
     const runEmptyDelete = async (executor: SearchTokenExecutor): Promise<void> => {
       if (options.useShadowLock) {
-        await acquireSearchTokenShadowLocks(executor, entityType, allIds)
+        await acquireSearchTokenShadowLocks(executor, entityType, lockIds)
       }
       const entityTypeId = await lookupSearchTokenEntityTypeId(executor, entityType, {
         bypassNegativeCache: true,
       })
       if (entityTypeId === null) return
-      let includeFieldIds: number[] | null = null
-      if (options.scopeDeleteToDocFields) {
-        includeFieldIds = await resolveCompactDeleteFieldIds(
-          executor,
-          batchFieldPairs,
-          entityType,
-          options.config,
-          mergedEncryptedFields,
-        )
-        if (!includeFieldIds.length) return
-      }
-      for (const bucket of emptyBuckets.values()) {
-        if (!bucket.ids.length) continue
+      const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(executor, emptyBuckets)
+      for (const [bucketKey, bucket] of emptyBuckets.entries()) {
+        const ids = Array.from(bucket.ids)
+        if (!ids.length) continue
+        const includeFieldIds = includeFieldIdsByBucket.get(bucketKey)
+        if (options.scopeDeleteToDocFields && !includeFieldIds?.length) continue
         let deleteQuery = executor
           .deleteFrom(targetTable as any)
           .where('entity_type' as any, '=', entityTypeId)
         deleteQuery = applyNullableScope(deleteQuery, 'organization_id', bucket.organizationId)
         deleteQuery = applyNullableScope(deleteQuery, 'tenant_id', bucket.tenantId)
-        deleteQuery = deleteQuery.where('entity_id' as any, 'in', bucket.ids)
+        deleteQuery = deleteQuery.where('entity_id' as any, 'in', ids)
         if (options.scopeDeleteToDocFields) {
           deleteQuery = deleteQuery.where('field' as any, 'in', includeFieldIds!)
         }
@@ -1498,21 +1551,10 @@ async function writeCompactBatchToTable(
     }
   }
 
-  const scopeKey = (org: string | null, tenant: string | null) => `${org ?? '__null__'}|${tenant ?? '__null__'}`
-  const scopeBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: Set<string> }>()
-  const allEntityIds = new Set<string>()
   // Build scopeBuckets and allEntityIds from `validPayloads` (not `activePayloads`) so 0-token
-  // records in a mixed batch are still shadow-locked, compared against stored counts, and deleted.
-  for (const payload of validPayloads) {
-    const org = payload.organizationId ?? null
-    const tenant = payload.tenantId ?? null
-    const key = scopeKey(org, tenant)
-    const bucket = scopeBuckets.get(key) ?? { organizationId: org, tenantId: tenant, ids: new Set<string>() }
-    const normalizedId = normalizeSearchTokenUuid(String(payload.recordId))
-    bucket.ids.add(normalizedId)
-    allEntityIds.add(normalizedId)
-    scopeBuckets.set(key, bucket)
-  }
+  // records in a mixed batch are still shadow-locked, compared against stored counts, and deleted,
+  // while bucketing `scopeDeleteToDocFields` records by their own sorted doc field-key sets.
+  const { buckets: scopeBuckets, allIds: allEntityIds } = buildCompactScopeBuckets(fieldIds)
 
   const recordKeyOf = (row: CompactSearchTokenRow) =>
     `${scopeKey(row.organization_id ?? null, row.tenant_id ?? null)}|${normalizeSearchTokenUuid(String(row.entity_id))}`
@@ -1525,39 +1567,32 @@ async function writeCompactBatchToTable(
       await acquireSearchTokenShadowLocks(trx, entityType, allEntityIds)
     }
 
-    let includeFieldIds: number[] | null = null
-    if (options.scopeDeleteToDocFields) {
-      includeFieldIds = await resolveCompactDeleteFieldIds(
-        trx,
-        batchFieldPairs,
-        entityType,
-        options.config,
-        mergedEncryptedFields,
-        fieldIds,
-      )
-    }
+    const includeFieldIdsByBucket = await resolveBucketIncludeFieldIds(trx, scopeBuckets, fieldIds)
 
     const changedIdsByBucket = new Map<string, Set<string>>()
     if (options.skipUnchangedCompare) {
-      for (const [key, bucket] of scopeBuckets.entries()) {
-        changedIdsByBucket.set(key, new Set(bucket.ids))
-      }
-    } else if (options.scopeDeleteToDocFields && !includeFieldIds?.length) {
-      for (const [key, bucket] of scopeBuckets.entries()) {
-        const changed = new Set<string>()
-        for (const id of bucket.ids) {
-          const tally = builtTally!.get(`${key}|${id}`)
-          if (tally && tally.size > 0) changed.add(id)
-        }
-        changedIdsByBucket.set(key, changed)
+      for (const [bucketKey, bucket] of scopeBuckets.entries()) {
+        changedIdsByBucket.set(bucketKey, new Set(bucket.ids))
       }
     } else {
-      for (const [key, bucket] of scopeBuckets.entries()) {
+      for (const [bucketKey, bucket] of scopeBuckets.entries()) {
+        const recordScopeKey = scopeKey(bucket.organizationId, bucket.tenantId)
+        const includeFieldIds = includeFieldIdsByBucket.get(bucketKey)
+        if (options.scopeDeleteToDocFields && !includeFieldIds?.length) {
+          const changed = new Set<string>()
+          for (const id of bucket.ids) {
+            const tally = builtTally!.get(`${recordScopeKey}|${id}`)
+            if (tally && tally.size > 0) changed.add(id)
+          }
+          changedIdsByBucket.set(bucketKey, changed)
+          continue
+        }
+
         const ids = Array.from(bucket.ids)
         const builtCountById = new Map<string, number>()
         for (const id of ids) {
           let total = 0
-          const tally = builtTally!.get(`${key}|${id}`)
+          const tally = builtTally!.get(`${recordScopeKey}|${id}`)
           if (tally) for (const count of tally.values()) total += count
           builtCountById.set(id, total)
         }
@@ -1622,17 +1657,19 @@ async function writeCompactBatchToTable(
             compactTokenSignature,
           )
           for (const id of contentCandidates) {
-            if (!tallyEquals(builtTally!.get(`${key}|${id}`), storedTally.get(id))) changed.add(id)
+            if (!tallyEquals(builtTally!.get(`${recordScopeKey}|${id}`), storedTally.get(id))) changed.add(id)
           }
         }
-        changedIdsByBucket.set(key, changed)
+        changedIdsByBucket.set(bucketKey, changed)
       }
     }
 
     const changedRecordKeys = new Set<string>()
-    for (const [key, changed] of changedIdsByBucket.entries()) {
+    for (const [bucketKey, changed] of changedIdsByBucket.entries()) {
+      const bucket = scopeBuckets.get(bucketKey)!
+      const recordScopeKey = scopeKey(bucket.organizationId, bucket.tenantId)
       for (const id of changed) {
-        changedRecordKeys.add(`${key}|${id}`)
+        changedRecordKeys.add(`${recordScopeKey}|${id}`)
       }
     }
     debug('batch.skip', {
@@ -1643,26 +1680,26 @@ async function writeCompactBatchToTable(
     })
     if (!changedRecordKeys.size) return
 
-    if (!options.scopeDeleteToDocFields || includeFieldIds?.length) {
-      for (const [key, bucket] of scopeBuckets.entries()) {
-        const changed = changedIdsByBucket.get(key)
-        if (!changed?.size) continue
-        let deleteQuery = applyNullableScope(
-          applyNullableScope(
-            trx
-              .deleteFrom(targetTable as any)
-              .where('entity_type' as any, '=', entityTypeId),
-            'organization_id',
-            bucket.organizationId,
-          ),
-          'tenant_id',
-          bucket.tenantId,
-        ).where('entity_id' as any, 'in', Array.from(changed))
-        if (options.scopeDeleteToDocFields) {
-          deleteQuery = deleteQuery.where('field' as any, 'in', includeFieldIds!)
-        }
-        await deleteQuery.execute()
+    for (const [bucketKey, bucket] of scopeBuckets.entries()) {
+      const changed = changedIdsByBucket.get(bucketKey)
+      if (!changed?.size) continue
+      const includeFieldIds = includeFieldIdsByBucket.get(bucketKey)
+      if (options.scopeDeleteToDocFields && !includeFieldIds?.length) continue
+      let deleteQuery = applyNullableScope(
+        applyNullableScope(
+          trx
+            .deleteFrom(targetTable as any)
+            .where('entity_type' as any, '=', entityTypeId),
+          'organization_id',
+          bucket.organizationId,
+        ),
+        'tenant_id',
+        bucket.tenantId,
+      ).where('entity_id' as any, 'in', Array.from(changed))
+      if (options.scopeDeleteToDocFields) {
+        deleteQuery = deleteQuery.where('field' as any, 'in', includeFieldIds!)
       }
+      await deleteQuery.execute()
     }
     const payloadWithTimestamps = rows
       .filter((row) => changedRecordKeys.has(recordKeyOf(row)))
@@ -1681,31 +1718,69 @@ async function replaceLegacySearchTokensForBatch(
   preservedRecordIds: Set<string>,
   scopeDeleteToDocFields = false,
 ): Promise<void> {
-  const entityType = payloads[0]?.entityType
+  const effectivePayloads = scopeDeleteToDocFields
+    ? payloads.filter((payload) => Object.keys(payload.doc ?? {}).length > 0)
+    : payloads
+  const entityType = effectivePayloads[0]?.entityType
   if (!entityType) return
 
-  const legacyDocFields = scopeDeleteToDocFields
-    ? Array.from(new Set(payloads.flatMap((payload) => Object.keys(payload.doc ?? {}))))
-    : []
-  if (scopeDeleteToDocFields && !legacyDocFields.length) return
-
   const scopeKey = (org: string | null, tenant: string | null) => `${org ?? '__null__'}|${tenant ?? '__null__'}`
-  const scopeBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: Set<string> }>()
-  for (const payload of payloads) {
+  const recordEntries = new Map<string, {
+    organizationId: string | null
+    tenantId: string | null
+    id: string
+    fields: Set<string> | null
+  }>()
+  for (const payload of effectivePayloads) {
     const org = payload.organizationId ?? null
     const tenant = payload.tenantId ?? null
-    const key = scopeKey(org, tenant)
-    const bucket = scopeBuckets.get(key) ?? { organizationId: org, tenantId: tenant, ids: new Set<string>() }
-    bucket.ids.add(String(payload.recordId))
-    scopeBuckets.set(key, bucket)
+    const id = String(payload.recordId)
+    const recKey = `${scopeKey(org, tenant)}|${id}`
+    let entry = recordEntries.get(recKey)
+    if (!entry) {
+      entry = {
+        organizationId: org,
+        tenantId: tenant,
+        id,
+        fields: scopeDeleteToDocFields ? new Set<string>() : null,
+      }
+      recordEntries.set(recKey, entry)
+    }
+    if (scopeDeleteToDocFields && entry.fields) {
+      for (const field of Object.keys(payload.doc ?? {})) {
+        entry.fields.add(field)
+      }
+    }
   }
 
-  const rows = payloads.flatMap((payload) => buildSearchTokenRows({ ...payload, config, guardCiphertext: guardFor(payload) }))
+  const scopeBuckets = new Map<string, {
+    organizationId: string | null
+    tenantId: string | null
+    ids: Set<string>
+    docFields: string[] | null
+  }>()
+  for (const entry of recordEntries.values()) {
+    const sortedFields = entry.fields ? Array.from(entry.fields).sort() : null
+    const bucketKey = sortedFields
+      ? `${scopeKey(entry.organizationId, entry.tenantId)}|${JSON.stringify(sortedFields)}`
+      : scopeKey(entry.organizationId, entry.tenantId)
+    const bucket = scopeBuckets.get(bucketKey) ?? {
+      organizationId: entry.organizationId,
+      tenantId: entry.tenantId,
+      ids: new Set<string>(),
+      docFields: sortedFields,
+    }
+    bucket.ids.add(entry.id)
+    scopeBuckets.set(bucketKey, bucket)
+  }
+
+  const rows = effectivePayloads.flatMap((payload) => buildSearchTokenRows({ ...payload, config, guardCiphertext: guardFor(payload) }))
   if (!rows.length) {
     await db.transaction().execute(async (trx) => {
       for (const bucket of scopeBuckets.values()) {
         const ids = Array.from(bucket.ids)
         if (!ids.length) continue
+        if (scopeDeleteToDocFields && !bucket.docFields?.length) continue
         let deleteQuery = applyNullableScope(
           applyNullableScope(
             trx
@@ -1718,7 +1793,7 @@ async function replaceLegacySearchTokensForBatch(
           bucket.tenantId,
         ).where('entity_id' as any, 'in', ids)
         if (scopeDeleteToDocFields) {
-          deleteQuery = deleteQuery.where('field' as any, 'in', legacyDocFields)
+          deleteQuery = deleteQuery.where('field' as any, 'in', bucket.docFields!)
         }
         await deleteQuery.execute()
       }
@@ -1731,12 +1806,13 @@ async function replaceLegacySearchTokensForBatch(
   const builtTally = tallyTokenRows(rows, recordKeyOf, legacyTokenSignature)
 
   const changedIdsByBucket = new Map<string, Set<string>>()
-  for (const [key, bucket] of scopeBuckets.entries()) {
+  for (const [bucketKey, bucket] of scopeBuckets.entries()) {
+    const recordScopeKey = scopeKey(bucket.organizationId, bucket.tenantId)
     const ids = Array.from(bucket.ids)
     const builtCountById = new Map<string, number>()
     for (const id of ids) {
       let total = 0
-      const tally = builtTally.get(`${key}|${id}`)
+      const tally = builtTally.get(`${recordScopeKey}|${id}`)
       if (tally) for (const count of tally.values()) total += count
       builtCountById.set(id, total)
     }
@@ -1754,7 +1830,7 @@ async function replaceLegacySearchTokensForBatch(
       bucket.tenantId,
     ).where('entity_id' as any, 'in', ids)
     if (scopeDeleteToDocFields) {
-      countQuery = countQuery.where('field' as any, 'in', legacyDocFields)
+      countQuery = countQuery.where('field' as any, 'in', bucket.docFields!)
     }
     const storedCounts = await countQuery
       .groupBy('entity_id' as any)
@@ -1789,35 +1865,38 @@ async function replaceLegacySearchTokensForBatch(
         bucket.tenantId,
       ).where('entity_id' as any, 'in', contentCandidates)
       if (scopeDeleteToDocFields) {
-        storedQuery = storedQuery.where('field' as any, 'in', legacyDocFields)
+        storedQuery = storedQuery.where('field' as any, 'in', bucket.docFields!)
       }
       const stored = await storedQuery
         .limit(rowBudget)
         .execute()
       const storedTally = tallyTokenRows(stored as any[], (row) => String(row.entity_id), legacyTokenSignature)
       for (const id of contentCandidates) {
-        if (!tallyEquals(builtTally.get(`${key}|${id}`), storedTally.get(id))) changed.add(id)
+        if (!tallyEquals(builtTally.get(`${recordScopeKey}|${id}`), storedTally.get(id))) changed.add(id)
       }
     }
-    changedIdsByBucket.set(key, changed)
+    changedIdsByBucket.set(bucketKey, changed)
   }
 
   const changedRecordKeys = new Set<string>()
-  for (const [key, changed] of changedIdsByBucket.entries()) {
-    for (const id of changed) changedRecordKeys.add(`${key}|${id}`)
+  for (const [bucketKey, changed] of changedIdsByBucket.entries()) {
+    const bucket = scopeBuckets.get(bucketKey)!
+    const recordScopeKey = scopeKey(bucket.organizationId, bucket.tenantId)
+    for (const id of changed) changedRecordKeys.add(`${recordScopeKey}|${id}`)
   }
   debug('batch.skip', {
     entityType,
-    recordCount: payloads.length,
+    recordCount: effectivePayloads.length,
     changedCount: changedRecordKeys.size,
     preservedCiphertextRecordCount: preservedRecordIds.size,
   })
   if (!changedRecordKeys.size) return
 
   await db.transaction().execute(async (trx) => {
-    for (const [key, bucket] of scopeBuckets.entries()) {
-      const changed = changedIdsByBucket.get(key)
+    for (const [bucketKey, bucket] of scopeBuckets.entries()) {
+      const changed = changedIdsByBucket.get(bucketKey)
       if (!changed?.size) continue
+      if (scopeDeleteToDocFields && !bucket.docFields?.length) continue
       let deleteQuery = applyNullableScope(
         applyNullableScope(
           trx
@@ -1830,7 +1909,7 @@ async function replaceLegacySearchTokensForBatch(
         bucket.tenantId,
       ).where('entity_id' as any, 'in', Array.from(changed))
       if (scopeDeleteToDocFields) {
-        deleteQuery = deleteQuery.where('field' as any, 'in', legacyDocFields)
+        deleteQuery = deleteQuery.where('field' as any, 'in', bucket.docFields!)
       }
       await deleteQuery.execute()
     }
