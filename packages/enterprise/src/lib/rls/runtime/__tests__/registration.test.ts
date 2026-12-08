@@ -77,6 +77,18 @@ it('fails closed on unintegrated pool purposes and undeclared primary metadata',
   lifecycle.dispose()
 })
 
+it('verifies read-replica runtime pools exactly like the primary pool', async () => {
+  const { createTenantBoundaryAdapter } = await import('../registration')
+  const adapter = createTenantBoundaryAdapter({ enabled: true, poolMode: 'direct', schema: 'public' }, {}, 'fixture')
+  const connect = jest.fn()
+  const pool = Object.assign(new EventEmitter(), { connect, ended: false })
+  const lifecycle = adapter.configurePool(pool, { id: 'replica:0', purpose: 'runtime', tables: 'primary', metadata: () => undefined })
+  await expect(lifecycle.ready()).rejects.toThrow('active ORM metadata')
+  expect(connect).not.toHaveBeenCalled()
+  pool.ended = true
+  lifecycle.dispose()
+})
+
 it('leaves neutral declarations to the CLI and registers the enterprise runtime through the bootstrap hook', async () => {
   const { generatorPlugins } = await import('../../../../modules/tenant_boundaries/generators')
   const runtime = generatorPlugins.find((plugin) => plugin.id === 'tenant_boundaries.bootstrap')!
