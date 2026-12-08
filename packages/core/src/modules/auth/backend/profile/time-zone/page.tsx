@@ -26,7 +26,7 @@ export default function ProfileTimeZonePage() {
   const router = useRouter()
   const settings = useDateLocaleSettings()
   const pickerId = React.useId()
-  const draftTimezone = React.useRef<string | null>(null)
+  const draftTimezone = React.useRef<HTMLInputElement | null>(null)
   const [timezone, setTimezone] = React.useState<string | null | undefined>(undefined)
   const [updatedAt, setUpdatedAt] = React.useState<string | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -65,7 +65,7 @@ export default function ProfileTimeZonePage() {
       rendersOwnError: true,
       component: ({ value, setValue, error, disabled }) => (
         <div onChangeCapture={(event) => {
-          if (event.target instanceof HTMLInputElement) draftTimezone.current = event.target.value
+          if (event.target instanceof HTMLInputElement) draftTimezone.current = event.target
         }}>
           <label htmlFor={pickerId} className="sr-only">{t('auth.profile.timeZone.field', 'Time zone')}</label>
           <ComboboxInput
@@ -110,7 +110,7 @@ export default function ProfileTimeZonePage() {
   ], [locale, pickerId, settings, t, timezoneOptions])
 
   const handleSubmit = React.useCallback(async (values: TimeZoneFormValues) => {
-    const draft = draftTimezone.current?.trim().toLowerCase()
+    const draft = draftTimezone.current?.value.trim().toLowerCase()
     const choice = draft
       ? timezoneOptions.find((option) => option.label.toLowerCase() === draft)?.value
       : (draft ?? values.timezone)

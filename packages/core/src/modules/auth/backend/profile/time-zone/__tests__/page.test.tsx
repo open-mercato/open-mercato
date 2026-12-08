@@ -72,3 +72,22 @@ test('clears the personal time zone when the picker is cleared', async () => {
     'auth/profile', { timezone: null }, expect.anything(),
   ))
 })
+
+
+test.each([
+  [null, 'Organization default'],
+  ['America/New_York', 'America/New_York'],
+])('saves the displayed %s after an invalid draft reverts on blur', async (timezone, displayed) => {
+  jest.mocked(readApiResultOrThrow).mockResolvedValue({ timezone, updatedAt: null })
+  renderWithProviders(<ProfileTimeZonePage />)
+  const picker = await screen.findByRole('combobox', { name: 'Time zone' })
+  fireEvent.focus(picker)
+  fireEvent.change(picker, { target: { value: 'Mars/Invalid' } })
+  fireEvent.blur(picker)
+  await waitFor(() => expect(picker).toHaveValue(displayed))
+  fireEvent.click(screen.getAllByRole('button', { name: 'Save time zone' })[0])
+  await waitFor(() => expect(updateCrud).toHaveBeenCalledWith(
+    'auth/profile', { timezone }, expect.anything(),
+  ))
+  expect(picker).not.toHaveAttribute('aria-invalid', 'true')
+})
