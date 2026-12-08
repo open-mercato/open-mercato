@@ -115,6 +115,19 @@ function wrapEncryptionServiceWithEm(
           { ...options, em: options?.em ?? em },
         )
       }
+      if (prop === 'getEncryptedFieldNamesBatch' && typeof target.getEncryptedFieldNamesBatch === 'function') {
+        return (
+          entityIds: ReadonlyArray<string>,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+        ) => target.getEncryptedFieldNamesBatch(
+          entityIds,
+          tenantId,
+          organizationId,
+          { ...options, em: options?.em ?? em },
+        )
+      }
       const value = Reflect.get(target, prop, receiver)
       return typeof value === 'function' ? value.bind(target) : value
     },

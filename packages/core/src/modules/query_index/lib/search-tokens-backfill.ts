@@ -1010,6 +1010,7 @@ async function backfillLockedCandidateBatch(params: {
         await prewarmPolicy('attachments:attachment_document_extraction', tenantId, organizationId)
         await prewarmPolicy('attachments:attachment_partition', tenantId, organizationId)
         if (organizationId !== null) {
+          await prewarmPolicy('attachments:attachment_document_extraction', tenantId, null)
           await prewarmPolicy('attachments:attachment_partition', tenantId, null)
         }
       }

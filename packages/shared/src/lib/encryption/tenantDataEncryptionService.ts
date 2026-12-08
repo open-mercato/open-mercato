@@ -1020,8 +1020,17 @@ export class TenantDataEncryptionService {
     if (!keyId) return []
     if (!this.usesStrictWriteKeys()) {
       if (typeof this.kms.getStrictTenantReadDeks === 'function') {
+        let listed: TenantDek[]
+        try {
+          listed = await this.kms.getStrictTenantReadDeks(keyId)
+        } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
+          throw new EncryptionUnavailableError({
+            retryAfterSeconds: encryptionRetryAfterSeconds(),
+            cause: err,
+          })
+        }
         const current = await this.currentReadDek(keyId)
-        const listed = await this.kms.getStrictTenantReadDeks(keyId)
         if (!current) return listed
         return [current, ...listed.filter((dek) => dek.key !== current.key)]
       }
