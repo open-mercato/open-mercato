@@ -371,17 +371,15 @@ export class MfaAdminService {
     scope: { tenantId: string; organizationId: string | null },
     now: Date,
   ): Promise<{ methodCount: number; recoveryCodesInvalidated: number }> {
-    const principalScope = {
+    const activeMethods = await findWithDecryption(em, UserMfaMethod, {
       ...principalFilter(principal),
       tenantId: scope.tenantId,
-    }
-    const activeMethods = await findWithDecryption(em, UserMfaMethod, {
-      ...principalScope,
       isActive: true,
       deletedAt: null,
     }, undefined, scope)
     const activeRecoveryCodes = await findWithDecryption(em, MfaRecoveryCode, {
-      ...principalScope,
+      ...principalFilter(principal),
+      tenantId: scope.tenantId,
       isUsed: false,
     }, undefined, scope)
 
