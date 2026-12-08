@@ -14,13 +14,17 @@ import {
   type CacheProviderRegistration,
 } from '../cache/providers'
 import {
+  getKmsDatabaseBindingChecker,
   KmsDriverError,
   prepareKmsDriver,
   readKmsDriverManifest,
+  readKmsMaintenanceProfiles,
   readSelectedKmsDriverId,
   setKmsDriverManifestLoader,
   setKmsDriverRegistrations,
+  setKmsMaintenanceProfiles,
   type KmsDriverManifest,
+  type KmsMaintenanceProfile,
   type PreparedKmsDriver,
 } from '../encryption/kms-driver'
 import {
@@ -872,18 +876,43 @@ async function readNodeKmsManifest(
 
 /** Load and register the generated manifest explicitly, including for CommonJS consumers. */
 export async function loadKmsDriverManifestFromAppRoot(appDir: string, options?: NodeKmsManifestOptions): Promise<unknown[]> {
-  const registrations = readKmsDriverManifest(await readNodeKmsManifest(appDir, options))
+  const manifest = await readNodeKmsManifest(appDir, options)
+  const registrations = readKmsDriverManifest(manifest)
+  const maintenanceProfiles = readKmsMaintenanceProfiles(manifest)
   setKmsDriverRegistrations(registrations)
+  setKmsMaintenanceProfiles(maintenanceProfiles)
   return registrations
+}
+
+/** Load and register both drivers and optional maintenance profiles for maintenance CLIs. */
+export async function loadKmsMaintenanceManifestFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<{ kmsDrivers: unknown[]; kmsMaintenanceProfiles: Record<string, KmsMaintenanceProfile> }> {
+  const resolved = resolveAppRootOrThrow(appRoot)
+  const manifest = await readNodeKmsManifest(resolved.appDir, {
+    generatedDir: options?.generatedDir ?? resolved.generatedDir,
+    format: options?.format,
+  })
+  const kmsDrivers = readKmsDriverManifest(manifest)
+  const kmsMaintenanceProfiles = readKmsMaintenanceProfiles(manifest)
+  setKmsDriverRegistrations(kmsDrivers)
+  setKmsMaintenanceProfiles(kmsMaintenanceProfiles)
+  return { kmsDrivers, kmsMaintenanceProfiles }
 }
 
 /**
  * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
  * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
- * registrations only when `OM_KMS_DRIVER` is set, then starts the selected driver.
+ * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
+ * starts the selected driver.
  */
 export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<PreparedKmsDriver> {
-  if (!readSelectedKmsDriverId(process.env)) return { kind: 'legacy' }
+  const selectedId = readSelectedKmsDriverId(process.env)
+  if (!selectedId) {
+    if (!getKmsDatabaseBindingChecker()) return { kind: 'legacy' }
+    return prepareKmsDriver()
+  }
   const resolved = resolveAppRootOrThrow(appRoot)
   setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
   return prepareKmsDriver()
