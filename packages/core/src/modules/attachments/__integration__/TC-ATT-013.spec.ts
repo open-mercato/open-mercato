@@ -51,14 +51,12 @@ test.describe('TC-ATT-013: Attachment transfer validation', () => {
       })
       expect(missingTargetResponse.status(), 'missing toRecordId should be 400').toBe(400)
 
-      // More than ATTACHMENT_TRANSFER_MAX_IDS attachmentIds → 400 (schema caps the array).
       const oversizedResponse = await apiRequest(request, 'POST', '/api/attachments/transfer', {
         token,
         data: { entityId, attachmentIds: Array.from({ length: ATTACHMENT_TRANSFER_MAX_IDS + 1 }, () => randomUUID()), toRecordId },
       })
       expect(oversizedResponse.status(), 'more than the max attachmentIds should be 400').toBe(400)
 
-      // Exactly ATTACHMENT_TRANSFER_MAX_IDS attachmentIds pass the schema; none match a record → 404.
       const maxSizedResponse = await apiRequest(request, 'POST', '/api/attachments/transfer', {
         token,
         data: { entityId, attachmentIds: Array.from({ length: ATTACHMENT_TRANSFER_MAX_IDS }, () => randomUUID()), toRecordId },
