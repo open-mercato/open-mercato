@@ -710,9 +710,9 @@ function applyNullableScope<T extends NullableScopeWhereBuilder<T>>(
 
 function sanitizeWriteKeyUnavailableError(error: unknown): EncryptionUnavailableError {
   let retryAfterSeconds: number | null = null
-  if (isEncryptionUnavailableError(error)) {
-    const rawRetryAfter = error.headers?.['Retry-After'] ?? error.headers?.['retry-after']
-    const parsed = rawRetryAfter !== undefined ? Number(rawRetryAfter) : Number.NaN
+  if (isEncryptionUnavailableError(error) && error.headers) {
+    const rawRetryAfter = new Headers(error.headers).get('retry-after')
+    const parsed = rawRetryAfter !== null ? Number(rawRetryAfter) : Number.NaN
     if (Number.isFinite(parsed) && parsed > 0) {
       retryAfterSeconds = parsed
     }
