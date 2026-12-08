@@ -32,9 +32,12 @@ export type ParsedRedisConnection = {
 }
 
 export {
+  REDIS_KEY_PREFIX_ENV,
   REDIS_WIRE_PROTOCOL,
+  getRedisKeyPrefix,
   getRedisUrl,
   getRedisUrlOrThrow,
+  prefixRedisKey,
 } from '@open-mercato/cache/redisConnection'
 export type { RedisProtocolVersion } from '@open-mercato/cache/redisConnection'
 
