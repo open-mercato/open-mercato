@@ -767,6 +767,32 @@ describe('BasicQueryEngine (Kysely)', () => {
     expect(await queryExportContinuation(engine, 'auth:user', opts)).toEqual(await engine.query('auth:user', opts))
   })
 
+  test('keeps the public query receiver for a proxy of a built-in engine', async () => {
+    const targetDb = createFakeKysely({ users: [{ id: 'target' }] })
+    const scopedDb = createFakeKysely({ users: [{ id: 'scoped' }] })
+    const engine = new BasicQueryEngine({} as any, () => targetDb)
+    let queriedReceiver: unknown
+    const proxy = new Proxy(engine, {
+      get(target, property, receiver) {
+        if (property === 'getDbFn') {
+          queriedReceiver = receiver
+          return () => scopedDb
+        }
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    expect(proxy.query).toBe(engine.query)
+
+    const result = await queryExportContinuation(proxy, 'auth:user', {
+      tenantId: 't1',
+      fields: ['id'],
+      page: { page: 2, pageSize: 1 },
+    })
+
+    expect(queriedReceiver).toBe(proxy)
+    expect(result).toEqual({ items: [{ id: 'scoped' }], page: 2, pageSize: 1, total: 1 })
+  })
+
   test('exposed customFieldDefinitions index drops soft-deleted and foreign-org defs', async () => {
     const fakeDb = createFakeKysely({
       custom_field_defs: [
