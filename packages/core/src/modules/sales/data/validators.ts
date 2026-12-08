@@ -1,3 +1,4 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
 import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import {
@@ -88,6 +89,13 @@ const statusListSchema = z
   .max(200)
   .optional()
   .nullable()
+
+export const quoteValidityDaysSchema = z.coerce.number().int().min(1).max(MAX_QUOTE_VALID_FOR_DAYS)
+export const quoteValiditySettingsSchema = z.object({ defaultQuoteValidityDays: quoteValidityDaysSchema })
+export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.extend({ updatedAt: z.string().nullable() })
+export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
+export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
+export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
 
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
@@ -260,7 +268,7 @@ export const salesTagCreateSchema = scoped.extend({
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().trim().min(1).max(120),
   color: z.string().trim().max(30).optional(),
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(400).nullable().optional(),
 })
 
 export const salesTagUpdateSchema = z
@@ -1329,7 +1337,7 @@ export const quoteSendCcAddressSchema = z.string().trim().email()
 
 export const quoteSendSchema = z.object({
   quoteId: z.string().uuid(),
-  validForDays: z.coerce.number().int().min(1).max(365).default(14),
+  validForDays: quoteValidityDaysSchema.default(DEFAULT_QUOTE_VALID_FOR_DAYS),
   cc: z.array(quoteSendCcAddressSchema).max(QUOTE_SEND_CC_LIMIT).default([]),
 })
 

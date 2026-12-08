@@ -94,6 +94,8 @@ The canonical fullapp dev compose, its root compatibility copy and the standalon
 
 ## Changelog
 
+- 2026-12-01: Launcher shutdown also tracks POSIX children that lost their wrappers before cleanup. The launcher waits for verified descendants to exit before releasing the workspace, and records survivors for the existing interactive recovery path.
+
 - 2026-11-06: Interactive recovery now also offers to stop a live verified session (active runner, setup owner, occupied endpoint) and to discard locks left by exited or reused PIDs; both `yarn setup` entry points use the recovery helper.
 
 - 2026-11-05: Fix Ctrl+C descendant cleanup and add explicit interactive recovery for verified orphaned workspace sessions; retain descendants through graceful/forced shutdown and preserve active-session exclusion.

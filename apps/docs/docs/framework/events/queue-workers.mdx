@@ -1,6 +1,6 @@
 ---
 title: Queue & Workers
-description: Background job processing with multi-strategy queues supporting local file-based and Redis-backed (BullMQ) strategies.
+description: Background job processing with Local, BullMQ, and installable queue drivers for RabbitMQ, SQS, Azure Queue Storage, and Pub/Sub.
 ---
 
 # Queue & Workers
@@ -9,12 +9,14 @@ The `@open-mercato/queue` package provides a multi-strategy job queue system for
 
 ## Overview
 
-The queue system supports two strategies:
+Open Mercato and new standalone apps install both default queue providers as npm packages. Local is selected when `QUEUE_STRATEGY` is unset.
 
-| Strategy | Backend | Use Case | Persistence |
-|----------|---------|----------|-------------|
-| `local` | File system (JSON) | Development, single-instance deployments | `.queue/<name>/queue.json` |
-| `async` | Redis (BullMQ) | Production, multi-instance deployments | Redis sorted sets |
+| Strategy | Provider package | Storage | Deployment |
+|----------|------------------|---------|------------|
+| `local` | `@open-mercato/queue-provider-local` | `.mercato/queue/<name>/queue.json` by default | Development and single-instance deployments |
+| `async` | `@open-mercato/queue-provider-bullmq` | Existing BullMQ keys in Redis | Shared queue storage for multiple processes |
+
+Existing `@open-mercato/queue` factory calls and strategy subpath imports continue to work. No data migration is needed for the upgrade to packaged providers. Retain the same `QUEUE_BASE_DIR` or Redis endpoint, database, and queue names through upgrade and rollback.
 
 ## Quick Start
 
@@ -40,20 +42,20 @@ await queue.process(async (job, ctx) => {
 The local strategy stores jobs in JSON files, making it ideal for development and simple deployments without Redis.
 
 :::danger Production Warning
-**Never use the local strategy in production.** It is filesystem-based and does not support distributed systems, concurrent access from multiple processes, or high availability. Always use the `async` (Redis/BullMQ) strategy for production deployments.
+Local queues use a filesystem and lack coordination between processes. Use BullMQ for multi-instance deployments, including as the baseline when routing selected workloads to an Enterprise driver.
 :::
 
 ```typescript
 import { createQueue } from '@open-mercato/queue'
 
 const queue = createQueue<MyJobData>('my-queue', 'local', {
-  baseDir: '.queue' // Optional, defaults to '.queue'
+  baseDir: '.mercato/queue' // Optional, defaults to '.mercato/queue'
 })
 ```
 
 **File structure:**
 ```
-.queue/
+.mercato/queue/
   my-queue/
     queue.json   # Array of queued jobs
     state.json   # Processing state (last processed ID)
@@ -463,15 +465,67 @@ resolve `eventBus` fails the job loudly rather than completing it with nothing d
 
 ### Strategy Selection
 
-Set the queue strategy via environment variable:
+Set `QUEUE_STRATEGY=local` for file-backed queues or `QUEUE_STRATEGY=async` for BullMQ. An unset strategy selects Local. BullMQ reads `QUEUE_REDIS_URL` first and falls back to `REDIS_URL`. The app can configure either default provider in `src/providers/queue.ts`. Explicit queue factory options take precedence over app settings.
 
-```bash
-# Use local file-based queue (default)
-EVENTS_STRATEGY=local
+### Enterprise queue drivers
 
-# Use Redis-backed queue
-EVENTS_STRATEGY=redis
+Install the adapter from the approved Enterprise distribution and set `OM_ENABLE_ENTERPRISE_MODULES=true` before selecting it. Each driver applies only to qualified queues listed in `QUEUE_ROUTES.queues`.
+
+| Driver | npm package | Route and delivery notes |
+| --- | --- | --- |
+| RabbitMQ | `@open-mercato/enterprise-queue-rabbitmq` | RabbitMQ 4.3 quorum queues with confirmed publication and a separate dead-letter queue. Supports immediate delivery. See the [RabbitMQ runbook](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise-queue-rabbitmq/RUNBOOK.md). |
+| Amazon SQS Standard | `@open-mercato/enterprise-queue-sqs` | Uses work, dead-letter, and quarantine queues in one AWS region. Supports visibility renewal and delays up to 15 minutes. See the [SQS setup and QA guide](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise-queue-sqs/README.md). |
+| Azure Queue Storage | `@open-mercato/enterprise-queue-azure-storage` | Uses work, poison, and quarantine queues. Renews visibility and supports an initial delay within the message TTL. See the [Azure setup and QA guide](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise-queue-azure-storage/README.md). |
+| Google Cloud Pub/Sub | `@open-mercato/enterprise-queue-gcp-pubsub` | Uses a work topic and pull subscription with a separate dead-letter topic and inspection subscription. Supports immediate delivery and best-effort dead-letter forwarding. See the [Pub/Sub setup and QA guide](https://github.com/open-mercato/open-mercato/blob/main/packages/enterprise-queue-gcp-pubsub/README.md). |
+
+:::note Provider and QA availability
+RabbitMQ is an open-source broker. Its Open Mercato adapter is distributed with Enterprise. LocalStack, Azurite, and the Pub/Sub emulator can verify the managed adapters locally. Hosted qualification also requires disposable cloud resources and authorized workload identities.
+:::
+
+### Register an npm driver
+
+Install the driver's npm package in the app. It must export `queueDriver` and its package metadata. In `src/providers/queue.ts`, add a registration with a literal lazy import alongside the existing Local and BullMQ registrations. Run `yarn generate`, rebuild, and restart both the web app and workers.
+
+```typescript
+import { defineQueueProviderRegistration } from '@open-mercato/queue/driver'
+import metadata from '@partner/mercato-queue-example/package.json' with { type: 'json' }
+
+const partnerDriver = defineQueueProviderRegistration({
+  packageMetadata: metadata,
+  load: () => import('@partner/mercato-queue-example').then(({ queueDriver }) => queueDriver),
+})
+
+// Append partnerDriver to the existing queueProviders array.
 ```
+
+```dotenv
+QUEUE_STRATEGY=npm:@partner/mercato-queue-example
+QUEUE_ROUTES='{"baseline":"async","queues":{"example-todos-bulk-complete":{"source":"todo-work","deadLetter":"todo-dead"}}}'
+```
+
+The **baseline** is the Local (`local`) or BullMQ (`async`) provider configured in `QUEUE_ROUTES.baseline`. Every unlisted or reserved queue uses it. This includes persistent events, scheduler queues, and the example bulk operation's recovery dispatcher. Custom workloads qualify by exporting `queueRouteQualifications` from the app registry. Validate the job's payload size, delay, lease and dead-letter requirements against the provider before enabling the route. Explicit npm selections fail closed if the package, registry, capabilities or broker are unavailable.
+
+Application code that opts a workload into routing uses `createRoutedQueueProducer`. Existing `createQueue` callers continue to use Local or BullMQ. A queue created with `createModuleQueue` throws `QueueProducerRouteError` on `enqueue` when `QUEUE_ROUTES` routes it to an external driver: publish with `createRoutedQueueProducer`, or remove the route.
+
+The Queue Status Dashboard and Job Inspector read Local and BullMQ queues. For an externally routed queue, use `yarn mercato queue status <queue>` to see the metrics the driver exposes.
+
+### Add a queue driver
+
+1. Create a separate npm package with a peer dependency on the compatible `@open-mercato/queue` host. Export the package manifest and declare `openMercato.queueDriver` with `contractVersion: 1` and `edition: "oss"` or `"enterprise"`.
+2. Export `queueDriver` with `defineQueueDriver` from `@open-mercato/queue/driver`. Validate settings and describe the route identities and capabilities in `prepareRoute`. Implement bounded startup, publication, consumer settlement and shutdown in `createDriver`.
+3. Exercise the package with the conformance helper from `@open-mercato/queue/testing`. Add real-broker coverage for delivery, redelivery, recovery and shutdown where the driver supports them.
+4. Pack the package and [register it in the app](#register-an-npm-driver). Qualify a workload before routing jobs to it.
+
+### Run queue provider QA
+
+The [queue provider QA guide](https://github.com/open-mercato/open-mercato/blob/main/scripts/qa/queue-providers.md) lists the exact Testcontainers commands for Local, BullMQ and RabbitMQ, the RabbitMQ mixed-worker CLI smoke, and emulator commands for the three managed adapters. It also covers Chromium screenshots, packed installs, and retained-data checks.
+
+### Cut over or roll back
+
+1. Pause producers for the routed workload, including recovery dispatchers. Drain or reconcile ready, leased, delayed, and dead-letter jobs on the old transport.
+2. Deploy the same registry, settings, and environment to producers and workers. Run `yarn mercato queue routing` with each process's deployment configuration and compare the fingerprint. Verify workers started and resolve to the intended resources before resuming producers. The command lists external queues on stderr and asks you to verify their producers. Check that each listed producer uses `createRoutedQueueProducer` before cutover.
+3. Use `yarn mercato queue status <queue>` to inspect available metrics. Use `yarn mercato queue redrive <queue> [limit]` during a maintenance window if the provider supports it. Publish must confirm before the driver acknowledges the source delivery. Duplicates remain possible, so keep handlers idempotent.
+4. Repeat the same drain and fingerprint checks before rolling back. Existing Local files and Redis queue data stay in their original transport. The database reinstall command refuses to proceed while npm routes are active.
 
 ### Multi-Instance Safety Guard
 
