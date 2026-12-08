@@ -8,6 +8,8 @@ Use `@open-mercato/shared` for cross-cutting utilities, types, DSL helpers, and 
 2. **MUST check for existing utilities** before adding new helpers — avoid duplication
 3. **MUST export narrow interfaces** (e.g., `QueryEngine`) — never pass `any`/`unknown`
 4. **MUST centralize reusable types and constants here** to prevent drift across packages
+5. **New encrypt paths MUST call `requireWriteDek`** (never skip on `isEnabled()` alone) — see `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
+6. **A caller that runs a command inside its own transaction lifetime MUST hold the write-key pin around it** (`tenantEncryptionService.runWithPinnedWriteDek`)
 
 ## Ask First
 
@@ -46,10 +48,10 @@ yarn workspace @open-mercato/shared build
 | `custom-fields/` | When handling custom field payloads | `@open-mercato/shared/lib/custom-fields` |
 | `data/` | When you need `DataEngine` or `QueryEngine` types | `@open-mercato/shared/lib/data/engine` |
 | `db/` | When resolving the ORM/connection-pool config (`resolvePoolConfig`, pool/timeout env knobs); when serializing a bounded write across processes under a Postgres transaction advisory lock (`withAdvisoryXactLock` — pass the request EntityManager; `fn` does all DB I/O on `txEm`, flushes its own writes, makes at most one external call, never nests `transactional` or forks; `maxConcurrentHolders` caps holders per process) | `@open-mercato/shared/lib/db/mikro`, `@open-mercato/shared/lib/db/advisoryLock` |
-| `decimal.ts` | Raw exact decimal math for EXISTING `number` + `<field>Exact` money contracts and for non-monetary FX math (rates) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)`. New monetary values use `lib/money` instead | `@open-mercato/shared/lib/decimal` |
-| `money/` | For EVERY new monetary value, in the shape for its layer: immutable `Money` (exact amount + `Currency`) in domain code (service signatures, command internals), `MoneyInput` in validated request/response payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities. Free functions (`addMoney`, `sumMoney`, `multiplyMoney`, `divideMoney`, `allocateMoney`, `convertMoney`, `rescaleMoney`, `compareMoney`, ...). A `Currency` comes ONLY from `await resolveCurrency(container, { code, tenantId, organizationId })` (no ISO fallback, throws `CurrencyNotResolvedError`). Cross-currency arithmetic throws `CurrencyMismatchError`; equal means same code AND decimal places. Rounding is never implicit: divide/convert/rescale/round take `{ decimalPlaces, mode }`, allocate takes `{ decimalPlaces }`. Client input: `moneyInputSchema` + `resolveMoney` (amounts stay exact; check `fitsCurrencyPrecision(money)` and answer 400 where a field must be in minor units). Queues/caches/events/JSON state: `snapshotMoney` + `restoreMoney` (never feed request input to `restoreMoney`). Persist with `MoneyColumns` (see Money Value Objects below). Spec: `.ai/specs/2026-10-22-money-value-object.md` | `@open-mercato/shared/lib/money` |
+| `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
+| `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
-| `di/` | When setting up dependency injection (Awilix). The app-level hook (`src/di.ts` → `register`) is wired explicitly in BOTH bootstrap paths — `src/bootstrap.ts` for the Next.js runtime, `bootstrapFromAppRoot()` for worker/scheduler/CLI processes. Never rely on the legacy `import('@/di')` fallback: the alias does not exist outside the app bundler. A new HTTP or job entry point that builds containers MUST wrap its work in `runInRequestScope` (`lib/di/request-scope`): module emitters then dispatch on that request's container instead of another request's (#2963). Soft-resolve an optional peer with `tryResolve` | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
+| `di/` | Wire `src/di.ts`’s `register` in both `src/bootstrap.ts` (Next.js) and `bootstrapFromAppRoot()` (workers/CLI). Outside the app bundle, `@/di` cannot resolve. HTTP and job entry points that build containers must use `runInRequestScope` (`lib/di/request-scope`). Each caller owns its EntityManager and registrations. Work outliving a request must acquire and dispose its own scope. For `OM_REQUEST_CONTAINER_MEMO` and `fresh`, see [upgrade notes](../../UPGRADE_NOTES.md#request-container-memo-flag-compatibility-2977). Resolve optional peers with `tryResolve`. | `@open-mercato/shared/lib/di`, `@open-mercato/shared/lib/di/tryResolve` |
 | `encryption/` | When querying encrypted entities (MUST use instead of raw `em.find`) | `@open-mercato/shared/lib/encryption/find` |
 | `i18n/` | When translating strings — `useT()` client-side, `resolveTranslations()` server-side | `@open-mercato/shared/lib/i18n/context` or `/server` |
 | `indexers/` | When building query index helpers | `@open-mercato/shared/lib/indexers` |
@@ -130,19 +132,10 @@ When fallback would compare with ciphertext, both engines retain the existing wa
 
 ### Money Value Objects — MUST use for every new monetary value
 
-```typescript
-import { resolveCurrency, createMoney, sumMoney, divideMoney, snapshotMoney, restoreMoney } from '@open-mercato/shared/lib/money'
-import { MoneyColumns, moneyToColumns, moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-```
-
-Adopter recipe for a new entity:
-1. Embed: `@Embedded(() => MoneyColumns, { prefix: 'total_', nullable? }) total!: MoneyColumns` — produces `total_amount numeric`, `total_currency_code text`, `total_currency_decimal_places int`. MikroORM discovers the embeddable from the referencing entity; no re-export is needed.
-2. Migration: `yarn db:generate`, keep only this entity's three columns per money field.
-3. Boundary: commands/services convert with `moneyToColumns(money)` / `moneyFromColumns(columns)` (`columns ? moneyFromColumns(columns) : null` for nullable fields). Entities never hold `Money`.
-4. Mixing stored money with freshly resolved money after a tenant precision change throws `CurrencyMismatchError`; call `rescaleMoney(stored, freshCurrency, rounding)` at the read boundary.
-5. If the entity also references `currencies.Currency` by `currency_id` (an FK-id, as ledger, payables and cash documents do), keep it as the relational link for joins, reporting and rate lookups and keep `MoneyColumns` per amount as the snapshot (the "FK-id + snapshot" pattern). On write, load the currency row for the id with the same tenant/organization scope (`findOneWithDecryption`, `deletedAt: null`), resolve its code with `resolveCurrency`, and store the id next to `moneyToColumns(money)`. Never rebuild a stored `Money`'s currency from the id on read: the referenced currency can since have been disabled, soft-deleted, renamed (code changed) or re-scaled, while the snapshot restores exactly as written.
-
-MUST NOT: build a `Currency` by hand or from the ISO table, pass request input to `restoreMoney`, round implicitly, or hide a `CurrencyMismatchError` in a `try`/`catch`. `lib/money/internal.ts` is not public API. Docs: `apps/docs/docs/framework/data-integrity/money-value-objects.mdx`.
+- A `Currency` comes only from `await resolveCurrency(container, { code, tenantId, organizationId })` (no ISO fallback). Math is free functions (`addMoney`, `sumMoney`, `divideMoney`, `allocateMoney`, `convertMoney`, ...); rounding is never implicit (`{ decimalPlaces, mode }`); cross-currency math throws `CurrencyMismatchError`.
+- Client input: `moneyInputSchema` + `resolveMoney` (check `fitsCurrencyPrecision` where minor units are required). Trusted messages: `snapshotMoney`/`restoreMoney`; never pass request input to `restoreMoney`.
+- Entities embed one `MoneyColumns` (`lib/db/moneyColumns`) per amount, converted at the command boundary with `moneyToColumns`/`moneyFromColumns`. A `currency_id` FK stays the relational link, never the source of a stored amount's currency. Full recipe: `apps/docs/docs/framework/data-integrity/money-value-objects.mdx`.
+- MUST NOT build a `Currency` by hand, round implicitly, swallow `CurrencyMismatchError`, or import `lib/money/internal`.
 
 ### Boolean Parsing — MUST use instead of ad-hoc parsing
 

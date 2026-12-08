@@ -43,7 +43,7 @@ jest.mock('@open-mercato/ui/backend/forms', () => ({
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
   ErrorMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  RecordNotFoundState: ({ label }: { label: string }) => <div>{label}</div>,
+  RecordNotFoundState: jest.requireActual('@open-mercato/ui/backend/detail/RecordNotFoundState').RecordNotFoundState,
 }))
 
 const apiCallMock = apiCall as jest.Mock
@@ -87,15 +87,28 @@ function renderPage() {
 describe('SSO config detail page error surfacing', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    apiCallMock.mockReset()
+    apiCallOrThrowMock.mockReset()
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
       if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
+      if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
       return respond(CONFIG)
     })
     apiCallOrThrowMock.mockRejectedValue(refusal(CEILING_MESSAGE))
   })
 
   afterEach(dismissRecordConflict)
+
+  it('shows the configuration list recovery link for a missing ID', async () => {
+    apiCallMock.mockResolvedValueOnce(respond({ error: 'SSO configuration not found.' }, 404))
+    renderWithProviders(<SsoConfigDetailPage params={{ id: 'invalid-id' }} />)
+
+    expect(await screen.findByText('SSO configuration not found.')).toBeTruthy()
+    const recoveryLink = screen.getByRole('link', { name: 'Back to SSO configurations' })
+    expect(recoveryLink.getAttribute('href')).toBe('/backend/sso')
+    expect(apiCallMock).toHaveBeenCalledWith('/api/sso/config/invalid-id')
+  })
 
   it('shows the translated refusal when role mappings are rejected and keeps the edit marked unsaved', async () => {
     renderPage()
@@ -128,7 +141,14 @@ describe('SSO config detail page error surfacing', () => {
 
   it('uses the loaded version for General save and refreshes the version from the conflict action', async () => {
     const latest = { ...CONFIG, updatedAt: '2026-11-01T00:00:00.001Z', clientId: 'current-client' }
-    apiCallMock.mockResolvedValueOnce(respond(CONFIG)).mockResolvedValueOnce(respond(latest))
+    let configFetches = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/auth/roles')) return respond({ items: [{ id: 'r1', name: 'admin' }, { id: 'r2', name: 'employee' }] })
+      if (url.startsWith('/api/sso/scim/')) return respond({ items: [] })
+      if (url.endsWith('/domains')) return respond({ domains: CONFIG.allowedDomains, verification: [], ownershipEnforced: true })
+      configFetches += 1
+      return respond(configFetches === 1 ? CONFIG : latest)
+    })
     apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('record_modified'), {
       status: 409,
       body: {
