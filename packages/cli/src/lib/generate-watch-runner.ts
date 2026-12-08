@@ -57,6 +57,7 @@ export async function runGenerateWatchSuite(
   if (selected('kms-drivers')) record(await generators.generateKmsDrivers({ resolver, quiet }))
   if (selected('ocr-providers')) record(await generators.generateOcrProviders({ resolver, quiet }))
   if (selected('queue-providers')) record(await generators.generateQueueProviders({ resolver, quiet }))
+  if (selected('backup-storage-providers')) record(await generators.generateBackupStorageProviders({ resolver, quiet }))
   if (cascadeReason) {
     if (onOpenApiCascade) onOpenApiCascade(cascadeReason)
     else if (!quiet) console.log(`[generate:watch] Cascading; groups=openapi; reason=${cascadeReason}`)

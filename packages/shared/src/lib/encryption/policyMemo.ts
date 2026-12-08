@@ -23,6 +23,7 @@ type RequestPolicyGroup = {
 
 type RequestPolicyMemo = {
   generation: number
+  maxAgeMs: number
   groups: Map<string, RequestPolicyGroup>
 }
 
@@ -63,6 +64,7 @@ export function resolveRequestPolicyMemoMaxAgeMs(env: NodeJS.ProcessEnv = proces
 function currentRequestPolicyMemo(): RequestPolicyMemo | null {
   const memo = getRequestScopeSlot<RequestPolicyMemo>(REQUEST_POLICY_MEMO_SLOT, () => ({
     generation: policyMemoGeneration,
+    maxAgeMs: resolveRequestPolicyMemoMaxAgeMs(),
     groups: new Map(),
   }))
   if (!memo) return null
@@ -108,9 +110,9 @@ function resolveMemoizedRead<T>(
   options?: MemoizedEncryptionReadOptions,
 ): Promise<T> {
   const inTransaction = em ? readOpenTransaction(em) !== null : false
-  const maxAgeMs = inTransaction ? 0 : resolveRequestPolicyMemoMaxAgeMs()
-  const requestMemo = maxAgeMs > 0 ? currentRequestPolicyMemo() : null
-  if (requestMemo) {
+  const requestMemo = inTransaction ? null : currentRequestPolicyMemo()
+  if (requestMemo && requestMemo.maxAgeMs > 0) {
+    const maxAgeMs = requestMemo.maxAgeMs
     const now = Date.now()
     const groupKey = options?.requestScopeKey ?? key
     let group = requestMemo.groups.get(groupKey)

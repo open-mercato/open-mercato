@@ -30,6 +30,7 @@ export type GenerateWatchStructureOptions = {
   kmsDriverInputs?: string[]
   ocrProviderInputs?: string[]
   queueProviderInputs?: string[]
+  backupStorageProviderInputs?: string[]
   /** Candidate package manifests consumed specifically by web-research adapter discovery. */
   webResearchAdapterInputs?: string[]
   /** Adapter discovery failures that make this capture non-authoritative. */
@@ -677,6 +678,7 @@ export function collectGenerateWatchStructureSnapshot(
   addSpecializedInputs(options.kmsDriverInputs, { category: 'kms-drivers' }, 'kms-driver-input', 'membership')
   addSpecializedInputs(options.ocrProviderInputs, { category: 'ocr-providers' }, 'ocr-provider-input', 'membership')
   addSpecializedInputs(options.queueProviderInputs, { category: 'queue-providers' }, 'queue-provider-input', 'membership')
+  addSpecializedInputs(options.backupStorageProviderInputs, { category: 'backup-storage-providers' }, 'backup-storage-provider-input', 'membership')
   collector.supervisor(path.dirname(options.modulesFile))
   collector.dependencies(path.dirname(options.modulesFile))
   // A dynamic descriptor is valid source, not a transient failed capture. Until

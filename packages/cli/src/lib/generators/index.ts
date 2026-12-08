@@ -15,3 +15,4 @@ export { generateCacheProviders, type CacheProvidersOptions } from './cache-prov
 export { generateKmsDrivers, type KmsDriversOptions } from './kms-drivers'
 export { generateOcrProviders, type OcrProvidersOptions } from './ocr-providers'
 export { generateQueueProviders } from './queue-providers'
+export { generateBackupStorageProviders, type BackupStorageProvidersOptions } from './backup-storage-providers'

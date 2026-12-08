@@ -1009,6 +1009,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
     { getOcrProviderManifestPaths },
+    { getBackupStorageProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1020,6 +1021,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/ocr-providers'),
+    import('./lib/generators/backup-storage-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1068,6 +1070,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
+      backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1431,7 +1434,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1443,6 +1446,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateKmsDrivers({ resolver, quiet: true })
       await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
+      await generateBackupStorageProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
