@@ -134,6 +134,7 @@ export function serializePendingActionForClient(
 export interface SerializedPendingActionWithRequester extends SerializedPendingAction {
   channel: AiPendingActionChannel
   requester: { userId: string | null; apiKeyId: string | null }
+  providedParameterNames?: string[]
 }
 
 export interface SerializablePendingActionRowWithRequester extends SerializablePendingActionRow {
