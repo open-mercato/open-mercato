@@ -4,8 +4,8 @@
 **Slug:** move-ecomm-cluster-packages
 **Branch:** feat/move-ecomm-cluster-packages
 **Source spec:** `.ai/specs/2026-11-15-modularize-core-business-modules.md` (Phase 3 — Commerce, with the exception recorded below)
-**Umbrella issue:** open-mercato/open-mercato#10144 (not touched by this trial run)
-**Trial target:** fork `adeptofvoltron/open-mercato` (PR base `main`); upstream is not touched.
+**Umbrella issue:** open-mercato/open-mercato#10144
+**Target:** `open-mercato/open-mercato` (PR base `main`); first rehearsed as a trial PR on a contributor fork.
 **Claim run id:** fba4d3c2-7075-49c1-9ad8-82616cb7a44c
 
 ## Tasks
@@ -63,7 +63,6 @@ Move `cart`, `promotions`, `ecommerce`, `customer_groups`, `availability` and `a
 - No change to module ids, table/column names, migrations, API URLs, events, ACL features, DI tokens, widget spot ids or notification ids.
 - No decoupling of entity imports (separate PRs).
 - No release-automation change, no npm publish, no official-modules pointer change.
-- No change to upstream `open-mercato/open-mercato` (trial on the fork).
 
 ## Risks
 

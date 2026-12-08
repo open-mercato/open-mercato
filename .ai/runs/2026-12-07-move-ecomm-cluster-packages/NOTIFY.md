@@ -39,3 +39,7 @@
 ## 2026-12-07T16:45:45Z — run end
 - PR https://github.com/adeptofvoltron/open-mercato/pull/21 is ready: Status complete, merge-queue, needs-qa, priority-high, risk-high.
 - Releasing the in-progress lock; the run worktree is cleaned up next.
+
+## 2026-12-08T09:53:16Z — moved to upstream
+- Decision (user): after the fork rehearsal, the branch is pushed to `origin` and the PR is opened on `open-mercato/open-mercato`, implementing Phase 3 (Commerce) of `.ai/specs/2026-11-15-modularize-core-business-modules.md`, refs #10144.
+- Upstream main gained 4 commits since the last merge; none touch the moved modules and they merge cleanly.
