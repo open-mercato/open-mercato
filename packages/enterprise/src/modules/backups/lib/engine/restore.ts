@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { z } from 'zod'
 import type { EngineContext, RestoreTarget } from './types'
+import type { Manifest } from './schemas'
 import { readBackup, verifiedChunk, verifyBackup, verifyBackupChunks, type VerifyBackupOptions } from './verify'
 import { privateDirectory, atomicStream, readBoundedFile } from './artifacts'
 import { bytes } from './streams'
@@ -25,8 +26,9 @@ export type RestoreBackupOptions = VerifyBackupOptions & EngineContext & {
   maxStagingBytes?: number
   reportPath?: string
   resumeCommand?: (runId: string) => string
-  afterDataVerified?: (target: RestoreTarget) => Promise<void | RecoveryEvidence>
+  afterDataVerified?: (target: RestoreTarget, context: AfterDataVerifiedContext) => Promise<void | RecoveryEvidence>
 }
+export type AfterDataVerifiedContext = { manifest: Manifest }
 export type RestoreResult = {
   backupId: string; restoreRunId: string; reportPath: string; status: 'completed'
   quarantined: true; promotionReady: false; encryption?: 'age-v1' | 'none'
@@ -126,11 +128,11 @@ async function restoreBackupInternal(options: RestoreBackupOptions): Promise<Res
     }
     phase('post-data')
     await options.target.foreignKeys(index.foreignKeys);phase('foreign-key-validation')
-    const evidence=await options.afterDataVerified?.(options.target);phase('recovery-checks')
+    const evidence=await options.afterDataVerified?.(options.target,{manifest});phase('recovery-checks')
     await options.target.analyze?.();phase('analyze')
     const state=await options.target.reportState?.()
     const entities=index.entities.map((entity)=>({entityKey:entity.key,expectedRows:String(totals.get(entity.key)?.rows??0n),loadedRows:String(progress.get(entity.key)?.rows??0n),rowsLoadedThisAttempt:String(progress.get(entity.key)?.newRows??0n),resumedChunks:progress.get(entity.key)?.resumedChunks??0,plainBytes:String(progress.get(entity.key)?.bytes??0n)}))
-    const report={schemaVersion:1,...result,trustedManifestSha256:options.trustedManifestSha256,targetIdentityDigest,consistency:manifest.consistency,startedAt:state?.startedAt??attemptStartedAt,attemptStartedAt,completedAt:new Date().toISOString(),resumeCount:state?.resumeCount??(options.resume?null:0),resumeTimestamps:state?.resumeTimestamps??[],entities,phaseDurationsMs,phaseDurationsScope:'current-attempt',foreignKeys:{status:'passed',checked:index.foreignKeys.length,results:index.foreignKeys.map((key,position)=>({constraintKey:`f${position+1}`,entityKey:index.entities.find((entity)=>entity.schema===key.schema&&entity.table===key.table)?.key,status:'passed'}))},keyRecovery:evidence?.keyRecovery??{status:'not-tested'},checks:evidence?.checks??[],externalAssets:{status:'not-tested'},migrationFingerprint:index.migrationFingerprint}
+    const report={schemaVersion:1,...result,trustedManifestSha256:options.trustedManifestSha256,targetIdentityDigest,consistency:manifest.consistency,startedAt:state?.startedAt??attemptStartedAt,attemptStartedAt,completedAt:new Date().toISOString(),resumeCount:state?.resumeCount??(options.resume?null:0),resumeTimestamps:state?.resumeTimestamps??[],entities,phaseDurationsMs,phaseDurationsScope:'current-attempt',foreignKeys:{status:'passed',checked:index.foreignKeys.length,results:index.foreignKeys.map((key,position)=>({constraintKey:`f${position+1}`,entityKey:index.entities.find((entity)=>entity.schema===key.schema&&entity.table===key.table)?.key,status:'passed'}))},keyRecovery:evidence?.keyRecovery??{status:'not-tested'},checks:evidence?.checks??[],...(evidence?.kmsCustody?{kmsCustody:evidence.kmsCustody}:{}),externalAssets:{status:'not-tested'},migrationFingerprint:index.migrationFingerprint}
     await atomicStream(reportPath,bytes(Buffer.from(JSON.stringify(report))))
     await options.target.finish(reportPath)
     const rows=String([...totals.values()].reduce((sum,total)=>sum+total.rows,0n))
