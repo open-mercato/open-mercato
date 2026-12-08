@@ -5,13 +5,6 @@ import {
 } from '@open-mercato/shared/lib/encryption/kms-driver'
 import type { RotationProtectionContext } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import {
-  EnterpriseKeyStore,
-  createEnterpriseKeyStorePool,
-  createPinnedMaintenanceEnvelopeKmsService,
-  type EnterpriseEnvelopeAdapter,
-  type PinnedEnvelopeKeyHandle,
-} from '../../../encryption_keys/lib/index'
 import { pinRotationProviders, type ExplicitKeyProvider } from './keys'
 import { createVersionedVaultProvider } from './vault-provider'
 
@@ -59,75 +52,16 @@ async function resolveRegisteredProfileProvider(
   }
   const identity = `profile:${resolved.profileName}@${resolved.driverId}:${resolved.settingsRevision}`
 
-  // Enterprise envelope drivers use a pinned maintenance handle so cross-provider rotation
-  // verification does not fail with binding_mismatch against the currently active serving binding.
-  const maybeEnterpriseDef = resolved.definition as {
-    edition?: string
-    createAdapter?: (
-      settings: unknown,
-      hostArg: typeof host,
-    ) => Promise<EnterpriseEnvelopeAdapter> | EnterpriseEnvelopeAdapter
-  }
-  if (maybeEnterpriseDef.edition === 'enterprise' && typeof maybeEnterpriseDef.createAdapter === 'function') {
-    const adapter = await maybeEnterpriseDef.createAdapter(resolved.settings, host)
-    const pool = createEnterpriseKeyStorePool({ env: environment })
-    const store = new EnterpriseKeyStore(pool)
-    try {
-      const envelopes = await store.listAllEnvelopes(adapter.deploymentNamespace)
-      const matching = envelopes.filter(
-        (env) =>
-          env.driverId === adapter.driverId
-          && env.profileId === adapter.profileId
-          && env.settingsRevision === adapter.settingsRevision
-          && env.status !== 'discarded',
-      )
-      const rankStatus = (status: string): number => (status === 'active' ? 3 : status === 'staged' ? 2 : 1)
-      const handles = new Map<string, PinnedEnvelopeKeyHandle>()
-      for (const logicalKeyId of tenantIds) {
-        const candidates = matching
-          .filter((env) => env.logicalKeyId === logicalKeyId)
-          .sort((a, b) => {
-            const statusDiff = rankStatus(b.status) - rankStatus(a.status)
-            if (statusDiff !== 0) return statusDiff
-            if (b.generation !== a.generation) return b.generation - a.generation
-            return b.wrapperRevision - a.wrapperRevision
-          })
-        const chosen = candidates[0]
-        if (chosen) {
-          handles.set(logicalKeyId, {
-            deploymentNamespace: chosen.deploymentNamespace,
-            logicalKeyId: chosen.logicalKeyId,
-            generation: chosen.generation,
-            wrapperRevision: chosen.wrapperRevision,
-            profileId: chosen.profileId,
-            settingsRevision: chosen.settingsRevision,
-            bindingEpoch: chosen.bindingEpoch,
-          })
-        }
-      }
-      const pinnedService = createPinnedMaintenanceEnvelopeKmsService({
-        adapter,
-        store,
-        handles,
-        allowFencedBinding: true,
+  // Drivers that expose a dedicated read-only maintenance handle (such as Enterprise cloud KMS
+  // envelope drivers) unwrap pinned envelopes directly without tripping active serving-binding checks.
+  const instance = typeof resolved.definition.createMaintenanceHandle === 'function'
+    ? await resolved.definition.createMaintenanceHandle(resolved.settings, {
+        tenantIds,
+        host,
         env: environment,
       })
-      return {
-        identity,
-        service: pinnedService,
-        async close() {
-          signal?.removeEventListener('abort', onAbort)
-          await Promise.allSettled([adapter.close?.(), pool.close()])
-        },
-      }
-    } catch (error) {
-      signal?.removeEventListener('abort', onAbort)
-      await Promise.allSettled([adapter.close?.(), pool.close()])
-      throw error
-    }
-  }
+    : await resolved.definition.create(resolved.settings, host)
 
-  const instance = await resolved.definition.create(resolved.settings, host)
   const isolatedService: KmsService = {
     readKeyListingIsComplete: true,
     isHealthy: () => instance.service.isHealthy(),

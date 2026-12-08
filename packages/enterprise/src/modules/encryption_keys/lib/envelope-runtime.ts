@@ -649,6 +649,65 @@ export function defineEnterpriseEnvelopeKmsDriver<TSettings>(
         close: () => service.close(),
       }
     },
+    async createMaintenanceHandle(settings: TSettings, { tenantIds, host, env }): Promise<KmsDriverInstance> {
+      requireEnterpriseKmsEnabled(env)
+      const adapter = await input.createAdapter(settings, host)
+      const providedPool = input.resolveKeyStorePool?.(settings)
+      const pool = providedPool ?? createEnterpriseKeyStorePool({ env })
+      const ownsPool = !providedPool
+      const store = new EnterpriseKeyStore(pool)
+      try {
+        const envelopes = await store.listAllEnvelopes(adapter.deploymentNamespace)
+        const matching = envelopes.filter(
+          (envelope) =>
+            envelope.driverId === adapter.driverId
+            && envelope.profileId === adapter.profileId
+            && envelope.settingsRevision === adapter.settingsRevision
+            && envelope.status !== 'discarded',
+        )
+        const rankStatus = (status: string): number => (status === 'active' ? 3 : status === 'staged' ? 2 : 1)
+        const handles = new Map<string, PinnedEnvelopeKeyHandle>()
+        for (const logicalKeyId of tenantIds) {
+          const candidates = matching
+            .filter((envelope) => envelope.logicalKeyId === logicalKeyId)
+            .sort((a, b) => {
+              const statusDiff = rankStatus(b.status) - rankStatus(a.status)
+              if (statusDiff !== 0) return statusDiff
+              if (b.generation !== a.generation) return b.generation - a.generation
+              return b.wrapperRevision - a.wrapperRevision
+            })
+          const chosen = candidates[0]
+          if (chosen) {
+            handles.set(logicalKeyId, {
+              deploymentNamespace: chosen.deploymentNamespace,
+              logicalKeyId: chosen.logicalKeyId,
+              generation: chosen.generation,
+              wrapperRevision: chosen.wrapperRevision,
+              profileId: chosen.profileId,
+              settingsRevision: chosen.settingsRevision,
+              bindingEpoch: chosen.bindingEpoch,
+            })
+          }
+        }
+        const pinnedService = createPinnedMaintenanceEnvelopeKmsService({
+          adapter,
+          store,
+          handles,
+          allowFencedBinding: true,
+          env,
+        })
+        return {
+          service: pinnedService,
+          probe: (options) => adapter.probe(options),
+          async close() {
+            await Promise.allSettled([adapter.close?.(), ownsPool ? pool.close() : Promise.resolve()])
+          },
+        }
+      } catch (error) {
+        await Promise.allSettled([adapter.close?.(), ownsPool ? pool.close() : Promise.resolve()])
+        throw error
+      }
+    },
   })
 
   return Object.freeze({

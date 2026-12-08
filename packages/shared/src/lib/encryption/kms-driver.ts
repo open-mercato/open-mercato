@@ -107,12 +107,26 @@ export type KmsDriverInstance = {
   close(): Promise<void> | void
 }
 
+export type KmsDriverMaintenanceHandleOptions = {
+  tenantIds: ReadonlyArray<string>
+  host: KmsDriverHost
+  env?: KmsDriverEnv
+}
+
 export type KmsDriverDefinition<TSettings = unknown> = {
   contractVersion: typeof KMS_DRIVER_CONTRACT_VERSION
   id: string
   edition: KmsDriverEdition
   settingsSchema: KmsDriverSettingsSchema<TSettings>
   create(settings: TSettings, host: KmsDriverHost): Promise<KmsDriverInstance> | KmsDriverInstance
+  /**
+   * Optional read-only maintenance handle used by protected rotation verification to unwrap
+   * pinned envelopes for a specific profile without triggering active serving-binding checks.
+   */
+  createMaintenanceHandle?(
+    settings: TSettings,
+    options: KmsDriverMaintenanceHandleOptions,
+  ): Promise<KmsDriverInstance> | KmsDriverInstance
 }
 
 export type KmsDriverPackageMetadata = {
