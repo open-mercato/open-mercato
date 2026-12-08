@@ -3,13 +3,14 @@ import { join, resolve, sep } from 'node:path'
 
 const repoRoot = resolve(__dirname, '../../../..')
 
-const BULLMQ_IMPORT = /(?:from\s+['"]bullmq['"]|(?:import|require)\(\s*(?:\/\*[\s\S]*?\*\/\s*)*['"]bullmq['"]\s*\))/
+const BULLMQ_IMPORT = /(?:from\s+['"]bullmq['"]|(?:import|require)\(\s*['"]bullmq['"]\s*\))/
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g
 const BULLMQ_OPTIONS_IMPORT = /import\s*\{[^}]*\bbullMQOptions\b[^}]*\}\s*from\s*['"][^'"]+['"]/
 const PROVIDER_PREFIX_IMPORT = /import\s*\{[^}]*\bbullMQOptions\b[^}]*\}\s*from\s*['"]\.\/prefix['"]/
 const BULLMQ_PROVIDER_DIR = 'packages/queue-provider-bullmq/src/'
 
 function importsBullMQWithoutPrefixBuilder(source: string, file = ''): boolean {
-  if (!BULLMQ_IMPORT.test(source)) return false
+  if (!BULLMQ_IMPORT.test(source.replace(BLOCK_COMMENT, ''))) return false
   if (PROVIDER_PREFIX_IMPORT.test(source)) return !file.startsWith(BULLMQ_PROVIDER_DIR)
   return !BULLMQ_OPTIONS_IMPORT.test(source)
 }
