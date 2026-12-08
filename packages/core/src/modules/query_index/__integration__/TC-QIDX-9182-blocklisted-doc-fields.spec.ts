@@ -107,7 +107,7 @@ test.describe('TC-QIDX-9182: blocklisted columns stay out of the stored index do
     try {
       userId = await createUserFixture(request, token, {
         email: `qa-qidx-9182-${stamp}@acme.com`,
-        password: 'Valid1!Pass',
+        password: 'QaValid1!Pass',
         organizationId,
         roles: ['employee'],
         name: `QA TC-QIDX-9182 ${stamp}`,

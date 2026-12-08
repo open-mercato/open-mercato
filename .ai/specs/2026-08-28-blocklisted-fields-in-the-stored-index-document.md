@@ -299,3 +299,5 @@ clone that has never been built.
   4 bytes above the measured context, so each cap rises by 142, and so does the OMH-243 value
   pinned in `markdown-language-context-budget.test.ts`. A failed token cleanup for stripped
   keys is now recorded like the other token-maintenance failures in `upsertIndexRow()`.
+  TC-QIDX-9182's user fixture now uses `QaValid1!Pass`: #10543 raised the default minimum
+  password length to 12, so the old 11-character password was rejected with a 400.
