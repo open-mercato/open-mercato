@@ -10,6 +10,8 @@ import {
 } from '../../lib/opencode-handlers'
 import { createOpenCodeClient } from '../../lib/opencode-client'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   generateSessionToken,
@@ -303,6 +305,8 @@ export async function POST(req: NextRequest) {
           tenantId: auth.tenantId,
           organizationId: auth.orgId,
           ttlMinutes: 120,
+        }, {
+          encryptionService: tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService'),
         })
         logger.info('Created session token')
       } catch (error) {

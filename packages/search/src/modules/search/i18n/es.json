@@ -105,6 +105,7 @@
   "search.nav.hybridSearch": "Búsqueda",
   "search.optionalRequires.customers": "Enlaces de resultados de búsqueda a registros de CRM",
   "search.optionalRequires.progress": "Seguimiento del progreso de la reindexación de búsquedas",
+  "search.results.partialMatchHint": "Ningún resultado contiene todas las palabras. Se muestran resultados que coinciden con algunas de ellas.",
   "search.scopeHint.currentOrg": "Alcance: organización actual",
   "search.settings.actions.apply": "Aplicar",
   "search.settings.actions.cancel": "Cancelar",

@@ -334,7 +334,7 @@ export async function setupInitialTenant(
     : null
   if (setupEncryption && newTenantId) {
     if (isEncryptionDebugEnabled()) logger.info('Provisioning tenant DEK', { tenantId: newTenantId })
-    await setupEncryption.requireWriteDek(newTenantId)
+    await setupEncryption.requireWriteDek(newTenantId, { provisionFirst: true })
   }
 
   const runSetup = async (): Promise<SetupInitialTenantResult> => {

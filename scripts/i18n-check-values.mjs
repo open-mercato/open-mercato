@@ -3,7 +3,7 @@
  *
  * `yarn i18n:check-sync` validates **key parity** across locales. This script
  * complements it by looking at **values**: how many entries in every non-English
- * locale file are still byte-identical to the English baseline, i.e. almost
+ * locale file are still identical to English after trimming, i.e. almost
  * certainly untranslated.
  *
  * Reports per-locale totals plus a per-module breakdown sorted by impact.
@@ -12,7 +12,9 @@
  *
  * Optional repo-wide allowlist: `scripts/i18n-values-allowlist.json` with the
  * shape `{ "keys": ["module.brand.name", ...] }`. Allowlisted keys are skipped
- * in the "significant identical" count.
+ * in the "significant identical" count. Use `values` for exact, shared technical
+ * literals keyed by translation key. For locale-specific equivalents use
+ * `{ "locales": { "pl": { "module.key": "Exact English text" } } }`.
  *
  * Compared locales follow the same scopes as `i18n-check-sync.ts`: modules
  * outside `apps/` use the platform set from `packages/shared/src/lib/i18n/config.ts`,
@@ -24,19 +26,24 @@
  *   node scripts/i18n-check-values.mjs --locale pl     # narrow to one locale
  *   node scripts/i18n-check-values.mjs --module customers
  *
- * Exit code: always 0 in Phase 1 (advisory baseline). A regression gate is
- * defined by Phase 6 of `.ai/specs/2026-05-26-missing-translations-audit-and-remediation.md`.
+ *   --baseline checks all debt against scripts/i18n-baseline.json.
+ *   --update-baseline removes resolved entries. CI also checks the base revision.
  */
 
 import fs from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { globSync } from 'glob'
 import { compareLocale, flattenDictionary } from './i18n-values-scanner.mjs'
 import { createTargetLocaleResolver } from './lib/i18n-locale-set.mjs'
 
 const __filename_ = typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url)
-const ROOT = path.resolve(path.dirname(__filename_), '..')
+const ROOT = process.argv.includes('--print-baseline') && process.env.OM_I18N_SNAPSHOT_ROOT
+  ? process.env.OM_I18N_SNAPSHOT_ROOT
+  : path.resolve(path.dirname(__filename_), '..')
 
 const REFERENCE_LOCALE = 'en'
 const ALLOWLIST_PATH = path.join(ROOT, 'scripts', 'i18n-values-allowlist.json')
@@ -47,11 +54,19 @@ const green = (s) => `\x1b[32m${s}\x1b[0m`
 const dim = (s) => `\x1b[2m${s}\x1b[0m`
 const cyan = (s) => `\x1b[36m${s}\x1b[0m`
 
+function compareKeys(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 function parseArgs(argv) {
   const opts = { json: false, localesFilter: null, moduleFilter: null, samples: 0 }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--json') opts.json = true
+    if (arg === '--print-baseline') opts.printBaseline = true
+    else if (arg === '--baseline') opts.baseline = true
+    else if (arg === '--update-baseline') opts.update = true
+    else if (arg === '--base-ref' && argv[i + 1]) opts.baseRef = argv[++i]
+    else if (arg === '--json') opts.json = true
     else if (arg === '--locale' && argv[i + 1]) {
       opts.localesFilter = argv[i + 1].split(',').map((s) => s.trim()).filter(Boolean)
       i++
@@ -63,6 +78,9 @@ function parseArgs(argv) {
       if (Number.isFinite(n) && n >= 0) opts.samples = n
       i++
     }
+  }
+  if ((opts.baseline || opts.update) && (opts.localesFilter || opts.moduleFilter)) {
+    throw new Error('Baseline checks require all modules and locales')
   }
   return opts
 }
@@ -77,23 +95,17 @@ function deriveModuleName(enJsonPath) {
 }
 
 function loadAllowlist() {
-  if (!fs.existsSync(ALLOWLIST_PATH)) return new Set()
-  try {
-    const raw = JSON.parse(fs.readFileSync(ALLOWLIST_PATH, 'utf-8'))
-    if (Array.isArray(raw?.keys)) return new Set(raw.keys)
-  } catch (err) {
-    console.error(yellow(`[i18n-values] failed to parse allowlist: ${err.message}`))
-  }
-  return new Set()
+  if (!fs.existsSync(ALLOWLIST_PATH)) return { keys: new Set(), values: {}, locales: {} }
+  const raw = JSON.parse(fs.readFileSync(ALLOWLIST_PATH, 'utf8'))
+  return { keys: new Set(raw.keys ?? []), values: raw.values ?? {}, locales: raw.locales ?? {} }
 }
 
-function safeLoadJsonFlat(filePath) {
+function loadJsonFlat(filePath) {
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
     return flattenDictionary(raw)
   } catch (err) {
-    console.error(yellow(`[i18n-values] failed to parse ${path.relative(ROOT, filePath)}: ${err.message}`))
-    return null
+    throw new Error(`[i18n-values] failed to read ${path.relative(ROOT, filePath)}`, { cause: err })
   }
 }
 
@@ -101,6 +113,90 @@ function formatPercent(num, denom) {
   if (denom === 0) return '—'
   const pct = (num / denom) * 100
   return `${pct.toFixed(1)}%`
+}
+
+const baselineFile = 'scripts/i18n-baseline.json'
+
+function collectBudget(perLocale) {
+  const current = {}
+  for (const [locale, { perModule }] of perLocale) {
+    for (const entry of perModule) {
+      if (entry.missing) throw new Error(`Missing ${entry.missing} translations in ${locale}/${entry.module}`)
+      const identical = entry.identicalKeys.sort(compareKeys)
+      const short = entry.shortKeys.sort(compareKeys)
+      const empty = entry.emptyKeys.sort(compareKeys)
+      if (!identical.length && !short.length && !empty.length) continue
+      current[locale] ??= {}
+      current[locale][entry.module] = { count: identical.length + short.length, identical, short, empty }
+    }
+  }
+
+  return current
+}
+
+// During the initial rollout (or the upgrade from the advisory short-word
+// heuristic), establish the new category from the base dictionaries themselves.
+function historicalBudget(ref) {
+  const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), 'om-i18n-base-'))
+  try {
+    const tar = path.join(snapshot, 'base.tar')
+    execFileSync('git', ['archive', '--format=tar', '-o', tar, ref, '--', ':(glob)**/i18n/*.json',
+      ':(exclude,glob)**/create-app/template/**', 'packages/shared/src/lib/i18n/config.ts',
+      'packages/shared/src/lib/i18n/iso639.ts'])
+    execFileSync('tar', ['-xf', tar, '-C', snapshot])
+    return JSON.parse(execFileSync(process.execPath, [__filename_, '--print-baseline'], {
+      env: { ...process.env, OM_I18N_SNAPSHOT_ROOT: snapshot }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+    })).locales
+  } finally {
+    fs.rmSync(snapshot, { recursive: true, force: true })
+  }
+}
+
+function checkBaseline(perLocale, opts) {
+  const current = collectBudget(perLocale)
+  const document = { version: 2, locales: current }
+  if (opts.printBaseline) {
+    process.stdout.write(JSON.stringify(document, null, 2) + '\n')
+    return
+  }
+  const file = path.join(ROOT, baselineFile)
+  const recorded = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (recorded.version !== 2) throw new Error('Invalid translation baseline version')
+  const budgets = [recorded.locales]
+  if (opts.baseRef) {
+    const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
+    const prior = git('ls-tree', opts.baseRef, '--', baselineFile).trim()
+      ? JSON.parse(git('show', `${opts.baseRef}:${baselineFile}`))
+      : null
+    if (prior?.version === 2) budgets.push(prior.locales)
+    else {
+      const historical = historicalBudget(opts.baseRef)
+      if (prior) {
+        for (const [locale, modules] of Object.entries(historical)) {
+          for (const [module, debt] of Object.entries(modules)) {
+            debt.identical = prior[locale]?.[module]?.identical ?? []
+            debt.empty = prior[locale]?.[module]?.empty ?? []
+          }
+        }
+      }
+      budgets.push(historical)
+    }
+  }
+  for (const [locale, modules] of Object.entries(current)) {
+    for (const [module, debt] of Object.entries(modules)) {
+      for (const kind of ['identical', 'short', 'empty']) {
+        for (const budget of budgets) {
+          const allowed = new Set(budget[locale]?.[module]?.[kind] ?? [])
+          const added = debt[kind].filter((key) => !allowed.has(key))
+          if (added.length) throw new Error(`New ${kind} translations in ${locale}/${module}: ${added.join(', ')}. For intentional exceptions, see scripts/i18n-values-allowlist.json.`)
+        }
+      }
+    }
+  }
+  if (opts.update) fs.writeFileSync(file, JSON.stringify(document, null, 2) + '\n')
+  else if (!isDeepStrictEqual(document, recorded)) {
+    throw new Error('Translation debt fell or the baseline is stale. Run yarn i18n:check-values --update-baseline')
+  }
 }
 
 function main() {
@@ -112,7 +208,7 @@ function main() {
     cwd: ROOT,
     ignore: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/create-app/template/**'],
     absolute: true,
-  }).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  }).sort(compareKeys)
 
   const localeResolver = createTargetLocaleResolver({ root: ROOT, referenceLocale: REFERENCE_LOCALE })
   const localesFilter = opts.localesFilter && opts.localesFilter.length > 0
@@ -149,8 +245,7 @@ function main() {
 
   for (const enPath of scannedEnFiles) {
     const moduleName = deriveModuleName(enPath)
-    const enFlat = safeLoadJsonFlat(enPath)
-    if (!enFlat) continue
+    const enFlat = loadJsonFlat(enPath)
     modulesProcessed += 1
     const i18nDir = path.dirname(enPath)
 
@@ -168,13 +263,19 @@ function main() {
           missing: Object.keys(enFlat).length,
           translated: 0,
           samples: [],
+          identicalKeys: [],
+          shortKeys: [],
+          emptyKeys: [],
         })
         continue
       }
-      const localeFlat = safeLoadJsonFlat(localePath)
-      if (!localeFlat) continue
+      const localeFlat = loadJsonFlat(localePath)
 
-      const result = compareLocale(enFlat, localeFlat, { allowlist })
+      const result = compareLocale(enFlat, localeFlat, {
+        strict: Boolean(opts.baseline || opts.update || opts.printBaseline),
+        allowlist: allowlist.keys,
+        equivalents: { ...allowlist.values, ...allowlist.locales[locale] },
+      })
       const accum = perLocale.get(locale)
       accum.total += result.total
       accum.identical += result.identical
@@ -186,6 +287,9 @@ function main() {
   }
 
   const elapsedMs = Date.now() - startedAt
+
+  if (opts.baseline || opts.update || opts.printBaseline) checkBaseline(perLocale, opts)
+  if (opts.printBaseline) return
 
   if (opts.json) {
     const payload = {
@@ -207,7 +311,7 @@ function main() {
 
   console.log(`${cyan('[check]')} i18n value coverage — scanned ${modulesProcessed} modules in ${elapsedMs}ms`)
   console.log(dim(`Baseline locale: ${REFERENCE_LOCALE}. Compared: ${locales.join(', ')}.`))
-  console.log(dim('"Identical" = byte-identical to English; "significant" excludes acronyms/numbers/short tokens and allowlisted keys.'))
+  console.log(dim('"Identical" = identical after trimming to English; "significant" excludes acronyms/numbers/short tokens and allowlisted keys.'))
   console.log('')
 
   for (const [locale, accum] of perLocale.entries()) {
@@ -234,7 +338,7 @@ function main() {
   }
 
   console.log('')
-  console.log(dim('Phase 1 of the i18n remediation plan is advisory — exit code stays 0.'))
+  console.log(dim(opts.baseline || opts.update ? 'Translation baseline matches.' : 'Advisory report. Use --baseline to check for regressions.'))
   console.log(dim('Suppress a key globally: scripts/i18n-values-allowlist.json (see .ai/specs/2026-05-26-missing-translations-audit-and-remediation.md).'))
   process.exit(0)
 }

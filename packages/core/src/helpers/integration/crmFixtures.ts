@@ -176,3 +176,11 @@ export async function deleteEntityIfExists(
     return;
   }
 }
+
+export async function deletePersonIfExists(
+  request: APIRequestContext,
+  token: string | null,
+  personId: string | null,
+): Promise<void> {
+  await deleteEntityIfExists(request, token, '/api/customers/people', personId);
+}

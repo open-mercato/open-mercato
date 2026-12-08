@@ -4,6 +4,7 @@ import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { decryptIndexDocCustomFields } from '../indexDoc'
 import { createDerivedKeyKmsService, type KmsService } from '../kms'
 import { TenantDataEncryptionService, type DecryptStatus } from '../tenantDataEncryptionService'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -22,8 +23,7 @@ function nextTenant(): string {
 
 function makePolicyEm(tenantId: string) {
   const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] }]
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-    rows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1]))
+  const execute = jest.fn(createEncryptionMapsExecutor(() => rows))
   return { execute }
 }
 

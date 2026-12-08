@@ -1,9 +1,11 @@
-import { promises as fs } from 'fs'
+import { promises as fs, createWriteStream } from 'fs'
 import path from 'path'
+import type { Readable } from 'stream'
+import { pipeline } from 'stream/promises'
 import { randomUUID } from 'crypto'
 import { resolvePartitionRoot } from '../storage'
 import { resolveContainedPath } from '../pathContainment'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoredFile, ReadFileResult } from './types'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileStreamPayload, StoredFile, ReadFileResult } from './types'
 
 function sanitizeFileName(fileName: string): string {
   if (!fileName) return 'file'
@@ -41,6 +43,31 @@ export class LocalStorageDriver implements StorageDriver {
     return {
       storagePath: relativePath.replace(/\\/g, '/'),
     }
+  }
+
+  async storeStream(payload: StoreFileStreamPayload): Promise<StoredFile> {
+    const root = resolvePartitionRoot(payload.partitionCode)
+    const relativePath = payload.storagePath ?? this.prepareStoragePath(payload)
+    const absolutePath = resolveContainedPath(root, relativePath)
+    await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+    const handle = await fs.open(absolutePath, 'wx')
+    try {
+      await pipeline(payload.stream, createWriteStream('', { fd: handle.fd, autoClose: false }))
+    } catch (error) {
+      await handle.close().catch(() => undefined)
+      await fs.rm(absolutePath, { force: true }).catch(() => undefined)
+      throw error
+    }
+    await handle.close()
+    return {
+      storagePath: relativePath.replace(/\\/g, '/'),
+    }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<Readable> {
+    const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    const handle = await fs.open(absolutePath, 'r')
+    return handle.createReadStream()
   }
 
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {

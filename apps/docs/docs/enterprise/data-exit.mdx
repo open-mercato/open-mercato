@@ -1,0 +1,120 @@
+---
+title: Data exit
+description: Export all data of one organization or a whole tenant as standalone ZIP archives — from the backend or the CLI, with dry-run estimates, progress, cancel and resume, and time-limited downloads.
+---
+
+Data exit is an Enterprise module, `data_exit`. It exports everything a tenant or one organization stores — every module's records and the stored attachment files — into a set of standalone ZIP archives you can keep, audit or import elsewhere.
+
+It is enabled by default whenever Enterprise modules are turned on. Enable Enterprise, regenerate module registries, apply migrations, and restart the app and workers:
+
+```sh
+OM_ENABLE_ENTERPRISE_MODULES=true
+```
+
+```sh
+yarn generate
+yarn db:migrate
+```
+
+To turn Data exit off while keeping other Enterprise modules enabled, set `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT=false`, run `yarn generate`, and restart. When disabled (or when `OM_ENABLE_ENTERPRISE_MODULES` is `false`), `data_exit` is omitted from the module registry and does not appear in the **Settings** menu, API routes, CLI, or workers.
+
+Exports run in the background on the `data-exit-run` queue, so a worker process must be running.
+
+## Permissions
+
+| Feature | Allows |
+|---|---|
+| `data_exit.view` | See runs, estimates and the Data exit settings page. |
+| `data_exit.export_organization` | Start an export of one organization the user can access. |
+| `data_exit.export_tenant` | Start an export of the whole tenant (all organizations). Superadmins can pick another tenant. |
+| `data_exit.export_plain` | Choose **Decrypt (plain)** mode, resume a plain run, and download plain archive parts. |
+| `data_exit.download` | Download archive parts. |
+
+Only the superadmin role receives `data_exit.*` by default. Grant the features to other roles explicitly — a regular administrator does not see the page until you do.
+
+## Run an export from the backend
+
+Open **Settings → Data exit**. The list shows each run's scope, mode, status, size and expiry, with tiles for running, scheduled and recently completed runs.
+
+1. Click **New data exit**.
+2. Pick the scope: one organization or the whole tenant.
+3. Pick the modules: all of them or a selection.
+4. Pick the mode. **Keep encrypted** exports encrypted fields exactly as stored. **Decrypt (plain)** writes readable values and needs `data_exit.export_plain` plus an explicit acknowledgement.
+5. Optionally exclude files, change the part size, or schedule the run for later.
+6. Click **Run dry run** to see records, files, size and the expected number of parts per module. Nothing is written.
+7. Click **Start data exit**.
+
+The run detail page shows overall progress with an ETA, the per-module status, and the archive parts as they are sealed. The run also appears in the top-bar progress menu, and the requester gets a notification when it finishes.
+
+- **Cancel** stops a queued or running export. Parts already written stay downloadable until they expire.
+- **Resume** continues a failed, cancelled or abandoned run from its last checkpoint instead of starting over.
+- Only one export runs per tenant at a time; starting a second one returns `run_limit`.
+
+## Run an export from the CLI
+
+```sh
+mercato data_exit estimate --tenant <id> [--organization <id>] [--modules a,b] [--no-files] [--part-size 1GB]
+mercato data_exit export --tenant <id> [--organization <id>] [--mode encrypted|plain] [--no-files] [--part-size 1GB] [--modules a,b] (--out <dir> | --store)
+mercato data_exit status <runId>
+mercato data_exit resume <runId>
+```
+
+`--out <dir>` writes the parts to a local directory. `--store` writes them to the attachment storage, so they appear in the backend list and can be downloaded there. CLI runs have no requester, so no notification is sent.
+
+## Archive layout
+
+Each part is a standalone ZIP. `manifest.json` and `index.json` are in the last part.
+
+| Path | Content |
+|---|---|
+| `README.txt` | Run, part number, scope, mode and this layout. |
+| `modules/<moduleId>/<file>.jsonl` | JSON Lines, one record per line, using database column names. Large files continue as `<file>.0002.jsonl`, … |
+| `files/<attachmentId>` | Stored file bytes. |
+| `files/<attachmentId>.json` | Attachment metadata, including the original file name. |
+| `encryption/maps.json` | Encrypted mode only: encrypted fields per entity and key identifiers. No key material is included. |
+| `manifest.json` | Scope, mode, status, per-module row counts and file chunks with SHA-256 checksums, excluded tables and omitted columns, failed files, and `generatedAt`. |
+| `index.json` | The list of parts with their sizes and checksums. |
+
+Rows are read in short per-batch transactions, so a long export is not a single point-in-time snapshot. Credentials and secrets (password hashes, API key hashes, tokens, integration credentials) are never exported, in either mode; the manifest lists every excluded table and omitted column.
+
+## Retention and scheduling
+
+Archive parts expire and are deleted automatically:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OM_DATA_EXIT_RETENTION_DAYS` | `7` | Days an encrypted-mode archive stays downloadable. |
+| `OM_DATA_EXIT_PLAIN_RETENTION_HOURS` | `48` | Hours a plain-mode archive stays downloadable. |
+| `OM_DATA_EXIT_MAX_PARALLEL_RUNS` | `1` | Runs processed in parallel by one worker. |
+| `OM_DATA_EXIT_BATCH_DELAY_MS` | `0` | Pause between batches to reduce database load. |
+| `OM_DATA_EXIT_WORKSPACE` | system temp dir | Where parts are assembled before they are stored. |
+
+With the scheduler module enabled, two system schedules run: every 5 minutes to queue scheduled runs that are due and to recover runs whose worker was lost, and once a day at 03:17 UTC to delete expired parts. Without the scheduler, due runs are queued when someone opens the Data exit list, and the page shows a warning that scheduled runs will not start on their own.
+
+Every download is recorded in the audit log as `data_exit.part.download`.
+
+## Add your module to the export
+
+Every table that has a `tenant_id` column is exported automatically, one JSON Lines file per table. Add a `data-exit.ts` file to your module only when you need to change that:
+
+```ts title="src/modules/<module>/data-exit.ts"
+import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/data-exit'
+
+export const dataExit: DataExitModuleDeclaration = {
+  exclude: {
+    'my_module:search_cache': { reason: 'Derived data, rebuilt by a reindex.' },
+  },
+  denyFields: {
+    'my_module:connection': ['api_secret'],
+  },
+}
+
+export default dataExit
+```
+
+- `exclude` drops derived or operational tables. A reason is required and is written to the manifest.
+- Columns whose names look like secrets (`password`, `secret`, `token`, `hash`, `private_key`, `credential`) are omitted automatically unless the platform allow-lists them as harmless (for example usage counters).
+- `denyFields` removes columns that hold secrets.
+- `strategies` replace the default table export for the listed entities with your own `estimate` and `export` functions, for example to write nested documents.
+
+Run `yarn generate` after adding the file.

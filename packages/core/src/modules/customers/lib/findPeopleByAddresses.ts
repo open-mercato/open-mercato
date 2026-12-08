@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
-import { resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { resolveServiceCurrentReadDek, resolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -105,6 +105,13 @@ export function createInboundEmailContactLookup(em: EntityManager, encryption?: 
   }
 }
 
+async function hasCurrentReadDek(encryption: TenantKeyService, tenantId: string): Promise<boolean> {
+  const readDeks = await resolveServiceReadDeks(encryption, tenantId)
+  if (!readDeks.length) return false
+  if (typeof encryption.getCurrentReadDek !== 'function') return true
+  return Boolean(await resolveServiceCurrentReadDek(encryption, tenantId))
+}
+
 async function loadInboundEmailContacts(
   em: EntityManager,
   scope: { tenantId: string; organizationId: string },
@@ -141,7 +148,7 @@ async function loadInboundEmailContacts(
             ? await encryption.getEncryptedFieldNames('customers:customer_entity', scope.tenantId, scope.organizationId, { em, ignoreRuntimeHealth: true })
             : []
           const hasEmailPolicy = fields.includes('primary_email') || fields.includes('primaryEmail')
-          if (!hasEmailPolicy || !encryption || !(await resolveServiceReadDeks(encryption, scope.tenantId)).length) {
+          if (!hasEmailPolicy || !encryption || !(await hasCurrentReadDek(encryption, scope.tenantId))) {
             throw new Error('[internal] CRM contact email decryption is unavailable')
           }
           firstUnreadablePersonId = person.id

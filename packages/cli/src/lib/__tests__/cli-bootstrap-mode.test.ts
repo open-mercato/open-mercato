@@ -65,7 +65,7 @@ describe('CLI binary bootstrap', () => {
           }
           return { modules: [] }
         }`,
-      './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor = () => false; export const loadDevSupervisorManifest = () => null; export const registerDevSupervisorManifest = () => {}',
+      './lib/dev-supervisor-manifest.js': 'export const canUseLightweightDevSupervisor = () => process.env.TEST_LIGHTWEIGHT_DEV === "1"; export const loadDevSupervisorManifest = () => ({ version: 1, workers: [], schedulerStartStatus: "ok", requiresFullBootstrap: false }); export const registerDevSupervisorManifest = () => { console.log("registered dev supervisor manifest") }',
       './lib/flush-before-exit.js': 'export const flushBeforeExit = async () => {}',
       './lib/load-env.js': 'export const loadAppEnv = async () => { process.env.OM_TENANT_RLS = process.env.TEST_APP_RLS; console.log("loaded env") }',
       './lib/resolver.js': 'export const createResolver = () => ({ getAppDir: () => "/fixture-app" })',
@@ -163,6 +163,26 @@ describe('CLI binary bootstrap', () => {
     const result = start({ TEST_APP_RLS: 'on' })
     expect(result.status).toBe(0)
     expect(result.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
+    ])
+  })
+
+  it('keeps server dev lightweight when RLS is off and upgrades to full bootstrap when RLS is on', () => {
+    const off = spawnSync(process.execPath, [binary, 'server', 'dev'], {
+      env: { ...process.env, TEST_LIGHTWEIGHT_DEV: '1', TEST_APP_RLS: 'off' }, encoding: 'utf8', timeout: 5000,
+    })
+    expect(off.stderr).toBe('')
+    expect(off.status).toBe(0)
+    expect(off.stdout.trim().split('\n')).toEqual([
+      'loaded env', 'registered queue providers', 'registered dev supervisor manifest', 'dispatched', 'closed queue providers',
+    ])
+
+    const on = spawnSync(process.execPath, [binary, 'server', 'dev'], {
+      env: { ...process.env, TEST_LIGHTWEIGHT_DEV: '1', TEST_APP_RLS: 'on' }, encoding: 'utf8', timeout: 5000,
+    })
+    expect(on.stderr).toBe('')
+    expect(on.status).toBe(0)
+    expect(on.stdout.trim().split('\n')).toEqual([
       'loaded env', 'registered queue providers', 'registered runtime', 'dispatched', 'closed queue providers',
     ])
   })

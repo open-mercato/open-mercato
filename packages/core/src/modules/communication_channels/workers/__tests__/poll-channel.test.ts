@@ -2,10 +2,13 @@ import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayloa
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
 import { encodeCursor } from '../../lib/email-mime'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
+  createCredentialsService,
   CredentialsEncryptionUnavailableError,
   type CredentialsEncryptionUnavailableReason,
 } from '../../../integrations/lib/credentials-service'
+import { IntegrationCredentials } from '../../../integrations/data/entities'
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -489,6 +492,48 @@ describe('poll-channel worker behaviour', () => {
       expect(mockReportError).toHaveBeenCalledWith(error, expect.objectContaining({
         code: 'communication_channels.poll_credentials_unavailable',
       }))
+    })
+
+    it('records credentials_unavailable and keeps the status when the credentials row load hits a key outage (QA F3)', async () => {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status: 'connected',
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx, em } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const outage = new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+      const loadChannel = em.findOne.getMockImplementation()!
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === IntegrationCredentials) throw outage
+        return loadChannel(entity)
+      })
+      const credentialsService = createCredentialsService(em as never)
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService' ? credentialsService : baseResolve(name)) as typeof ctx.resolve
+
+      await handler(makeJob(), ctx)
+
+      expect(em.findOne).toHaveBeenCalledWith(IntegrationCredentials, expect.anything(), expect.anything())
+      expect(channel.status).toBe('connected')
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' }),
+        expect.objectContaining({ code: 'communication_channels.poll_credentials_unavailable' }),
+      )
     })
 
     it.each(['undecryptable', 'sealed-while-disabled'] as const)('requires reauth when credentials are %s', async (reason) => {

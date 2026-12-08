@@ -5,7 +5,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { sanitizeSearchTerm } from '@open-mercato/shared/lib/query/sanitizeSearchTerm'
 import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
+import { tokenizeQuery } from '@open-mercato/shared/lib/search/tokenize'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
 import { E } from '#generated/entities.ids.generated'
@@ -81,6 +82,8 @@ export type StorefrontSearchSuggestResponse = {
   categories: StorefrontSearchSuggestCategory[]
   suggestions: string[]
   effectiveLocale: string
+  /** `true` when no product held every query word and the products shown match only some of them. */
+  partialMatch: boolean
 }
 
 export type SuggestStorefrontSearchOptions = {
@@ -114,7 +117,7 @@ type Runtime = {
   date: Date
 }
 
-type RankedProduct = { id: string; score: number }
+type RankedProduct = { id: string; score: number; partialMatch?: boolean }
 
 type ProductRecord = {
   id: string
@@ -143,7 +146,7 @@ function isStrategyRegistry(value: unknown): value is StrategyRegistry {
 
 function tokensCanRank(term: string): boolean {
   const config = resolveSearchConfig()
-  return config.enabled && tokenizeText(term, config).hashes.length > 0
+  return config.enabled && tokenizeQuery(term, config).hashes.length > 0
 }
 
 async function isAvailable(registry: StrategyRegistry, strategyId: string): Promise<boolean> {
@@ -212,7 +215,11 @@ async function rankWithStrategy(
   for (const result of results) {
     if (result.entityId !== E.catalog.catalog_product || seen.has(result.recordId)) continue
     seen.add(result.recordId)
-    ranked.push({ id: result.recordId, score: Number.isFinite(result.score) ? result.score : 0 })
+    ranked.push({
+      id: result.recordId,
+      score: Number.isFinite(result.score) ? result.score : 0,
+      ...(result.partialMatch === true ? { partialMatch: true } : {}),
+    })
   }
   return ranked.slice(0, limit)
 }
@@ -365,7 +372,7 @@ function matchCategories(
 }
 
 function emptyResponse(ctx: StoreContext): StorefrontSearchSuggestResponse {
-  return { products: [], categories: [], suggestions: [], effectiveLocale: ctx.effectiveLocale }
+  return { products: [], categories: [], suggestions: [], effectiveLocale: ctx.effectiveLocale, partialMatch: false }
 }
 
 /** The normalized term the suggest response is computed and cached for; `''` when shorter than the minimum. */
@@ -410,7 +417,13 @@ export async function suggestStorefrontSearch(
     loadPricing(runtime, rankedIds),
     loadHiddenProductIds(runtime, rankedIds),
   ])
-  const visibleRecords = records.filter((record) => !hidden.has(record.id))
+  const partialIds = new Set(ranked.filter((entry) => entry.partialMatch === true).map((entry) => entry.id))
+  const visibleRecords = preferFullMatches(
+    records
+      .filter((record) => !hidden.has(record.id))
+      .map((record) => ({ record, partialMatch: partialIds.has(record.id) })),
+  ).map((entry) => entry.record)
+  const partialMatch = visibleRecords.length > 0 && visibleRecords.every((record) => partialIds.has(record.id))
   const mediaUrls = await resolvePublicDefaultMediaUrls(
     em,
     ctx,
@@ -450,5 +463,6 @@ export async function suggestStorefrontSearch(
     ),
     suggestions: [],
     effectiveLocale: ctx.effectiveLocale,
+    partialMatch,
   }
 }

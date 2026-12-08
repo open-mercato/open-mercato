@@ -1,19 +1,31 @@
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { BaseCurrencyService } from '@open-mercato/core/modules/currencies/services/baseCurrencyService'
 import { createCustomerGroupsService } from './services/customerGroupsService'
 import { CustomerGroup, CustomerGroupMembership } from './data/entities'
 
 type AppCradle = AppContainer['cradle'] & {
   em: EntityManager
+  optionalBaseCurrencyService: BaseCurrencyService | null
 }
 
 export function register(container: AppContainer) {
   container.register({
-    customerGroupsService: asFunction(({ em }: AppCradle) => createCustomerGroupsService(em))
+    // D-R5-37: `currencies` is a soft peer (not in `index.ts`'s `requires`). The injector
+    // runs against the resolving (request) scope: an unregistered `baseCurrencyService`
+    // resolves to `null` and skips the base-currency fallback of `resolveTerms`, while a
+    // registered one that fails to construct propagates its error.
+    customerGroupsService: asFunction((cradle: AppCradle) =>
+      createCustomerGroupsService(cradle.em, cradle.optionalBaseCurrencyService),
+    )
       .scoped()
-      .proxy(),
+      .proxy()
+      .inject((scope) => ({
+        optionalBaseCurrencyService: tryResolve<BaseCurrencyService>(scope, 'baseCurrencyService') ?? null,
+      })),
     CustomerGroup: asValue(CustomerGroup),
     CustomerGroupMembership: asValue(CustomerGroupMembership),
   })

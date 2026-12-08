@@ -40,6 +40,21 @@ Client versions resolved on the runner: ioredis 6.0.0 · @smithy/signature-v4 5.
 
 Operational note: ElastiCache rejects `no-password-required` users for the Valkey engine, and a Valkey user group does not need a `default` user, so the group can hold only the IAM-enabled user.
 
+## Multi-replica & 8-hour soak run 2026-12-07
+
+Package 0.11.0 · clean `main` commit `2e0cc608` (includes the `@open-mercato/cache-redis-protocol` consumer-program type fix from #11710, zero local patches in `packages/*`) · full Open Mercato ARM64 production Docker image on Amazon ECS Fargate (2 replicas behind an HTTPS ALB, `AUTO_SPAWN_WORKERS=true`, `AUTO_SPAWN_SCHEDULER=false`, `ENABLE_CRUD_API_CACHE=true`, `DB_POOL_MAX=6`) with Aurora PostgreSQL 16.13 Serverless v2 and ElastiCache Valkey 8.2 (`cache.t4g.micro`, cluster mode disabled, IAM auth + TLS, `eu-central-1`). Traffic generated from an isolated VPC runner (`t4g.nano`, `Connection: close` per request). Generic identifiers only; no endpoints, account ids, IPs or credentials are recorded.
+
+| Check | Result |
+|---|---|
+| Clean production ARM64 Docker build with provider registered | passed: compiled cleanly from `main` without patches |
+| CRUD cache consistency with two replicas deployed (2 ECS tasks behind ALB, `Connection: close`) | passed: 5 rounds × 8 `GET`s after `PUT` — 5 `miss`, 35 `hit`, 0 stale reads (per-task request attribution was not captured, so cross-replica read/write routing was not proven per request) |
+| Rolling deployment (`200%` max / `50%` min healthy) under live traffic | passed: 122/122 HTTP OK, 0× 5xx during task replacement |
+| 8-hour soak (480 min, 70/30 read/write hot-set + 60-min idle window at hours 5→6) | passed: 821 reads + 247 writes (1,068 ops), 0 errors, 0 stale reads (`p50=97 ms`, `p95=247 ms`, `max=789 ms`) |
+| CloudWatch ElastiCache throughput & stability over 8 h | 35,029 `GetTypeCmds`, 20,002 `SetTypeCmds`; `CurrConnections` flat at 8.53 → 8.29 avg (max 9); `BytesUsedForCache` flat at 7.58 MB → 7.58 MB |
+| 8-hour auth & connection stability (IAM re-AUTH and ECS Task Role rotation inferred from elapsed time) | passed: 0 `WRONGPASS`, 0 `NOAUTH`, 0 `ExpiredToken`, 0 `reconnecting`, 0 application `level:50` errors over 480 min; 2/2 ECS tasks healthy with 0 restarts (RAM flat at 13.2% → 14.5%); re-AUTH cycles (default 10-min `reauthIntervalMs`) and ~6 h ECS Task Role rotation were inferred from elapsed time rather than directly logged |
+
+Environment torn down immediately after collecting telemetry (`terraform destroy`, 56/56 resources removed).
+
 ## Preflight (not live evidence)
 
 | Suite | Command | Result |

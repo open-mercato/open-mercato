@@ -1,4 +1,5 @@
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { createEncryptionMapsExecutor } from '@open-mercato/shared/lib/encryption/__tests__/fixtures/encryptionMapsTable'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { decryptIndexDocForTokens } from '../lib/decrypt-for-tokens'
@@ -6,6 +7,7 @@ import {
   createDerivedKeyKmsService,
   createKmsService,
   HashicorpVaultKmsService,
+  resetKmsServiceForTests,
 } from '@open-mercato/shared/lib/encryption/kms'
 import {
   TenantDataEncryptionService,
@@ -64,8 +66,7 @@ async function derivedKeyFor(tenantId: string): Promise<string> {
 
 function makePolicyEm(tenantId: string) {
   const rows = [{ entity_id: ENTITY_TYPE, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'title' }, { field: 'note' }] }]
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-    rows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1]))
+  const execute = jest.fn(createEncryptionMapsExecutor(() => rows))
   return { execute }
 }
 
@@ -100,6 +101,7 @@ async function indexRowWithAggregate(
 
 beforeEach(() => {
   resetCiphertextGuardState()
+  resetKmsServiceForTests()
   process.env = { ...originalEnv }
 })
 

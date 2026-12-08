@@ -43,6 +43,8 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 }))
 
 const dict = {
+  'api.errors.serviceUnavailable': 'Service temporarily unavailable',
+  'dashboard.v2.loadFailed': 'Failed to load dashboard',
   'dashboard.v2.greeting.morning': 'Morning {name}',
   'dashboard.v2.greeting.afternoon': 'Afternoon {name}',
   'dashboard.v2.greeting.evening': 'Evening {name}',
@@ -107,6 +109,24 @@ describe('DashboardScreenV2', () => {
     jest.useRealTimers()
     mockOrganizationScopeVersion = 0
     ;(getDashboardWidgets as jest.Mock).mockReturnValue([{ key: 'foo.loader', loader: jest.fn() }])
+  })
+
+  it('retries a failed cold load and displays readable widgets with a partial response warning', async () => {
+    jest.mocked(getDashboardWidgets).mockReturnValue([])
+    ;(apiCall as jest.Mock)
+      .mockResolvedValueOnce({ ok: false, status: 503, result: null })
+      .mockResolvedValue({ ok: true, status: 200, result: { ...layoutResponse, meta: { degraded: true } } })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: () => <div>Recovered widget</div>,
+    })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+
+    expect(await screen.findByText('Failed to load dashboard')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh all' }))
+    expect(await screen.findByText('Recovered widget')).toBeInTheDocument()
+    expect(screen.getByText('Service temporarily unavailable')).toBeInTheDocument()
   })
 
   it('maps dashboard widget sizes to static grid spans', () => {

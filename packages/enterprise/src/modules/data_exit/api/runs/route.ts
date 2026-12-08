@@ -1,0 +1,170 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { DataExitRun } from '../../data/entities'
+import { dataExitCreateRunSchema, dataExitListRunsQuerySchema } from '../../data/validators'
+import { buildRunListFilter } from '../../lib/access'
+import {
+  apiError,
+  authorizeScope,
+  hasScopeFeatures,
+  resolveDataExitScopeAccess,
+  resolveDataExitRequest,
+  runDataExitGuards,
+} from '../../lib/apiContext'
+import { dataExitErrorSchema, dataExitRunSchema } from '../../lib/apiSchemas'
+import { emitRunEvent } from '../../lib/runHooks'
+import { enqueueDataExitRun } from '../../lib/runService'
+import { createRunRecord } from '../../lib/runStore'
+import { serializeRun } from '../../lib/serialize'
+import { runDispatchSweep } from '../../lib/sweepService'
+import { DataExitError } from '../../lib/tableJsonExporter'
+import { hasDataExitScheduler } from '../../setup'
+
+const logger = createLogger('data_exit').child({ component: 'api.runs' })
+
+export const metadata = {
+  GET: { requireAuth: true, requireFeatures: ['data_exit.view'] },
+  POST: { requireAuth: true, requireFeatures: ['data_exit.view'] },
+}
+
+export async function GET(req: Request) {
+  const resolved = await resolveDataExitRequest(req)
+  if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+  const parsed = dataExitListRunsQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+  if (!parsed.success) return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+  const schedulerAvailable = hasDataExitScheduler(ctx.container)
+  if (!schedulerAvailable) {
+    try {
+      await runDispatchSweep(ctx.container)
+    } catch (error) {
+      logger.warn('Opportunistic data exit dispatch failed', { err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.dispatch_failed' })
+    }
+  }
+  let accessFilter = buildRunListFilter(ctx.access, [])
+  const tenantId = ctx.access.tenantId
+  if (!ctx.access.isSuperAdmin && tenantId) {
+    const { organizationIds, visibleOrganizationIds, tenantWide } = await resolveDataExitScopeAccess(ctx, tenantId, ['data_exit.view'])
+    const allowedOrganizationIds = tenantWide ? null : [...visibleOrganizationIds]
+    accessFilter = buildRunListFilter({ ...ctx.access, allowedOrganizationIds }, organizationIds)
+  }
+  const { page, pageSize, status, createdAfter } = parsed.data
+  if (!accessFilter) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0, schedulerAvailable })
+  const [runs, total] = await ctx.em.findAndCount(
+    DataExitRun,
+    { ...accessFilter, deletedAt: null, ...(status ? { status } : {}), ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}) },
+    { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
+  )
+  const now = new Date()
+  return NextResponse.json({
+    items: runs.map((run) => serializeRun(run, now)),
+    total,
+    page,
+    pageSize,
+    totalPages: Math.ceil(total / pageSize),
+    schedulerAvailable,
+  })
+}
+
+export async function POST(req: Request) {
+  const resolved = await resolveDataExitRequest(req)
+  if (!resolved.ok) return resolved.response
+  const { ctx } = resolved
+  const parsed = dataExitCreateRunSchema.safeParse(await readJsonSafe(req, {}))
+  if (!parsed.success) return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
+  const authorized = await authorizeScope(ctx, parsed.data)
+  if (!authorized.ok) return authorized.response
+  const guarded = await runDataExitGuards(ctx, req, {
+    resourceId: 'new',
+    operation: 'create',
+    tenantId: authorized.scope.tenantId,
+    organizationId: authorized.scope.organizationId,
+    payload: { ...parsed.data, ...authorized.scope } as Record<string, unknown>,
+  })
+  if (!guarded.ok) return guarded.response
+  const input = dataExitCreateRunSchema.parse({ ...parsed.data, ...guarded.payload, ...authorized.scope })
+  if (input.mode === 'plain' && parsed.data.mode !== 'plain'
+    && !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))) {
+    return apiError('plain_forbidden', 403)
+  }
+  let run: DataExitRun
+  try {
+    run = await createRunRecord(ctx.em, {
+      tenantId: authorized.scope.tenantId,
+      organizationId: authorized.scope.organizationId,
+      mode: input.mode,
+      includeFiles: input.includeFiles,
+      partSizeBytes: input.partSizeBytes,
+      moduleIds: input.moduleIds ?? null,
+      scheduledFor: input.scheduledFor ?? null,
+      requestedByUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+    })
+  } catch (error) {
+    if (error instanceof DataExitError && error.code === 'run_limit') return apiError('run_limit', 409)
+    throw error
+  }
+  if (run.status === 'queued') {
+    await enqueueDataExitRun(run.id)
+    await emitRunEvent('data_exit.run.queued', {
+      runId: run.id,
+      tenantId: run.tenantId,
+      organizationId: run.organizationId ?? null,
+      status: run.status,
+      requestedByUserId: run.requestedByUserId ?? null,
+    })
+  }
+  await guarded.afterSuccess()
+  return NextResponse.json({ runId: run.id, status: run.status, progressJobId: run.progressJobId ?? null }, { status: 202 })
+}
+
+const listResponseSchema = z.object({
+  items: z.array(dataExitRunSchema),
+  total: z.number(),
+  page: z.number(),
+  pageSize: z.number(),
+  totalPages: z.number(),
+  schedulerAvailable: z.boolean(),
+})
+
+const createResponseSchema = z.object({
+  runId: z.string().uuid(),
+  status: z.enum(['queued', 'scheduled']),
+  progressJobId: z.string().nullable(),
+})
+
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Data Exit',
+  summary: 'Data exit runs',
+  methods: {
+    GET: {
+      summary: 'List data exit runs',
+      description: 'Runs visible to the caller: own tenant, and only organizations within the caller organization access. Superadmin sees every tenant.',
+      query: dataExitListRunsQuerySchema,
+      responses: [{ status: 200, description: 'Paged runs', schema: listResponseSchema }],
+      errors: [
+        { status: 400, description: 'Invalid query', schema: dataExitErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
+        { status: 403, description: 'Missing data_exit.view', schema: dataExitErrorSchema },
+      ],
+    },
+    POST: {
+      summary: 'Start or schedule a data exit',
+      description:
+        'Creates a run for one organization or a whole tenant and queues it (or stores it as scheduled when scheduledFor is in the future). Plain mode requires data_exit.export_plain. The progress job is created when the worker starts the run.',
+      requestBody: { contentType: 'application/json', schema: dataExitCreateRunSchema },
+      responses: [{ status: 202, description: 'Run accepted', schema: createResponseSchema }],
+      errors: [
+        { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
+        { status: 403, description: 'Missing scope feature, organization access or export_plain', schema: dataExitErrorSchema },
+        { status: 404, description: 'Organization not found in the tenant', schema: dataExitErrorSchema },
+        { status: 409, description: 'run_limit: a run for this scope is already scheduled, queued or running', schema: dataExitErrorSchema },
+      ],
+    },
+  },
+}

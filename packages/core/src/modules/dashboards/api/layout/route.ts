@@ -14,6 +14,8 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createDashboardReadPresentation } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -178,24 +180,17 @@ export async function GET(req: Request) {
     grantedFeatures: effectiveFeatures,
   })
 
-  let userEmail: string | null = null
-  let userName: string | null = null
-  let userLabel: string | null = null
-  const user = await findOneWithDecryption(
+  const presentation = createDashboardReadPresentation()
+  const user = await runWithSealedReadsKept(() => findOneWithDecryption(
     em,
     User,
     { id: scope.userId, deletedAt: null },
     undefined,
     { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
-  )
-  if (user) {
-    userName = user.name?.trim() ?? null
-    userEmail = user.email ?? null
-    userLabel = (userName && userName.length > 0 ? userName : userEmail) ?? null
-  }
-  if (!userLabel) {
-    userLabel = scope.userId
-  }
+  ))
+  const userName = presentation.text(user?.name)?.trim() ?? null
+  const userEmail = presentation.text(user?.email)
+  const userLabel = userName || userEmail || scope.userId
 
   const response = {
     layout: {
@@ -206,6 +201,7 @@ export async function GET(req: Request) {
     },
     allowedWidgetIds: allowedIds,
     canConfigure,
+    ...(presentation.meta.degraded ? { meta: presentation.meta } : {}),
     context: {
       ...scope,
       userName,

@@ -4,7 +4,7 @@ import { asValue, createContainer, InjectionMode } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
@@ -101,6 +101,44 @@ describeWithPostgres('tenant creation on a Vault-only instance during a Vault ou
 
     expect(await tenantNames()).toEqual(before)
     vault?.setMode('up')
+  }, 60_000)
+
+  async function tenantIdNamed(name: string): Promise<string> {
+    const [row] = await orm!.em.getConnection().execute('select id from tenants where name = ?', [name])
+    return String(row.id)
+  }
+
+  it('with the env fallback key and Vault healthy, stores the new tenant key in Vault and later writes use it', async () => {
+    vault?.setMode('up')
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'tenant-create-fallback-secret'
+    try {
+      await createTenant('Vault tenant with fallback')
+
+      const tenantId = await tenantIdNamed('Vault tenant with fallback')
+      const key = vault?.keyFor(tenantId)
+      expect(key).toEqual(expect.any(String))
+      const derived = await createDerivedKeyKmsService('tenant-create-fallback-secret').getTenantDek(tenantId)
+      expect(key).not.toBe(derived?.key)
+      const coldService = new TenantDataEncryptionService(orm!.em.fork(), { kms: createKmsService(), isolatedKeyCache: true })
+      expect((await coldService.requireWriteDek(tenantId))?.key).toBe(key)
+    } finally {
+      delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    }
+  }, 60_000)
+
+  it('with the env fallback key and Vault down, refuses with 503 and writes no tenant row (Phase 3: no derived write key)', async () => {
+    vault?.setMode('5xx')
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'tenant-create-fallback-secret'
+    try {
+      const before = await tenantNames()
+
+      await expect(createTenant('Fallback tenant during outage')).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+
+      expect(await tenantNames()).toEqual(before)
+    } finally {
+      delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+      vault?.setMode('up')
+    }
   }, 60_000)
 
   it('creates the tenant and its key in Vault after recovery', async () => {

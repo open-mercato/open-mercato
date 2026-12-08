@@ -7,7 +7,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService, type KmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -50,11 +50,12 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 
 const FALLBACK_SECRET = 'fallback-key-recovery-pg-secret'
 const VAULT_REQUEST_TIMEOUT_MS = 200
+const VAULT_RECOVERY_COOLDOWN_MS = 2_000
 const ENCRYPTED_ENTITY_IDS = ['customers:customer_entity', 'customers:customer_person_profile']
 
 type SealedUnder = 'vault' | 'derived' | 'plaintext' | 'unknown'
 
-describeWithPostgres('people sealed with the env fallback key during a Vault outage', () => {
+describeWithPostgres('people writes during a Vault+fallback outage (Phase 3: no derived-key writes)', () => {
   const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
   const processes: MikroORM<PostgreSqlDriver>[] = []
   let postgres: StartedTestContainer | undefined
@@ -71,6 +72,7 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
       VAULT_TOKEN: vault.token,
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: FALLBACK_SECRET,
       VAULT_REQUEST_TIMEOUT_MS: String(VAULT_REQUEST_TIMEOUT_MS),
+      VAULT_RECOVERY_COOLDOWN_MS: String(VAULT_RECOVERY_COOLDOWN_MS),
     })
     registerEntityIds({
       customers: {
@@ -117,10 +119,11 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
     }
   })
 
-  async function startAppProcess() {
+  async function startAppProcess(options: { kms?: KmsService } = {}) {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
-    const kms = createKmsService()
+    const kms = options.kms ?? createKmsService()
     const processEncryption = new TenantDataEncryptionService(orm.em, { kms })
     processEncryption.invalidateDek(scope.tenantId)
     registerTenantEncryptionSubscriber(orm.em, processEncryption)
@@ -208,50 +211,96 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
     return id
   }
 
-  it('reads outage-sealed values after Vault recovers, re-seals them on an unrelated edit, and does not wait on a hung Vault per read', async () => {
+  async function postStatus(body: Record<string, unknown>): Promise<number> {
+    try {
+      return (await POST(request('POST', body))).status
+    } catch (err) {
+      if (err instanceof EncryptionUnavailableError) return err.status
+      throw err
+    }
+  }
+
+  async function countPeople({ orm }: AppProcess): Promise<number> {
+    const [row] = await orm.em.getConnection().execute('select count(*)::int as count from customer_entities')
+    return Number(row.count)
+  }
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('refuses a write with 503 during the outage, stores no derived-sealed row, and seals with the Vault key after recovery without a restart (#11704)', async () => {
     const beforeOutage = await startAppProcess()
-    expect(await beforeOutage.kms.createTenantDek(scope.tenantId)).toEqual(expect.objectContaining({ tenantId: scope.tenantId }))
     const controlId = await createPerson({
       firstName: 'Vera', lastName: 'Control', displayName: 'Vera Control', primaryEmail: 'vera@example.com', cf_protected: 'control secret',
     })
+    expect(vault?.keyFor(scope.tenantId)).toEqual(expect.any(String))
     expect(await storedSealing(beforeOutage, controlId)).toEqual({
       displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
     })
 
     vault?.setMode('hang')
     const duringOutage = await startAppProcess()
-    const outageId = await createPerson({
+    const rowsBefore = await countPeople(duringOutage)
+    expect(await postStatus({
       firstName: 'Bravo', lastName: 'Outage', displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', cf_protected: 'outage secret',
+    })).toBe(503)
+    expect(await countPeople(duringOutage)).toBe(rowsBefore)
+
+    vault?.setMode('up')
+    await sleep(VAULT_RECOVERY_COOLDOWN_MS + 200)
+    const recoveredId = await createPerson({
+      firstName: 'Charlie', lastName: 'Recovered', displayName: 'Charlie Recovered', primaryEmail: 'charlie@example.com', cf_protected: 'recovered secret',
     })
-    expect(await storedSealing(duringOutage, outageId)).toEqual({
+    expect(await storedSealing(duringOutage, recoveredId)).toEqual({
+      displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
+    })
+  }, 60_000)
+
+  it('reads values a pre-Phase-3 process sealed with the derived key, without waiting on a hung Vault per read, and re-seals them with the Vault key on an unrelated edit', async () => {
+    await startAppProcess({ kms: createDerivedKeyKmsService(FALLBACK_SECRET) })
+    const legacyId = await createPerson({
+      firstName: 'Delta', lastName: 'Legacy', displayName: 'Delta Legacy', primaryEmail: 'delta@example.com', cf_protected: 'legacy secret',
+    })
+    const controlId = await createPerson({
+      firstName: 'Echo', lastName: 'Control', displayName: 'Echo Control', primaryEmail: 'echo@example.com', cf_protected: 'control secret',
+    })
+    await startAppProcess()
+    expect(await readPersonDetail(controlId)).toMatchObject({ displayName: 'Echo Control' })
+    await PUT(request('PUT', {
+      id: controlId,
+      displayName: 'Echo Control Vault',
+      firstName: 'Echo Vault',
+      cf_protected: 'control secret vault',
+    }))
+
+    vault?.setMode('hang')
+    const duringOutage = await startAppProcess()
+    expect(await storedSealing(duringOutage, legacyId)).toEqual({
       displayName: 'derived', primaryEmail: 'derived', firstName: 'derived', protected: 'derived',
     })
-
-    await startAppProcess()
     const requestsBeforeReads = vault?.requestCount() ?? 0
     for (let read = 0; read < 6; read += 1) {
-      expect(await readPersonDetail(outageId)).toEqual({
-        displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
+      expect(await readPersonDetail(legacyId)).toEqual({
+        displayName: 'Delta Legacy', primaryEmail: 'delta@example.com', firstName: 'Delta', protected: 'legacy secret',
       })
       await expect(GET(new Request(`http://localhost/api/customers/people/${controlId}`), { params: { id: controlId } }))
         .rejects.toBeInstanceOf(EncryptionUnavailableError)
     }
     expect((vault?.requestCount() ?? 0) - requestsBeforeReads).toBeLessThanOrEqual(1)
 
-    vault?.setMode('up')
-    const afterRecovery = await startAppProcess()
-    expect(await readPersonDetail(outageId)).toEqual({
-      displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
-    })
-    expect(await readPersonDetail(controlId)).toEqual({
-      displayName: 'Vera Control', primaryEmail: 'vera@example.com', firstName: 'Vera', protected: 'control secret',
+    const rejected = await PUT(request('PUT', { id: controlId, primaryEmail: null, cf_protected: null }))
+    expect(rejected.status).toBe(503)
+    await expect(rejected.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(await storedSealing(duringOutage, controlId)).toEqual({
+      displayName: 'vault', primaryEmail: 'vault', firstName: 'vault', protected: 'vault',
     })
 
-    const updated = await PUT(request('PUT', { id: outageId, source: 'referral' }))
+    vault?.setMode('up')
+    const afterRecovery = await startAppProcess()
+    const updated = await PUT(request('PUT', { id: legacyId, source: 'referral' }))
     expect(updated.status).toBe(200)
-    expect(await storedSealing(afterRecovery, outageId)).toMatchObject({ displayName: 'vault', primaryEmail: 'vault' })
-    expect(await readPersonDetail(outageId)).toEqual({
-      displayName: 'Bravo Outage', primaryEmail: 'bravo@example.com', firstName: 'Bravo', protected: 'outage secret',
+    expect(await storedSealing(afterRecovery, legacyId)).toMatchObject({ displayName: 'vault', primaryEmail: 'vault' })
+    expect(await readPersonDetail(legacyId)).toEqual({
+      displayName: 'Delta Legacy', primaryEmail: 'delta@example.com', firstName: 'Delta', protected: 'legacy secret',
     })
   }, 60_000)
 })

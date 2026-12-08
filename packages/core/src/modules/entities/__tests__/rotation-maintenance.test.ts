@@ -16,6 +16,17 @@ describe('bounded scoped maintenance', () => {
     await expect((async () => { for await (const _rows of readMaintenanceBatches({ execute }, '"records"', ['value'], ['id'], scope)) {} })()).rejects.toThrow('byte limit')
     expect(execute).toHaveBeenCalledTimes(1)
   })
+  test('applies storage filters to the size preflight and every resumed page', async () => {
+    const execute = jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'next' }])
+    for await (const _batch of readMaintenanceBatches(
+      { execute }, '"module_configs"', ['value_json'], ['id'], scope, 8, ['previous'],
+      { module_id: 'agent_orchestrator', name: 'web_search' },
+    )) {}
+    expect(execute.mock.calls[0][0]).toContain('AND "module_id" = ? AND "name" = ? AND octet_length')
+    expect(execute.mock.calls[0][1].slice(0, 4)).toEqual(['tenant-a', null, 'agent_orchestrator', 'web_search'])
+    expect(execute.mock.calls[1][0]).toContain('AND "module_id" = ? AND "name" = ? AND (maintenance_rows."id") > (?)')
+    expect(execute.mock.calls[1][1]).toEqual(['tenant-a', null, 'agent_orchestrator', 'web_search', 'previous'])
+  })
   test('protected writes read committed values back and reject persistence-side changes', async () => {
     const execute = jest.fn().mockResolvedValueOnce([{ id: 1 }]).mockResolvedValueOnce([])
     await expect(writeMaintenanceRow({ execute }, '"records"', ['id'], { id: 1, value: 'before' }, { value: 'after' }, scope, true)).rejects.toThrow('readback')

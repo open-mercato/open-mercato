@@ -105,6 +105,7 @@
   "search.nav.hybridSearch": "검색",
   "search.optionalRequires.customers": "검색 결과에서 CRM 레코드로 연결",
   "search.optionalRequires.progress": "검색 재색인 진행률 추적",
+  "search.results.partialMatchHint": "모든 단어를 포함하는 결과가 없습니다. 일부 단어와 일치하는 결과를 표시합니다.",
   "search.scopeHint.currentOrg": "현재 조직으로 범위 지정됨",
   "search.settings.actions.apply": "적용",
   "search.settings.actions.cancel": "취소",

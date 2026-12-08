@@ -68,11 +68,12 @@ async function connect(adapter: ImapChannelAdapter, existing: Partial<Communicat
     create: (_entity: unknown, data: Partial<CommunicationChannel>) => (created = { id: 'channel-1', ...data }),
     persist: () => undefined,
     flush: async () => undefined,
+    transactional: async (work: () => Promise<unknown>) => work(),
   }
   const services: Record<string, unknown> = {
     em,
     channelAdapterRegistry: { get: () => adapter },
-    integrationCredentialsService: { save: async () => undefined },
+    integrationCredentialsService: { saveInstance: async () => 'credential-row' },
   }
   const result = await connectCredentialChannelCommand.execute(
     {

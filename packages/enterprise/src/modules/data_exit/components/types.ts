@@ -1,0 +1,100 @@
+export type DataExitTotals = { records: number; files: number; bytes: number; parts: number }
+
+export type DataExitEstimateModule = {
+  moduleId: string
+  strategyId: string
+  format: string
+  records: number
+  files: number
+  bytes: number
+  exact: boolean
+  excludedTenantShared?: number
+}
+
+export type DataExitEstimate = {
+  modules: DataExitEstimateModule[]
+  totals: { records: number; files: number; bytes: number }
+  estimatedParts: number
+  skippedTables?: number
+}
+
+export type DataExitRunRow = {
+  id: string
+  tenantId: string
+  organizationId: string | null
+  mode: 'encrypted' | 'plain'
+  includeFiles: boolean
+  partSizeBytes: number
+  moduleIds: string[] | null
+  status: string
+  abandoned: boolean
+  resumable: boolean
+  cancelRequested: boolean
+  scheduledFor: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  retentionExpiresAt: string | null
+  requestedByUserId: string | null
+  progressJobId: string | null
+  totals: DataExitTotals
+  estimate: DataExitEstimate | null
+  attempt: number
+  lastHeartbeatAt: string | null
+  errorCode: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type DataExitRunList = {
+  items: DataExitRunRow[]
+  total: number
+  page: number
+  pageSize: number
+  totalPages: number
+  schedulerAvailable: boolean
+}
+
+export type NamedRef = { id: string; name: string }
+
+export type DataExitOptions = {
+  tenantId: string
+  isSuperAdmin: boolean
+  tenants: NamedRef[]
+  organizations: NamedRef[]
+  capabilities: { exportOrganization: boolean; exportTenant: boolean; exportPlain: boolean; download: boolean }
+  modules: string[]
+  schedulerAvailable: boolean
+  retention: { days: number; plainHours: number }
+  partSize: { defaultBytes: number; minBytes: number; maxBytes: number }
+}
+
+export type DataExitRunItemRow = {
+  id: string
+  moduleId: string
+  strategyId: string
+  format: string
+  status: string
+  recordsDone: number
+  recordsEstimated: number | null
+  bytesDone: number
+  filesDone: number
+  restarted: boolean
+  errorCode: string | null
+}
+
+export type DataExitPartRow = {
+  seq: number
+  sizeBytes: number
+  sha256: string
+  entries: number
+  oversize: boolean
+  sealedAt: string
+  available: boolean
+}
+
+export type DataExitRunDetail = {
+  run: DataExitRunRow
+  items: DataExitRunItemRow[]
+  parts: DataExitPartRow[]
+  failedFiles: number
+}

@@ -31,8 +31,8 @@ const BUDGETS = {
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
   list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
   lookup: { statements: 36, encryptionPolicyReads: 26, containers: 3 },
-  create: { statements: 56, encryptionPolicyReads: 30, containers: 3 },
-  update: { statements: 60, encryptionPolicyReads: 39, containers: 3 },
+  create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
+  update: { statements: 60, encryptionPolicyReads: 27, containers: 3 },
 } satisfies Record<string, RequestBudget>;
 
 async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {

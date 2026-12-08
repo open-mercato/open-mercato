@@ -211,6 +211,8 @@ interface SearchStrategy {
 
 Reads the Postgres `search_tokens` table (hashed tokens) via Kysely. Always available, works with encrypted data.
 
+Each query word is looked up as one full-word hash, which also matches longer indexed words it prefixes (`smi` finds `Smith`). A record should hold every query word. The strategy returns those full matches first and, after them on the same page, the records matching only some of the words, each marked `partialMatch: true`. `SearchService.search` runs its per-record visibility filters (`filterResults`) on merged results, then keeps the visible token partial rows only when no visible full token match remains, using `preferFullMatches` from `@open-mercato/shared/lib/search/partialMatch`. Hits from fulltext or vector neither hide the tokens partial matches nor count as tokens full matches; a record another engine also found loses the flag in the merge; a caller of the strategy itself MUST apply it after its own filters, or a full match the viewer cannot see would hide every partial match they can. The search UIs and the storefront `suggest` response use the flag to say the results are partial. At most `OM_SEARCH_MAX_QUERY_TERMS` (default 10) words are looked up.
+
 ```ts
 const strategy = new TokenSearchStrategy(db)
 await strategy.search('john doe', { tenantId: 'tenant-123' })
@@ -351,6 +353,7 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
+| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words the `tokens` strategy looks up for one search; later words are ignored; `0` disables the limit. List-route token lookups are not capped. |
 | `OM_SEARCH_DEBUG` | `false` | Verbose token/indexing debug logging (redacted — never logs raw tokens or PII). |
 
 The per-record budget is spent field by field in the order the indexed document's keys iterate in,

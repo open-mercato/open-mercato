@@ -10,6 +10,7 @@
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_HEADER_NAME,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
   type OptimisticLockConflictBody,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
@@ -34,6 +35,28 @@ export function buildOptimisticLockHeader(
   const trimmed = updatedAt.trim()
   if (!trimmed) return {}
   return { [OPTIMISTIC_LOCK_HEADER_NAME]: trimmed }
+}
+
+/**
+ * Header bag for a record that is created by its first save (settings,
+ * preferences, overrides). Sends the record's `updatedAt` when a row exists and
+ * the reserved not-yet-saved version (`OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`)
+ * while it does not, so a save from a page opened before another admin's first
+ * save answers 409 instead of overwriting it. Use only on endpoints that accept
+ * the reserved version (spec: .ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md):
+ *
+ * ```ts
+ * await withScopedApiRequestHeaders(
+ *   buildUpsertOptimisticLockHeader(settings?.updatedAt),
+ *   () => apiCall('/api/my_module/settings', { method: 'PUT', body }),
+ * )
+ * ```
+ */
+export function buildUpsertOptimisticLockHeader(
+  updatedAt: string | null | undefined,
+): Record<string, string> {
+  const trimmed = typeof updatedAt === 'string' ? updatedAt.trim() : ''
+  return buildOptimisticLockHeader(trimmed || OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
 }
 
 /**

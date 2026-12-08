@@ -23,6 +23,7 @@ describe('isTransientDbError', () => {
     expect(isTransientDbError(new Error('sorry, too many clients already'))).toBe(true)
     expect(isTransientDbError(new Error('Knex: Timeout acquiring a connection. The pool is probably full.'))).toBe(true)
     expect(isTransientDbError(new Error('Unable to acquire a connection'))).toBe(true)
+    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(true)
     expect(isTransientDbError(new Error('Connection terminated unexpectedly'))).toBe(true)
     expect(isTransientDbError(new Error('the database system is starting up'))).toBe(true)
   })
@@ -109,7 +110,6 @@ describe('isTransientLockDbError', () => {
     for (const code of ['55P03', '57014', '25P03']) {
       expect(isTransientDbError({ code })).toBe(false)
     }
-    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(false)
     expect(isTransientDbError(new Error('Client has encountered a connection error and is not queryable'))).toBe(false)
     expect(isTransientDbError({ message: 'wrapped', cause: { code: '53300' } })).toBe(false)
   })

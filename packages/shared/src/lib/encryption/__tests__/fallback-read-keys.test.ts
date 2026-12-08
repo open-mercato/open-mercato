@@ -6,9 +6,10 @@ import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { createLogger } from '../../logger'
 import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
 
 jest.mock('../../logger', () => {
   const logger: Record<string, unknown> = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -21,6 +22,10 @@ const fallbackSecret = 'fallback-read-keys-test-secret'
 const vaultKey = Buffer.alloc(32, 61).toString('base64')
 const unrelatedKey = Buffer.alloc(32, 62).toString('base64')
 const entityId = 'test:fallback_read_entity'
+
+beforeEach(() => {
+  resetKmsServiceForTests()
+})
 
 type DuckResponse = { ok: boolean; status: number; json: () => Promise<unknown> }
 
@@ -52,8 +57,7 @@ async function derivedKeyFor(tenantId: string): Promise<string> {
 
 function makePolicyEm(tenantId: string) {
   const rows = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }, { field: 'note' }] }]
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) =>
-    rows.filter((row) => row.entity_id === params[0] && row.tenant_id === params[1]))
+  const execute = jest.fn(createEncryptionMapsExecutor(() => rows))
   return { execute }
 }
 
@@ -184,18 +188,18 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect(decrypted.note).toBe('')
   })
 
-  it('does not look for other keys when every field opens with the current key', async () => {
+  it('lists the read keys once for a cold tenant and not again once the current key is held (Phase 3, D57)', async () => {
     configureVaultWithFallback()
     const tenantId = 'fallback-read-not-needed'
     installVault({ [tenantId]: vaultKey })
     const kms = createKmsService()
     const readDeks = jest.spyOn(kms as Required<KmsService>, 'getTenantReadDeks')
-    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms })
+    const service = new TenantDataEncryptionService(makePolicyEm(tenantId) as never, { kms, isolatedKeyCache: true })
+    const stored = { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }
 
-    const decrypted = await service.decryptEntityPayload(entityId, { secret: encryptWithAesGcm('vault value', vaultKey).value, note: 'legacy plaintext' }, tenantId)
-
-    expect(decrypted).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
-    expect(readDeks).not.toHaveBeenCalled()
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(await service.decryptEntityPayload(entityId, stored, tenantId)).toEqual({ secret: 'vault value', note: 'legacy plaintext' })
+    expect(readDeks).toHaveBeenCalledTimes(1)
   })
 
   it('decrypts with the single key when the KMS offers no read keys', async () => {
@@ -337,6 +341,7 @@ describe('read keys while Vault hangs, across services that each build their own
   it('lists the read keys again once the current key is invalidated after Vault recovers', async () => {
     configureVaultWithFallback()
     process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '20'
     const tenantId = 'fallback-read-hanging-vault-recovery'
     let paused = true
     installHangingVault({ [tenantId]: vaultKey }, () => paused)
@@ -349,6 +354,7 @@ describe('read keys while Vault hangs, across services that each build their own
       .rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     paused = false
+    await new Promise((resolve) => setTimeout(resolve, 50))
     duringOutage.invalidateDek(tenantId)
     const afterRecovery = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
 

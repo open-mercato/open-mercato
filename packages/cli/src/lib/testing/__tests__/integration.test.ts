@@ -30,6 +30,7 @@ import {
   terminateProcessTree,
   registerEphemeralShutdownHandlers,
   withoutCoverageEnvironment,
+  buildCoverageReportEnvironment,
 } from '../integration'
 import type { CapturedOutputProcess, ShutdownProcessRef } from '../integration'
 import { resolveSpawnCommand } from '../../spawn'
@@ -1540,5 +1541,23 @@ describe('isolated initialization password policy', () => {
     expect(initialization.DATABASE_URL).toBe(runtime.DATABASE_URL)
     expect(initialization.OM_INIT_ADMIN_PASSWORD).toBe(runtime.OM_INIT_ADMIN_PASSWORD)
     expect(runtime).not.toHaveProperty('OM_PASSWORD_MIN_LENGTH')
+  })
+})
+
+describe('buildCoverageReportEnvironment', () => {
+  it('gives the coverage report an 8 GB heap', () => {
+    expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
+      NODE_ENV: 'test',
+      NODE_OPTIONS: '--max-old-space-size=8192',
+    })
+  })
+
+  it('keeps existing NODE_OPTIONS and overrides an earlier heap limit', () => {
+    const environment = { NODE_ENV: 'test', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=4096' } as const
+
+    expect(buildCoverageReportEnvironment(environment).NODE_OPTIONS).toBe(
+      '--enable-source-maps --max-old-space-size=4096 --max-old-space-size=8192',
+    )
+    expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=4096')
   })
 })

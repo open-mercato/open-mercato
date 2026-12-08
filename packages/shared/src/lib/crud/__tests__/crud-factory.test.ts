@@ -16,6 +16,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import * as crudCacheHelpers from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
 import type { CrudWriteGuardConfig } from '@open-mercato/shared/lib/crud/write-payload'
 import { parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -1695,6 +1696,17 @@ describe('CRUD Factory', () => {
     expect(mockDataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
   })
 
+  it('returns a retryable 503 when the pg pool times out acquiring a connection', async () => {
+    setRecordCustomFields.mockImplementationOnce(async () => {
+      throw new Error('timeout exceeded when trying to connect')
+    })
+    const res = await route.POST(new Request('http://x/api/example/todos', { method: 'POST', body: JSON.stringify({ title: 'Pool timeout', is_done: true, cf_priority: 3 }), headers: { 'content-type': 'application/json' } }))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('2')
+    const body = await res.json()
+    expect(body.code).toBe('DATABASE_UNAVAILABLE')
+  })
+
   it('echoes an inbound x-request-id on the 503 transient-DB response', async () => {
     setRecordCustomFields.mockImplementationOnce(async () => {
       throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' })
@@ -2359,6 +2371,21 @@ describe('CRUD Factory', () => {
     expect(res.status).toBe(503)
     expect(res.headers.get('Retry-After')).toBe('30')
     await expect(res.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  it('returns a generic 503 when an encrypted write cannot re-seal a stored value', async () => {
+    mockTranslate.mockImplementationOnce(() => 'Service temporarily unavailable')
+    commandBus.execute.mockRejectedValue(
+      new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Could not re-seal the value'),
+    )
+
+    const res = await postInterceptorErrorRequest(interceptorErrorRoute())
+
+    expect(res.status).toBe(503)
+    await expect(res.json()).resolves.toEqual({
+      error: 'Service temporarily unavailable',
+      code: 'ENCRYPTION_UNAVAILABLE',
+    })
   })
 
   // `translateZodIssues` (factory.ts) is the opt-in mechanism that routes a `.refine()`/

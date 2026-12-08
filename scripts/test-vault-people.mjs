@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 // The CLI owns the Testcontainers dependency and the ephemeral PostgreSQL/app lifecycle.
 const { GenericContainer, Wait } = createRequire(new URL('../packages/cli/package.json', import.meta.url))('testcontainers')
 const token = randomUUID()
+const specFilter = process.argv.slice(2).join('|') || 'TC-CRM-11514'
 const vault = await new GenericContainer('hashicorp/vault:1.17')
   .withEnvironment({ VAULT_DEV_ROOT_TOKEN_ID: token })
   .withEntrypoint(['/bin/vault'])
@@ -14,7 +15,7 @@ const vault = await new GenericContainer('hashicorp/vault:1.17')
   .start()
 
 try {
-  const run = spawnSync('yarn', ['test:integration:ephemeral', '--no-reuse-env', 'TC-CRM-11514'], {
+  const run = spawnSync('yarn', ['test:integration:ephemeral', '--no-reuse-env', specFilter], {
     stdio: 'inherit',
     env: {
       ...process.env,

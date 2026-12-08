@@ -195,3 +195,14 @@ published-default server configuration to public service. Retain old key version
 under restricted access as long as retained backups require them; delete only under
 an approved retention/recovery policy. Treat historical dumps sealed with the
 published key as exposed: rotation cannot retroactively secure copies already taken.
+
+## Large databases
+
+The database compatibility check that runs before init and migrations has a time budget of
+five minutes. A large database can need longer: set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS`
+(milliseconds, 1000-3600000) in `.env` and recreate the containers. Running out of time
+blocks setup with exit status 78; so does an invalid value. The check runs on every start,
+before migrations and again before the role ACL sync, so a large database also starts more
+slowly. A hosting platform's own start deadline still applies: the bundled `railway.toml` sets
+`healthcheckTimeout = 360` seconds, and its start command runs the check before the app serves.
+Raising the budget does not change what is verified.

@@ -95,6 +95,26 @@ describe('packaged Vault driver on the host contract', () => {
     await expect(new HashicorpVaultKmsService().getTenantDek('tenant-2')).resolves.toBeNull()
   })
 
+  it.each([
+    ['deleted', json(404, { data: { metadata: { deletion_time: '2026-12-05T10:00:00Z', destroyed: false, version: 1 } }, warnings: null })],
+    ['absent', json(404, { errors: [] })],
+  ] as const)('sends one Vault read per tenant within a cooldown for a %s key, with a new KmsService per request (QA F8)', async (_kind, answer) => {
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '60000'
+    const calls = installFetch((url) => (url.endsWith('/v1/auth/token/lookup-self') ? json(200) : answer.clone()))
+    setKmsDriverRegistrations([vaultRegistration()])
+    process.env.OM_KMS_DRIVER = 'open-mercato/vault'
+    await prepareKmsDriver()
+    for (let request = 0; request < 3; request += 1) {
+      const kms = createKmsService()
+      for (let lookup = 0; lookup < 5; lookup += 1) {
+        await kms.getTenantDek('tenant-f8').catch(() => null)
+        await kms.getTenantReadDeks?.('tenant-f8').catch(() => [])
+        await kms.resolveTenantWriteDek?.('tenant-f8').catch(() => null)
+      }
+    }
+    expect(calls.filter((call) => call.url.includes('tenant_key_tenant-f8'))).toHaveLength(1)
+  })
+
   it('refuses explicit startup when Vault rejects the token', async () => {
     installFetch(() => json(403))
     setKmsDriverRegistrations([vaultRegistration()])

@@ -6,6 +6,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getBundle, getBundleIntegrations, getIntegration } from '@open-mercato/shared/modules/integrations/types'
 import { isCredentialsEncryptionUnavailableError, type CredentialsService } from '../../lib/credentials-service'
+import { resolveCredentialsStatusFromError, type IntegrationCredentialsStatus } from '../../lib/credentials-status'
 import type { IntegrationStateService } from '../../lib/state-service'
 import type { IntegrationLogService } from '../../lib/log-service'
 import { deriveIntegrationHealthStatus, getEffectiveHealthCheckConfig } from '../../lib/health-service'
@@ -105,10 +106,13 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   const logService = container.resolve('integrationLogService') as IntegrationLogService
   const scope = { organizationId: organizationId, tenantId: auth.tenantId }
 
+  let credentialsStatus: IntegrationCredentialsStatus | undefined
   const [credentials, credentialsUpdatedAt, state, analyticsMap, oauthGrant] = await Promise.all([
     credentialsService.resolve(integration.id, scope).catch((err) => {
-      if (isCredentialsEncryptionUnavailableError(err)) return null
-      throw err
+      const status = resolveCredentialsStatusFromError(err)
+      if (!status) throw err
+      credentialsStatus = status
+      return null
     }),
     credentialsService.resolveUpdatedAt(integration.id, scope).catch((err) => {
       if (isCredentialsEncryptionUnavailableError(err)) return null
@@ -187,6 +191,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
         updatedAt: state.updatedAt?.toISOString() ?? null,
       },
       hasCredentials,
+      credentialsStatus,
       credentialsUpdatedAt: credentialsUpdatedAt?.toISOString() ?? null,
       healthStatus,
       analytics,

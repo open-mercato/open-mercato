@@ -12,6 +12,7 @@ import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportError } from '@open-mercato/telemetry'
@@ -69,7 +70,11 @@ async function refreshSession(token: string): Promise<RefreshedSession | null | 
   try {
     const container = await createRequestContainer()
     const auth = container.resolve<AuthService>('authService')
-    return await auth.refreshFromSessionToken(token)
+    const refreshed = await auth.refreshFromSessionToken(token)
+    if (refreshed && looksLikeEncryptedPayload(refreshed.user.email)) {
+      return { unavailable: true, retryAfter: DEFAULT_UNAVAILABLE_RETRY_AFTER }
+    }
+    return refreshed
   } catch (error) {
     if (!isKeyStoreUnavailableError(error)) throw error
     logger.warn('Session refresh could not check the session because the key store is unavailable', { err: error })

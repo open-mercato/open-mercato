@@ -449,6 +449,7 @@ export type StorefrontSearchSuggestBody = {
   categories: Array<{ id: string; name: string; slug: string | null }>;
   suggestions: string[];
   effectiveLocale: string;
+  partialMatch: boolean;
 };
 
 export async function getStorefrontCategoryTree(

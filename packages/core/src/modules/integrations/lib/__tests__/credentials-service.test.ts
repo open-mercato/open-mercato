@@ -8,8 +8,10 @@ import {
   type IntegrationScope,
 } from '@open-mercato/shared/modules/integrations/types'
 import { decryptWithAesGcm, encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService, areSealedReadsKept, isUnavailableKeyLookupKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { IntegrationCredentials } from '../../data/entities'
 import {
   buildCredentialsFilter,
@@ -49,6 +51,11 @@ function mockKms(dek: string | null) {
   })
 }
 
+function forgetProcessWideTenantKey(tenantId: string): void {
+  const kms = { isHealthy: () => false, getTenantDek: async () => null, createTenantDek: async () => null }
+  new TenantDataEncryptionService({} as never, { kms, defaultEncryptionMaps: [] }).invalidateDek(tenantId)
+}
+
 function createMockEntityManager() {
   const persisted: unknown[] = []
   const em = {
@@ -81,6 +88,7 @@ describe('buildCredentialsFilter (per-user / tenant isolation)', () => {
       organizationId: 'o1',
       tenantId: 't1',
       deletedAt: null,
+      credentialKey: null,
       userId: null,
     })
   })
@@ -118,6 +126,7 @@ describe('buildCredentialsFilter (per-user / tenant isolation)', () => {
 describe('integration credentials service encryption', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    forgetProcessWideTenantKey(scope.tenantId)
   })
 
   it('encrypts credentials only with a DEK resolved from KMS', async () => {
@@ -279,6 +288,7 @@ describe('integration credentials with tenant data encryption disabled', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    forgetProcessWideTenantKey(scope.tenantId)
     process.env.TENANT_DATA_ENCRYPTION = 'no'
   })
 
@@ -403,6 +413,40 @@ describe('getRaw per-user → tenant-wide fallback', () => {
 
     await expect(service.getRaw('sync_excel', scope)).resolves.toBeNull()
     expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('an unavailable key on the credentials row load (QA F3)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  const userScope: IntegrationScope = { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-a' }
+  const outage = () => new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+
+  it.each([
+    ['getRaw', 'the strict row', (service: ReturnType<typeof createCredentialsService>) => service.getRaw('carrier_inpost', scope), [outage()]],
+    ['getRaw', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRaw('carrier_inpost', userScope), [null, outage()]],
+    ['getRowUpdatedAt', 'the strict row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', scope), [outage()]],
+    ['getRowUpdatedAt', 'the tenant-wide fallback row', (service: ReturnType<typeof createCredentialsService>) => service.getRowUpdatedAt('carrier_inpost', userScope), [null, outage()]],
+    ['resolveById', 'the per-user row by id', (service: ReturnType<typeof createCredentialsService>) => service.resolveById('row-1', 'communication_channels_imap', userScope), [outage()]],
+  ])('%s reports an EncryptionUnavailableError from loading %s as CredentialsEncryptionUnavailableError no-dek', async (_method, _row, call, outcomes) => {
+    for (const outcome of outcomes) {
+      if (outcome) mockFindOneWithDecryption.mockRejectedValueOnce(outcome)
+      else mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    }
+    const { em } = createMockEntityManager()
+    const rejected = await call(createCredentialsService(em as never)).catch((error: unknown) => error)
+    expect(rejected).toBeInstanceOf(CredentialsEncryptionUnavailableError)
+    expect(rejected).toMatchObject({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' })
+    expect(isEncryptionUnavailableError((rejected as Error).cause)).toBe(true)
+  })
+
+  it('lets any other row-load error through unchanged', async () => {
+    const failure = new Error('connection reset')
+    mockFindOneWithDecryption.mockRejectedValueOnce(failure)
+    const { em } = createMockEntityManager()
+    await expect(createCredentialsService(em as never).getRaw('carrier_inpost', scope)).rejects.toBe(failure)
   })
 })
 
@@ -539,6 +583,25 @@ describe('eraseIntegrationCredentials', () => {
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     expect(mockCreateKmsService).not.toHaveBeenCalled()
+  })
+
+  it('runs the lookup with sealed reads kept, so an unavailable tenant key never blocks erasure', async () => {
+    const { em, managed } = createEraseEntityManager(null)
+    let keptDuringLookup = false
+    let driverOutageKept = false
+    mockFindWithDecryption.mockReset()
+    mockFindWithDecryption.mockImplementationOnce(async () => {
+      keptDuringLookup = areSealedReadsKept()
+      driverOutageKept = isUnavailableKeyLookupKept(new EncryptionUnavailableError({ retryAfterSeconds: 5 }))
+      return [{ id: 'row-1' }] as IntegrationCredentials[]
+    })
+
+    await expect(eraseIntegrationCredentials(em as never, 'gateway_test', scope)).resolves.toBe(true)
+
+    expect(keptDuringLookup).toBe(true)
+    expect(driverOutageKept).toBe(true)
+    expect(areSealedReadsKept()).toBe(false)
+    expect(managed.credentials).toEqual({})
   })
 
   it('returns false without a flush when no live row exists', async () => {
@@ -796,5 +859,68 @@ describe('isReservedOAuthGrantId', () => {
     expect(isReservedOAuthGrantId('__oauth_grant')).toBe(true)
     expect(isReservedOAuthGrantId('x__oauth_grant_v2')).toBe(false)
     expect(isReservedOAuthGrantId('test_oauth_grant')).toBe(false)
+  })
+})
+
+describe('integration credentials instance rows', () => {
+  const userScope = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockKms(generateDek())
+  })
+
+  it('creates a keyed row for a new instance and returns its id', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    const rowId = await createCredentialsService(em as never)
+      .saveInstance('channel_imap', 'channel-b', { imapUser: 'b' }, userScope)
+
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toMatchObject({ credentialKey: 'channel-b', userId: 'user-1' })
+    expect(persisted).toContainEqual(expect.objectContaining({ id: rowId, credentialKey: 'channel-b', userId: 'user-1' }))
+  })
+
+  it('overwrites only the row of the same instance', async () => {
+    const current = { id: 'row-a', credentials: {} }
+    mockFindOneWithDecryption.mockResolvedValue(current as never)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveInstance('channel_imap', 'channel-a', { imapUser: 'a' }, userScope),
+    ).resolves.toBe('row-a')
+
+    expect(current.credentials).toHaveProperty(encryptedBlobKey)
+    expect(persisted).toEqual([])
+  })
+
+  it('reads one row by id inside the scope, with no tenant-wide fallback', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).resolveById('row-a', 'channel_imap', userScope),
+    ).resolves.toBeNull()
+
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: 'row-a',
+      integrationId: 'channel_imap',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+      userId: 'user-1',
+      deletedAt: null,
+    })
+  })
+
+  it('does not create a row when saveById finds none in the scope', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    const { em, persisted } = createMockEntityManager()
+
+    await expect(
+      createCredentialsService(em as never).saveById('row-a', 'channel_imap', { imapUser: 'a' }, userScope),
+    ).resolves.toBe(false)
+
+    expect(persisted).toEqual([])
   })
 })

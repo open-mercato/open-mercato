@@ -14,9 +14,11 @@ jest.mock('next/headers', () => ({
 }))
 
 import type { ConfigScope, ModuleConfigRecord } from '@open-mercato/core/modules/configs/lib/module-config-service'
-import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import {
+  OPTIMISTIC_LOCK_HEADER_NAME,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { GET, POST } from '../settings/global-search/route'
-import { GLOBAL_SEARCH_NOT_YET_SAVED_VERSION } from '../../lib/global-search-config'
 
 const TENANT_ID = '11111111-1111-1111-1111-111111111111'
 const ROUTE_URL = 'http://localhost/api/search/settings/global-search'
@@ -152,7 +154,7 @@ describe('POST /api/search/settings/global-search optimistic locking (#11622)', 
     expect(page.source).toBe('env')
     expect(page.updatedAt).toBeNull()
 
-    const response = await POST(postRequest(['tokens'], GLOBAL_SEARCH_NOT_YET_SAVED_VERSION))
+    const response = await POST(postRequest(['tokens'], OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
 
     expect(response.status).toBe(200)
     expect(store.rows.get(store.keyFor(TENANT_ID))?.value).toEqual(['tokens'])
@@ -162,14 +164,14 @@ describe('POST /api/search/settings/global-search optimistic locking (#11622)', 
     const store = createConfigStore()
     useContainerFor(store)
 
-    const adminB = await POST(postRequest(['fulltext', 'tokens'], GLOBAL_SEARCH_NOT_YET_SAVED_VERSION))
+    const adminB = await POST(postRequest(['fulltext', 'tokens'], OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
     expect(adminB.status).toBe(200)
 
-    const adminA = await POST(postRequest(['fulltext', 'vector'], GLOBAL_SEARCH_NOT_YET_SAVED_VERSION))
+    const adminA = await POST(postRequest(['fulltext', 'vector'], OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION))
     expect(adminA.status).toBe(409)
     const body = await adminA.json()
     expect(body.code).toBe('optimistic_lock_conflict')
-    expect(body.expectedUpdatedAt).toBe(GLOBAL_SEARCH_NOT_YET_SAVED_VERSION)
+    expect(body.expectedUpdatedAt).toBe(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION)
     expect(store.rows.get(store.keyFor(TENANT_ID))?.value).toEqual(['fulltext', 'tokens'])
   })
 
