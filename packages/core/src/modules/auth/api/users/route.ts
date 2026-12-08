@@ -11,7 +11,8 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { raw, type EntityManager } from '@mikro-orm/postgresql'
+import { ARRAY_BOUND_LIST_THRESHOLD } from '@open-mercato/shared/lib/query/array-bound-list'
 import { userCrudEvents, userCrudIndexer } from '@open-mercato/core/modules/auth/commands/users'
 import {
   assertActorCanAccessUserTarget,
@@ -114,6 +115,32 @@ const errorResponseSchema = z.object({ error: z.string() })
 type CrudInput = Record<string, unknown>
 type UserListFilter = Record<string, unknown>
 
+const USER_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// PostgreSQL rejects statements with more than 65,535 bind parameters, and `{ id: { $in } }`
+// binds one parameter per ID. Above `ARRAY_BOUND_LIST_THRESHOLD`, bind a single `uuid[]` array
+// literal so large search-token or role matches preserve exact pagination, sorting, and counts
+// without exceeding the parameter limit.
+function buildUserIdListPredicate(ids: readonly string[]): UserListFilter {
+  if (ids.length <= ARRAY_BOUND_LIST_THRESHOLD) {
+    return { id: { $in: ids as any } }
+  }
+  const uniqueValidUuids = Array.from(
+    new Set(
+      ids
+        .map((id) => id.trim())
+        .filter((id) => USER_UUID_RE.test(id)),
+    ),
+  )
+  if (uniqueValidUuids.length === 0) {
+    return { id: { $in: [] } }
+  }
+  const pgUuidArrayLiteral = `{${uniqueValidUuids.join(',')}}`
+  return {
+    [raw((alias) => `${alias}."id" = ANY(?::uuid[])`, [pgUuidArrayLiteral])]: [],
+  }
+}
+
 // UserRole carries no tenant/organization columns of its own, so the caller's scope has to be
 // expressed as a predicate on the `user` relation — MikroORM compiles that into a database-side
 // join against `users` with the scope predicates in the WHERE clause, keeping the link lookup
@@ -124,7 +151,7 @@ function buildRoleLinkFilter(
   candidateUserIds: Set<string> | null,
 ): UserListFilter {
   const scope = candidateUserIds
-    ? [...userScope, { id: { $in: Array.from(candidateUserIds) } }]
+    ? [...userScope, buildUserIdListPredicate(Array.from(candidateUserIds))]
     : userScope
   return {
     role: { $in: roleIdList },
@@ -336,7 +363,7 @@ export async function GET(req: Request) {
       resolveSearchTokenKeyDepsFromContainer(container),
     )
     if (matchedDisplayNameIds && matchedDisplayNameIds.length) {
-      displayNameFilters.push({ id: { $in: matchedDisplayNameIds } })
+      displayNameFilters.push(buildUserIdListPredicate(matchedDisplayNameIds))
     }
     filters.push(displayNameFilters.length > 1 ? { $or: displayNameFilters } : displayNameFilters[0])
   }
@@ -381,7 +408,7 @@ export async function GET(req: Request) {
       resolveSearchTokenKeyDepsFromContainer(container),
     )
     if (matchedIds && matchedIds.length) {
-      searchFilters.push({ id: { $in: matchedIds as any } })
+      searchFilters.push(buildUserIdListPredicate(matchedIds))
     }
 
     const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
@@ -432,7 +459,7 @@ export async function GET(req: Request) {
           .filter((userId): userId is string => typeof userId === 'string' && userId.length > 0),
       ))
       if (matchingRoleUserIds.length) {
-        searchFilters.push({ id: { $in: matchingRoleUserIds as any } })
+        searchFilters.push(buildUserIdListPredicate(matchingRoleUserIds))
       }
     }
 
@@ -445,7 +472,7 @@ export async function GET(req: Request) {
   // `?id=` has no separate path: resolveUserIdFilter folds it into `idFilter`, and a `kind: 'none'`
   // outcome already returned above, so `idFilter` is null only when neither param was supplied.
   if (idFilter && idFilter.size) {
-    filters.push({ id: { $in: Array.from(idFilter) as any } })
+    filters.push(buildUserIdListPredicate(Array.from(idFilter)))
   }
   const where = filters.length > 1 ? { $and: filters } : filters[0]
   const [rows, count] = await findAndCountWithDecryption(

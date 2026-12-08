@@ -1,5 +1,9 @@
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { replaceSearchTokensForBatch, deleteSearchTokensForRecord } from '../lib/search-tokens'
+import {
+  replaceSearchTokensForBatch,
+  deleteSearchTokensForRecord,
+  resolveEncryptedFieldsForTokenPolicy,
+} from '../lib/search-tokens'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   upsertIndexBatch,
@@ -27,6 +31,7 @@ jest.mock('../lib/search-tokens', () => ({
 const mockRecordIndexerError = recordIndexerError as jest.MockedFunction<typeof recordIndexerError>
 const mockReplaceSearchTokens = replaceSearchTokensForBatch as jest.MockedFunction<typeof replaceSearchTokensForBatch>
 const mockDeleteSearchTokens = deleteSearchTokensForRecord as jest.MockedFunction<typeof deleteSearchTokensForRecord>
+const mockResolveEncryptedFields = resolveEncryptedFieldsForTokenPolicy as jest.MockedFunction<typeof resolveEncryptedFieldsForTokenPolicy>
 
 type InsertCall = { table: string; onConflict: boolean; values: any }
 
@@ -430,6 +435,26 @@ describe('upsertIndexBatch write accounting (GSM-266)', () => {
     const result = await upsertIndexBatch(fake.db, 'example:todo', [], SCOPE)
 
     expect(result).toEqual({ attempted: 0, written: 0, failedRecordIds: [], searchTokenFailures: 0 })
+  })
+
+  it('deduplicates concurrent resolveEncryptedFieldsForTokenPolicy calls per tenant within a batch', async () => {
+    const fake = createFakeDb()
+    mockResolveEncryptedFields.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return new Set(['status'])
+    })
+
+    const rows: AnyRow[] = [
+      { id: '1', title: 'one', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '2', title: 'two', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '3', title: 'three', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '4', title: 'four', organization_id: 'org-2', tenant_id: 'tenant-2' },
+    ]
+
+    await upsertIndexBatch(fake.db, 'example:todo', rows, {})
+
+    expect(mockResolveEncryptedFields).toHaveBeenCalledTimes(2)
+    expect(mockResolveEncryptedFields.mock.calls.map((call) => call[0].tenantId).sort()).toEqual(['tenant-1', 'tenant-2'])
   })
 })
 

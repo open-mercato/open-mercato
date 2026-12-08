@@ -3824,3 +3824,109 @@ describe('HybridQueryEngine process-wide metadata caches (#2967)', () => {
     expect(chainCount(db, 'custom_field_defs')).toBe(1)
   })
 })
+
+describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
+  const originalSearchEnabled = process.env.OM_SEARCH_ENABLED
+  const originalInstanceKey = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearBaseTableExistsCache()
+    clearBaseColumnsCache()
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+    if (originalSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = originalSearchEnabled
+    if (originalInstanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = originalInstanceKey
+  })
+
+  function createSearchMismatchDb(onTodosExecute: (attempt: number) => Promise<Array<Record<string, unknown>>>) {
+    let todoExecutions = 0
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 1,
+      indexCount: 1,
+      rows: {
+        search_tokens: [{ one: 1 }],
+        search_token_entity_types: [{ id: 1, name: 'example:todo' }],
+        search_token_fields: [{ id: 1, name: 'title' }],
+      },
+      columns: [
+        { table_name: 'todos', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'title', data_type: 'text' },
+        { table_name: 'todos', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'deleted_at', data_type: 'timestamp' },
+      ],
+    }) as any
+
+    const originalSelectFrom = db.selectFrom.bind(db)
+    db.selectFrom = (rawTable: unknown) => {
+      const chain = originalSelectFrom(rawTable)
+      const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+      if (table === 'search_tokens') {
+        chain.executeTakeFirst = async () => ({ one: 1 })
+      }
+      if (table === 'todos') {
+        const originalExecute = chain.execute.bind(chain)
+        chain.execute = async () => {
+          const isCountQuery = chain._log.selects.some((sel: unknown) => typeof sel !== 'string')
+          if (isCountQuery) return originalExecute()
+          todoExecutions += 1
+          return onTodosExecute(todoExecutions)
+        }
+      }
+      return chain
+    }
+    return { db, getTodoExecutions: () => todoExecutions }
+  }
+
+  test('passes cachedMode into isSearchTokenSchemaMismatchError and retries when mode changes (42P01 during legacy_v1_with_shadow -> compact_v2)', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async (attempt) => {
+      if (attempt === 1) {
+        // Simulate concurrent search-tokens:swap flipping storage mode to compact_v2
+        setSearchTokenStorageModeForTests('compact_v2')
+        throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+      }
+      return [{ id: '33333333-3333-4333-8333-333333333333', title: 'alpha widget' }]
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    const result = await engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })
+
+    expect(getTodoExecutions()).toBe(2)
+    expect(result.items).toHaveLength(1)
+  })
+
+  test('does not retry when re-detected storage mode equals cachedMode (unrelated 22P02 error)', async () => {
+    setSearchTokenStorageModeForTests('compact_v2')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('invalid input syntax for type uuid: "bad"'), { code: '22P02' })
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    await expect(engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })).rejects.toThrow(/invalid input syntax/)
+
+    expect(getTodoExecutions()).toBe(1)
+  })
+})

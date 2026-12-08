@@ -1,8 +1,9 @@
 import type { Kysely } from 'kysely'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
-import { replaceSearchTokensForRecord } from '../lib/search-tokens'
+import { deleteSearchTokensForRecord, replaceSearchTokensForRecord } from '../lib/search-tokens'
 
 type StoredRow = {
   id: number
@@ -379,5 +380,285 @@ describe('replaceSearchTokensForRecord — skips records whose tokens have not c
     // The caller owns the transaction, so this path must not open one of its own.
     expect(store.transactionCount).toBe(1)
     expect(store.rows.some((row) => row.token_hash === hashOf('beta'))).toBe(true)
+  })
+})
+
+describe('compact_v2 dictionary query elimination and caller-trx pool isolation', () => {
+  const previousEnv = {
+    enabled: process.env.OM_SEARCH_ENABLED,
+    partials: process.env.OM_SEARCH_ENABLE_PARTIAL,
+    instanceKey: process.env.OM_SEARCH_TOKEN_INSTANCE_KEY,
+  }
+  const RECORD_UUID = '33333333-3333-4333-8333-333333333333'
+  const TENANT_UUID = '11111111-1111-4111-8111-111111111111'
+  const ORG_UUID = '22222222-2222-4222-8222-222222222222'
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'false'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+    clearSearchTokenDictionaryCache()
+    if (previousEnv.enabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = previousEnv.enabled
+    if (previousEnv.partials === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+    else process.env.OM_SEARCH_ENABLE_PARTIAL = previousEnv.partials
+    if (previousEnv.instanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = previousEnv.instanceKey
+  })
+
+  function createCompactStore() {
+    const entityTypes = new Map<string, number>()
+    const fields = new Map<string, number>()
+    let nextEntityTypeId = 1
+    let nextFieldId = 1
+    const tokenRows: Array<Record<string, unknown>> = []
+    const fieldLookups: Array<{ via: string; names: string[] }> = []
+    const entityTypeQueries: Array<{ via: string; op: string }> = []
+
+    const makeExecutor = (via: string, isTransaction: boolean) => {
+      const exec: any = {
+        isTransaction,
+        getExecutor: () => ({
+          transformQuery: (node: unknown) => node,
+          compileQuery: () => ({ sql: '', parameters: [] }),
+          executeQuery: async () => ({ rows: [] }),
+        }),
+        selectFrom: (table: string) => {
+          const wheres: Array<[string, string, unknown]> = []
+          let isCount = false
+          const chain: any = {
+            select: (sel: unknown) => {
+              if (!Array.isArray(sel)) isCount = true
+              return chain
+            },
+            where: (col: string, op: string, val: unknown) => {
+              wheres.push([col, op, val])
+              return chain
+            },
+            limit: () => chain,
+            execute: async () => {
+              if (table === 'search_token_entity_types') {
+                entityTypeQueries.push({ via, op: 'select' })
+                const nameWhere = wheres.find(([col]) => col === 'name')
+                const names = Array.isArray(nameWhere?.[2]) ? (nameWhere![2] as string[]) : []
+                return names
+                  .filter((name) => entityTypes.has(name))
+                  .map((name) => ({ id: entityTypes.get(name), name }))
+              }
+              if (table === 'search_token_fields') {
+                const nameWhere = wheres.find(([col]) => col === 'name')
+                const names = Array.isArray(nameWhere?.[2]) ? (nameWhere![2] as string[]) : []
+                fieldLookups.push({ via, names })
+                return names
+                  .filter((name) => fields.has(name))
+                  .map((name) => ({ id: fields.get(name), name }))
+              }
+              if (table === 'search_tokens' || table === 'search_tokens_v2') {
+                const matched = tokenRows.filter((row) => wheres.every(([col, op, val]) => {
+                  if (op === 'is') return (row[col] ?? null) === val
+                  if (op === '=') return String(row[col]) === String(val)
+                  if (op === 'in') return (val as unknown[]).map(String).includes(String(row[col]))
+                  return true
+                }))
+                if (isCount) return [{ token_count: String(matched.length) }]
+                return matched
+              }
+              return []
+            },
+          }
+          return chain
+        },
+        insertInto: (table: string) => {
+          let pendingValues: any[] = []
+          const chain: any = {
+            values: (values: any) => {
+              pendingValues = Array.isArray(values) ? values : [values]
+              return chain
+            },
+            onConflict: () => chain,
+            execute: async () => {
+              if (table === 'search_token_entity_types') {
+                entityTypeQueries.push({ via, op: 'insert' })
+                for (const row of pendingValues) {
+                  if (!entityTypes.has(row.name)) entityTypes.set(row.name, nextEntityTypeId++)
+                }
+              } else if (table === 'search_token_fields') {
+                for (const row of pendingValues) {
+                  if (!fields.has(row.name)) fields.set(row.name, nextFieldId++)
+                }
+              } else if (table === 'search_tokens' || table === 'search_tokens_v2') {
+                for (const row of pendingValues) tokenRows.push({ ...row })
+              }
+              return []
+            },
+          }
+          return chain
+        },
+        deleteFrom: (table: string) => {
+          const wheres: Array<[string, string, unknown]> = []
+          const chain: any = {
+            where: (col: string, op: string, val: unknown) => {
+              wheres.push([col, op, val])
+              return chain
+            },
+            execute: async () => {
+              if (table === 'search_tokens' || table === 'search_tokens_v2') {
+                const kept = tokenRows.filter((row) => !wheres.every(([col, op, val]) => {
+                  if (op === 'is') return (row[col] ?? null) === val
+                  if (op === '=') return String(row[col]) === String(val)
+                  if (op === 'in') return (val as unknown[]).map(String).includes(String(row[col]))
+                  return true
+                }))
+                tokenRows.length = 0
+                tokenRows.push(...kept)
+              }
+              return []
+            },
+          }
+          return chain
+        },
+      }
+      return exec
+    }
+
+    const callerTrx = makeExecutor('caller-trx', true)
+    const db = {
+      ...makeExecutor('db', false),
+      transaction: () => ({
+        setIsolationLevel: () => ({
+          execute: async (cb: (trx: unknown) => Promise<void>) => cb(makeExecutor('own-trx', true)),
+        }),
+        execute: async (cb: (trx: unknown) => Promise<void>) => cb(makeExecutor('own-trx', true)),
+      }),
+    } as unknown as Kysely<any>
+
+    return { db, callerTrx, tokenRows, fieldLookups, entityTypeQueries }
+  }
+
+  it('does not query search_token_fields for unconditionally non-indexable columns on live compact writes', async () => {
+    const store = createCompactStore()
+    const baseDoc = {
+      id: RECORD_UUID,
+      tenant_id: TENANT_UUID,
+      organization_id: ORG_UUID,
+      customer_id: '55555555-5555-4555-8555-555555555555',
+      'parent.id': '66666666-6666-4666-8666-666666666666',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-02T00:00:00Z',
+      deleted_at: null,
+      published_at: '2026-01-02T00:00:00Z',
+      search_text: 'alpha widget aggregate',
+      icon: 'box',
+      color: '#ff00aa',
+      appearance_icon: 'star',
+      appearance_color: '#112233',
+      title: 'alpha widget',
+    }
+
+    // Warm up dictionary cache on first write.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: baseDoc,
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    store.fieldLookups.length = 0
+
+    // Subsequent write with non-indexable metadata columns must issue ZERO search_token_fields queries.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { ...baseDoc, title: 'beta widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+
+    expect(store.fieldLookups).toEqual([])
+    expect(store.tokenRows.length).toBeGreaterThan(0)
+
+    // Fields that could be indexed or encrypted (e.g. cleared `notes` or encrypted `color`) are NEVER skipped.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { ...baseDoc, title: 'gamma widget', notes: '', color: '' },
+      encryptedFields: new Set(['color']),
+      guardCiphertext: false,
+    })
+    const lookedUpNames = store.fieldLookups.flatMap((entry) => entry.names)
+    expect(lookedUpNames).toContain('notes')
+    expect(lookedUpNames).toContain('color')
+    expect(lookedUpNames).not.toContain('id')
+    expect(lookedUpNames).not.toContain('tenant_id')
+    expect(lookedUpNames).not.toContain('created_at')
+    expect(lookedUpNames).not.toContain('search_text')
+    expect(lookedUpNames).not.toContain('icon')
+  })
+
+  it('routes all dictionary queries through options.trx instead of outer db to avoid pool self-deadlock', async () => {
+    const store = createCompactStore()
+
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { id: RECORD_UUID, title: 'alpha widget' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { trx: store.callerTrx },
+    )
+
+    expect(store.entityTypeQueries.length).toBeGreaterThan(0)
+    expect(store.entityTypeQueries.every((entry) => entry.via === 'caller-trx')).toBe(true)
+    expect(store.fieldLookups.every((entry) => entry.via === 'caller-trx')).toBe(true)
+
+    // Zero-token rewrite and delete inside caller trx must also stay on caller-trx.
+    store.entityTypeQueries.length = 0
+    store.fieldLookups.length = 0
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { id: RECORD_UUID, title: '' },
+        encryptedFields: new Set(),
+        guardCiphertext: false,
+      },
+      { trx: store.callerTrx },
+    )
+    expect(store.entityTypeQueries.every((entry) => entry.via === 'caller-trx')).toBe(true)
+
+    store.entityTypeQueries.length = 0
+    await deleteSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+      },
+      { trx: store.callerTrx },
+    )
+    expect(store.entityTypeQueries.length).toBeGreaterThan(0)
+    expect(store.entityTypeQueries.every((entry) => entry.via === 'caller-trx')).toBe(true)
   })
 })

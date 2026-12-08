@@ -164,6 +164,28 @@ function toNonNegativeInt(value: number | undefined, fallback = 0): number {
   return n
 }
 
+function parseExplicitPositiveIntOption(
+  args: ParsedArgs,
+  flagLabel: string,
+  ...keys: string[]
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue
+    const raw = args[key]
+    if (raw === undefined) continue
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      return { ok: false, error: `Invalid ${flagLabel}: expected a positive integer.` }
+    }
+    const trimmed = raw.trim()
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+      return { ok: false, error: `Invalid ${flagLabel} "${trimmed}": expected a positive integer.` }
+    }
+    return { ok: true, value: parsed }
+  }
+  return { ok: true, value: undefined }
+}
+
 const DEFAULT_BATCH_SIZE = 200
 
 type RebuildExecutionOptions = {
@@ -260,7 +282,20 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
       .executeTakeFirst() as AnyRow | undefined
     if (!row) return { processed: 0, matched: 0, keyUnavailable: 0 }
     const bar = createProgressBar(progressLabel ?? `Rebuilding ${entityType}`, 1)
-    const singleResult = await upsertIndexBatch(db, entityType, [row], { orgId: orgOverride, tenantId: tenantOverride }, { encryptDoc, decryptDoc, searchTokenGateQueryEngine, ciphertextGuard })
+    const singleResult = await upsertIndexBatch(
+      db,
+      entityType,
+      [row],
+      { orgId: orgOverride, tenantId: tenantOverride },
+      {
+        encryptDoc,
+        decryptDoc,
+        encryptionService: encryption,
+        keyDeps: encryption ? { encryptionService: encryption } : undefined,
+        searchTokenGateQueryEngine,
+        ciphertextGuard,
+      },
+    )
     bar.update(singleResult.written)
     bar.complete()
     assertIndexBatchWritesLanded(entityType, singleResult)
@@ -302,7 +337,14 @@ async function rebuildEntityIndexes(options: RebuildExecutionOptions): Promise<R
     const chunkResult = await upsertIndexBatch(db, entityType, chunk as AnyRow[], {
       orgId: orgOverride,
       tenantId: tenantOverride,
-    }, { encryptDoc, decryptDoc, searchTokenGateQueryEngine, ciphertextGuard })
+    }, {
+      encryptDoc,
+      decryptDoc,
+      encryptionService: encryption,
+      keyDeps: encryption ? { encryptionService: encryption } : undefined,
+      searchTokenGateQueryEngine,
+      ciphertextGuard,
+    })
     mergeUpsertIndexBatchResults(writeTotals, chunkResult)
 
     processed += chunkResult.written
@@ -1305,9 +1347,28 @@ const searchTokensBackfill: ModuleCli = {
       return
     }
     const tenantId = tenantArg === 'null' ? null : tenantArg
+    const hasEntityOption = Object.prototype.hasOwnProperty.call(args, 'entity')
+      || Object.prototype.hasOwnProperty.call(args, 'entityType')
     const entityType = stringOption(args, 'entity', 'entityType')
-    const partitions = toPositiveInt(numberOption(args, 'partitions', 'p')) ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
-    const batchSize = toPositiveInt(numberOption(args, 'batch', 'batchSize')) ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
+    if (hasEntityOption && !entityType) {
+      console.error('Invalid --entity: expected a non-empty entity type.')
+      process.exitCode = 1
+      return
+    }
+    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', 'partitions', 'p')
+    if (!parsedPartitions.ok) {
+      console.error(parsedPartitions.error)
+      process.exitCode = 1
+      return
+    }
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize')
+    if (!parsedBatch.ok) {
+      console.error(parsedBatch.error)
+      process.exitCode = 1
+      return
+    }
+    const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
     const skipIndexes = flagEnabled(args, 'skip-indexes', 'skipIndexes')
     const resume = args.resume !== undefined ? flagEnabled(args, 'resume') : true
     const force = flagEnabled(args, 'force')
@@ -1346,6 +1407,11 @@ const searchTokensBackfill: ModuleCli = {
         encryptionService: encryptionService ?? undefined,
         eventBus,
       })
+      if (entityType && result.entitiesProcessed === 0) {
+        console.error(`No search-token backfill targets matched --entity "${entityType}".`)
+        process.exitCode = 1
+        return
+      }
       console.log(
         `Search tokens backfill complete (target=${result.targetTable}, entities=${result.entitiesProcessed}, ` +
         `scanned=${result.rowsScanned}, written=${result.rowsWritten}, ` +
@@ -1395,8 +1461,20 @@ const searchTokensSwap: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const dropLegacy = flagEnabled(args, 'drop-legacy', 'dropLegacy')
-    const lockTimeoutMs = toPositiveInt(numberOption(args, 'lock-timeout-ms', 'lockTimeoutMs')) ?? SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS
-    const retries = toPositiveInt(numberOption(args, 'retries')) ?? SEARCH_TOKENS_DEFAULT_SWAP_RETRIES
+    const parsedLockTimeoutMs = parseExplicitPositiveIntOption(args, '--lock-timeout-ms', 'lock-timeout-ms', 'lockTimeoutMs')
+    if (!parsedLockTimeoutMs.ok) {
+      console.error(parsedLockTimeoutMs.error)
+      process.exitCode = 1
+      return
+    }
+    const parsedRetries = parseExplicitPositiveIntOption(args, '--retries', 'retries')
+    if (!parsedRetries.ok) {
+      console.error(parsedRetries.error)
+      process.exitCode = 1
+      return
+    }
+    const lockTimeoutMs = parsedLockTimeoutMs.value ?? SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS
+    const retries = parsedRetries.value ?? SEARCH_TOKENS_DEFAULT_SWAP_RETRIES
 
     const container = await createRequestContainer()
     try {
@@ -1454,7 +1532,14 @@ const searchTokensRekey: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
+      || Object.prototype.hasOwnProperty.call(args, 'tenantId')
     const globalScope = flagEnabled(args, 'global')
+    if (globalScope && (tenantArg !== undefined || hasTenantOption)) {
+      console.error('Cannot combine --global with --tenant. Pass either --global or --tenant <uuid>.')
+      process.exitCode = 1
+      return
+    }
     if (!globalScope && !tenantArg) {
       console.error('Missing required --tenant <uuid> (or --global for null-tenant global catalogue rows).')
       process.exitCode = 1
@@ -1466,9 +1551,28 @@ const searchTokensRekey: ModuleCli = {
       return
     }
     const tenantId = globalScope || tenantArg === 'null' ? null : tenantArg!
+    const hasEntityOption = Object.prototype.hasOwnProperty.call(args, 'entity')
+      || Object.prototype.hasOwnProperty.call(args, 'entityType')
     const entityType = stringOption(args, 'entity', 'entityType')
-    const batchSize = toPositiveInt(numberOption(args, 'batch', 'batchSize')) ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
-    const partitions = toPositiveInt(numberOption(args, 'partitions', 'p')) ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    if (hasEntityOption && !entityType) {
+      console.error('Invalid --entity: expected a non-empty entity type.')
+      process.exitCode = 1
+      return
+    }
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize')
+    if (!parsedBatch.ok) {
+      console.error(parsedBatch.error)
+      process.exitCode = 1
+      return
+    }
+    const parsedPartitions = parseExplicitPositiveIntOption(args, '--partitions', 'partitions', 'p')
+    if (!parsedPartitions.ok) {
+      console.error(parsedPartitions.error)
+      process.exitCode = 1
+      return
+    }
+    const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
+    const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
     const force = flagEnabled(args, 'force')
 
     const container = await createRequestContainer()
@@ -1502,6 +1606,11 @@ const searchTokensRekey: ModuleCli = {
         encryptionService: encryptionService ?? undefined,
         eventBus,
       })
+      if (entityType && result.entitiesScanned === 0) {
+        console.error(`No search-token rekey targets matched --entity "${entityType}".`)
+        process.exitCode = 1
+        return
+      }
       console.log(
         `Search tokens rekey complete (tenant=${result.tenantId ?? '<global>'}, ` +
         `targetKeyVersion=${result.targetKeyVersion}, entities=${result.entitiesScanned}, ` +

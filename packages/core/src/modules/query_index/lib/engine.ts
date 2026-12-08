@@ -60,8 +60,10 @@ import {
   type CompactSearchTokenReadContext,
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
+  detectSearchTokenStorageMode,
   invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
+  type SearchTokenStorageMode,
 } from '@open-mercato/shared/lib/search/storageMode'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import {
@@ -659,6 +661,10 @@ export class HybridQueryEngine implements QueryEngine {
     retriedSearchTokenMode: boolean,
   ): Promise<QueryResult<T>> {
     let usedSearchTokens = false
+    let cachedSearchTokenMode: SearchTokenStorageMode | undefined
+    const recordSearchTokenMode = (mode: SearchTokenStorageMode | undefined): void => {
+      if (mode !== undefined) cachedSearchTokenMode = mode
+    }
     try {
       const debugEnabled = this.isDebugVerbosity()
       if (debugEnabled) this.debug('query:start', { entity })
@@ -672,7 +678,7 @@ export class HybridQueryEngine implements QueryEngine {
           if (hasSearchFilter(customFilters) || customFilters.some((filter) => filter.op === 'not_ilike')) {
             usedSearchTokens = true
           }
-          const result = await this.queryCustomEntity<T>(entity, opts)
+          const result = await this.queryCustomEntity<T>(entity, opts, recordSearchTokenMode)
           section.end({ mode: 'custom_entity' })
           finishProfile({
             result: 'custom_entity',
@@ -877,6 +883,7 @@ export class HybridQueryEngine implements QueryEngine {
           fields: notIlikeFields,
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
+        recordSearchTokenMode(sharedNotIlikeCompactContext?.storageMode)
         return sharedNotIlikeCompactContext
       }
       let preloadedNotIlikeCfMeta: { encryptedKeys: Set<string> | null; multilineKeys: Set<string> } | null = null
@@ -1065,6 +1072,7 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: opts.tenantId ?? null,
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
+        recordSearchTokenMode(searchRuntime.compactContext?.storageMode)
       }
       const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
       if (searchFilters.length) {
@@ -1527,6 +1535,7 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: opts.tenantId ?? null,
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
+        recordSearchTokenMode(joinedCompactContext?.storageMode)
         const joinedIdIsUuid = (await this.getJoinedColumnType(join.table, 'id'))?.toLowerCase() === 'uuid'
         return this.applySearchTokens(target, {
           entity: String(join.entityId),
@@ -1974,11 +1983,15 @@ export class HybridQueryEngine implements QueryEngine {
       if (
         !retriedSearchTokenMode
         && usedSearchTokens
-        && isSearchTokenSchemaMismatchError(err)
+        && cachedSearchTokenMode !== undefined
+        && isSearchTokenSchemaMismatchError(err, cachedSearchTokenMode)
         && this.canRetrySearchTokenSchemaMismatch()
       ) {
         invalidateAllSearchTokenSchemaCaches()
-        return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+        const nextMode = await detectSearchTokenStorageMode(this.getDb(), { forceRefresh: true })
+        if (nextMode !== cachedSearchTokenMode) {
+          return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
+        }
       }
       finishProfile({ result: 'error', error: err instanceof Error ? err.message : String(err) })
       throw err
@@ -2852,7 +2865,11 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
-  private async queryCustomEntity<T = unknown>(entity: string, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+  private async queryCustomEntity<T = unknown>(
+    entity: string,
+    opts: QueryOptions = {},
+    onSearchTokenMode?: (mode: SearchTokenStorageMode | undefined) => void,
+  ): Promise<QueryResult<T>> {
     const db = this.getDb() as any
     const alias = 'ce'
 
@@ -2903,6 +2920,7 @@ export class HybridQueryEngine implements QueryEngine {
           fields: ceNotIlikeFields,
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
+        onSearchTokenMode?.(ceNotIlikeCompactContext?.storageMode)
       }
       let isLongTextField: boolean | undefined
       if (field.startsWith('cf:')) {
@@ -2962,6 +2980,7 @@ export class HybridQueryEngine implements QueryEngine {
           tenantId: opts.tenantId ?? null,
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
+        onSearchTokenMode?.(searchRuntime.compactContext?.storageMode)
       }
     }
 
