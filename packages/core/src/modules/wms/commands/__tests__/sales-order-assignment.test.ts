@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { E } from '#generated/entities.ids.generated'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -37,11 +38,12 @@ function createEm() {
   return em
 }
 
-function createCtx(em: ReturnType<typeof createEm>) {
+function createCtx(em: ReturnType<typeof createEm>, query = jest.fn().mockResolvedValue({ items: [{ id: 'order-1' }] })) {
   return {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === 'queryEngine') return { query }
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
@@ -60,6 +62,7 @@ describe('wms sales order warehouse assignment commands', () => {
 
   it('assigns a warehouse to a sales order', async () => {
     const em = createEm()
+    const query = jest.fn().mockResolvedValue({ items: [{ id: 'order-1' }] })
     em.findOne
       .mockResolvedValueOnce({
         id: 'warehouse-1',
@@ -77,7 +80,7 @@ describe('wms sales order warehouse assignment commands', () => {
         tenantId: TENANT,
         organizationId: ORG,
       },
-      createCtx(em),
+      createCtx(em, query),
     )
 
     expect(result).toEqual({
@@ -86,6 +89,30 @@ describe('wms sales order warehouse assignment commands', () => {
     })
     expect(em.create).toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalled()
+    expect(query).toHaveBeenCalledWith(E.sales.sales_order, expect.objectContaining({
+      tenantId: TENANT,
+      organizationId: ORG,
+      filters: { id: { $eq: 'order-1' } },
+    }))
+  })
+
+  it('refuses to write an assignment when the scoped order lookup returns no record', async () => {
+    const em = createEm()
+    em.findOne.mockResolvedValueOnce({
+      id: 'warehouse-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+      isActive: true,
+    })
+    const query = jest.fn().mockResolvedValue({ items: [] })
+    const handler = commandRegistry.get('wms.sales-order.assign-warehouse')
+
+    await expect(handler!.execute!(
+      { salesOrderId: 'order-1', warehouseId: 'warehouse-1', tenantId: TENANT, organizationId: ORG },
+      createCtx(em, query),
+    )).rejects.toMatchObject({ status: 404, body: { error: 'Sales order not found.' } })
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('rejects an unassignment outside the actor organization before reading the assignment', async () => {

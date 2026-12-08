@@ -276,7 +276,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 404, description: 'Warehouse not found', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
         { status: 422, description: 'Warehouse is inactive', schema: errorSchema },
       ],
     },
@@ -288,6 +288,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 404, description: 'Sales order or warehouse not found', schema: errorSchema },
       ],
     },
     DELETE: {

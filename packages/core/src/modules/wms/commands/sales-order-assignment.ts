@@ -3,14 +3,18 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, conflict, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+import {
+  isSalesOrderCancelled,
+  loadOrderViaQueryEngine,
+  reserveInventoryForConfirmedOrder,
+} from '../lib/salesOrderInventoryAutomation'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 
@@ -135,6 +139,15 @@ const assignWarehouseHandler: CommandHandler<
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
+
+    const order = await loadOrderViaQueryEngine(ctx.container, input.salesOrderId, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!order) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
+    }
 
     const existing = await loadAssignment(em, input.salesOrderId, scope)
 
