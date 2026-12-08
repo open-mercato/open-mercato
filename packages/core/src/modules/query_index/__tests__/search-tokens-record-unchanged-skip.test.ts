@@ -1,4 +1,5 @@
 import type { Kysely } from 'kysely'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { clearSearchTokenDictionaryCache, lookupSearchTokenFieldIds } from '@open-mercato/shared/lib/search/dictionary'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
@@ -856,5 +857,57 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
     expect(store.fieldLookups.some((entry) => entry.via === 'own-trx' && entry.names.includes('summary'))).toBe(true)
     expect(store.tokenRows.some((r) => r.field === summaryFieldId)).toBe(false)
     expect(store.tokenRows.some((r) => r.field === store.fields.get('l10n:pl:title'))).toBe(true)
+  })
+
+  it('fails closed without deleting existing compact tokens when encryptedFields is null or undefined, and rewrites on domain change (#11995)', async () => {
+    const store = createCompactStore()
+
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+    const plaintextRows = store.tokenRows.map((row) => ({ ...row }))
+    expect(plaintextRows.length).toBeGreaterThan(0)
+
+    // Failing closed on null/undefined encryptedFields must leave existing tokens untouched with zero DELETEs.
+    store.deleteCalls.length = 0
+    for (const missing of [null, undefined] as const) {
+      let caught: unknown
+      try {
+        await replaceSearchTokensForRecord(store.db, {
+          entityType: ENTITY_TYPE,
+          recordId: RECORD_UUID,
+          tenantId: TENANT_UUID,
+          organizationId: ORG_UUID,
+          doc: { title: '' },
+          encryptedFields: missing,
+          guardCiphertext: false,
+        })
+      } catch (err) {
+        caught = err
+      }
+      expect(isEncryptionUnavailableError(caught)).toBe(true)
+    }
+    expect(store.deleteCalls).toEqual([])
+    expect(store.tokenRows).toEqual(plaintextRows)
+
+    // Switching `title` from plaintext to encrypted produces distinct HMAC hashes, so unchanged-skip
+    // must NOT fire and stored hashes must change.
+    await replaceSearchTokensForRecord(store.db, {
+      entityType: ENTITY_TYPE,
+      recordId: RECORD_UUID,
+      tenantId: TENANT_UUID,
+      organizationId: ORG_UUID,
+      doc: { title: 'alpha widget' },
+      encryptedFields: new Set(['title']),
+      guardCiphertext: false,
+    })
+    expect(store.deleteCalls).toHaveLength(1)
+    expect(store.tokenRows.map((r) => r.token_hash)).not.toEqual(plaintextRows.map((r) => r.token_hash))
   })
 })
