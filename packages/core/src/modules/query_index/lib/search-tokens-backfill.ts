@@ -1,0 +1,1567 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { type Kysely, sql } from 'kysely'
+import type { EventBus } from '@open-mercato/events'
+import { createKmsService, resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
+import {
+  buildCustomFieldDefinitionIndexFromRows,
+  normalizeDefinitionKey,
+  selectDefinitionForRecord,
+  type CustomFieldDefinitionRow,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveSearchConfig, resolveSearchLongTextPartials } from '@open-mercato/shared/lib/search/config'
+import {
+  ensureSearchTokenEntityTypeId,
+  ensureSearchTokenFieldIds,
+  lookupSearchTokenEntityTypeId,
+  SEARCH_TOKEN_DICTIONARY_MAX_ID,
+  SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+} from '@open-mercato/shared/lib/search/dictionary'
+import { resolveEntitySearchFieldPolicy } from '@open-mercato/shared/lib/search/fieldPolicy'
+import {
+  detectSearchTokenStorageMode,
+  invalidateAllSearchTokenSchemaCaches,
+  type SearchTokenStorageMode,
+} from '@open-mercato/shared/lib/search/storageMode'
+import {
+  assertSearchTokenKeyConfigured,
+  resolveSearchTokenWriteKey,
+  SEARCH_TOKEN_SYSTEM_KEY_ID,
+  type SearchTokenKeyDeps,
+  type SearchTokenKeyMaterial,
+} from '@open-mercato/shared/lib/search/tokenKey'
+import { createTokenDocDecryptor } from './decrypt-for-tokens'
+import { buildIndexDocument, type IndexCustomFieldValue } from './document'
+import { createSearchTokenGateQueryEngine, passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
+import {
+  acquireSearchTokenShadowLock,
+  buildCompactSearchTokenRows,
+  collectNormalizedSearchTokens,
+  isSearchTokenUuid,
+  isTokenExcludedEntityType,
+  logNonUuidSearchTokenSkip,
+  replaceSearchTokensForBatch,
+  resolveEncryptedFieldsForTokenPolicy,
+  type CompactSearchTokenRow,
+  type ReplaceSearchTokensBatchItem,
+} from './search-tokens'
+import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
+import { isTenantGlobalEntityType } from './tenant-global'
+
+const logger = createLogger('query_index').child({ component: 'search-tokens-backfill' })
+
+export const SEARCH_TOKENS_MIGRATION_SENTINEL = '__migration__'
+export const SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH = 500
+export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 5
+export const SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS = 5_000
+export const SEARCH_TOKENS_DEFAULT_SWAP_RETRIES = 3
+
+const INSERT_CHUNK_SIZE = 500
+const SHADOW_INDEX_SPECS = [
+  {
+    shadowName: 'search_tokens_v2_covering_lookup_idx',
+    canonicalName: 'search_tokens_covering_lookup_idx',
+    definition: '("tenant_id", "token_hash", "entity_type") INCLUDE ("entity_id")',
+  },
+  {
+    shadowName: 'search_tokens_v2_entity_idx',
+    canonicalName: 'search_tokens_entity_idx',
+    definition: '("entity_type", "entity_id", "tenant_id")',
+  },
+  {
+    shadowName: 'search_tokens_v2_presence_idx',
+    canonicalName: 'search_tokens_presence_idx',
+    definition: '("entity_type", "tenant_id", "organization_id")',
+  },
+] as const
+
+const LEGACY_NON_PK_INDEX_RENAMES = [
+  { oldName: 'search_tokens_lookup_idx', legacyName: 'search_tokens_legacy_lookup_idx' },
+  { oldName: 'search_tokens_entity_idx', legacyName: 'search_tokens_legacy_entity_idx' },
+  { oldName: 'search_tokens_tenant_token_hash_idx', legacyName: 'search_tokens_legacy_tenant_token_hash_idx' },
+  { oldName: 'search_tokens_presence_idx', legacyName: 'search_tokens_legacy_presence_idx' },
+] as const
+
+export type SearchTokensBackfillPhase =
+  | 'dual_write'
+  | 'backfilling'
+  | 'ready_to_swap'
+  | 'completed'
+  | 'unknown'
+
+export type SearchTokensStatusReport = {
+  storageMode: SearchTokenStorageMode
+  phase: SearchTokensBackfillPhase
+  tables: {
+    hasShadowTable: boolean
+    hasLegacyTable: boolean
+  }
+  dictionary: {
+    entityTypes: { count: number; capacity: number; warning: boolean }
+    fields: { count: number; capacity: number; warning: boolean }
+  }
+  shadowIndexes: Array<{ name: string; exists: boolean; valid: boolean }>
+  backfill: {
+    totalPartitions: number
+    completedPartitions: number
+    runningPartitions: number
+    failedPartitions: number
+    pendingPartitions: number
+    processedRows: number
+  }
+  keyVersions: Array<{
+    tenantId: string | null
+    keyVersion: number
+    rowCount: number
+  }>
+}
+
+export type BackfillSearchTokensOptions = {
+  tenantId?: string | null
+  entityType?: string | null
+  partitions?: number
+  batchSize?: number
+  skipIndexes?: boolean
+  resume?: boolean
+  force?: boolean
+  kmsService?: KmsService | null
+  eventBus?: Pick<EventBus, 'emitEvent'> | null
+  onProgress?: (info: { entityType: string; partitionIndex: number; processed: number }) => void
+}
+
+export type BackfillSearchTokensResult = {
+  storageMode: SearchTokenStorageMode
+  targetTable: 'search_tokens_v2' | 'search_tokens'
+  entitiesProcessed: number
+  rowsScanned: number
+  rowsWritten: number
+  rowsSkippedLiveWrite: number
+  catchUpRowsScanned: number
+  indexesBuilt: boolean
+}
+
+export type BuildSearchTokenIndexesOptions = {
+  concurrently?: boolean
+}
+
+export type BuildSearchTokenIndexesResult = {
+  indexesBuilt: string[]
+  invalidStubsDropped: string[]
+  phase: 'ready_to_swap'
+}
+
+export type SwapSearchTokensOptions = {
+  dropLegacy?: boolean
+  lockTimeoutMs?: number
+  retries?: number
+  eventBus?: Pick<EventBus, 'emitEvent'> | null
+}
+
+export type SwapSearchTokensResult = {
+  swapped: boolean
+  legacyDropped: boolean
+  attempts: number
+  phase: 'completed'
+}
+
+export type DropLegacySearchTokensResult = {
+  dropped: boolean
+}
+
+export type RekeySearchTokensOptions = {
+  tenantId: string | null
+  entityType?: string | null
+  batchSize?: number
+  partitions?: number
+  force?: boolean
+  kmsService?: KmsService | null
+  eventBus?: Pick<EventBus, 'emitEvent'> | null
+}
+
+export type RekeySearchTokensResult = {
+  tenantId: string | null
+  targetKeyVersion: number
+  entitiesScanned: number
+  recordsScanned: number
+  recordsRekeyed: number
+}
+
+type SourceTarget = {
+  entityType: string
+  tableName: string
+  schema?: string
+  isGlobal: boolean
+  idIsUuid: boolean
+  hasTenantColumn: boolean
+  hasOrganizationColumn: boolean
+  hasDeletedColumn: boolean
+  hasUpdatedAtColumn: boolean
+}
+
+type CustomFieldRow = {
+  record_id: string
+  field_key: string
+  value_text: string | null
+  value_multiline: string | null
+  value_int: number | null
+  value_float: number | null
+  value_bool: boolean | null
+  organization_id: string | null
+  tenant_id: string | null
+}
+
+function getDb(em: EntityManager): Kysely<any> {
+  return em.getKysely<any>()
+}
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  if (size <= 0) return [items]
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size))
+  }
+  return chunks
+}
+
+function readPgErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null
+  const direct = (error as { code?: unknown }).code
+  if (typeof direct === 'string' && direct.length > 0) return direct
+  const cause = (error as { cause?: unknown }).cause
+  if (cause && typeof cause === 'object') {
+    const nested = (cause as { code?: unknown }).code
+    if (typeof nested === 'string' && nested.length > 0) return nested
+  }
+  return null
+}
+
+async function tableExistsInCurrentSchema(db: Kysely<any>, tableName: string): Promise<boolean> {
+  const result = await sql<{ exists: boolean }>`
+    select exists (
+      select 1
+      from pg_catalog.pg_class c
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = current_schema()
+        and c.relname = ${tableName}
+        and c.relkind = 'r'
+    ) as exists
+  `.execute(db)
+  return Boolean(result.rows[0]?.exists)
+}
+
+async function inspectIndexStates(
+  db: Kysely<any>,
+  indexNames: readonly string[],
+): Promise<Map<string, { exists: boolean; valid: boolean }>> {
+  const stateMap = new Map<string, { exists: boolean; valid: boolean }>()
+  for (const name of indexNames) {
+    stateMap.set(name, { exists: false, valid: false })
+  }
+  if (!indexNames.length) return stateMap
+
+  const result = await sql<{ index_name: string; is_valid: boolean }>`
+    select c.relname as index_name, i.indisvalid as is_valid
+    from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    join pg_catalog.pg_index i on i.indexrelid = c.oid
+    where n.nspname = current_schema()
+      and c.relname = any(${sql.val(Array.from(indexNames))}::text[])
+  `.execute(db)
+
+  for (const row of result.rows) {
+    stateMap.set(row.index_name, { exists: true, valid: Boolean(row.is_valid) })
+  }
+  return stateMap
+}
+
+async function getColumnTypes(db: Kysely<any>, tableName: string, schema?: string): Promise<Map<string, string>> {
+  const rows = await db
+    .selectFrom('information_schema.columns' as any)
+    .select(['column_name' as any, 'data_type' as any])
+    .where(schema ? sql<boolean>`table_schema = ${schema}` : sql<boolean>`table_schema = current_schema()`)
+    .where('table_name' as any, '=', tableName)
+    .execute() as Array<{ column_name: string; data_type: string }>
+  const map = new Map<string, string>()
+  for (const row of rows) {
+    map.set(String(row.column_name).toLowerCase(), String(row.data_type ?? '').toLowerCase())
+  }
+  return map
+}
+
+async function resolveTargetEntities(
+  em: EntityManager,
+  options: { entityType?: string | null; tenantId?: string | null },
+): Promise<SourceTarget[]> {
+  const db = getDb(em)
+  const candidates = options.entityType
+    ? [options.entityType]
+    : flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+
+  const targets: SourceTarget[] = []
+  for (const entityType of Array.from(new Set(candidates))) {
+    if (!entityType || isTokenExcludedEntityType(entityType)) continue
+    const source = resolveQueryIndexSourceTableMetadata(em, entityType)
+    if (!source?.table) continue
+    const tableName = source.tableName ?? source.table
+    const columns = await getColumnTypes(db, tableName, source.schema)
+    if (!columns.has('id')) continue
+    const idIsUuid = columns.get('id') === 'uuid'
+    const hasTenantColumn = columns.has('tenant_id')
+    const hasOrganizationColumn = columns.has('organization_id')
+    const isGlobal =
+      !hasTenantColumn
+      && !hasOrganizationColumn
+      && !source.tenantColumn
+      && !source.organizationColumn
+      && isTenantGlobalEntityType(entityType)
+    if (!hasTenantColumn && !isGlobal) continue
+    if (options.tenantId === null && !isGlobal) continue
+    if (typeof options.tenantId === 'string' && !hasTenantColumn) continue
+    targets.push({
+      entityType,
+      tableName,
+      schema: source.schema,
+      isGlobal,
+      idIsUuid,
+      hasTenantColumn,
+      hasOrganizationColumn,
+      hasDeletedColumn: columns.has('deleted_at'),
+      hasUpdatedAtColumn: columns.has('updated_at'),
+    })
+  }
+  return targets
+}
+
+async function upsertBackfillStateRow(
+  db: Kysely<any>,
+  params: {
+    entityType: string
+    partitionIndex: number
+    phase?: string
+    lastEntityId?: string | null
+    processedRows?: number
+    status?: string
+    startedAt?: Date | 'now' | null
+    completedAt?: Date | 'now' | null
+    lastError?: string | null
+  },
+): Promise<void> {
+  const phase = params.phase ?? 'backfilling'
+  const status = params.status ?? 'running'
+  const processedRows = params.processedRows ?? 0
+  const lastEntityId = params.lastEntityId ?? null
+  const lastError = params.lastError ?? null
+  const startedExpr = params.startedAt === 'now'
+    ? sql`now()`
+    : params.startedAt instanceof Date
+      ? sql`${params.startedAt}`
+      : sql`null`
+  const completedExpr = params.completedAt === 'now'
+    ? sql`now()`
+    : params.completedAt instanceof Date
+      ? sql`${params.completedAt}`
+      : sql`null`
+
+  await sql`
+    insert into "search_token_backfill_state" (
+      "entity_type",
+      "partition_index",
+      "phase",
+      "last_entity_id",
+      "processed_rows",
+      "status",
+      "started_at",
+      "updated_at",
+      "completed_at",
+      "last_error"
+    )
+    values (
+      ${params.entityType},
+      ${params.partitionIndex},
+      ${phase},
+      ${lastEntityId}::uuid,
+      ${processedRows},
+      ${status},
+      ${startedExpr},
+      now(),
+      ${completedExpr},
+      ${lastError}
+    )
+    on conflict ("entity_type", "partition_index") do update set
+      "phase" = excluded."phase",
+      "last_entity_id" = coalesce(excluded."last_entity_id", "search_token_backfill_state"."last_entity_id"),
+      "processed_rows" = excluded."processed_rows",
+      "status" = excluded."status",
+      "started_at" = coalesce(excluded."started_at", "search_token_backfill_state"."started_at"),
+      "updated_at" = now(),
+      "completed_at" = excluded."completed_at",
+      "last_error" = excluded."last_error"
+  `.execute(db)
+}
+
+async function loadBackfillDocsForChunk(params: {
+  em: EntityManager
+  db: Kysely<any>
+  target: SourceTarget
+  rows: Array<Record<string, unknown>>
+  encryption: ReturnType<typeof resolveTenantEncryptionService>
+  decryptDoc: ReturnType<typeof createTokenDocDecryptor>['decryptDoc']
+  ciphertextGuard: ReturnType<typeof createTokenDocDecryptor>['ciphertextGuard']
+  gateQueryEngine: ReturnType<typeof createSearchTokenGateQueryEngine>
+}): Promise<Array<{
+  recordId: string
+  tenantId: string | null
+  organizationId: string | null
+  doc: Record<string, unknown>
+  guardCiphertext: boolean
+  encryptedFields: Set<string> | null
+  multilineCustomFields: Set<string>
+}>> {
+  const { db, target, rows, encryption, decryptDoc, ciphertextGuard, gateQueryEngine } = params
+  if (!rows.length) return []
+
+  const recordIds = rows.map((row) => String(row.id))
+  const tenantIds = Array.from(new Set(
+    rows
+      .map((row) => (target.isGlobal || row.tenant_id == null ? null : String(row.tenant_id)))
+      .filter((id): id is string => id !== null),
+  ))
+
+  let cfRows: CustomFieldRow[] = []
+  try {
+    cfRows = await db
+      .selectFrom('custom_field_values' as any)
+      .select([
+        'record_id' as any,
+        'field_key' as any,
+        'value_text' as any,
+        'value_multiline' as any,
+        'value_int' as any,
+        'value_float' as any,
+        'value_bool' as any,
+        'organization_id' as any,
+        'tenant_id' as any,
+      ])
+      .where('entity_id' as any, '=', target.entityType)
+      .where('record_id' as any, 'in', recordIds)
+      .where('deleted_at' as any, 'is', null as any)
+      .execute() as CustomFieldRow[]
+  } catch (error) {
+    logger.warn('Failed to load custom_field_values during search-tokens backfill', {
+      entityType: target.entityType,
+      err: error,
+    })
+  }
+
+  let defIndex: ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null = null
+  let cfDefsFailed = false
+  try {
+    let defQuery = db
+      .selectFrom('custom_field_defs' as any)
+      .select(['key' as any, 'kind' as any, 'config_json' as any, 'organization_id' as any, 'tenant_id' as any, 'updated_at' as any])
+      .where('entity_id' as any, '=', target.entityType)
+      .where('is_active' as any, '=', true)
+      .where('deleted_at' as any, 'is', null as any)
+    if (tenantIds.length > 0) {
+      defQuery = defQuery.where((eb: any) => eb.or([
+        eb('tenant_id', 'in', tenantIds),
+        eb('tenant_id', 'is', null),
+      ]))
+    } else {
+      defQuery = defQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    const defRows = await defQuery.execute() as CustomFieldDefinitionRow[]
+    defIndex = buildCustomFieldDefinitionIndexFromRows(defRows)
+  } catch (error) {
+    cfDefsFailed = true
+    logger.warn('Failed to load custom_field_defs during search-tokens backfill; failing closed', {
+      entityType: target.entityType,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.backfill_cf_defs_failed',
+      attributes: { entityType: target.entityType },
+    })
+  }
+
+  const cfByRecord = new Map<string, IndexCustomFieldValue[]>()
+  for (const cf of cfRows) {
+    const bucket = cfByRecord.get(cf.record_id) ?? []
+    const value =
+      cf.value_text ??
+      cf.value_multiline ??
+      cf.value_int ??
+      cf.value_float ??
+      cf.value_bool ??
+      null
+    if (value !== null) {
+      bucket.push({
+        key: cf.field_key,
+        value,
+        organizationId: cf.organization_id,
+        tenantId: cf.tenant_id,
+      })
+      cfByRecord.set(cf.record_id, bucket)
+    }
+  }
+
+  const translationsByRecord = new Map<string, Record<string, Record<string, string>>>()
+  try {
+    const translationRows = await db
+      .selectFrom('entity_translations' as any)
+      .select(['entity_id' as any, 'translations' as any])
+      .where('entity_type' as any, '=', target.entityType)
+      .where('entity_id' as any, 'in', recordIds)
+      .execute() as Array<{ entity_id: string; translations: Record<string, Record<string, string>> | null }>
+    for (const row of translationRows) {
+      if (row.translations && typeof row.translations === 'object') {
+        translationsByRecord.set(String(row.entity_id), row.translations)
+      }
+    }
+  } catch {
+    // entity_translations may not exist in isolated test schemas
+  }
+
+  const policy = resolveEntitySearchFieldPolicy(target.entityType)
+  const indexGates = resolveSearchTokenIndexGates(target.entityType)
+  const encryptedFieldsByTenant = new Map<string, Set<string> | null>()
+
+  const prepared: Array<{
+    recordId: string
+    tenantId: string | null
+    organizationId: string | null
+    doc: Record<string, unknown>
+    guardCiphertext: boolean
+    encryptedFields: Set<string> | null
+    multilineCustomFields: Set<string>
+  }> = []
+
+  for (const row of rows) {
+    const recordId = String(row.id)
+    if (!isSearchTokenUuid(recordId)) {
+      logNonUuidSearchTokenSkip(target.entityType)
+      continue
+    }
+    const tenantId = target.isGlobal || row.tenant_id == null ? null : String(row.tenant_id)
+    const organizationId = target.isGlobal || row.organization_id == null ? null : String(row.organization_id)
+    const cfValues = cfByRecord.get(recordId) ?? []
+    const translations = translationsByRecord.get(recordId)
+    const baseDoc = buildIndexDocument(row as Record<string, unknown>, cfValues, translations ? { translations } : undefined)
+
+    let decryptedDoc: Record<string, unknown> = baseDoc
+    let guardCiphertext = false
+    try {
+      const decrypted = await decryptDoc(target.entityType, baseDoc, { tenantId, organizationId })
+      if (decrypted && typeof decrypted === 'object') decryptedDoc = decrypted
+      guardCiphertext = ciphertextGuard()
+    } catch {
+      guardCiphertext = true
+    }
+
+    if (indexGates.length > 0 && gateQueryEngine) {
+      const allowed = await passesSearchTokenIndexGates(indexGates, {
+        entityType: target.entityType,
+        recordId,
+        tenantId,
+        organizationId,
+        doc: decryptedDoc,
+        queryEngine: gateQueryEngine,
+      })
+      if (!allowed) continue
+    }
+
+    const encryptedCustomFields = cfDefsFailed ? null : new Set<string>()
+    const multilineCustomFields = new Set<string>()
+    if (!cfDefsFailed && defIndex) {
+      for (const key of Object.keys(decryptedDoc)) {
+        if (!key.startsWith('cf:')) continue
+        const bare = key.slice(3)
+        const def = selectDefinitionForRecord(defIndex, normalizeDefinitionKey(bare), organizationId, tenantId)
+        if (!def) continue
+        if (def.encrypted) encryptedCustomFields!.add(bare)
+        if (def.kind === 'multiline') multilineCustomFields.add(bare)
+      }
+    }
+
+    const tenantCacheKey = tenantId ?? '__null__'
+    let baseEncryptedFields = encryptedFieldsByTenant.get(tenantCacheKey)
+    if (baseEncryptedFields === undefined) {
+      baseEncryptedFields = await resolveEncryptedFieldsForTokenPolicy({
+        entityType: target.entityType,
+        tenantId,
+        encryption,
+        policy,
+      })
+      encryptedFieldsByTenant.set(tenantCacheKey, baseEncryptedFields)
+    }
+
+    let mergedEncryptedFields: Set<string> | null
+    if (baseEncryptedFields === null || encryptedCustomFields === null) {
+      mergedEncryptedFields = null
+    } else {
+      mergedEncryptedFields = new Set(baseEncryptedFields)
+      for (const cfKey of encryptedCustomFields) {
+        mergedEncryptedFields.add(cfKey.startsWith('cf:') ? cfKey : `cf:${cfKey}`)
+      }
+    }
+
+    prepared.push({
+      recordId,
+      tenantId,
+      organizationId,
+      doc: decryptedDoc,
+      guardCiphertext,
+      encryptedFields: mergedEncryptedFields,
+      multilineCustomFields,
+    })
+  }
+
+  return prepared
+}
+
+async function writeBackfillBatchToShadowTable(params: {
+  db: Kysely<any>
+  targetTable: 'search_tokens_v2' | 'search_tokens'
+  entityType: string
+  batchReadAt: Date
+  items: Array<{
+    recordId: string
+    tenantId: string | null
+    organizationId: string | null
+    doc: Record<string, unknown>
+    guardCiphertext: boolean
+    encryptedFields: Set<string> | null
+    multilineCustomFields: Set<string>
+  }>
+  keyDeps: SearchTokenKeyDeps
+}): Promise<{ written: number; skippedLiveWrite: number }> {
+  const { db, targetTable, entityType, batchReadAt, items, keyDeps } = params
+  if (!items.length) return { written: 0, skippedLiveWrite: 0 }
+
+  const config = resolveSearchConfig()
+  if (!config.enabled) return { written: 0, skippedLiveWrite: 0 }
+  const policy = resolveEntitySearchFieldPolicy(entityType, config)
+  const longTextPartials = resolveSearchLongTextPartials(config)
+
+  const entityTypeId = await ensureSearchTokenEntityTypeId(db, entityType)
+
+  const collectedByItem: Array<{
+    recordId: string
+    tenantId: string | null
+    organizationId: string | null
+    tokens: ReturnType<typeof collectNormalizedSearchTokens>
+  }> = []
+  const fieldNames = new Set<string>()
+  const keyByTenant = new Map<string, SearchTokenKeyMaterial>()
+
+  for (const item of items) {
+    const tokens = collectNormalizedSearchTokens({
+      entityType,
+      doc: item.doc,
+      config,
+      policy,
+      longTextPartials,
+      guardCiphertext: item.guardCiphertext,
+      encryptedFields: item.encryptedFields,
+      multilineCustomFields: item.multilineCustomFields,
+    })
+    for (const entry of tokens) fieldNames.add(entry.field)
+    collectedByItem.push({
+      recordId: item.recordId,
+      tenantId: item.tenantId,
+      organizationId: item.organizationId,
+      tokens,
+    })
+  }
+
+  const fieldIdMap = fieldNames.size > 0
+    ? await ensureSearchTokenFieldIds(db, fieldNames)
+    : new Map<string, number>()
+
+  for (const item of collectedByItem) {
+    const scopeKey = item.tenantId ?? '__null__'
+    if (!keyByTenant.has(scopeKey)) {
+      const material = await resolveSearchTokenWriteKey({ tenantId: item.tenantId }, keyDeps)
+      keyByTenant.set(scopeKey, material)
+    }
+  }
+
+  const allEntityIds = Array.from(new Set(collectedByItem.map((item) => item.recordId))).sort()
+  const useShadowLock = targetTable === 'search_tokens_v2'
+
+  return await db.transaction().execute(async (trx) => {
+    if (useShadowLock) {
+      for (const entityId of allEntityIds) {
+        await acquireSearchTokenShadowLock(trx, entityTypeId, entityId)
+      }
+    }
+
+    const existingRows = await sql<{ entity_id: string; max_created_at: Date | string }>`
+      select entity_id::text as entity_id, max(created_at) as max_created_at
+      from ${sql.table(targetTable)}
+      where entity_type = ${entityTypeId}
+        and entity_id = any(${sql.val(allEntityIds)}::uuid[])
+      group by entity_id
+    `.execute(trx)
+
+    const liveWinnerIds = new Set<string>()
+    const staleExistingIds: string[] = []
+    const batchReadMs = batchReadAt.getTime()
+    for (const row of existingRows.rows) {
+      const existingMs = new Date(row.max_created_at).getTime()
+      if (useShadowLock && Number.isFinite(existingMs) && existingMs >= batchReadMs) {
+        liveWinnerIds.add(row.entity_id)
+      } else {
+        staleExistingIds.push(row.entity_id)
+      }
+    }
+
+    if (staleExistingIds.length > 0) {
+      await sql`
+        delete from ${sql.table(targetTable)}
+        where entity_type = ${entityTypeId}
+          and entity_id = any(${sql.val(staleExistingIds)}::uuid[])
+      `.execute(trx)
+    }
+
+    const rowsToInsert: CompactSearchTokenRow[] = []
+    let writtenRecords = 0
+    for (const item of collectedByItem) {
+      if (liveWinnerIds.has(item.recordId)) continue
+      writtenRecords += 1
+      if (!item.tokens.length) continue
+      const keyMaterial = keyByTenant.get(item.tenantId ?? '__null__')!
+      const compactRows = buildCompactSearchTokenRows({
+        entityTypeId,
+        recordId: item.recordId,
+        tenantId: item.tenantId,
+        organizationId: item.organizationId,
+        normalizedTokens: item.tokens,
+        fieldIdMap,
+        keyMaterial,
+      })
+      rowsToInsert.push(...compactRows)
+    }
+
+    for (const batch of chunkArray(rowsToInsert, INSERT_CHUNK_SIZE)) {
+      if (!batch.length) continue
+      await trx.insertInto(targetTable as any).values(batch as any).execute()
+    }
+
+    return {
+      written: writtenRecords,
+      skippedLiveWrite: liveWinnerIds.size,
+    }
+  })
+}
+
+async function selectDbNow(db: Kysely<any>): Promise<Date> {
+  const result = await sql<{ now: Date | string }>`select now() as now`.execute(db)
+  return new Date(result.rows[0]?.now ?? Date.now())
+}
+
+export async function getSearchTokensStatus(
+  em: EntityManager,
+  options?: { tenantId?: string | null },
+): Promise<SearchTokensStatusReport> {
+  const db = getDb(em)
+  const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+  const [hasShadowTable, hasLegacyTable] = await Promise.all([
+    tableExistsInCurrentSchema(db, 'search_tokens_v2'),
+    tableExistsInCurrentSchema(db, 'search_tokens_legacy'),
+  ])
+
+  const [entityTypeCountRes, fieldCountRes] = await Promise.all([
+    sql<{ count: string | number }>`select count(*) as count from "search_token_entity_types"`.execute(db).catch(() => ({ rows: [{ count: 0 }] })),
+    sql<{ count: string | number }>`select count(*) as count from "search_token_fields"`.execute(db).catch(() => ({ rows: [{ count: 0 }] })),
+  ])
+  const entityTypeCount = Number(entityTypeCountRes.rows[0]?.count ?? 0)
+  const fieldCount = Number(fieldCountRes.rows[0]?.count ?? 0)
+
+  const stateRows = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['entity_type' as any, 'partition_index' as any, 'phase' as any, 'status' as any, 'processed_rows' as any])
+    .execute()
+    .catch(() => []) as Array<{
+      entity_type: string
+      partition_index: number
+      phase: string
+      status: string
+      processed_rows: string | number
+    }>
+
+  let phase: SearchTokensBackfillPhase = storageMode === 'compact_v2' ? 'completed' : 'unknown'
+  let totalPartitions = 0
+  let completedPartitions = 0
+  let runningPartitions = 0
+  let failedPartitions = 0
+  let pendingPartitions = 0
+  let processedRows = 0
+
+  for (const row of stateRows) {
+    if (row.entity_type === SEARCH_TOKENS_MIGRATION_SENTINEL) {
+      if (
+        row.phase === 'dual_write'
+        || row.phase === 'backfilling'
+        || row.phase === 'ready_to_swap'
+        || row.phase === 'completed'
+      ) {
+        phase = row.phase
+      }
+      continue
+    }
+    totalPartitions += 1
+    processedRows += Number(row.processed_rows ?? 0)
+    if (row.status === 'completed') completedPartitions += 1
+    else if (row.status === 'running') runningPartitions += 1
+    else if (row.status === 'failed') failedPartitions += 1
+    else pendingPartitions += 1
+  }
+
+  const shadowIndexMap = hasShadowTable
+    ? await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
+    : new Map<string, { exists: boolean; valid: boolean }>()
+  const shadowIndexes = SHADOW_INDEX_SPECS.map((spec) => {
+    const info = shadowIndexMap.get(spec.shadowName)
+    return {
+      name: spec.shadowName,
+      exists: info?.exists ?? false,
+      valid: info?.valid ?? false,
+    }
+  })
+
+  const keyVersionTable = storageMode === 'compact_v2'
+    ? 'search_tokens'
+    : hasShadowTable
+      ? 'search_tokens_v2'
+      : null
+  const keyVersions: SearchTokensStatusReport['keyVersions'] = []
+  if (keyVersionTable) {
+    const tenantFilter = options?.tenantId !== undefined
+      ? options.tenantId === null
+        ? sql`where tenant_id is null`
+        : sql`where tenant_id = ${options.tenantId}`
+      : sql``
+    const versionResult = await sql<{
+      tenant_id: string | null
+      key_version: number
+      row_count: string | number
+    }>`
+      select tenant_id::text as tenant_id, key_version, count(*) as row_count
+      from ${sql.table(keyVersionTable)}
+      ${tenantFilter}
+      group by tenant_id, key_version
+      order by tenant_id nulls first, key_version asc
+    `.execute(db).catch(() => ({ rows: [] }))
+
+    for (const row of versionResult.rows) {
+      keyVersions.push({
+        tenantId: row.tenant_id ?? null,
+        keyVersion: Number(row.key_version),
+        rowCount: Number(row.row_count),
+      })
+    }
+  }
+
+  return {
+    storageMode,
+    phase,
+    tables: {
+      hasShadowTable,
+      hasLegacyTable,
+    },
+    dictionary: {
+      entityTypes: {
+        count: entityTypeCount,
+        capacity: SEARCH_TOKEN_DICTIONARY_MAX_ID,
+        warning: entityTypeCount >= SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+      },
+      fields: {
+        count: fieldCount,
+        capacity: SEARCH_TOKEN_DICTIONARY_MAX_ID,
+        warning: fieldCount >= SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+      },
+    },
+    shadowIndexes,
+    backfill: {
+      totalPartitions,
+      completedPartitions,
+      runningPartitions,
+      failedPartitions,
+      pendingPartitions,
+      processedRows,
+    },
+    keyVersions,
+  }
+}
+
+export async function backfillSearchTokens(
+  em: EntityManager,
+  options: BackfillSearchTokensOptions = {},
+): Promise<BackfillSearchTokensResult> {
+  const db = getDb(em)
+  const kmsService = options.kmsService ?? createKmsService()
+  assertSearchTokenKeyConfigured(kmsService)
+
+  const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+  const hasShadowTable = await tableExistsInCurrentSchema(db, 'search_tokens_v2')
+  let targetTable: 'search_tokens_v2' | 'search_tokens'
+  if (storageMode === 'legacy_v1_with_shadow' && hasShadowTable) {
+    targetTable = 'search_tokens_v2'
+  } else if (storageMode === 'compact_v2') {
+    if (!options.force) {
+      throw new Error(
+        '[internal] search_tokens is already in compact_v2 mode; pass --force to rebuild compact tokens in place or use search-tokens:rekey for key rotation.',
+      )
+    }
+    targetTable = 'search_tokens'
+  } else {
+    throw new Error(
+      '[internal] search_tokens_v2 shadow table does not exist. Run database migrations before running search-tokens:backfill.',
+    )
+  }
+
+  const encryption = resolveTenantEncryptionService(em as any)
+  const keyDeps: SearchTokenKeyDeps = { encryptionService: encryption, kmsService }
+
+  // Ensure the system search-token key is provisioned on Vault / strict explicit KMS drivers
+  // before scanning platform-wide global entities (`tenant_id IS NULL`).
+  if (kmsService && typeof kmsService.isHealthy === 'function' && kmsService.isHealthy()) {
+    try {
+      await resolveWriteDek(kmsService, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
+    } catch (error) {
+      logger.warn('Could not pre-provision system search-token DEK via KMS; continuing with configured fallback', {
+        err: error,
+      })
+    }
+  }
+
+  const partitions = Math.max(1, Math.floor(options.partitions ?? SEARCH_TOKENS_DEFAULT_PARTITIONS))
+  const batchSize = Math.max(1, Math.floor(options.batchSize ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH))
+  const targets = await resolveTargetEntities(em, {
+    entityType: options.entityType,
+    tenantId: options.tenantId,
+  })
+
+  const backfillStartedAt = await selectDbNow(db)
+  if (targetTable === 'search_tokens_v2') {
+    await upsertBackfillStateRow(db, {
+      entityType: SEARCH_TOKENS_MIGRATION_SENTINEL,
+      partitionIndex: 0,
+      phase: 'backfilling',
+      status: 'running',
+      startedAt: backfillStartedAt,
+      completedAt: null,
+      lastError: null,
+    })
+  }
+
+  const dekKeyCache = new Map<string | null, string | null>()
+  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache)
+  const gateQueryEngine = createSearchTokenGateQueryEngine(em)
+
+  let rowsScanned = 0
+  let rowsWritten = 0
+  let rowsSkippedLiveWrite = 0
+  let catchUpRowsScanned = 0
+
+  for (const target of targets) {
+    const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
+
+    for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
+      const existingState = await db
+        .selectFrom('search_token_backfill_state' as any)
+        .select(['last_entity_id' as any, 'processed_rows' as any, 'status' as any])
+        .where('entity_type' as any, '=', target.entityType)
+        .where('partition_index' as any, '=', partitionIndex)
+        .executeTakeFirst() as {
+          last_entity_id: string | null
+          processed_rows: string | number
+          status: string
+        } | undefined
+
+      if (existingState?.status === 'completed' && !options.force) {
+        continue
+      }
+
+      let cursorId: string | null =
+        options.resume !== false && !options.force && existingState?.last_entity_id
+          ? String(existingState.last_entity_id)
+          : null
+      let partitionProcessed =
+        options.resume !== false && !options.force && existingState?.processed_rows
+          ? Number(existingState.processed_rows)
+          : 0
+
+      await upsertBackfillStateRow(db, {
+        entityType: target.entityType,
+        partitionIndex,
+        phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
+        lastEntityId: cursorId,
+        processedRows: partitionProcessed,
+        status: 'running',
+        startedAt: 'now',
+        completedAt: null,
+        lastError: null,
+      })
+
+      try {
+        while (true) {
+          const batchReadAt = await selectDbNow(db)
+          let query = db
+            .selectFrom(qualifiedTable as any)
+            .selectAll()
+            .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
+            .limit(batchSize)
+
+          if (cursorId !== null) {
+            query = target.idIsUuid
+              ? query.where('id' as any, '>', cursorId)
+              : query.where(sql<boolean>`"id"::text > ${cursorId}`)
+          }
+          if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
+            query = query.where('tenant_id' as any, '=', options.tenantId)
+          }
+          if (target.hasDeletedColumn) {
+            query = query.where('deleted_at' as any, 'is', null as any)
+          }
+          if (partitions > 1) {
+            query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)), ${partitions}) = ${partitionIndex}`)
+          }
+
+          const rows = await query.execute() as Array<Record<string, unknown>>
+          if (!rows.length) break
+
+          const lastId = String(rows[rows.length - 1]!.id)
+          const prepared = await loadBackfillDocsForChunk({
+            em,
+            db,
+            target,
+            rows,
+            encryption,
+            decryptDoc,
+            ciphertextGuard,
+            gateQueryEngine,
+          })
+
+          const writeResult = await writeBackfillBatchToShadowTable({
+            db,
+            targetTable,
+            entityType: target.entityType,
+            batchReadAt,
+            items: prepared,
+            keyDeps,
+          })
+
+          rowsScanned += rows.length
+          rowsWritten += writeResult.written
+          rowsSkippedLiveWrite += writeResult.skippedLiveWrite
+          partitionProcessed += rows.length
+          cursorId = isSearchTokenUuid(lastId) ? lastId : cursorId
+
+          await upsertBackfillStateRow(db, {
+            entityType: target.entityType,
+            partitionIndex,
+            phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
+            lastEntityId: cursorId,
+            processedRows: partitionProcessed,
+            status: 'running',
+            completedAt: null,
+            lastError: null,
+          })
+
+          options.onProgress?.({
+            entityType: target.entityType,
+            partitionIndex,
+            processed: partitionProcessed,
+          })
+
+          if (rows.length < batchSize) break
+        }
+
+        await upsertBackfillStateRow(db, {
+          entityType: target.entityType,
+          partitionIndex,
+          phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
+          lastEntityId: cursorId,
+          processedRows: partitionProcessed,
+          status: 'completed',
+          completedAt: 'now',
+          lastError: null,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        await upsertBackfillStateRow(db, {
+          entityType: target.entityType,
+          partitionIndex,
+          phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
+          lastEntityId: cursorId,
+          processedRows: partitionProcessed,
+          status: 'failed',
+          completedAt: null,
+          lastError: message.slice(0, 1000),
+        }).catch(() => undefined)
+        throw error
+      }
+    }
+  }
+
+  // Bounded keyset-paginated final catch-up sweep for entities updated since backfillStartedAt.
+  if (targetTable === 'search_tokens_v2') {
+    for (const target of targets) {
+      if (!target.hasUpdatedAtColumn) continue
+      const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
+      let catchUpCursor: string | null = null
+      while (true) {
+        const batchReadAt = await selectDbNow(db)
+        let query = db
+          .selectFrom(qualifiedTable as any)
+          .selectAll()
+          .where('updated_at' as any, '>=', backfillStartedAt)
+          .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
+          .limit(batchSize)
+
+        if (catchUpCursor !== null) {
+          query = target.idIsUuid
+            ? query.where('id' as any, '>', catchUpCursor)
+            : query.where(sql<boolean>`"id"::text > ${catchUpCursor}`)
+        }
+        if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
+          query = query.where('tenant_id' as any, '=', options.tenantId)
+        }
+        if (target.hasDeletedColumn) {
+          query = query.where('deleted_at' as any, 'is', null as any)
+        }
+
+        const rows = await query.execute() as Array<Record<string, unknown>>
+        if (!rows.length) break
+        catchUpCursor = String(rows[rows.length - 1]!.id)
+        catchUpRowsScanned += rows.length
+
+        const prepared = await loadBackfillDocsForChunk({
+          em,
+          db,
+          target,
+          rows,
+          encryption,
+          decryptDoc,
+          ciphertextGuard,
+          gateQueryEngine,
+        })
+        const writeResult = await writeBackfillBatchToShadowTable({
+          db,
+          targetTable,
+          entityType: target.entityType,
+          batchReadAt,
+          items: prepared,
+          keyDeps,
+        })
+        rowsWritten += writeResult.written
+        rowsSkippedLiveWrite += writeResult.skippedLiveWrite
+        if (rows.length < batchSize) break
+      }
+    }
+  }
+
+  let indexesBuilt = false
+  if (targetTable === 'search_tokens_v2' && options.skipIndexes !== true) {
+    await buildSearchTokenIndexes(em, { concurrently: true })
+    indexesBuilt = true
+  }
+
+  return {
+    storageMode,
+    targetTable,
+    entitiesProcessed: targets.length,
+    rowsScanned,
+    rowsWritten,
+    rowsSkippedLiveWrite,
+    catchUpRowsScanned,
+    indexesBuilt,
+  }
+}
+
+export async function buildSearchTokenIndexes(
+  em: EntityManager,
+  options: BuildSearchTokenIndexesOptions = {},
+): Promise<BuildSearchTokenIndexesResult> {
+  const db = getDb(em)
+  const concurrently = options.concurrently !== false
+
+  const hasShadow = await tableExistsInCurrentSchema(db, 'search_tokens_v2')
+  if (!hasShadow) {
+    throw new Error('[internal] Cannot build shadow indexes: table search_tokens_v2 does not exist.')
+  }
+
+  const indexStates = await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
+  const invalidStubsDropped: string[] = []
+  const indexesBuilt: string[] = []
+
+  for (const spec of SHADOW_INDEX_SPECS) {
+    const state = indexStates.get(spec.shadowName)
+    if (state?.exists && state.valid) {
+      continue
+    }
+    if (state?.exists && !state.valid) {
+      // Drop invalid build stub non-blockingly outside any transaction.
+      await sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS "${spec.shadowName}"`).execute(db)
+      invalidStubsDropped.push(spec.shadowName)
+    }
+    const concurrentlySql = concurrently ? ' CONCURRENTLY' : ''
+    await sql.raw(
+      `CREATE INDEX${concurrentlySql} IF NOT EXISTS "${spec.shadowName}" ON "search_tokens_v2" ${spec.definition}`,
+    ).execute(db)
+    indexesBuilt.push(spec.shadowName)
+  }
+
+  const verifiedStates = await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
+  for (const spec of SHADOW_INDEX_SPECS) {
+    const verified = verifiedStates.get(spec.shadowName)
+    if (!verified?.exists || !verified.valid) {
+      throw new Error(
+        `[internal] Shadow index "${spec.shadowName}" is missing or invalid after build; re-run search-tokens:build-indexes.`,
+      )
+    }
+  }
+
+  await sql.raw('ANALYZE "search_tokens_v2"').execute(db)
+
+  await upsertBackfillStateRow(db, {
+    entityType: SEARCH_TOKENS_MIGRATION_SENTINEL,
+    partitionIndex: 0,
+    phase: 'ready_to_swap',
+    status: 'completed',
+    completedAt: 'now',
+    lastError: null,
+  })
+
+  return {
+    indexesBuilt,
+    invalidStubsDropped,
+    phase: 'ready_to_swap',
+  }
+}
+
+export async function swapSearchTokensTables(
+  em: EntityManager,
+  options: SwapSearchTokensOptions = {},
+): Promise<SwapSearchTokensResult> {
+  const db = getDb(em)
+  const lockTimeoutMs = Math.max(100, Math.floor(options.lockTimeoutMs ?? SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS))
+  const retries = Math.max(1, Math.floor(options.retries ?? SEARCH_TOKENS_DEFAULT_SWAP_RETRIES))
+
+  const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+  if (storageMode !== 'legacy_v1_with_shadow') {
+    throw new Error(
+      `[internal] Cannot swap search_tokens tables: expected storageMode "legacy_v1_with_shadow" but found "${storageMode}".`,
+    )
+  }
+
+  const sentinel = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['phase' as any])
+    .where('entity_type' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .where('partition_index' as any, '=', 0)
+    .executeTakeFirst() as { phase: string } | undefined
+  if (sentinel?.phase !== 'ready_to_swap') {
+    throw new Error(
+      `[internal] Cannot swap search_tokens tables: migration phase is "${sentinel?.phase ?? 'missing'}", expected "ready_to_swap". Run search-tokens:build-indexes first.`,
+    )
+  }
+
+  const hasLegacy = await tableExistsInCurrentSchema(db, 'search_tokens_legacy')
+  if (hasLegacy) {
+    throw new Error(
+      '[internal] Cannot swap search_tokens tables: "search_tokens_legacy" already exists. Drop or archive it before swapping.',
+    )
+  }
+
+  const indexStates = await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
+  for (const spec of SHADOW_INDEX_SPECS) {
+    const state = indexStates.get(spec.shadowName)
+    if (!state?.exists || !state.valid) {
+      throw new Error(
+        `[internal] Cannot swap search_tokens tables: required index "${spec.shadowName}" is missing or invalid.`,
+      )
+    }
+  }
+
+  let attempts = 0
+  let lastError: unknown = null
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    attempts = attempt
+    try {
+      await db.transaction().execute(async (trx) => {
+        await sql.raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`).execute(trx)
+        await sql.raw('LOCK TABLE "search_tokens", "search_tokens_v2" IN ACCESS EXCLUSIVE MODE').execute(trx)
+        await sql.raw('ALTER TABLE "search_tokens" RENAME TO "search_tokens_legacy"').execute(trx)
+
+        const pkCheck = await sql<{ exists: boolean }>`
+          select exists (
+            select 1
+            from pg_catalog.pg_constraint con
+            join pg_catalog.pg_class rel on rel.oid = con.conrelid
+            join pg_catalog.pg_namespace nsp on nsp.oid = rel.relnamespace
+            where nsp.nspname = current_schema()
+              and rel.relname = 'search_tokens_legacy'
+              and con.conname = 'search_tokens_pkey'
+          ) as exists
+        `.execute(trx)
+        if (pkCheck.rows[0]?.exists) {
+          await sql.raw(
+            'ALTER TABLE "search_tokens_legacy" RENAME CONSTRAINT "search_tokens_pkey" TO "search_tokens_legacy_pkey"',
+          ).execute(trx)
+        }
+
+        for (const rename of LEGACY_NON_PK_INDEX_RENAMES) {
+          await sql.raw(
+            `ALTER INDEX IF EXISTS "${rename.oldName}" RENAME TO "${rename.legacyName}"`,
+          ).execute(trx)
+        }
+
+        await sql.raw('ALTER TABLE "search_tokens_v2" RENAME TO "search_tokens"').execute(trx)
+        for (const spec of SHADOW_INDEX_SPECS) {
+          await sql.raw(
+            `ALTER INDEX "${spec.shadowName}" RENAME TO "${spec.canonicalName}"`,
+          ).execute(trx)
+        }
+
+        await upsertBackfillStateRow(trx, {
+          entityType: SEARCH_TOKENS_MIGRATION_SENTINEL,
+          partitionIndex: 0,
+          phase: 'completed',
+          status: 'completed',
+          completedAt: 'now',
+          lastError: null,
+        })
+      })
+      lastError = null
+      break
+    } catch (error) {
+      lastError = error
+      const pgCode = readPgErrorCode(error)
+      if (pgCode === '55P03' && attempt < retries) {
+        logger.warn('search_tokens swap hit lock_timeout; retrying', { attempt, retries, lockTimeoutMs })
+        await new Promise((resolve) => setTimeout(resolve, 250 * attempt))
+        continue
+      }
+      throw error
+    }
+  }
+
+  if (lastError) throw lastError
+
+  invalidateAllSearchTokenSchemaCaches()
+
+  let legacyDropped = false
+  if (options.dropLegacy) {
+    await sql.raw('DROP TABLE IF EXISTS "search_tokens_legacy"').execute(db)
+    legacyDropped = true
+  }
+
+  if (options.eventBus) {
+    try {
+      await options.eventBus.emitEvent('query_index.search_token.swapped', {
+        legacyDropped,
+        attempts,
+        swappedAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      logger.warn('Failed to emit query_index.search_token.swapped event', { err: error })
+    }
+  }
+
+  return {
+    swapped: true,
+    legacyDropped,
+    attempts,
+    phase: 'completed',
+  }
+}
+
+export async function dropLegacySearchTokensTable(
+  em: EntityManager,
+): Promise<DropLegacySearchTokensResult> {
+  const db = getDb(em)
+  const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+  if (storageMode !== 'compact_v2') {
+    throw new Error(
+      `[internal] Refusing to drop search_tokens_legacy while storageMode is "${storageMode}" (must be "compact_v2").`,
+    )
+  }
+
+  const sentinel = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['phase' as any])
+    .where('entity_type' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .where('partition_index' as any, '=', 0)
+    .executeTakeFirst() as { phase: string } | undefined
+  if (sentinel && sentinel.phase !== 'completed') {
+    throw new Error(
+      `[internal] Refusing to drop search_tokens_legacy while migration phase is "${sentinel.phase}" (must be "completed").`,
+    )
+  }
+
+  const existed = await tableExistsInCurrentSchema(db, 'search_tokens_legacy')
+  if (!existed) return { dropped: false }
+
+  await sql.raw('DROP TABLE IF EXISTS "search_tokens_legacy"').execute(db)
+  return { dropped: true }
+}
+
+export async function rekeySearchTokens(
+  em: EntityManager,
+  options: RekeySearchTokensOptions,
+): Promise<RekeySearchTokensResult> {
+  const db = getDb(em)
+  const kmsService = options.kmsService ?? createKmsService()
+  assertSearchTokenKeyConfigured(kmsService)
+
+  const storageMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+  if (storageMode !== 'compact_v2') {
+    throw new Error(
+      `[internal] search-tokens:rekey requires compact_v2 storage mode (current mode: "${storageMode}").`,
+    )
+  }
+
+  const encryption = resolveTenantEncryptionService(em as any)
+  const keyDeps: SearchTokenKeyDeps = { encryptionService: encryption, kmsService }
+  const writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
+  const targetKeyVersion = writeKey.keyVersion
+
+  const batchSize = Math.max(1, Math.floor(options.batchSize ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH))
+  const partitions = Math.max(1, Math.floor(options.partitions ?? SEARCH_TOKENS_DEFAULT_PARTITIONS))
+  const targets = await resolveTargetEntities(em, {
+    entityType: options.entityType,
+    tenantId: options.tenantId,
+  })
+
+  const dekKeyCache = new Map<string | null, string | null>()
+  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache)
+  const gateQueryEngine = createSearchTokenGateQueryEngine(em)
+
+  let recordsScanned = 0
+  let recordsRekeyed = 0
+
+  for (const target of targets) {
+    const entityTypeId = await lookupSearchTokenEntityTypeId(db, target.entityType)
+    if (!options.force && entityTypeId === null) continue
+
+    const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
+
+    for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
+      let cursorId: string | null = null
+      while (true) {
+        let query = db
+          .selectFrom(qualifiedTable as any)
+          .selectAll()
+          .orderBy(target.idIsUuid ? ('id' as any) : sql`"id"::text`, 'asc')
+          .limit(batchSize)
+
+        if (cursorId !== null) {
+          query = target.idIsUuid
+            ? query.where('id' as any, '>', cursorId)
+            : query.where(sql<boolean>`"id"::text > ${cursorId}`)
+        }
+        if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
+          query = query.where('tenant_id' as any, '=', options.tenantId)
+        }
+        if (target.hasDeletedColumn) {
+          query = query.where('deleted_at' as any, 'is', null as any)
+        }
+        if (partitions > 1) {
+          query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)), ${partitions}) = ${partitionIndex}`)
+        }
+
+        const rows = await query.execute() as Array<Record<string, unknown>>
+        if (!rows.length) break
+        cursorId = String(rows[rows.length - 1]!.id)
+        recordsScanned += rows.length
+
+        let rowsToRewrite = rows
+        if (!options.force && entityTypeId !== null) {
+          const uuidIds = rows
+            .map((row) => String(row.id))
+            .filter((id) => isSearchTokenUuid(id))
+          if (!uuidIds.length) {
+            if (rows.length < batchSize) break
+            continue
+          }
+          const tenantPredicate = options.tenantId === null
+            ? sql<boolean>`tenant_id is null`
+            : sql<boolean>`tenant_id = ${options.tenantId}`
+          const staleResult = await sql<{ entity_id: string }>`
+            select distinct entity_id::text as entity_id
+            from "search_tokens"
+            where entity_type = ${entityTypeId}
+              and ${tenantPredicate}
+              and entity_id = any(${sql.val(uuidIds)}::uuid[])
+              and key_version <> ${targetKeyVersion}
+          `.execute(db)
+          const staleSet = new Set(staleResult.rows.map((row) => row.entity_id))
+          if (!staleSet.size) {
+            if (rows.length < batchSize) break
+            continue
+          }
+          rowsToRewrite = rows.filter((row) => staleSet.has(String(row.id)))
+        }
+
+        const prepared = await loadBackfillDocsForChunk({
+          em,
+          db,
+          target,
+          rows: rowsToRewrite,
+          encryption,
+          decryptDoc,
+          ciphertextGuard,
+          gateQueryEngine,
+        })
+
+        const payloads: ReplaceSearchTokensBatchItem[] = prepared.map((item) => ({
+          entityType: target.entityType,
+          recordId: item.recordId,
+          tenantId: item.tenantId,
+          organizationId: item.organizationId,
+          doc: item.doc,
+          guardCiphertext: item.guardCiphertext,
+          encryptedFields: item.encryptedFields,
+          multilineCustomFields: item.multilineCustomFields,
+          keyDeps,
+        }))
+
+        if (payloads.length > 0) {
+          await replaceSearchTokensForBatch(db, payloads)
+          recordsRekeyed += payloads.length
+        }
+
+        if (rows.length < batchSize) break
+      }
+    }
+  }
+
+  if (options.eventBus) {
+    try {
+      await options.eventBus.emitEvent('query_index.search_token.rekeyed', {
+        tenantId: options.tenantId,
+        targetKeyVersion,
+        recordsRekeyed,
+        rekeyedAt: new Date().toISOString(),
+      })
+    } catch (error) {
+      logger.warn('Failed to emit query_index.search_token.rekeyed event', { err: error })
+    }
+  }
+
+  return {
+    tenantId: options.tenantId,
+    targetKeyVersion,
+    entitiesScanned: targets.length,
+    recordsScanned,
+    recordsRekeyed,
+  }
+}

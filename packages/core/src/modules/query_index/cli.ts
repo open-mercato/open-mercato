@@ -44,6 +44,21 @@ import { purgeIndexScope } from './lib/purge'
 import { refreshCoverageSnapshot } from './lib/coverage'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
 import type { VectorIndexService } from '@open-mercato/search/vector'
+import type { EventBus } from '@open-mercato/events'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { SearchTokenKeyConfigurationError } from '@open-mercato/shared/lib/search/tokenKey'
+import {
+  backfillSearchTokens,
+  buildSearchTokenIndexes,
+  dropLegacySearchTokensTable,
+  getSearchTokensStatus,
+  rekeySearchTokens,
+  swapSearchTokensTables,
+  SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH,
+  SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS,
+  SEARCH_TOKENS_DEFAULT_PARTITIONS,
+  SEARCH_TOKENS_DEFAULT_SWAP_RETRIES,
+} from './lib/search-tokens-backfill'
 
 type ParsedArgs = Record<string, string | boolean>
 
@@ -1215,4 +1230,276 @@ const purge: ModuleCli = {
   },
 }
 
-export default [rebuild, rebuildAll, reindex, purge]
+const searchTokensStatus: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance',
+  command: 'search-tokens:status',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const jsonOutput = flagEnabled(args, 'json')
+    const tenantId = tenantArg === 'null' ? null : tenantArg
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      const report = await getSearchTokensStatus(em, { tenantId })
+      if (jsonOutput) {
+        console.log(JSON.stringify(report, null, 2))
+        return
+      }
+      console.log(`Storage mode: ${report.storageMode}`)
+      console.log(`Migration phase: ${report.phase}`)
+      console.log(
+        `Tables: search_tokens_v2=${report.tables.hasShadowTable ? 'present' : 'absent'}, ` +
+        `search_tokens_legacy=${report.tables.hasLegacyTable ? 'present' : 'absent'}`,
+      )
+      const entityWarn = report.dictionary.entityTypes.warning ? ' [WARNING: nearing smallint capacity]' : ''
+      const fieldWarn = report.dictionary.fields.warning ? ' [WARNING: nearing smallint capacity]' : ''
+      console.log(
+        `Dictionaries: entity_types=${report.dictionary.entityTypes.count}/${report.dictionary.entityTypes.capacity}${entityWarn}, ` +
+        `fields=${report.dictionary.fields.count}/${report.dictionary.fields.capacity}${fieldWarn}`,
+      )
+      console.log(
+        `Backfill partitions: completed=${report.backfill.completedPartitions}/${report.backfill.totalPartitions}, ` +
+        `running=${report.backfill.runningPartitions}, failed=${report.backfill.failedPartitions}, ` +
+        `processedRows=${report.backfill.processedRows}`,
+      )
+      if (report.tables.hasShadowTable) {
+        const indexSummary = report.shadowIndexes
+          .map((idx) => `${idx.name}:${idx.exists ? (idx.valid ? 'valid' : 'INVALID') : 'missing'}`)
+          .join(', ')
+        console.log(`Shadow indexes: ${indexSummary}`)
+      }
+      if (report.keyVersions.length > 0) {
+        console.log('Key versions:')
+        for (const entry of report.keyVersions) {
+          console.log(`  tenant=${entry.tenantId ?? '<global>'} key_version=${entry.keyVersion} rows=${entry.rowCount}`)
+        }
+      } else {
+        console.log('Key versions: (no compact token rows)')
+      }
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+const searchTokensBackfill: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance',
+  command: 'search-tokens:backfill',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const tenantId = tenantArg === 'null' ? null : tenantArg
+    const entityType = stringOption(args, 'entity', 'entityType')
+    const partitions = toPositiveInt(numberOption(args, 'partitions', 'p')) ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const batchSize = toPositiveInt(numberOption(args, 'batch', 'batchSize')) ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
+    const skipIndexes = flagEnabled(args, 'skip-indexes', 'skipIndexes')
+    const resume = args.resume !== undefined ? flagEnabled(args, 'resume') : true
+    const force = flagEnabled(args, 'force')
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      let kmsService: KmsService | null = null
+      try {
+        kmsService = container.resolve('kmsService') as KmsService
+      } catch {
+        kmsService = null
+      }
+      let eventBus: Pick<EventBus, 'emitEvent'> | null = null
+      try {
+        eventBus = container.resolve('eventBus') as Pick<EventBus, 'emitEvent'>
+      } catch {
+        eventBus = null
+      }
+
+      const result = await backfillSearchTokens(em, {
+        tenantId,
+        entityType,
+        partitions,
+        batchSize,
+        skipIndexes,
+        resume,
+        force,
+        kmsService,
+        eventBus,
+      })
+      console.log(
+        `Search tokens backfill complete (target=${result.targetTable}, entities=${result.entitiesProcessed}, ` +
+        `scanned=${result.rowsScanned}, written=${result.rowsWritten}, ` +
+        `liveWriteWinnersSkipped=${result.rowsSkippedLiveWrite}, catchUpScanned=${result.catchUpRowsScanned}, ` +
+        `indexesBuilt=${result.indexesBuilt})`,
+      )
+    } catch (error) {
+      if (error instanceof SearchTokenKeyConfigurationError) {
+        console.error(error.message)
+        process.exitCode = 78
+        return
+      }
+      throw error
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+const searchTokensBuildIndexes: ModuleCli = {
+  databaseAccess: 'maintenance',
+  command: 'search-tokens:build-indexes',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const noConcurrently = flagEnabled(args, 'no-concurrently', 'noConcurrently')
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      const result = await buildSearchTokenIndexes(em, { concurrently: !noConcurrently })
+      console.log(
+        `Shadow indexes ready (built=${result.indexesBuilt.join(', ') || 'none'}, ` +
+        `invalidStubsDropped=${result.invalidStubsDropped.join(', ') || 'none'}, phase=${result.phase})`,
+      )
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+const searchTokensSwap: ModuleCli = {
+  databaseAccess: 'maintenance',
+  command: 'search-tokens:swap',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const dropLegacy = flagEnabled(args, 'drop-legacy', 'dropLegacy')
+    const lockTimeoutMs = toPositiveInt(numberOption(args, 'lock-timeout-ms', 'lockTimeoutMs')) ?? SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS
+    const retries = toPositiveInt(numberOption(args, 'retries')) ?? SEARCH_TOKENS_DEFAULT_SWAP_RETRIES
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      let eventBus: Pick<EventBus, 'emitEvent'> | null = null
+      try {
+        eventBus = container.resolve('eventBus') as Pick<EventBus, 'emitEvent'>
+      } catch {
+        eventBus = null
+      }
+      const result = await swapSearchTokensTables(em, {
+        dropLegacy,
+        lockTimeoutMs,
+        retries,
+        eventBus,
+      })
+      console.log(
+        `Search tokens table swap completed (attempts=${result.attempts}, legacyDropped=${result.legacyDropped}, phase=${result.phase})`,
+      )
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+const searchTokensDropLegacy: ModuleCli = {
+  databaseAccess: 'maintenance',
+  command: 'search-tokens:drop-legacy',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const confirmed = flagEnabled(args, 'yes', 'y')
+    if (!confirmed) {
+      console.error('Refusing to drop search_tokens_legacy without --yes confirmation flag.')
+      process.exitCode = 1
+      return
+    }
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      const result = await dropLegacySearchTokensTable(em)
+      console.log(result.dropped ? 'Dropped search_tokens_legacy.' : 'search_tokens_legacy does not exist (nothing to drop).')
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+const searchTokensRekey: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance',
+  command: 'search-tokens:rekey',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const globalScope = flagEnabled(args, 'global')
+    if (!globalScope && !tenantArg) {
+      console.error('Missing required --tenant <uuid> (or --global for null-tenant global catalogue rows).')
+      process.exitCode = 1
+      return
+    }
+    const tenantId = globalScope || tenantArg === 'null' ? null : tenantArg!
+    const entityType = stringOption(args, 'entity', 'entityType')
+    const batchSize = toPositiveInt(numberOption(args, 'batch', 'batchSize')) ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
+    const partitions = toPositiveInt(numberOption(args, 'partitions', 'p')) ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const force = flagEnabled(args, 'force')
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      let kmsService: KmsService | null = null
+      try {
+        kmsService = container.resolve('kmsService') as KmsService
+      } catch {
+        kmsService = null
+      }
+      let eventBus: Pick<EventBus, 'emitEvent'> | null = null
+      try {
+        eventBus = container.resolve('eventBus') as Pick<EventBus, 'emitEvent'>
+      } catch {
+        eventBus = null
+      }
+      const result = await rekeySearchTokens(em, {
+        tenantId,
+        entityType,
+        batchSize,
+        partitions,
+        force,
+        kmsService,
+        eventBus,
+      })
+      console.log(
+        `Search tokens rekey complete (tenant=${result.tenantId ?? '<global>'}, ` +
+        `targetKeyVersion=${result.targetKeyVersion}, entities=${result.entitiesScanned}, ` +
+        `scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed})`,
+      )
+    } catch (error) {
+      if (error instanceof SearchTokenKeyConfigurationError) {
+        console.error(error.message)
+        process.exitCode = 78
+        return
+      }
+      throw error
+    } finally {
+      if (typeof (container as any)?.dispose === 'function') {
+        await (container as any).dispose()
+      }
+    }
+  },
+}
+
+export default [
+  rebuild,
+  rebuildAll,
+  reindex,
+  purge,
+  searchTokensStatus,
+  searchTokensBackfill,
+  searchTokensBuildIndexes,
+  searchTokensSwap,
+  searchTokensDropLegacy,
+  searchTokensRekey,
+]
