@@ -150,6 +150,46 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
   }
 }
 
+export type DriverOptionsKind = 'primary' | 'replica'
+
+export type SharedDriverOptions = {
+  connectionTimeoutMillis: number
+  idle_in_transaction_session_timeout: number | undefined
+  statement_timeout: number | undefined
+  lock_timeout: number | undefined
+  options: string | undefined
+  ssl: { rejectUnauthorized: boolean } | undefined
+}
+
+const READ_ONLY_SESSION_OPTION = '-c default_transaction_read_only=on'
+
+/**
+ * The pg pool/session settings every ORM connection uses. MikroORM replaces a
+ * replica's `driverOptions` wholesale instead of merging them with the primary's,
+ * so both kinds are built here to keep timeouts, TLS and session options in step.
+ * Replica sessions are additionally forced read-only (defense in depth).
+ */
+export function buildDriverOptions(
+  kind: DriverOptionsKind,
+  poolConfig: ResolvedPoolConfig,
+  connectionUrl?: string,
+): SharedDriverOptions {
+  const sessionOptions = [
+    poolConfig.idleSessionTimeoutMs && poolConfig.idleSessionTimeoutMs > 0
+      ? `-c idle_session_timeout=${poolConfig.idleSessionTimeoutMs}`
+      : undefined,
+    kind === 'replica' ? READ_ONLY_SESSION_OPTION : undefined,
+  ].filter((value): value is string => Boolean(value))
+  return {
+    connectionTimeoutMillis: poolConfig.poolAcquireTimeout,
+    idle_in_transaction_session_timeout: poolConfig.idleInTransactionTimeoutMs,
+    statement_timeout: poolConfig.statementTimeoutMs,
+    lock_timeout: poolConfig.lockTimeoutMs,
+    options: sessionOptions.length > 0 ? sessionOptions.join(' ') : undefined,
+    ssl: kind === 'replica' && connectionUrl ? getSslConfig(connectionUrl) : getSslConfig(),
+  }
+}
+
 type PoolEventSource = {
   on(event: 'error', listener: (err: unknown) => void): unknown
   on(event: 'connect', listener: (client: { on(event: 'error', listener: (err: unknown) => void): unknown }) => void): unknown
@@ -415,6 +455,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
   let runtimeTables: readonly DatabaseTableMetadata[] | undefined
 
   // Parse connection pool settings from environment
+  const poolConfig = resolvePoolConfig()
   const {
     poolMin,
     poolMax,
@@ -424,13 +465,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     idleInTransactionTimeoutMs,
     statementTimeoutMs,
     lockTimeoutMs,
-  } = resolvePoolConfig()
-  const connectionOptions =
-    idleSessionTimeoutMs && idleSessionTimeoutMs > 0
-      ? `-c idle_session_timeout=${idleSessionTimeoutMs}`
-      : undefined
-
-  const sslConfig = getSslConfig()
+  } = poolConfig
 
   if (process.env.OM_DB_POOL_DEBUG === '1' || process.env.OM_INTEGRATION_TEST === 'true') {
     logger.info('Pool config', {
@@ -470,12 +505,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     } as any,
     // Driver options are merged into pg.PoolConfig (ClientConfig + pg-pool).
     driverOptions: {
-      connectionTimeoutMillis: poolAcquireTimeout,
-      idle_in_transaction_session_timeout: idleInTransactionTimeoutMs,
-      statement_timeout: statementTimeoutMs,
-      lock_timeout: lockTimeoutMs,
-      options: connectionOptions,
-      ssl: sslConfig,
+      ...buildDriverOptions('primary', poolConfig),
       onPoolCreated: (pool: PrimaryPool) => {
         createdPool = pool
         disposePoolInstrumentation?.()
