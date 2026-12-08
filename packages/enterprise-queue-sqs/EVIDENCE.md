@@ -30,10 +30,10 @@ Package 0.11.0 · clean `main` commit `2e0cc608` (includes external worker outco
 | Check | Result |
 |---|---|
 | Burst on 2 competing ECS replicas (100 jobs × 2 items) | passed: 100/100 completed in 15 s, 0 failed, 0 pending; CloudWatch confirmed both tasks consumed jobs |
-| Lease renewal (`ChangeMessageVisibility`) past `visibilitySeconds=15` | passed: 1 job × 300 items completed 300/300 in 17 s with 0 duplicate deliveries |
+| Long-running job exceeding `visibilitySeconds=15` | passed: 1 job × 300 items completed 300/300 in 17 s with 0 duplicate deliveries (duration and duplicate count only; `ChangeMessageVisibility` calls were not directly logged) |
 | External worker logging (#11743), DLQ & quarantine isolation | passed: CloudWatch recorded `Job completed` (`disposition: "ack"`), `Job failed` ×3 with full handler error + stack (`disposition: "retry"`) moving the poison envelope to DLQ, and `Job quarantined` moving malformed JSON to quarantine |
 | Rolling deployment (`200%` max / `50%` min healthy) under live SQS load | passed: 17/17 jobs completed, 0 lost messages |
-| 8-hour soak (480 min, 1 job every 2 min + 60-min idle window at hours 5→6 across ~6 h ECS Task Role rotation) | passed: 205/205 completed (100%), 0 failed, 0 timed out (`p50=2.02 s`, `p95=2.27 s`, `max=2.46 s`); first post-idle job completed in 2.19 s |
+| 8-hour soak (480 min, 1 job every 2 min + 60-min idle window at hours 5→6; ECS Task Role rotation inferred from elapsed time) | passed: 205/205 completed (100%), 0 failed, 0 timed out (`p50=2.02 s`, `p95=2.27 s`, `max=2.46 s`); first post-idle job completed in 2.19 s (credential rotation across the ~6 h window was inferred from elapsed time and 0 `ExpiredToken` errors rather than directly logged) |
 | CloudWatch SQS accounting & error logs over 8 h | 205 sent / 205 received / 205 deleted, 0 DLQ, 0 quarantine; 0 `ExpiredToken`, 0 `Job failed`, 0 `Job quarantined`, 0 application `level:50` errors |
 
 Cleanup: DLQ and quarantine purged after the active poison/malformed tests; full ECS/SQS app environment torn down immediately after the soak (`terraform destroy`, 56/56 resources removed).
