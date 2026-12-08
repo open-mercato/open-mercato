@@ -7,6 +7,8 @@ import { Building2, FileText, Hash, UserSearch } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { useRouter, useSearchParams, usePathname } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, NotesSection, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
@@ -31,14 +33,18 @@ import { DealLostSummaryDialog } from '../../../../components/detail/DealLostSum
 import { DealWonPopup } from '../../../../components/detail/DealWonPopup'
 import { InlineActivityComposer } from '../../../../components/detail/InlineActivityComposer'
 import { PipelineStepper } from '../../../../components/detail/PipelineStepper'
+import { ReopenDealAction } from '../../../../components/detail/ReopenDealAction'
 import { PlannedActivitiesSection } from '../../../../components/detail/PlannedActivitiesSection'
 import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../../components/detail/ScheduleActivityDialog'
 import { createCustomerNotesAdapter } from '../../../../components/detail/notesAdapter'
 import type { InteractionSummary } from '../../../../components/detail/types'
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '../../../../lib/markdownPreference'
 import { ICON_SUGGESTIONS } from '../../../../lib/dictionaries'
+import { metadata as pipelineMetadata } from '../pipeline/page.meta'
+import { isDealClosedForReopen } from '../../../../lib/dealReopen'
 import { renderDictionaryColor, renderDictionaryIcon } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 
+import { ReadOnlyDealDetails } from './ReadOnlyDealDetails'
 import { formatCurrency, startOfNextQuarter } from './hooks/formatters'
 import type { DealDetailPayload } from './hooks/types'
 import { useDealActivities } from './hooks/useDealActivities'
@@ -54,6 +60,22 @@ import { useScheduleDialog } from './hooks/useScheduleDialog'
 export default function DealDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id ?? ''
   const t = useT()
+  const { payload, isReady: isChromeReady } = useBackendChrome()
+  const canViewActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.view')
+  const canManageActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.manage')
+  const canViewNotes = hasFeature(payload?.grantedFeatures, 'customers.activities.view')
+  const canManageNotes = hasFeature(payload?.grantedFeatures, 'customers.activities.manage')
+  const canViewFiles = hasFeature(payload?.grantedFeatures, 'attachments.view')
+  const canManageFiles = hasFeature(payload?.grantedFeatures, 'attachments.manage')
+  const canViewChangelog = hasFeature(payload?.grantedFeatures, 'audit_logs.view_self')
+  const hiddenTabIds = isChromeReady ? [
+    ...(!canViewActivities ? ['activities'] : []),
+    ...(!canViewNotes ? ['notes'] : []),
+    ...(!canViewFiles ? ['files'] : []),
+    ...(!canViewChangelog ? ['changelog'] : []),
+  ] : undefined
+  const canManageDeal = hasFeature(payload?.grantedFeatures, 'customers.deals.manage')
+  const canViewPipeline = hasAllFeatures(payload?.grantedFeatures, pipelineMetadata.requireFeatures)
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -76,7 +98,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
 
   const currentDealId = data?.deal.id ?? id
-  const { injectionContext, runMutationWithContext } = useDealMutationContext({
+  const { mutationContextId, injectionContext, runMutationWithContext } = useDealMutationContext({
     currentDealId,
     fallbackId: id,
     data,
@@ -124,6 +146,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
 
   const {
     plannedActivities,
+    plannedLoadFailed,
     activityRefreshKey,
     loadPlannedActivities,
     handleActivityCreated,
@@ -132,14 +155,18 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   } = useDealActivities({ dealId: id, runMutationWithContext })
 
   React.useEffect(() => {
-    void Promise.all([loadData({ cache: true }), loadPlannedActivities({ cache: true })])
-  }, [loadData, loadPlannedActivities])
+    void loadData({ cache: true })
+  }, [loadData])
+
+  React.useEffect(() => {
+    if (canViewActivities) void loadPlannedActivities({ cache: true })
+  }, [canViewActivities, loadPlannedActivities])
 
   const activityEntities = React.useMemo(
     () => (data
       ? [...data.people, ...data.companies].map((entry) => ({
           id: entry.id,
-          label: entry.subtitle ? `${entry.label} · ${entry.subtitle}` : entry.label,
+          label: entry.subtitle ? `${entry.label}, ${entry.subtitle}` : entry.label,
           kind: entry.kind,
           isPrimary: entry.isPrimary === true,
         }))
@@ -147,6 +174,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     [data],
   )
   const [selectedActivityEntityId, setSelectedActivityEntityId] = React.useState<string | null>(null)
+  const [selectedActivityDay, setSelectedActivityDay] = React.useState<Date | null>(null)
 
   React.useEffect(() => {
     setSelectedActivityEntityId((current) => {
@@ -266,6 +294,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
       interactionType: activity.interactionType,
       title: activity.title ?? null,
       body: activity.body ?? null,
+      bodyFormat: activity.bodyFormat,
       scheduledAt: activity.scheduledAt ?? null,
       occurredAt: activity.occurredAt ?? null,
       durationMinutes: activity.duration ?? null,
@@ -293,11 +322,14 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     router.push('/backend')
   }, [closeWonPopup, router])
 
-  const handleBackToPipeline = React.useCallback(() => {
+  const handleBackToDeals = React.useCallback(() => {
     closeWonPopup()
     closeLostPopup()
-    router.push('/backend/customers/deals/pipeline')
-  }, [closeLostPopup, closeWonPopup, router])
+    router.push(canViewPipeline ? '/backend/customers/deals/pipeline' : '/backend/customers/deals')
+  }, [canViewPipeline, closeLostPopup, closeWonPopup, router])
+  const backActionLabel = canViewPipeline
+    ? undefined
+    : t('customers.deals.detail.actions.backToList', 'Back to deals')
 
   const handleScheduleLostFollowUp = React.useCallback(() => {
     if (!data || !selectedActivityEntity) return
@@ -338,9 +370,10 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           id: data.deal.pipelineId,
           name: currentPipelineName ?? t('customers.deals.detail.pipeline.defaultName', 'Current pipeline'),
           isDefault: false,
+          stageProbabilitiesEnabled: data.pipelineStageProbabilitiesEnabled === true,
         }]
       : [],
-    [currentPipelineName, data?.deal.pipelineId, t],
+    [currentPipelineName, data?.deal.pipelineId, data?.pipelineStageProbabilitiesEnabled, t],
   )
 
   if (isLoading) {
@@ -401,6 +434,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
         showVersionHistory={false}
         showCancelAction={false}
         injectionSpotId={extensionPoints.hosts.dealForm.spotId}
+        formId={mutationContextId}
         optimisticLockUpdatedAt={data.deal.updatedAt}
         onDirtyChange={setIsDirty}
         initialPipelineOptions={formPipelineOptions}
@@ -414,6 +448,10 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             typeof data.deal.valueAmount === 'string' && data.deal.valueAmount.trim().length
               ? Number(data.deal.valueAmount)
               : null,
+          valueAmountExact:
+            typeof data.deal.valueAmount === 'string' && data.deal.valueAmount.trim().length
+              ? data.deal.valueAmount.trim()
+              : null,
           personIds: data.linkedPersonIds,
           companyIds: data.linkedCompanyIds,
           customFields: data.customFields,
@@ -426,11 +464,14 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     </div>
   )
 
-  const zone2Content = (
+  const injectedTabContent = injectedTabMap.get(activeTab)
+  const zone2Content = injectedTabContent ? (
+    <div>{injectedTabContent()}</div>
+  ) : (
     <div className="rounded-[10px] border border-border bg-card px-5 py-5">
       {(() => {
 
-        if (activeTab === 'activities') {
+        if (activeTab === 'activities' && canViewActivities) {
           const activityEntitySelection = activityEntities.length > 1 ? (
             <div className="rounded-[10px] border border-border bg-muted/20 px-5 py-5">
               <label htmlFor="deal-activity-entity" className="text-sm font-semibold text-foreground">
@@ -464,7 +505,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           return (
             <div className="space-y-4">
               {activityEntities.length > 1 ? activityEntitySelection : null}
-              {activityEntities.length === 0 ? (
+              {canManageActivities && (activityEntities.length === 0 ? (
                 <div className="rounded-[10px] border border-border bg-muted/20 px-5 py-5">
                   <div className="text-sm font-semibold text-foreground">
                     {t('customers.deals.detail.activities.linkEntityTitle', 'Link a person or company first')}
@@ -488,7 +529,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   dealId={data.deal.id}
                   onActivityCreated={() => { void handleActivityCreated() }}
                   runGuardedMutation={runMutationWithContext}
-                  onScheduleRequested={openSchedule}
+                  refreshKey={activityRefreshKey}
+                  onSelectedDayChange={setSelectedActivityDay}
                 />
               ) : (
                 <EmptyState
@@ -500,13 +542,15 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                     'Select the customer record that should receive new deal activities before logging or scheduling anything.',
                   )}
                 />
-              )}
+              ))}
               <PlannedActivitiesSection
                 activities={plannedActivities}
-                onComplete={(interactionId) => { void handleMarkDone(interactionId) }}
-                onSchedule={selectedActivityEntity ? openSchedule : undefined}
-                onEdit={handleEditActivity}
-                onCancel={(interactionId) => { void handleCancelActivity(interactionId) }}
+                loadFailed={plannedLoadFailed}
+                onRetryLoad={() => { void loadPlannedActivities() }}
+                onComplete={canManageActivities ? (interactionId) => { void handleMarkDone(interactionId) } : undefined}
+                onSchedule={canManageActivities && selectedActivityEntity ? () => (selectedActivityDay ? openSchedule(selectedActivityDay) : openSchedule()) : undefined}
+                onEdit={canManageActivities ? handleEditActivity : undefined}
+                onCancel={canManageActivities ? (interactionId) => { void handleCancelActivity(interactionId) } : undefined}
               />
               {selectedActivityEntity ? (
                 <ActivitiesSection
@@ -524,7 +568,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   runGuardedMutation={runMutationWithContext}
                   onDataRefresh={() => { void handleActivityCreated() }}
                   refreshKey={activityRefreshKey}
-                  onEditActivity={handleEditActivity}
+                  onEditActivity={canManageActivities ? handleEditActivity : undefined}
+                  readOnly={!canManageActivities}
                 />
               ) : null}
             </div>
@@ -540,6 +585,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               onSaveSelection={(next) => handlePeopleAssociationsChange(next)}
               addActionLabel={t('customers.deals.detail.peopleAdd', 'Add person')}
               disabled={peopleSaving || isSaving}
+              readOnly={!canManageDeal}
               emptyLabel={t('customers.deals.detail.peopleEmpty', 'No people linked to this deal yet.')}
               emptyState={{
                 title: t('customers.deals.detail.peopleEmptyTitle', 'Link the people involved'),
@@ -561,7 +607,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               linkedItems={data.companies}
               linkedCount={data.counts.companies}
               selectedIds={companiesEditorIds}
-              disabled={companiesSaving || isSaving}
+              disabled={!canManageDeal || companiesSaving || isSaving}
               savePending={companiesSaving}
               hrefBuilder={(companyId) => `/backend/customers/companies-v2/${encodeURIComponent(companyId)}`}
               onSaveSelection={(next) => handleCompaniesAssociationsChange(next)}
@@ -573,7 +619,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           )
         }
 
-        if (activeTab === 'notes') {
+        if (activeTab === 'notes' && canViewNotes) {
           return (
             <NotesSection
               entityId={null}
@@ -590,6 +636,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                 actionLabel: t('customers.deals.detail.notesEmptyAction', 'Add a note'),
               }}
               translator={detailTranslator}
+              readOnly={!canManageNotes}
               dataAdapter={notesAdapter}
               renderIcon={renderDictionaryIcon}
               renderColor={renderDictionaryColor}
@@ -600,18 +647,18 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           )
         }
 
-        if (activeTab === 'files') {
+        if (activeTab === 'files' && canViewFiles) {
           return (
             <AttachmentsSection
               entityId={E.customers.customer_deal}
               recordId={data.deal.id}
+              readOnly={!canManageFiles}
               title={t('customers.deals.detail.tabs.files', 'Files')}
-              description={t('customers.deals.detail.files.subtitle', 'Upload and manage files linked to this deal.')}
             />
           )
         }
 
-        if (activeTab === 'changelog') {
+        if (activeTab === 'changelog' && canViewChangelog) {
           return <ChangelogTab entityId={data.deal.id} entityType="deal" />
         }
 
@@ -625,61 +672,86 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     <Page>
       <PageBody>
         <div className="space-y-6">
-          <InjectionSpot spotId={extensionPoints.hosts.dealHeader.spotId} context={injectionContext} data={data} />
+          <section className="space-y-6 rounded-lg border border-border bg-card p-6">
+            <DealDetailHeader
+              deal={data.deal}
+              owner={data.owner}
+              createdByUserId={data.deal.createdByUserId}
+              people={data.people}
+              companies={data.companies}
+              pipelineName={currentPipelineName}
+              extraActions={<InjectionSpot spotId={extensionPoints.hosts.dealHeader.spotId} context={injectionContext} data={data} />}
+              actions={canManageDeal ? <InjectionSpot spotId={extensionPoints.hosts.dealHeaderActions.spotId} context={{ ...injectionContext, isDirty, isSaving }} data={data} disabled={isSaving} /> : undefined}
+              secondaryActions={canManageDeal ? (
+                isDealClosedForReopen(data.deal) ? (
+                  data.viewer?.canReopenDeal && (
+                    <ReopenDealAction
+                      key={data.deal.id}
+                      deal={data.deal}
+                      stages={data.pipelineStages}
+                      disabled={isSaving || isStageSaving}
+                      runMutation={runMutationWithContext}
+                      confirmDiscardIfDirty={confirmDiscardIfDirty}
+                      onReopened={loadData}
+                    />
+                  )
+                ) : (
+                  <DealClosureActionBar
+                    closureOutcome={data.deal.closureOutcome}
+                    onWon={() => { void handleWon() }}
+                    onLost={openLostDialog}
+                  />
+                )
+              ) : undefined}
+              canManage={canManageDeal}
+              onSave={handleHeaderSave}
+              onDelete={handleDelete}
+              isDirty={isDirty}
+              isSaving={isSaving}
+            />
 
-          <DealDetailHeader
-            actions={<InjectionSpot spotId={extensionPoints.hosts.dealHeaderActions.spotId} context={{ ...injectionContext, isDirty, isSaving }} data={data} disabled={isSaving} />}
-            deal={data.deal}
-            owner={data.owner}
-            people={data.people}
-            companies={data.companies}
-            pipelineName={currentPipelineName}
-            stageOptions={data.pipelineStages}
-            currentStageId={data.deal.pipelineStageId}
-            onStageChange={handleStageChange}
-            isStageSaving={isStageSaving}
-            onSave={handleHeaderSave}
-            onDelete={handleDelete}
-            isDirty={isDirty}
-            isSaving={isSaving}
-          />
+            <InjectionSpot spotId={extensionPoints.hosts.dealStatusBadges.spotId} context={injectionContext} data={data} onDataChange={setData} />
 
-          <InjectionSpot spotId={extensionPoints.hosts.dealStatusBadges.spotId} context={injectionContext} data={data} onDataChange={setData} />
+            <PipelineStepper
+              stages={data.pipelineStages}
+              transitions={data.stageTransitions}
+              currentStageId={data.deal.pipelineStageId}
+              pipelineName={currentPipelineName}
+              closureOutcome={data.deal.closureOutcome}
+              onStageChange={canManageDeal ? handleStageChange : undefined}
+              stageChangeDisabled={isDirty || isSaving || isStageSaving}
+            />
+          </section>
 
-          <PipelineStepper
-            stages={data.pipelineStages}
-            transitions={data.stageTransitions}
-            currentStageId={data.deal.pipelineStageId}
-            pipelineName={currentPipelineName}
-            closureOutcome={data.deal.closureOutcome}
-            footer={data.deal.closureOutcome ? null : (
-              <DealClosureActionBar
-                embedded
-                closureOutcome={data.deal.closureOutcome}
-                onWon={() => { void handleWon() }}
-                onLost={openLostDialog}
-              />
-            )}
-          />
+          {!canManageDeal ? (
+            <ReadOnlyDealDetails
+              deal={data.deal}
+              customFields={data.customFields}
+              canViewDictionaries={hasFeature(payload?.grantedFeatures, 'dictionaries.view')}
+            />
+          ) : null}
 
           <CustomerDetailSidebar spotId={extensionPoints.hosts.dealSidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
           <DealDetailTabs
             isLoadingInjectedTabs={injectedTabsLoading}
             activeTab={activeTab}
+            hiddenTabIds={hiddenTabIds}
             onTabChange={handleTabChange}
-            injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, priority: tab.priority }))}
+            injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
             peopleCount={data.counts.people}
             companiesCount={data.counts.companies}
           >
-            <CollapsibleZoneLayout
-              pageType="deal-detail-v3"
-              entityName={dealName}
-              isDirty={isDirty}
-              sections={zoneSections}
-              zone1DefaultWidth="540px"
-              zone1={zone1Content}
-              zone2={zone2Content}
-            />
+            {canManageDeal ? (
+              <CollapsibleZoneLayout
+                pageType="deal-detail-v3"
+                entityName={dealName}
+                isDirty={isDirty}
+                sections={zoneSections}
+                zone1DefaultWidth="540px"
+                zone1={zone1Content}
+                zone2={zone2Content}
+              />
+            ) : zone2Content}
           </DealDetailTabs>
           </CustomerDetailSidebar>
 
@@ -688,7 +760,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
 
         {ConfirmDialogElement}
 
-        {selectedActivityEntity ? (
+        {canManageActivities && selectedActivityEntity ? (
           <ScheduleActivityDialog
             open={scheduleDialogOpen}
             onClose={closeSchedule}
@@ -717,7 +789,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           dealTitle={data.deal.title || t('customers.deals.detail.untitled', 'Untitled deal')}
           stats={wonStats}
           onViewDashboard={handleViewDashboard}
-          onBackToPipeline={handleBackToPipeline}
+          onBackToPipeline={handleBackToDeals}
+          backActionLabel={backActionLabel}
         />
 
         <DealLostSummaryDialog
@@ -726,8 +799,9 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           dealTitle={data.deal.title || t('customers.deals.detail.untitled', 'Untitled deal')}
           lossNotes={data.deal.lossNotes}
           stats={lostStats}
-          onBackToPipeline={handleBackToPipeline}
-          onScheduleFollowUp={selectedActivityEntity ? handleScheduleLostFollowUp : undefined}
+          onBackToPipeline={handleBackToDeals}
+          backActionLabel={backActionLabel}
+          onScheduleFollowUp={canManageActivities && selectedActivityEntity ? handleScheduleLostFollowUp : undefined}
         />
       </PageBody>
     </Page>

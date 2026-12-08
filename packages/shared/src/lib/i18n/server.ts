@@ -13,6 +13,7 @@ export { registerAppDictionaryLoader } from './app-dictionaries'
 export { invalidateDictionaryCache } from './dictionary-cache'
 export {
   registerLocales,
+  restrictLocales,
   getSupportedLocales,
   registerSupportedLocalesResolver,
   resolveSupportedLocalesForRequest,

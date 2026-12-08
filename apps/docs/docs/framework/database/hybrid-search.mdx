@@ -60,7 +60,10 @@ export function registerSearchModule(container: SearchContainer, options?: Searc
   container.register({
     searchService: asValue(searchService),
     searchStrategies: asValue(strategies),
-    searchIndexer: asValue(new SearchIndexer(searchService, options?.moduleConfigs ?? [])),
+    searchIndexer: asValue(new SearchIndexer(searchService, options?.moduleConfigs ?? [], {
+      // without it, every custom field is left out of buildSource / formatResult / resolveUrl / resolveLinks
+      encryptedCustomFieldKeysResolver: createEncryptedCustomFieldKeysResolver(container.resolve<EntityManager>('em').getKysely()),
+    })),
   })
 }
 ```
@@ -111,7 +114,7 @@ There are **three separate reindex entry points, each covering a different subse
 |-------------|----------|------------------------|
 | **CLI** `yarn mercato search reindex` | `entity_indexes` projection + **`search_tokens`** + emits **vector** events | **No** |
 | **Core API** `POST /api/query_index/reindex` (feature `query_index.reindex`) | Same `reindexEntity` path — projection + tokens + vector | **No** |
-| **Search API** `POST /api/search/reindex` (feature `search.reindex`) | Recreates and repopulates the **Meilisearch** index | **Yes — the only fulltext bulk path** |
+| **Search API** `POST /api/search/reindex` (feature `search.reindex`) | Clears and repopulates the reindexed scope in the **Meilisearch** index (the whole tenant index only for an unscoped full reindex) | **Yes — the only fulltext bulk path** |
 | **Vector API** `POST /api/search/embeddings/reindex` (feature `search.manage`) | Vector store only | No |
 
 :::warning The `search reindex` trap
@@ -207,6 +210,8 @@ interface SearchStrategy {
 ### TokenSearchStrategy (id `tokens`, priority 10)
 
 Reads the Postgres `search_tokens` table (hashed tokens) via Kysely. Always available, works with encrypted data.
+
+Each query word is looked up as one full-word hash, which also matches longer indexed words it prefixes (`smi` finds `Smith`). A record should hold every query word. The strategy returns those full matches first and, after them on the same page, the records matching only some of the words, each marked `partialMatch: true`. `SearchService.search` runs its per-record visibility filters (`filterResults`) on merged results, then keeps the visible token partial rows only when no visible full token match remains, using `preferFullMatches` from `@open-mercato/shared/lib/search/partialMatch`. Hits from fulltext or vector neither hide the tokens partial matches nor count as tokens full matches; a record another engine also found loses the flag in the merge; a caller of the strategy itself MUST apply it after its own filters, or a full match the viewer cannot see would hide every partial match they can. The search UIs and the storefront `suggest` response use the flag to say the results are partial. At most `OM_SEARCH_MAX_QUERY_TERMS` (default 10) words are looked up.
 
 ```ts
 const strategy = new TokenSearchStrategy(db)
@@ -313,6 +318,10 @@ await indexer.indexRecord({
 })
 ```
 
+While it indexes a record, the indexer keeps custom fields whose definition is `encrypted` out of the context it passes to `buildSource`, `formatResult`, `resolveUrl` and `resolveLinks`: it removes them from `ctx.customFields`, from the record's `cf:` / `cf_` keys and from every record a callback loads through `ctx.queryEngine`, so their plaintext stays out of the source text, presenter and links that strategies store or embed. `IndexableRecord.fields` keeps the original values for hashed `search_tokens` indexing, while `plaintextExcludedCustomFields` keeps the encrypted keys out of fulltext document fields and vector fallback text (see [#7894](https://github.com/open-mercato/open-mercato/issues/7894)). When the definitions cannot be read, the indexer leaves out every custom field of that entity and reports `search.encrypted_custom_fields_unresolved`. An indexer constructed without `encryptedCustomFieldKeysResolver` leaves out every custom field and reports `search.encrypted_custom_fields_resolver_missing`: resolve `searchIndexer` from the container, or pass `createEncryptedCustomFieldKeysResolver(em.getKysely())` from `@open-mercato/search/di` when you construct `SearchIndexer` yourself. Search-time presenter enrichment still calls the same callbacks with decrypted values to render results; its output is not stored.
+
+The exported opt-in `VectorIndexService` applies the same callback and query-engine filtering contract. If an application constructs it directly, pass the same `encryptedCustomFieldKeysResolver`; omission or lookup failure excludes every custom field for that indexing operation.
+
 ## Environment Configuration
 
 ```bash
@@ -344,6 +353,7 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
+| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words the `tokens` strategy looks up for one search; later words are ignored; `0` disables the limit. List-route token lookups are not capped. |
 | `OM_SEARCH_DEBUG` | `false` | Verbose token/indexing debug logging (redacted — never logs raw tokens or PII). |
 
 The per-record budget is spent field by field in the order the indexed document's keys iterate in,

@@ -32,6 +32,7 @@ import {
   actionConflictResponseSchema,
   buildNotificationsCrudOpenApi,
   createPagedListResponseSchema,
+  errorResponseSchema,
   notificationItemSchema,
   scopeErrorResponseSchema,
 } from './openapi'
@@ -104,7 +105,11 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   const queryParams = Object.fromEntries(url.searchParams.entries())
-  const input = listNotificationsSchema.parse(queryParams)
+  const parsed = listNotificationsSchema.safeParse(queryParams)
+  if (!parsed.success) {
+    return notificationValidationErrorResponse(parsed.error)
+  }
+  const input = parsed.data
   const userId = scope.userId
   // Mirrors api/unread-count/route.ts: unrestricted and omitted legacy organization
   // scopes cannot be safely tagged for invalidation, because organization-specific
@@ -167,12 +172,15 @@ export async function GET(req: Request) {
     filters.sourceEntityId = input.sourceEntityId
   }
   if (input.since) {
-    filters.createdAt = { $gt: new Date(input.since) }
+    // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+    // `createdAt` (millisecond precision, not unique). Callers that re-poll with the newest
+    // `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+    filters.createdAt = { $gte: new Date(input.since) }
   }
 
   const [notifications, total] = await Promise.all([
     em.find(Notification, filters, {
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: 'desc', id: 'desc' },
       limit: input.pageSize,
       offset: (input.page - 1) * input.pageSize,
     }),
@@ -269,6 +277,7 @@ export const openApi: OpenApiRouteDoc = {
       ...notificationsCrudGet,
       errors: [
         ...(notificationsCrudGet.errors ?? []),
+        { status: 400, description: 'Invalid query parameters', schema: errorResponseSchema },
         {
           status: 403,
           description: `Request could not be resolved to a tenant scope (code: ${TENANT_SCOPE_REQUIRED_ERROR_CODE})`,

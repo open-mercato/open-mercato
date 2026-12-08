@@ -1,4 +1,16 @@
 {
+  "gateway_tpay.credentials.clientId.helpText": "Im Tpay-Händlerportal unter Integrationen → API einen API-Schlüssel erstellen und dessen Client-ID kopieren.",
+  "gateway_tpay.credentials.clientId.label": "Client-ID",
+  "gateway_tpay.credentials.clientSecret.helpText": "Im Tpay-Händlerportal unter Integrationen → API das Geheimnis desselben API-Schlüssels kopieren, zu dem die Client-ID gehört.",
+  "gateway_tpay.credentials.clientSecret.label": "Clientgeheimnis",
+  "gateway_tpay.credentials.environment.helpText": "Für die Testumgebung die Zugangsdaten aus dem Tpay-Sandbox-Portal verwenden, für die Produktionsumgebung die Live-Zugangsdaten.",
+  "gateway_tpay.credentials.environment.label": "Umgebung",
+  "gateway_tpay.credentials.environment.options.production": "Produktionsumgebung",
+  "gateway_tpay.credentials.environment.options.sandbox": "Testumgebung",
+  "gateway_tpay.credentials.notificationSecurityCode.helpText": "Für Zahlungsbenachrichtigungen erforderlich. Der Code steht im Tpay-Händlerportal unter Einstellungen → Benachrichtigungen → Sicherheit. Zahlungssitzungen funktionieren auch ohne ihn, Tpay-Benachrichtigungen werden jedoch abgelehnt, bis er hinterlegt ist.",
+  "gateway_tpay.credentials.notificationSecurityCode.label": "Sicherheitscode für Benachrichtigungen",
+  "gateway_tpay.credentials.notificationUrl.helpText": "Öffentliche Adresse des Endpunkts /api/payment_gateways/webhook/tpay. HTTPS mit Port 443 verwenden, ohne Zugangsdaten, Abfrageparameter oder Fragment. Die Sandbox erlaubt auch HTTP und Port 8080. Leer lassen, wenn die Adresse bereits im Tpay-Händlerportal hinterlegt ist.",
+  "gateway_tpay.credentials.notificationUrl.label": "Benachrichtigungs-URL",
   "gateway_tpay.description": "Akzeptieren Sie gehostete PLN-Zahlungen, BLIK, Karten und Banküberweisungen über Tpay.",
   "gateway_tpay.description.fallback": "Zahlung über Tpay",
   "gateway_tpay.errors.currencyNotSupported": "Tpay unterstützt nur Zahlungen in PLN.",
@@ -11,6 +23,7 @@
   "gateway_tpay.feature.configure": "Tpay-Einstellungen konfigurieren",
   "gateway_tpay.feature.view": "Tpay-Konfiguration anzeigen",
   "gateway_tpay.health.healthy": "Die Tpay-Verbindung ist in Ordnung.",
+  "gateway_tpay.health.notificationsDisabled": "Die Tpay-Verbindung funktioniert, aber Zahlungsbenachrichtigungen werden abgelehnt, bis der Sicherheitscode für Benachrichtigungen festgelegt ist.",
   "gateway_tpay.health.unhealthy": "Die Tpay-Verbindung ist fehlgeschlagen. Prüfen Sie die Zugangsdaten.",
   "gateway_tpay.title": "Tpay"
 }

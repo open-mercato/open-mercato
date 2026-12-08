@@ -1,19 +1,21 @@
 "use client"
 
 import * as React from 'react'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
 export type PipelineOption = {
   id: string
   name: string
   isDefault: boolean
+  stageProbabilitiesEnabled?: boolean
 }
 
 export type PipelineStageOption = {
   id: string
   label: string
   order: number
+  defaultProbability?: number | null
 }
 
 export type UseDealPipelinesResult = {
@@ -93,7 +95,7 @@ export function useDealPipelines(): UseDealPipelinesResult {
         setStagesFailed(true)
       }
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'customers',
         code: 'customers.deal_pipeline_stages_load_failed',
         attributes: { pipelineId },

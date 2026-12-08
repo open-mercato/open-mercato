@@ -169,4 +169,47 @@ describe('customers search config', () => {
     const links = await companyConfig!.resolveLinks!(ctx)
     expect(links?.[0]?.href).toContain('/backend/customers/companies-v2/entity-2')
   })
+
+  test.each([
+    ['preferred name', { preferred_name: 'Ada L.', first_name: 'Ada', last_name: 'Lovelace' }, 'Ada L.'],
+    ['first and last name', { first_name: 'Ada', lastName: 'Lovelace' }, 'Ada Lovelace'],
+    ['entity id fallback', {}, 'title-entity-person'],
+  ])('person presenter title falls back to the %s', async (_label, fields, expected) => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_person_profile')!
+    const presenter = await config.formatResult!({
+      container: encryptionPolicyContainer,
+      tenantId: 'tenant-title',
+      organizationId: 'org-title',
+      record: { id: 'title-person', entity: { id: 'title-entity-person', kind: 'person' }, ...fields },
+      customFields: {},
+    })
+    expect(presenter?.title).toBe(expected)
+  })
+
+  test.each([
+    ['brand name', { brand_name: 'Acme', legal_name: 'Acme Legal', domain: 'acme.test' }, 'Acme'],
+    ['legal name', { legal_name: 'Acme Legal', domain: 'acme.test' }, 'Acme Legal'],
+    ['domain', { domain: 'acme.test' }, 'acme.test'],
+    ['entity id fallback', {}, 'title-entity-company'],
+  ])('company presenter title falls back to the %s', async (_label, fields, expected) => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_company_profile')!
+    const presenter = await config.formatResult!({
+      container: encryptionPolicyContainer,
+      tenantId: 'tenant-title',
+      organizationId: 'org-title',
+      record: { id: 'title-company', entity: { id: 'title-entity-company', kind: 'company' }, ...fields },
+      customFields: {},
+    })
+    expect(presenter?.title).toBe(expected)
+  })
+
+  test('deal search results keep the deal detail and edit URLs and the trimmed title', async () => {
+    const dealConfig = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_deal')!
+    const ctx = { record: { id: 'deal 1', title: '  Big deal  ' } } as any
+    expect(await dealConfig.resolveUrl!(ctx)).toBe('/backend/customers/deals/deal%201')
+    const links = await dealConfig.resolveLinks!(ctx)
+    expect(links?.[0]?.href).toBe('/backend/customers/deals/deal%201/edit')
+    expect((await dealConfig.formatResult!(ctx))?.title).toBe('Big deal')
+    expect((await dealConfig.formatResult!({ record: { id: 'deal-2', title: '  ' } } as any))?.title).toBe('Deal')
+  })
 })

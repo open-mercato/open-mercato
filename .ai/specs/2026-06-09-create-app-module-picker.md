@@ -7,6 +7,7 @@
 - **Affected package:** `packages/create-app` (`create-mercato-app`)
 - **Tracking issue:** #3304 (spec PR #2871)
 - **Related:**
+  - [Structured Catalog Module Installation](2026-11-05-structured-catalog-module-installation.md) — follow-up proposal for terminal search and compatible typed installation recipes; implementation pending.
   - [Open Mercato Modules](https://modules.openmercato.com): the module catalog that publishes `picker.json`
   - `.ai/specs/2026-05-19-official-modules-generated-location-decision.md`
   - `packages/create-app/AGENTS.md`
@@ -506,6 +507,8 @@ _None outstanding._ The 2026-06-09 decisions on catalog source and official-modu
 
 ## Changelog
 
+- **2026-11-05:** Linked the proposed structured-installation refactor. Current runtime behavior remains unchanged; the follow-up specifies local command generation, a legacy bridge, and coordinated catalog rollout.
+
 - 2026-06-09: Initial draft. Decisions captured: ship full official-modules tooling into the template; live
   remote catalog fetch with baked core offline fallback; auto-include transitive `requires` with a notice.
 - 2026-06-09: Deepened Phases 2+ to file-level precision (Blockers A to C, 26-row file inventory, two-pass
@@ -538,3 +541,7 @@ _None outstanding._ The 2026-06-09 decisions on catalog source and official-modu
   list (#8168, follow-up to #8188). The deny list let extra arguments and `!` through and dropped the valid
   `yarn add ... && echo OM_ENABLE_STORAGE_S3=true >> .env && yarn generate` command of storage_s3, which is
   selectable again on 0.8 and 0.9.
+- 2026-11-05: Cross-reference. `2026-11-05-issue-8784-module-dependency-integrity.md` (#8784) adds scaffolder
+  output that lists the optional capabilities a preset leaves inactive, from an inventory baked into create-app.
+  It prints only; interactive core-module toggling stays with Phase 2 of this spec, which can read the same
+  inventory.

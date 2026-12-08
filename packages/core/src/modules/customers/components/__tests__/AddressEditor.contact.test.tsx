@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { AddressEditor, type AddressEditorDraft } from '../AddressEditor'
 
@@ -25,6 +25,23 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe('AddressEditor — the contact fields are the caller\'s to offer', () => {
+  it('keeps earlier field edits when several inputs change in one render batch', () => {
+    function ControlledEditor() {
+      const [value, setValue] = React.useState(draft())
+      return <AddressEditor value={value} format="street_first" t={t} onChange={setValue} />
+    }
+
+    renderWithProviders(<ControlledEditor />)
+
+    act(() => {
+      fireEvent.change(screen.getByPlaceholderText('Label'), { target: { value: 'Site' } })
+      fireEvent.change(screen.getByPlaceholderText('Street'), { target: { value: '12 Discovery Street' } })
+    })
+
+    expect(screen.getByPlaceholderText('Label')).toHaveValue('Site')
+    expect(screen.getByPlaceholderText('Street')).toHaveValue('12 Discovery Street')
+  })
+
   it('offers the phone without the tax id, and the other way round', () => {
     // Not symmetry for its own sake: a phone is a contact detail and a tax identifier is not, and the
     // two part company at Phase 3 — `CustomerAddress` gains a `phone` column and no tax id, so the
@@ -91,5 +108,31 @@ describe('AddressEditor — the contact fields are the caller\'s to offer', () =
     // phone readable where the postcode directly above looks just like it.
     render({ value: { phone: '+48 600 100 200' }, showPhoneField: true, showTaxIdField: true })
     expect(screen.getByText('Phone')).toBeInTheDocument()
+  })
+
+  it('offers the recipient name under its own flag, not bundled with the phone (Phase 3, #5232)', () => {
+    // A future caller whose storage holds only one of the two must not be forced to render the
+    // other — the same reasoning that keeps showPhoneField and showTaxIdField apart.
+    const { unmount } = render({ showPhoneField: true })
+    expect(screen.queryByPlaceholderText('Recipient name')).toBeNull()
+    unmount()
+
+    render({ showRecipientNameField: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toBeInTheDocument()
+  })
+
+  it('renders the recipient name empty and enabled like its neighbours, and disables with the form', () => {
+    const { unmount } = render({ showRecipientNameField: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toHaveValue('')
+    expect(screen.getByPlaceholderText('Recipient name')).not.toBeDisabled()
+    unmount()
+
+    render({ showRecipientNameField: true, disabled: true })
+    expect(screen.getByPlaceholderText('Recipient name')).toBeDisabled()
+  })
+
+  it('does not render the recipient name by default', () => {
+    render()
+    expect(screen.queryByPlaceholderText('Recipient name')).toBeNull()
   })
 })

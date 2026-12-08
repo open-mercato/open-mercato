@@ -48,6 +48,10 @@ jest.mock('../../lib/time-tracking/access', () => {
 
 jest.mock('../../lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn(async (...args: unknown[]) => {
+    const member = await mockGetStaffMemberByUserId(...args)
+    return member ? [member.id] : []
+  }),
 }))
 
 jest.mock('@open-mercato/core/modules/staff/events', () => ({
@@ -219,6 +223,8 @@ function makeEm(world: World, entities: Entities) {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => {}),
+    isInTransaction: jest.fn(() => true),
+    execute: jest.fn(async () => []),
     transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
   }
   em.fork.mockReturnValue(em)
@@ -421,7 +427,7 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
         taskId: TASK_ID,
         durationMinutes: 60,
         isBillable: false,
-        rateOverrideAmount: 260,
+        rateOverrideAmount: '260.0000',
         description: 'Discovery workshop',
         source: 'manual',
       })
@@ -476,6 +482,29 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
       expect(entry.durationMinutes).toBe(60)
       expect(entry.roundedMinutes).toBe(60)
       expect(em.flush).toHaveBeenCalled()
+    })
+
+    it('refuses to undo an edit of an entry deleted since, instead of reviving it without its segments', async () => {
+      // Zeroing the grid cell soft-deletes the entry and cascades to its segments,
+      // with no undo of its own. Restoring the edit's `before` snapshot wrote
+      // `deletedAt: null` and brought the entry back while its segments stayed
+      // deleted, so a timer entry lost its clock history.
+      const { update, entities } = await loadCommands()
+      const deletedAt = new Date('2026-07-05T00:00:00.000Z')
+      const entry = entryRow({ deletedAt, notes: 'Edited' })
+      const world: World = { projects: [projectRow()], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em)
+      const before = snapshotOf(entryRow({ notes: 'Original' }))
+
+      const error = await update
+        .undo({ input: {}, ctx, logEntry: { commandPayload: { undo: { before } } } })
+        .catch((err) => err)
+
+      expect(error).toMatchObject({ status: 409 })
+      expect(entry.deletedAt).toBe(deletedAt)
+      expect(entry.notes).toBe('Edited')
+      expect(em.flush).not.toHaveBeenCalled()
     })
 
     it.each([

@@ -1,8 +1,9 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteAttachmentIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/attachmentsFixtures'
 import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 import { createOrderLineFixture, deleteSalesEntityIfExists } from '@open-mercato/core/modules/core/__integration__/helpers/salesFixtures'
+import { createDictionaryFixture } from '@open-mercato/core/modules/core/__integration__/helpers/dictionariesFixtures'
 import {
   createCustomerCompanyFixture,
   createCustomerRoleFixture,
@@ -17,6 +18,7 @@ import {
   assignClaim,
   cancelThenDeleteClaimIfPossible,
   listClaimLines,
+  OPTIMISTIC_LOCK_HEADER,
   postClaimEvent,
   readClaim,
   readWarrantyClaimSettings,
@@ -396,5 +398,233 @@ test.describe('TC-WC-005: warranty claims customer portal API', () => {
       await deleteCustomerCompanyFixture(request, adminToken, companyBId)
       await deleteCustomerCompanyFixture(request, adminToken, companyAId)
     }
+  })
+
+})
+
+type PortalHeader = {
+  code: string
+  label: string
+  trackerPath: string
+  detailPath: string
+}
+
+const optionsPath = '/api/warranty_claims/portal/options'
+
+const headerTest = test.extend<{ portalHeader: PortalHeader }>({
+  portalHeader: [async ({ request, page, baseURL }, use) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenContext(adminToken)
+    const stamp = uniqueLabel('tc-wc-005-reason-header')
+    const code = `custom-reason-${stamp}`
+    const label = `Tenant custom reason ${stamp}`
+
+    let roleId: string | null = null
+    let companyId: string | null = null
+    let userId: string | null = null
+    let orderId: string | null = null
+    let claimId: string | null = null
+    let dictionaryId: string | null = null
+    let ownsDictionary = false
+    let entryId: string | null = null
+    let entryUpdatedAt: string | null = null
+
+    try {
+      const organization = await apiRequest(
+        request,
+        'GET',
+        `/api/directory/organizations?view=manage&ids=${organizationId}&tenantId=${tenantId}`,
+        { token: adminToken },
+      )
+      expect(organization.status()).toBe(200)
+      const orgSlug = (await readJsonSafe<{ items?: Array<{ slug?: string }> }>(organization))?.items?.[0]?.slug ?? null
+      expect(orgSlug, 'org slug should resolve for portal navigation').toBeTruthy()
+
+      const dictionaryKey = 'warranty_claims.warranty_claim_reason'
+      const dictionaries = await apiRequest(request, 'GET', '/api/dictionaries', { token: adminToken })
+      expect(dictionaries.status()).toBe(200)
+      dictionaryId = (await readJsonSafe<{ items: Array<{ id: string; key: string; organizationId: string }> }>(dictionaries))?.items.find(
+        (item) => item.key === dictionaryKey && item.organizationId === organizationId,
+      )?.id ?? null
+      if (!dictionaryId) {
+        dictionaryId = await createDictionaryFixture(request, adminToken, { key: dictionaryKey, name: `QA claim reasons ${stamp}` })
+        ownsDictionary = true
+      }
+      const createdEntry = await apiRequest(request, 'POST', `/api/dictionaries/${dictionaryId}/entries`, {
+        token: adminToken,
+        data: { value: code, label },
+      })
+      expect(createdEntry.status(), 'owned reason dictionary entry should be created').toBe(201)
+      const entry = await readJsonSafe<{ id: string; updatedAt: string }>(createdEntry)
+      entryId = entry?.id ?? null
+      entryUpdatedAt = entry?.updatedAt ?? null
+      expect(entryId).toBeTruthy()
+      expect(entryUpdatedAt).toBeTruthy()
+
+      roleId = (await createCustomerRoleFixture(request, adminToken, { features: ['portal.account.manage'] })).id
+      companyId = await createCustomerCompanyFixture(request, adminToken, `QA WC Reason Header ${stamp}`)
+      const user = await createCustomerUserFixture(request, adminToken, {
+        roleIds: [roleId],
+        customerEntityId: companyId,
+        displayName: `QA WC Reason Header User ${stamp}`,
+      })
+      userId = user.id
+      const session = await portalLogin(request, { email: user.email, password: user.password, tenantId })
+
+      const orderCreate = await apiRequest(request, 'POST', '/api/sales/orders', {
+        token: adminToken,
+        data: {
+          currencyCode: 'USD',
+          lines: [{ currencyCode: 'USD', quantity: 1, name: `QA seed line ${Date.now()}`, unitPriceNet: 0, unitPriceGross: 0 }],
+          customerEntityId: companyId,
+          customerReference: `WC-REASON-HEADER-${stamp}`,
+        },
+      })
+      expect(orderCreate.status(), 'sales order fixture should be created').toBe(201)
+      orderId = (await readJsonSafe<{ id?: string }>(orderCreate))?.id ?? null
+      expect(orderId).toBeTruthy()
+
+      const createClaim = await request.post('/api/warranty_claims/portal/claims', {
+        headers: portalCookieHeaders(session, { 'Content-Type': 'application/json' }),
+        data: {
+          orderId,
+          reasonCode: code,
+          lines: [
+            {
+              sku: `WC-REASON-${stamp}`,
+              serialNumber: `SER-${stamp}`,
+              faultDescription: 'Portal reason header regression',
+              qtyClaimed: 1,
+            },
+          ],
+        },
+      })
+      expect(createClaim.status(), 'portal claim intake should return 201').toBe(201)
+      claimId = (await readJsonSafe<{ claimId?: string }>(createClaim))?.claimId ?? null
+      expect(claimId).toBeTruthy()
+
+      await page.context().addCookies([
+        { name: 'customer_auth_token', value: session.authToken, url: baseURL!, sameSite: 'Lax' },
+        { name: 'customer_session_token', value: session.sessionToken, url: baseURL!, sameSite: 'Lax' },
+        { name: 'locale', value: 'en', url: baseURL!, sameSite: 'Lax' },
+      ])
+      await use({
+        code,
+        label,
+        trackerPath: `/${orgSlug}/portal/claims/${claimId}`,
+        detailPath: `/api/warranty_claims/portal/claims/${claimId}`,
+      })
+    } finally {
+      const cleanupErrors: unknown[] = []
+      const runCleanupStep = async (step: () => Promise<void>) => {
+        try {
+          await step()
+        } catch (error) {
+          cleanupErrors.push(error)
+        }
+      }
+
+      await runCleanupStep(async () => {
+        if (entryId && dictionaryId) {
+          const deleteEntry = await apiRequest(request, 'DELETE', `/api/dictionaries/${dictionaryId}/entries/${entryId}`, {
+            token: adminToken,
+            headers: { [OPTIMISTIC_LOCK_HEADER]: entryUpdatedAt! },
+          })
+          expect(deleteEntry.status(), 'owned reason dictionary entry should be deleted').toBe(200)
+        }
+      })
+      await runCleanupStep(async () => {
+        if (ownsDictionary && dictionaryId) {
+          const dictionary = await apiRequest(request, 'GET', `/api/dictionaries/${dictionaryId}`, { token: adminToken })
+          const record = await readJsonSafe<{ updatedAt: string }>(dictionary)
+          expect(record?.updatedAt, 'owned dictionary should resolve updatedAt before delete').toBeTruthy()
+          const deleteDictionary = await apiRequest(request, 'DELETE', `/api/dictionaries/${dictionaryId}`, {
+            token: adminToken,
+            headers: { [OPTIMISTIC_LOCK_HEADER]: record!.updatedAt },
+          })
+          expect(deleteDictionary.status(), 'owned reason dictionary should be deleted').toBe(200)
+        }
+      })
+      await runCleanupStep(() => cancelThenDeleteClaimIfPossible(request, adminToken, claimId))
+      await runCleanupStep(() => deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId))
+      await runCleanupStep(() => deleteCustomerUserFixture(request, adminToken, userId))
+      await runCleanupStep(() => deleteCustomerRoleFixture(request, adminToken, roleId))
+      await runCleanupStep(() => deleteCustomerCompanyFixture(request, adminToken, companyId))
+
+      if (cleanupErrors.length > 0) throw cleanupErrors[0]
+    }
+  }, { timeout: 20_000 }],
+})
+
+async function overrideReasonCode(page: Page, detailPath: string, reasonCode: string) {
+  const response = await page.request.get(detailPath)
+  expect(response.status()).toBe(200)
+  const detail = await readJsonSafe<PortalClaimDetail>(response)
+  if (!detail?.item?.id) throw new Error('Expected the portal claim detail fixture')
+  await page.route(`**${detailPath}`, (route) =>
+    route.fulfill({ json: { ...detail, item: { ...detail.item, reasonCode } } }))
+}
+
+headerTest.describe('TC-WC-005: portal claim detail header', () => {
+  headerTest('shows the dictionary label on desktop and at 390px', async ({ page, portalHeader }, testInfo) => {
+    const { trackerPath, label } = portalHeader
+    const heading = page.getByRole('heading', { level: 1 })
+    await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('custom-label-desktop.png'), fullPage: true })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), {
+        message: 'portal claim detail should not overflow horizontally at 390px',
+      })
+      .toBe(true)
+    await page.screenshot({ path: testInfo.outputPath('custom-label-mobile.png'), fullPage: true })
+  })
+
+  headerTest('prefers the seeded translation over the dictionary label', async ({ page, portalHeader }, testInfo) => {
+    await overrideReasonCode(page, portalHeader.detailPath, 'warranty-defect')
+    const options = await page.request.get(optionsPath)
+    expect(options.status()).toBe(200)
+    const body = await readJsonSafe<PortalOptions>(options)
+    if (!body?.result?.reasons) throw new Error('Expected the portal reason options fixture')
+    const reasons = [
+      ...body.result.reasons.filter((reason) => reason.value !== 'warranty-defect'),
+      { value: 'warranty-defect', label: 'Injected override label' },
+    ]
+    await page.route(`**${optionsPath}`, (route) =>
+      route.fulfill({ json: { ...body, result: { ...body.result, reasons } } }))
+    const optionsLoaded = page.waitForResponse((response) => response.url().includes(optionsPath))
+    await page.goto(portalHeader.trackerPath, { waitUntil: 'domcontentloaded' })
+    await optionsLoaded
+    const heading = page.getByRole('heading', { level: 1 })
+    await expect(heading).toHaveText('Warranty defect, Warranty claim')
+    expect(await heading.textContent()).not.toContain('Injected override label')
+    await page.screenshot({ path: testInfo.outputPath('seeded-translation-precedence.png'), fullPage: true })
+  })
+
+  headerTest('falls back to the unknown reason code', async ({ page, portalHeader }, testInfo) => {
+    const unknownCode = `unmapped-${portalHeader.code}`
+    await overrideReasonCode(page, portalHeader.detailPath, unknownCode)
+    await page.goto(portalHeader.trackerPath, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(`${unknownCode}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('unknown-code-fallback.png'), fullPage: true })
+  })
+
+  headerTest('falls back while options are unavailable and recovers on reload', async ({ page, portalHeader }, testInfo) => {
+    const { trackerPath, code, label } = portalHeader
+    const heading = page.getByRole('heading', { level: 1 })
+    await page.route(`**${optionsPath}`, (route) =>
+      route.fulfill({ status: 500, json: { ok: false, error: 'options unavailable' } }))
+    const unavailable = page.waitForResponse((response) => new URL(response.url()).pathname === optionsPath)
+    await page.goto(trackerPath, { waitUntil: 'domcontentloaded' })
+    expect((await unavailable).status()).toBe(500)
+    await expect(heading).toHaveText(`${code}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('options-unavailable-fallback.png'), fullPage: true })
+    await page.unroute(`**${optionsPath}`)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(heading).toHaveText(`${label}, Warranty claim`)
+    await page.screenshot({ path: testInfo.outputPath('options-recovered.png'), fullPage: true })
   })
 })

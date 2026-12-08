@@ -1,4 +1,6 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS, MAX_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { z } from 'zod'
+import { amountComparisonTolerance, withDecimalCaps, resolveExactDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
 import {
   createDictionaryEntrySchema,
   updateDictionaryEntrySchema,
@@ -8,6 +10,8 @@ import { REFERENCE_UNIT_CODES } from '@open-mercato/shared/lib/units/unitCodes'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 
 export const SALES_PHONE_INVALID_MESSAGE_KEY = 'customers.people.form.primaryPhone.invalid'
+
+export const SALES_AMOUNT_INVALID_MESSAGE_KEY = 'sales.errors.amount_invalid'
 
 const optionalPhoneField = (max = 50) =>
   z
@@ -55,11 +59,12 @@ const currencyCode = z
   .trim()
   .regex(/^[A-Z]{3}$/, 'currency code must be a three-letter ISO code')
 
-const decimal = (opts?: { min?: number; max?: number; message?: string }) => {
+const decimal = (opts?: { min?: number; max?: number; message?: string; intMessage?: string }) => {
   let schema = z.coerce.number()
   if (typeof opts?.min === 'number') schema = schema.min(opts.min)
   if (typeof opts?.max === 'number') schema = schema.max(opts.max, opts.message)
-  return schema
+  if (opts?.intMessage) schema = schema.int(opts.intMessage)
+  return withDecimalCaps(schema, SALES_AMOUNT_INVALID_MESSAGE_KEY)
 }
 
 const MAX_QUANTITY = 999_999_999
@@ -85,6 +90,13 @@ const statusListSchema = z
   .optional()
   .nullable()
 
+export const quoteValidityDaysSchema = z.coerce.number().int().min(1).max(MAX_QUOTE_VALID_FOR_DAYS)
+export const quoteValiditySettingsSchema = z.object({ defaultQuoteValidityDays: quoteValidityDaysSchema })
+export const quoteValiditySettingsResponseSchema = quoteValiditySettingsSchema.extend({ updatedAt: z.string().nullable() })
+export type QuoteValiditySettings = z.infer<typeof quoteValiditySettingsResponseSchema>
+export const quoteValiditySettingsSaveSchema = scoped.extend(quoteValiditySettingsSchema.shape)
+export type QuoteValiditySettingsSaveInput = z.infer<typeof quoteValiditySettingsSaveSchema>
+
 export const salesSettingsUpsertSchema = scoped.extend({
   orderNumberFormat: numberFormatSchema,
   quoteNumberFormat: numberFormatSchema,
@@ -108,7 +120,7 @@ export type SalesEditingSettingsInput = z.infer<typeof salesEditingSettingsSchem
 export const channelCreateSchema = scoped.extend({
   name: z.string().trim().min(1).max(255),
   code: channelCodeSchema,
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   statusEntryId: uuid().optional(),
   websiteUrl: z.string().trim().url().max(300).optional(),
   contactEmail: z.string().trim().email().max(320).optional(),
@@ -141,7 +153,7 @@ const shippingMethodBaseSchema = scoped.extend({
     .toLowerCase()
     .regex(/^[a-z0-9\-_]+$/)
     .max(120),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   carrierCode: z.string().trim().max(120).optional(),
   providerKey: z.string().trim().max(120).optional(),
   serviceLevel: z.string().trim().max(120).optional(),
@@ -189,7 +201,7 @@ export const deliveryWindowCreateSchema = scoped.extend({
     .toLowerCase()
     .regex(/^[a-z0-9\-_]+$/)
     .max(120),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   leadTimeDays: z.coerce.number().int().min(0).max(365).optional(),
   cutoffTime: z.string().trim().regex(/^\d{2}:\d{2}$/).optional(),
   timezone: z.string().trim().max(120).optional(),
@@ -212,7 +224,7 @@ const paymentMethodBaseSchema = scoped.extend({
     .toLowerCase()
     .regex(/^[a-z0-9\-_]+$/)
     .max(120),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
   providerKey: z.string().trim().max(120).optional(),
   terms: z.string().trim().max(4000).optional(),
   isActive: z.boolean().optional(),
@@ -256,7 +268,7 @@ export const salesTagCreateSchema = scoped.extend({
     .regex(/^[a-z0-9_-]+$/, 'Slug must be lowercase and may contain dashes or underscores'),
   label: z.string().trim().min(1).max(120),
   color: z.string().trim().max(30).optional(),
-  description: z.string().trim().max(400).optional(),
+  description: z.string().trim().max(400).nullable().optional(),
 })
 
 export const salesTagUpdateSchema = z
@@ -331,9 +343,18 @@ const adjustmentKindSchema = z.string().trim().min(1).max(150)
 
 export const amountsModeSchema = z.enum(['computed', 'external'])
 
+// Numeric line fields keep `z.coerce.number()`'s `null` → `0` coercion on every
+// entry point, document creation included: an existing caller sending
+// `discountAmount: null` or `unitPriceNet: null` still means zero. A
+// SalesLineSnapshot, where `null` means "no value", goes through
+// `omitNullLineNumerics` (lib/lineSnapshotInput.ts) first.
 const linePricingSchema = z.object({
   quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }),
-  quantityUnit: z.string().trim().max(25).optional(),
+  // Nullable: entity-to-snapshot mappers (e.g. toCartTotalsLineSnapshot) emit an
+  // explicit `null` rather than omitting these when a line has no value for them —
+  // see SalesLineSnapshot's own nullability — and checkout's document creation
+  // spreads that snapshot verbatim into this schema.
+  quantityUnit: z.string().trim().max(25).nullable().optional(),
   normalizedQuantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).optional(),
   normalizedUnit: z.string().trim().max(25).nullable().optional(),
   unitPriceNet: decimal({ min: 0 }).optional(),
@@ -344,15 +365,15 @@ const linePricingSchema = z.object({
   discountAmount: decimal({ min: 0 }).optional(),
   // How to read a supplied `discountAmount`. Omitting it reproduces the meaning
   // the API has always documented — per unit — so no existing caller changes.
-  discountAmountBasis: z.enum(['unit', 'line']).optional(),
+  discountAmountBasis: z.enum(['unit', 'line']).nullable().optional(),
   discountPercent: percentage().optional(),
   taxRate: percentage().optional(),
   taxAmount: decimal({ min: 0 }).optional(),
   totalNetAmount: decimal({ min: 0 }).optional(),
   totalGrossAmount: decimal({ min: 0 }).optional(),
-  // Omitted inherits the document's mode; defaulting to `computed` would make an
-  // external order mixed. Order lines only — quote commands reject it.
-  amountsMode: amountsModeSchema.optional(),
+  // Omitted (or `null`) inherits the document's mode; defaulting to `computed` would
+  // make an external order mixed. Order lines only — quote commands reject a value.
+  amountsMode: amountsModeSchema.nullable().optional(),
 })
 
 const uomSnapshotSchema = z.object({
@@ -384,19 +405,23 @@ const uomSnapshotSchema = z.object({
 const lineSharedSchema = z.object({
   kind: lineKindSchema.optional(),
   statusEntryId: uuid().optional(),
-  productId: uuid().optional(),
-  productVariantId: uuid().optional(),
-  name: z.string().trim().max(255).optional(),
-  description: z.string().trim().max(4000).optional(),
-  comment: z.string().trim().max(2000).optional(),
+  // Nullable: see linePricingSchema's comment above — SalesLineSnapshot declares
+  // these as `| null`, and checkout's document creation spreads a snapshot straight
+  // into this schema, so `null` must be as acceptable as omitting the field.
+  productId: uuid().nullable().optional(),
+  productVariantId: uuid().nullable().optional(),
+  serviceId: uuid().nullable().optional(),
+  name: z.string().trim().max(255).nullable().optional(),
+  description: z.string().trim().max(4000).nullable().optional(),
+  comment: z.string().trim().max(2000).nullable().optional(),
   currencyCode,
-  configuration: z.record(z.string(), z.unknown()).optional(),
-  promotionCode: z.string().trim().max(120).optional(),
+  configuration: z.record(z.string(), z.unknown()).nullable().optional(),
+  promotionCode: z.string().trim().max(120).nullable().optional(),
   promotionSnapshot: z.record(z.string(), z.unknown()).optional(),
   uomSnapshot: uomSnapshotSchema,
-  metadata,
-  customFieldSetId: uuid().optional(),
-  customFields: z.record(z.string(), z.unknown()).optional(),
+  metadata: jsonRecord.nullable().optional(),
+  customFieldSetId: uuid().nullable().optional(),
+  customFields: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 export const orderLineCreateSchema = scoped.extend({
@@ -404,7 +429,7 @@ export const orderLineCreateSchema = scoped.extend({
   lineNumber: z.coerce.number().int().min(0).optional(),
   ...lineSharedSchema.shape,
   ...linePricingSchema.shape,
-  catalogSnapshot: z.record(z.string(), z.unknown()).optional(),
+  catalogSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 export const orderLineUpdateSchema = z
@@ -489,7 +514,7 @@ export const quoteLineCreateSchema = scoped.extend({
   lineNumber: z.coerce.number().int().min(0).optional(),
   ...lineSharedSchema.shape,
   ...linePricingSchema.shape,
-  catalogSnapshot: z.record(z.string(), z.unknown()).optional(),
+  catalogSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
 })
 
 export const quoteLineUpdateSchema = z
@@ -625,9 +650,14 @@ export const RETURN_ADJUSTMENT_EXCEEDS_REMAINING_GROSS_MESSAGE =
 export type ReturnAdjustmentRemainingCheck = {
   kind?: string | null
   amountNet?: number | null
+  amountNetExact?: string | null
   amountGross?: number | null
+  amountGrossExact?: string | null
   remainingNet: number
+  remainingNetExact?: string | null
   remainingGross: number
+  remainingGrossExact?: string | null
+  amountDecimalPlaces?: number
 }
 
 export type ReturnAdjustmentRemainingIssue = {
@@ -637,19 +667,24 @@ export type ReturnAdjustmentRemainingIssue = {
 
 // Inclusive: abs(amount) === remaining is allowed. Tiny epsilon absorbs
 // floating-point rounding from upstream tax/rate adjustments.
-const RETURN_REMAINING_EPSILON = 0.005
+function exactOrZero(exact: unknown, legacy: unknown) {
+  return toDecimal(resolveExactDecimal(exact, typeof legacy === 'number' ? legacy : null) ?? '0')
+}
 
 export const validateReturnAdjustmentWithinRemaining = (
   value: ReturnAdjustmentRemainingCheck
 ): ReturnAdjustmentRemainingIssue[] => {
   if (value.kind !== 'return') return []
-  const absNet = typeof value.amountNet === 'number' ? Math.abs(value.amountNet) : 0
-  const absGross = typeof value.amountGross === 'number' ? Math.abs(value.amountGross) : 0
+  const tolerance = amountComparisonTolerance(value.amountDecimalPlaces)
+  const absNet = exactOrZero(value.amountNetExact, value.amountNet).abs()
+  const absGross = exactOrZero(value.amountGrossExact, value.amountGross).abs()
+  const remainingNet = exactOrZero(value.remainingNetExact, value.remainingNet)
+  const remainingGross = exactOrZero(value.remainingGrossExact, value.remainingGross)
   const issues: ReturnAdjustmentRemainingIssue[] = []
-  if (absGross > value.remainingGross + RETURN_REMAINING_EPSILON) {
+  if (absGross.gt(remainingGross.plus(tolerance))) {
     issues.push({ path: 'amountGross', message: RETURN_ADJUSTMENT_EXCEEDS_REMAINING_GROSS_MESSAGE })
   }
-  if (absNet > value.remainingNet + RETURN_REMAINING_EPSILON) {
+  if (absNet.gt(remainingNet.plus(tolerance))) {
     issues.push({ path: 'amountNet', message: RETURN_ADJUSTMENT_EXCEEDS_REMAINING_NET_MESSAGE })
   }
   return issues
@@ -821,6 +856,12 @@ export const orderUpdateSchema = z
 
 export const quoteCreateSchema = scoped.extend({
   quoteNumber: z.string().trim().min(1).max(191).optional(),
+  // Mirrors orderCreateSchema's pair; the SalesQuote entity already carries both
+  // columns. Checkout's idempotent quote creation (request_quote) sets
+  // externalReference to 'checkout:' + sessionId + ':' + attempt and
+  // customerReference to the buyer's PO number.
+  externalReference: z.string().trim().max(191).optional(),
+  customerReference: z.string().trim().max(191).optional(),
   statusEntryId: uuid().optional(),
   customerEntityId: uuid().optional(),
   customerContactId: uuid().optional(),
@@ -921,7 +962,12 @@ export const shipmentCreateSchema = scoped.extend({
     .array(
       z.object({
         orderLineId: uuid(),
-        quantity: decimal({ min: 0, max: MAX_QUANTITY, message: 'Quantity is too large.' }).int('Quantity must be a whole number.'),
+        quantity: decimal({
+          min: 0,
+          max: MAX_QUANTITY,
+          message: 'Quantity is too large.',
+          intMessage: 'Quantity must be a whole number.',
+        }),
         metadata,
       })
     )
@@ -995,6 +1041,7 @@ export const invoiceCreateSchema = scoped.extend({
         orderLineId: uuid().optional(),
         lineNumber: z.coerce.number().int().min(0).optional(),
         kind: lineKindSchema.optional(),
+        serviceId: uuid().nullable().optional(),
         name: z.string().trim().max(500).optional(),
         sku: z.string().trim().max(191).optional(),
         description: z.string().trim().max(4000).optional(),
@@ -1047,6 +1094,8 @@ export const creditMemoCreateSchema = scoped.extend({
       z.object({
         orderLineId: uuid().optional(),
         lineNumber: z.coerce.number().int().min(0).optional(),
+        kind: lineKindSchema.optional(),
+        serviceId: uuid().nullable().optional(),
         name: z.string().trim().max(500).optional(),
         sku: z.string().trim().max(191).optional(),
         description: z.string().trim().max(4000).optional(),
@@ -1204,9 +1253,14 @@ export type InvoiceCreateInput = z.infer<typeof invoiceCreateSchema>
 export type InvoiceUpdateInput = z.infer<typeof invoiceUpdateSchema>
 export type CreditMemoCreateInput = z.infer<typeof creditMemoCreateSchema>
 export type CreditMemoUpdateInput = z.infer<typeof creditMemoUpdateSchema>
+export const QUOTE_SEND_CC_LIMIT = 10
+
+export const quoteSendCcAddressSchema = z.string().trim().email()
+
 export const quoteSendSchema = z.object({
   quoteId: z.string().uuid(),
-  validForDays: z.coerce.number().int().min(1).max(365).default(14),
+  validForDays: quoteValidityDaysSchema.default(DEFAULT_QUOTE_VALID_FOR_DAYS),
+  cc: z.array(quoteSendCcAddressSchema).max(QUOTE_SEND_CC_LIMIT).default([]),
 })
 
 export const quoteAcceptSchema = z.object({

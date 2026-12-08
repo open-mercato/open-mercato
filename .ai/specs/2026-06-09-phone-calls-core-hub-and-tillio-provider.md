@@ -241,9 +241,11 @@ section that can resolve it:
 
 | Blocker | Section | Meaning |
 |---------|---------|---------|
+| `integration_disabled` | environment | The configured integration is disabled |
 | `environment_not_ready` | environment | No credentials, or the health check has not passed |
 | `operator_missing` | operator | Environment is healthy, no operator attached |
 | `environment_drift` | operator | Environment changed after the operator was attached |
+| `progress_unavailable` | environment | All preceding checks passed, but the progress service is unavailable |
 
 ---
 
@@ -331,7 +333,7 @@ Reads configuration from the database only; never calls Tillio.
 
 ```ts
 { ok: true, environmentReady: boolean, operatorAttached: boolean, envDrift: boolean,
-  blocker: 'environment_not_ready' | 'operator_missing' | 'environment_drift' | null,
+  blocker: 'integration_disabled' | 'environment_not_ready' | 'operator_missing' | 'environment_drift' | 'progress_unavailable' | null,
   operatorId: string | null, plugin: string | null }
 ```
 
@@ -516,6 +518,7 @@ after a provider response (normalizer, timestamp parsing, status mapping, URL gu
 | TC-PHONE-HUB-004 | List filters | `q` across all three `$or` columns, `direction`, `status`, `providerKey`, `id`, `sortField` mapping; a bare `yyyy-MM-dd` bound covers its whole day at both ends, a full timestamp keeps its instant, an unparsable date is a 400 |
 | TC-PHONE-HUB-005 | Organization scope | A user homed in one organization cannot read another organization's calls |
 | TC-PHONE-HUB-006 | List cache | An identical query is served from cache, and an ingest through the command bus makes the next identical query a miss carrying the new call |
+| TC-PHONE-HUB-007 | List search with indexed calls | After scoped search tokens appear and the presence cache expires, `q` still matches the call ID, conversation ID, and provider key |
 | TC-PHONE-001 | `GET /api/tillio/pull` | Unconfigured environment reports `environment_not_ready` rather than erroring |
 | TC-PHONE-002 | `POST /api/tillio/pull` | Structured 409 before the provider is contacted; reversed day range rejected with 400 |
 | TC-PHONE-003 | Operator routes | Empty listing, attach refused pre-health-check, unsupported plugin rejected, unknown detach is a no-op |

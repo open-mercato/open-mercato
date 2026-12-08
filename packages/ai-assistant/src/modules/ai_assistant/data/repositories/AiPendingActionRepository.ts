@@ -1,13 +1,18 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { isDeepStrictEqual } from 'node:util'
 import {
+  findAndCountWithDecryption,
   findOneWithDecryption,
   findWithDecryption,
 } from '@open-mercato/shared/lib/encryption/find'
 import { AiPendingAction } from '../entities'
 import {
   AI_PENDING_ACTION_ALLOWED_TRANSITIONS,
+  AI_RAW_TOOL_AGENT_ID,
   AiPendingActionStateError,
   resolveAiPendingActionTtlSeconds,
+  type AiPendingActionChannel,
   type AiPendingActionExecutionResult,
   type AiPendingActionFailedRecord,
   type AiPendingActionFieldDiff,
@@ -37,6 +42,9 @@ export interface AiPendingActionCreateInput {
   recordVersion?: string | null
   attachmentIds?: string[]
   queueMode?: AiPendingActionQueueMode
+  channel?: AiPendingActionChannel
+  apiKeyId?: string | null
+  correlationId?: string | null
   /** Optional explicit TTL in seconds; overrides the env/default TTL. */
   ttlSeconds?: number
   /** Optional explicit `now` for deterministic tests. */
@@ -53,7 +61,51 @@ export interface AiPendingActionCreateResult {
   reused: boolean
 }
 
+export interface AiPendingActionCreateOutcome {
+  row: AiPendingAction
+  created: boolean
+}
+
+export interface AiPendingActionApproverScope {
+  tenantId: string
+  organizationId?: string | null
+}
+
+export interface AiPendingActionViewer {
+  userId: string
+  canApproveAny: boolean
+}
+
+export interface AiPendingActionListFilters {
+  status?: AiPendingActionStatus
+  channel?: AiPendingActionChannel
+  toolName?: string
+  mine?: boolean
+}
+
+export interface AiPendingActionListPage {
+  page: number
+  pageSize: number
+}
+
+export interface AiPendingActionListResult {
+  items: AiPendingAction[]
+  total: number
+}
+
+const AI_PENDING_ACTION_LIST_MAX_PAGE_SIZE = 100
+
+export function canViewerAccessPendingAction(
+  row: Pick<AiPendingAction, 'createdByUserId' | 'channel'>,
+  viewer: AiPendingActionViewer,
+): boolean {
+  if (!viewer?.userId) return false
+  if (row.createdByUserId === viewer.userId) return true
+  return (row.channel ?? 'agent') !== 'agent' && viewer.canApproveAny === true
+}
+
 export interface AiPendingActionSetStatusExtra {
+  expectedStatus?: AiPendingActionStatus
   resolvedByUserId?: string | null
   executionResult?: AiPendingActionExecutionResult | null
   failedRecords?: AiPendingActionFailedRecord[] | null
@@ -72,7 +124,9 @@ export interface AiPendingActionSetStatusExtra {
  *   in-app UI's "open actions" list. `getById`, `listPendingForAgent` and
  *   `setStatus` are also owner-scoped: they match the row's
  *   `createdByUserId` against `ctx.userId`, so only the proposing user can
- *   read or resolve it. System callers (the expiry sweeper) pass
+ *   read or resolve it. `setStatus` exempts non-`agent` channel rows (MCP,
+ *   tools-api), which an approver resolves under their own identity after
+ *   `getByIdForApprover` has authorized them. System callers (the expiry sweeper) pass
  *   `userId: null` to skip the owner filter; a missing or non-UUID
  *   `userId` (for example an API-key subject) matches no row.
  * - State-machine enforcement: `setStatus` rejects illegal transitions via
@@ -132,13 +186,24 @@ export class AiPendingActionRepository {
           organizationId: ctx.organizationId ?? null,
           idempotencyKey: input.idempotencyKey,
         } as any,
-        { orderBy: { createdAt: 'desc' } as any },
+        {
+          orderBy: { createdAt: 'desc' } as any,
+          // Serialize the supersede/confirm decision against a concurrent
+          // confirm of the same row: the confirm path locks the row through
+          // `setStatus`, so whoever gets the lock first wins and the other
+          // re-reads the resulting state instead of clobbering it.
+          lockMode: LockMode.PESSIMISTIC_WRITE,
+        },
         {
           tenantId: ctx.tenantId ?? null,
           organizationId: ctx.organizationId ?? null,
         },
       )
-      if (existing && existing.status === 'pending') {
+      if (
+        existing &&
+        existing.status === 'pending' &&
+        isDeepStrictEqual(normalizePreview(existing), normalizePreview(input))
+      ) {
         return { row: existing, reused: true }
       }
       // A `confirmed`/`executing` row represents a mutation that already
@@ -156,13 +221,24 @@ export class AiPendingActionRepository {
       // of the same arguments later on would otherwise be refused forever,
       // and a process that died mid-execution would leave every retry
       // stuck reading a dead `executing` row.
+      const isRawToolRow =
+        (input.channel ?? 'agent') !== 'agent' && input.agentId === AI_RAW_TOOL_AGENT_ID
       if (
         existing &&
+        !isRawToolRow &&
         (existing.status === 'confirmed' || existing.status === 'executing') &&
         now.getTime() < existing.expiresAt.getTime()
       ) {
         return { row: existing, reused: true }
       }
+      // A `pending` row that reached this point carries the same key but a
+      // DIFFERENT preview, so its approval card showed a diff that would no
+      // longer run. It must stop being executable before the replacement is
+      // inserted: leaving it `pending` would let the stale card confirm a
+      // mutation the operator never reviewed. Move it to the terminal
+      // `cancelled` state (the superseding entry is the replacement, not a
+      // second approval) while keeping the row readable for card history.
+      //
       // A terminal (`failed`/`cancelled`/`expired`) row, or a stale
       // `confirmed`/`executing` row past its dedupe window, would also
       // collide on the same unique index when we insert a fresh one with
@@ -172,14 +248,11 @@ export class AiPendingActionRepository {
       // (instead of deleting it) so a retry can always proceed: the stale
       // row's own card keeps resolving to its terminal/prior state via a
       // GET by id, rather than 404ing.
-      if (
-        existing &&
-        (existing.status === 'failed' ||
-          existing.status === 'cancelled' ||
-          existing.status === 'expired' ||
-          existing.status === 'confirmed' ||
-          existing.status === 'executing')
-      ) {
+      if (existing) {
+        if (existing.status === 'pending') {
+          existing.status = 'cancelled'
+          existing.resolvedAt = existing.resolvedAt ?? now
+        }
         existing.idempotencyKey = `${existing.idempotencyKey}:superseded:${existing.id}`
         await tx.persist(existing).flush()
       }
@@ -204,6 +277,9 @@ export class AiPendingActionRepository {
         createdByUserId: input.createdByUserId,
         status: 'pending' as AiPendingActionStatus,
         queueMode: (input.queueMode ?? 'inline') as AiPendingActionQueueMode,
+        channel: input.channel ?? 'agent',
+        apiKeyId: input.apiKeyId ?? null,
+        correlationId: input.correlationId ?? null,
         executionResult: null,
         createdAt: now,
         expiresAt,
@@ -213,6 +289,14 @@ export class AiPendingActionRepository {
       await tx.persist(row).flush()
       return { row, reused: false }
     })
+  }
+
+  async createOrReuse(
+    input: AiPendingActionCreateInput,
+    ctx: AiPendingActionContext,
+  ): Promise<AiPendingActionCreateOutcome> {
+    const { row, reused } = await this.create(input, ctx)
+    return { row, created: !reused }
   }
 
   async getById(
@@ -231,13 +315,67 @@ export class AiPendingActionRepository {
         organizationId: ctx.organizationId ?? null,
         ...owner,
       } as any,
-      {},
+      { refresh: true },
       {
         tenantId: ctx.tenantId ?? null,
         organizationId: ctx.organizationId ?? null,
       },
     )
     return row ?? null
+  }
+
+  async getByIdForApprover(
+    id: string,
+    scope: AiPendingActionApproverScope,
+    viewer: AiPendingActionViewer,
+  ): Promise<AiPendingAction | null> {
+    const row = await this.getById(id, { ...scope, userId: null })
+    if (!row) return null
+    return canViewerAccessPendingAction(row, viewer) ? row : null
+  }
+
+  async listForCaller(
+    scope: AiPendingActionApproverScope,
+    viewer: AiPendingActionViewer,
+    filters: AiPendingActionListFilters,
+    page: AiPendingActionListPage,
+  ): Promise<AiPendingActionListResult> {
+    if (!scope?.tenantId || !viewer?.userId) return { items: [], total: 0 }
+    const pageSize = Math.max(
+      1,
+      Math.min(Math.floor(page?.pageSize || 1), AI_PENDING_ACTION_LIST_MAX_PAGE_SIZE),
+    )
+    const pageNumber = Math.max(1, Math.floor(page?.page || 1))
+    const where: Record<string, unknown> = {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    }
+    if (filters?.status) where.status = filters.status
+    if (filters?.channel) where.channel = filters.channel
+    if (filters?.toolName) where.toolName = filters.toolName
+    if (filters?.mine || !viewer.canApproveAny) {
+      where.createdByUserId = viewer.userId
+    } else {
+      where.$or = [
+        { createdByUserId: viewer.userId },
+        { channel: { $ne: 'agent' } },
+      ]
+    }
+    const [items, total] = await findAndCountWithDecryption<AiPendingAction>(
+      this.em,
+      AiPendingAction,
+      where as FilterQuery<AiPendingAction>,
+      {
+        orderBy: { createdAt: 'desc' },
+        limit: pageSize,
+        offset: (pageNumber - 1) * pageSize,
+      },
+      {
+        tenantId: scope.tenantId ?? null,
+        organizationId: scope.organizationId ?? null,
+      },
+    )
+    return { items, total }
   }
 
   async listPendingForAgent(
@@ -283,7 +421,7 @@ export class AiPendingActionRepository {
     if (!id) {
       throw new Error('AiPendingActionRepository.setStatus requires id')
     }
-    const owner = resolveOwnerScope(ctx)
+    const owner = resolveStatusOwnerScope(ctx)
     return this.em.transactional(async (tx) => {
       const existing = owner
         ? await findOneWithDecryption<AiPendingAction>(
@@ -295,7 +433,7 @@ export class AiPendingActionRepository {
               organizationId: ctx.organizationId ?? null,
               ...owner,
             } as any,
-            {},
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
             {
               tenantId: ctx.tenantId ?? null,
               organizationId: ctx.organizationId ?? null,
@@ -304,6 +442,9 @@ export class AiPendingActionRepository {
         : null
       if (!existing) {
         throw new Error(`AiPendingAction not found: ${id}`)
+      }
+      if (extra?.expectedStatus && existing.status !== extra.expectedStatus) {
+        throw new AiPendingActionStateError(existing.status, nextStatus)
       }
       if (existing.status === nextStatus) {
         return existing
@@ -367,6 +508,19 @@ export class AiPendingActionRepository {
   }
 }
 
+function normalizePreview(input: AiPendingActionCreateInput): unknown {
+  return JSON.parse(JSON.stringify({
+    targetEntityType: input.targetEntityType ?? null,
+    targetRecordId: input.targetRecordId ?? null,
+    recordVersion: input.recordVersion ?? null,
+    fieldDiff: [...(input.fieldDiff ?? [])].sort((left, right) => left.field.localeCompare(right.field)),
+    records: normalizeRecords(input.records)?.map((record) => ({
+      ...record,
+      fieldDiff: [...record.fieldDiff].sort((left, right) => left.field.localeCompare(right.field)),
+    })).sort((left, right) => left.recordId.localeCompare(right.recordId)) ?? null,
+  }))
+}
+
 const OWNER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function resolveOwnerScope(ctx: AiPendingActionContext): { createdByUserId?: string } | null {
@@ -375,6 +529,12 @@ function resolveOwnerScope(ctx: AiPendingActionContext): { createdByUserId?: str
     return { createdByUserId: ctx.userId }
   }
   return null
+}
+
+function resolveStatusOwnerScope(ctx: AiPendingActionContext): Record<string, unknown> | null {
+  const owner = resolveOwnerScope(ctx)
+  if (!owner || !owner.createdByUserId) return owner
+  return { $or: [{ createdByUserId: owner.createdByUserId }, { channel: { $ne: 'agent' } }] }
 }
 
 function normalizeRecords(

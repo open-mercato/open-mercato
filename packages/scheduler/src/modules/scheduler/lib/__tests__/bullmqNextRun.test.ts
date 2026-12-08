@@ -1,3 +1,4 @@
+import { getRegisteredDefaultQueueProviderOptions } from '@open-mercato/queue/driver-runtime'
 import { readBullmqNextRun } from '../bullmqNextRun'
 
 const mockQueue = {
@@ -17,6 +18,11 @@ const mockQueueConstructor = jest.fn(() => (
 
 jest.mock('bullmq', () => ({
   Queue: mockQueueConstructor,
+}))
+
+jest.mock('@open-mercato/queue/driver-runtime', () => ({
+  ...jest.requireActual('@open-mercato/queue/driver-runtime'),
+  getRegisteredDefaultQueueProviderOptions: jest.fn(),
 }))
 
 const mockGetRedisUrlOrThrow = jest.fn(() => 'redis://localhost:6379')
@@ -59,6 +65,18 @@ describe('readBullmqNextRun', () => {
     expect(mockQueue.getJobScheduler).toHaveBeenCalledWith(`schedule-${scheduleId}`)
     expect(mockQueue.close).toHaveBeenCalledTimes(1)
     expect(mockQueue.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('reads the scheduler from the configured default BullMQ connection', async () => {
+    const connection = { host: 'scheduler-redis', port: 6381, db: 3 }
+    jest.mocked(getRegisteredDefaultQueueProviderOptions).mockReturnValueOnce({ settings: { connection } })
+    mockQueue.getJobScheduler.mockResolvedValue({ next: nextMillis })
+
+    await expect(readBullmqNextRun(scheduleId)).resolves.toEqual({ nextRunAt: new Date(nextMillis) })
+    expect(mockQueueConstructor).toHaveBeenCalledWith('scheduler-execution', {
+      connection: expect.objectContaining(connection),
+    })
+    expect(mockGetRedisUrlOrThrow).not.toHaveBeenCalled()
   })
 
   it('returns the interval of an every-based scheduler', async () => {
