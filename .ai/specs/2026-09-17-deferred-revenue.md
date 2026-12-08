@@ -217,10 +217,14 @@ independent implementations of the same pattern, not a shared library
    change only affects deferrals created after the change.
 10. **Currency basis restricted to bookkeeping (base) currency —
     added, maintainer-review round.** `SalesInvoiceLine` carries its
-    own `currencyCode` (a foreign-currency invoice is a real,
-    supported case elsewhere in the system), but this draft's
-    `totalAmount` snapshot on `RevenueDeferral` stores only a bare
-    `numeric`, with no currency or FX-rate field to interpret it by.
+    own `currencyCode`. At preview and creation, read the scoped sales
+    line's exact `totalNetAmount` decimal string and the invoice currency.
+    Require the line and invoice codes to match the bookkeeping currency.
+    Resolve that code with `resolveCurrency(container, { code, tenantId,
+    organizationId })`, then call `createMoney(totalNetAmount, currency)`.
+    Use the resolved precision and require `fitsCurrencyPrecision(total)`
+    before allocating a schedule. An unavailable scoped currency fails
+    closed. Historical accrual, stop and reversal use stored snapshots.
     Checked directly against `sales-invoice-gl-posting.md` (Out of
     scope): *"every invoice this module posts is assumed to be in the
     tenant's own bookkeeping currency for Phase 1"* — the sibling
@@ -276,9 +280,18 @@ independent implementations of the same pattern, not a shared library
       "due" means for `accrueRevenueRecognition`'s `asOf` filter
       (`periodEndDate <= asOf`, `accruedAt IS NULL`) and what
       determines which `FiscalPeriod`'s lock state governs that row.
-    - `plannedAmount` per row stays `totalAmount / N`, last row
-      absorbing the rounding remainder in cents (Design decision 3,
-      unchanged).
+    - Compute the first `N - 1` amounts with `divideMoney(total, N,
+      { decimalPlaces: currency.decimalPlaces, mode: 'down' })`. Rounding
+      toward zero reserves the residual for the final period. Set its
+      amount to `subtractMoney(total, sumMoney(currency, priorRows))`;
+      a single-period schedule gets the full total. Use `sumMoney` for
+      stop's remaining balance. All rows carry the same resolved currency.
+    - At the ledger boundary, serialize the exact amounts to its existing
+      debit/credit decimal strings. Preview and creation reject a schedule
+      with **422** before any writes if the source is off minor-unit precision
+      or any required posting is zero, negative, or exceeds the existing
+      ledger amount range or four fractional digits. Keep sales fields and
+      ledger payloads compatible; never truncate a posting to make it fit.
 
     Worked examples (all computed by the rule above):
 
@@ -288,7 +301,7 @@ independent implementations of the same pattern, not a shared library
     | One-month, calendar-straddling | 2026-01-15 | 2026-02-14 | 1 | single row `01-15..02-14`, full amount (matches the existing "one-month service period" Edge Case) |
     | Short, month-boundary-straddling | 2026-01-31 | 2026-02-01 | 1 | `addMonths(01-31,1)=02-28 >= 02-01`, so single row `01-31..02-01`, full amount — a 2-day contract stays one row because it never reaches a full anniversary month |
     | Leap-year boundary | 2028-01-30 | 2028-02-29 | 1 | `addMonths(01-30,1)` clamps to `2028-02-29` (2028 is leap, Feb has 29 days) `>= 02-29`, so single row `01-30..02-29` |
-    | Rounding remainder | `totalAmount = 1000.00`, `N = 12` | | | rows 1–11 = `83.33` each (`= 916.63`), row 12 = `83.37` (absorbs the `0.04` remainder) — sums to exactly `1000.00` |
+    | PLN rounding remainder (2 decimal places) | `totalAmount = 1000.00`, `N = 12` | | | rows 1–11 = `83.33` each (`= 916.63`), row 12 = `83.37` (absorbs the `0.04` remainder) — sums to exactly `1000.00` |
 12. **Concurrency: locked/rechecked claim, shared with `stop` —
     added, maintainer-review round (Blocker).** The initial draft's
     idempotency guarantee ("the second run only selects rows still
@@ -864,8 +877,7 @@ spec**, only pinned dependencies:
 | `invoiceId` | `uuid` (FK-id) | denormalized for list/filter queries, matching `AssetDisposal`'s own convenience-FK precedent |
 | `originalRevenueAccountId` | `uuid` (FK-id → `ledger.LedgerAccount`) | snapshot, read once from `SalesInvoiceLineRevenueAccount` at deferral time |
 | `deferredRevenueLiabilityAccountId` | `uuid` (FK-id → `ledger.LedgerAccount`) | **added, maintainer-review round** (Design decision 9) — snapshot, read once from `ModuleConfigService` at deferral time; `accrueRevenueRecognition`/`stopRevenueRecognitionSchedule` always post against this field, never a live config read |
-| `currencyCode` | `string(3)` | **added, maintainer-review round** (Design decision 10) — denormalized from `SalesInvoice.currencyCode` at deferral time, for audit/display; always equal to the tenant's base currency at creation (enforced, not merely recorded — see Design decision 10) |
-| `totalAmount` | `numeric(19,4)` | snapshot of the line's `totalNetAmount` at deferral time, in `currencyCode` |
+| `totalAmount` | embedded `MoneyColumns`, prefix `total_` | Exact sales line net amount, bookkeeping currency code and its decimal places at creation. The header's display `currencyCode` is derived from this snapshot. |
 | `serviceStartDate` / `serviceEndDate` | `date` | the period the amount actually covers |
 | `reclassificationJournalEntryReferenceId` | `uuid` (FK-id) | the entry that moved the amount from income to RMP |
 | `status` | `'ACTIVE' \| 'STOPPED' \| 'COMPLETED'` | `ACTIVE` initially; `COMPLETED` set by `accrueRevenueRecognition` when it posts the last row; `STOPPED` set by `stopRevenueRecognitionSchedule` (Design decision 15) |
@@ -898,7 +910,7 @@ pattern this spec explicitly copies "by shape" (Design decision 1).
 | `id` | `uuid` | PK |
 | `deferralId` | `uuid` (FK-id) | parent `RevenueDeferral` |
 | `periodStartDate` / `periodEndDate` | `date` | per Design decision 11; `periodEndDate` is also the row's recognition due date and its `ledger.postJournalEntry` `operationDate` |
-| `plannedAmount` | `numeric(19,4)` | straight-line, last row absorbs the rounding remainder |
+| `plannedAmount` | embedded `MoneyColumns`, prefix `planned_` | Each row stores its exact amount, currency code and decimal places at write time. |
 | `accruedAt` | `timestamptz`, nullable | null until posted |
 | `journalEntryReferenceId` | `uuid` (FK-id), nullable | set atomically with `accruedAt` |
 
@@ -938,6 +950,14 @@ discussion, now added here for the identical reason.
 
 ## API Contracts
 
+Serialize each amount returned by preview, create, list and detail with
+`serializeMoney`: `{ amount: string, currencyCode: string }`. The decimal
+string preserves the exact value. For example, a PLN preview row carries
+`"plannedAmount": {"amount":"83.33","currencyCode":"PLN"}`. Persisted
+responses start with `moneyFromColumns` for the individual field. The UI
+consumes the returned money object. Client requests supply identifiers and
+dates; the server obtains the amount and precision from the scoped source.
+
 ### `GET /api/deferred_revenue/deferrals/preview`
 
 **Added, maintainer-review round** (the initial draft's UI/UX promised
@@ -963,8 +983,11 @@ a preview-before-commit schedule with no backing read contract).
 - **422 `DEFERRED_REVENUE_ACCOUNT_UNSET`**: `deferredRevenueLiabilityAccountId`
   not configured.
 - **422 `DEFERRED_REVENUE_CURRENCY_UNSUPPORTED`**: **added,
-  maintainer-review round** (Design decision 10) — the invoice's
-  `currencyCode` is not the tenant's base currency.
+  maintainer-review round** (Design decision 10) — the source
+  line and invoice must share the tenant's resolved base currency.
+- **422 `DEFERRED_REVENUE_AMOUNT_UNSUPPORTED`**: the amount exceeds currency
+  precision or the proposed entries cannot be posted exactly under the
+  existing ledger contract (Design decision 11). Preview uses the same check.
 - **409 `FISCAL_PERIOD_LOCKED`**: **added, 2026-10-15 review round,
   revised the same day** (Design decision 15) — the `FiscalPeriod` covering
   the date the entry would carry is locked or missing: the invoice's
@@ -1399,10 +1422,15 @@ risked rebuilding commands, API, and UI if the answer differed.
    supports the template import once the importer ships. Configure
    `deferredRevenueLiabilityAccountId` before creating deferrals.
 2. Scaffold `deferred_revenue`: entities (including
-   `deferredRevenueLiabilityAccountId`, `currencyCode`, `updatedAt` —
+   `deferredRevenueLiabilityAccountId`, embedded amounts and `updatedAt` —
    Design decisions 9/10 and Data Model), `AGENTS.md`, module
    registration, a hard `ledger` dependency, registration-gated reads for
-   optional peers, and the Access Control feature list.
+   optional peers, and the Access Control feature list. Embed one
+   `MoneyColumns` per amount and generate the prefixed amount,
+   currency-code and currency-decimal-places columns in each table.
+   Convert with `moneyToColumns` on write and `moneyFromColumns` on read
+   at command boundaries. Use the same allocation and ledger validation
+   for preview and creation.
 3. Add and verify ambient-write support in both ledger handlers (Design
    decision 12), including standalone and transaction-manager-only compatibility.
    Implement `deferRevenueRecognition` (reclassification post +
@@ -1524,7 +1552,9 @@ review's own framing).
 | Competing accrue/stop requests | Concurrency #2 |
 | Interrupted posting, completion timing and retry | Concurrency #3/#4/#19 |
 | Optional peers disabled or registered with missing schema / failed correction reads | Concurrency #20/#21 |
-| Rounding (12-period, non-divisible amount) | Design decision 11 worked example |
+| Currency-aware allocation | Retain the 12-period PLN example. At zero decimals split 10 over 3 into 3, 3, 4; at three decimals split 1.000 over 3 into 0.333, 0.333, 0.334. Assert each row fits its currency and sums exactly to the source. |
+| Persistence and HTTP round trip | Write both embedded amounts, change the configured currency precision, reload with a fresh manager and assert the stored code, exact value and original precision survive. Assert preview and persisted DTOs use `serializeMoney` and that the legacy journal command receives the exact decimal string. |
+| Posting limits | Preview and create reject excess source precision, zero installments and amounts outside ledger range or scale before writing a deferral or journal entry. |
 | Locked periods (accrue) | Edge Cases — skipped, not failed |
 | Locked periods (stop) | Concurrency #5 |
 | Source correction (`SalesCreditMemo`/`SalesReturn`) | Design decision 14 — Concurrency table #8–#10 (guard in all three commands, named gap) |
@@ -1907,6 +1937,9 @@ frontend contract records the outstanding invoice host dependency and required
 implementation evidence. This review round updates the specification only.
 
 ## Changelog
+
+- **2026-12-08** — Specified scoped Money allocation, per-amount precision
+  snapshots, API serialization and tests across currency precisions.
 
 - **2026-12-08** — Documented the terminal correction race, manual ledger
   reconciliation, sales event timing and deterministic two-transaction coverage.
