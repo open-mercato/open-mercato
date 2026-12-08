@@ -59,10 +59,30 @@ export type EnterpriseEnvelopeAdapter = {
   readonly deploymentNamespace: string
   readonly kekIdentity: string
   readonly allowedKekRefs: ReadonlyArray<string>
+  /**
+   * Optional provider-specific allowlist predicate for canonical KEK references the adapter itself
+   * pins (for example any CryptoKeyVersion under the configured Google Cloud KMS CryptoKey), so a
+   * provider-managed primary version rollover keeps provisioning without hand-editing the binding.
+   */
+  isKekRefAllowed?(kekRef: string): boolean
   wrap(input: EnvelopeWrapInput): Promise<EnvelopeWrapResult>
   unwrap(input: EnvelopeUnwrapInput): Promise<Buffer>
   probe(options: KmsDriverProbeOptions): Promise<void>
   close(): Promise<void> | void
+}
+
+/**
+ * A second wrap bound to a resolved canonical KEK identity must land on exactly that identity;
+ * otherwise the stored kekRef and the authenticated context would disagree and the envelope could
+ * never be opened again.
+ */
+export function assertWrapMatchesContext(wrapped: EnvelopeWrapResult, context: CanonicalEnvelopeContext): void {
+  if (wrapped.kekRef !== context.kekIdentity) {
+    throw new EnterpriseKmsError(
+      'wrap_failed',
+      '[internal] Cloud KMS wrapped the DEK under a different key version than its bound context.',
+    )
+  }
 }
 
 export type EnterpriseEnvelopeRuntimeOptions = {
@@ -200,6 +220,7 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
   }
 
   private assertKekAllowed(kekRef: string, binding: BindingRecord): void {
+    if (this.options.adapter.isKekRefAllowed?.(kekRef)) return
     const allowed = new Set([...this.options.adapter.allowedKekRefs, ...binding.allowedKekRefs])
     if (allowed.size > 0 && !allowed.has(kekRef)) {
       throw new EnterpriseKmsError(
@@ -256,11 +277,15 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
     } finally {
       clearTimeout(timer)
     }
-    assertValidDekBytes(dekBytes)
-    return {
-      tenantId: envelope.logicalKeyId,
-      key: dekBytes.toString('base64'),
-      fetchedAt: Date.now(),
+    try {
+      assertValidDekBytes(dekBytes)
+      return {
+        tenantId: envelope.logicalKeyId,
+        key: dekBytes.toString('base64'),
+        fetchedAt: Date.now(),
+      }
+    } finally {
+      if (Buffer.isBuffer(dekBytes)) dekBytes.fill(0)
     }
   }
 
@@ -389,8 +414,20 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
           signal: reController.signal,
           deadlineMs: this.operationDeadlineMs,
         })
+      } catch (error) {
+        candidateDekBytes.fill(0)
+        if (error instanceof EnterpriseKmsError) throw error
+        throw new EnterpriseKmsError('wrap_failed', '[internal] Cloud KMS adapter failed to wrap candidate DEK.', {
+          cause: error,
+        })
       } finally {
         clearTimeout(reTimer)
+      }
+      try {
+        assertWrapMatchesContext(finalWrap, finalContext)
+      } catch (error) {
+        candidateDekBytes.fill(0)
+        throw error
       }
     }
 
@@ -413,6 +450,7 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
         expectedEpoch: binding.epoch,
       })
     } catch (error) {
+      candidateDekBytes.fill(0)
       // Uncertain commit: re-read committed winner before failing
       const reread = await this.options.store.getActiveEnvelope(
         this.options.adapter.deploymentNamespace,
@@ -432,9 +470,11 @@ export class EnterpriseEnvelopeKmsService implements KmsService {
         key: candidateDekBytes.toString('base64'),
         fetchedAt: Date.now(),
       }
+      candidateDekBytes.fill(0)
       this.putCache(logicalKeyId, dek, binding.epoch)
       return dek
     }
+    candidateDekBytes.fill(0)
 
     // Lost CAS race: discard unpublished candidate and unwrap the persisted winner!
     const winningDek = await this.unwrapEnvelopeRecord(published.envelope, binding)
@@ -568,7 +608,7 @@ export type DefineEnterpriseEnvelopeDriverInput<TSettings> = {
   settingsSchema: KmsDriverSettingsSchema<TSettings>
   createAdapter(settings: TSettings, host: KmsDriverHost): Promise<EnterpriseEnvelopeAdapter> | EnterpriseEnvelopeAdapter
   resolveKeyStorePool?(settings: TSettings): KeyStorePoolHandle | undefined
-  allowAutoRegisterScope?: boolean
+  allowAutoRegisterScope?: boolean | ((settings: TSettings) => boolean)
 }
 
 export type EnterpriseEnvelopeKmsDriverDefinition<TSettings = unknown> = KmsDriverDefinition<TSettings> & {
@@ -598,7 +638,9 @@ export function defineEnterpriseEnvelopeKmsDriver<TSettings>(
       const service = new EnterpriseEnvelopeKmsService({
         adapter,
         store,
-        allowAutoRegisterScope: input.allowAutoRegisterScope,
+        allowAutoRegisterScope: typeof input.allowAutoRegisterScope === 'function'
+          ? input.allowAutoRegisterScope(settings) === true
+          : input.allowAutoRegisterScope === true,
         onClose: ownsPool ? () => pool.close() : undefined,
       })
       return {

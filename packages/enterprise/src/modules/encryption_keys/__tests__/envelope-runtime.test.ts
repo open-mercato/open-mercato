@@ -316,4 +316,71 @@ describe('EnterpriseEnvelopeKmsService PostgreSQL lifecycle', () => {
     await svcB.close()
     await restarted.close()
   })
+
+  it('keeps provisioning across a provider-managed primary key version rollover and refuses a wrap that drifts from its bound version', async () => {
+    const cryptoKey = 'projects/acme/locations/europe-west3/keyRings/om/cryptoKeys/kek'
+    const secrets = new Map<string, Buffer>([['1', crypto.randomBytes(32)], ['2', crypto.randomBytes(32)]])
+    let primary = '1'
+    let honourPinnedVersion = true
+    const versionOf = (ref: string) => (ref.startsWith(`${cryptoKey}/cryptoKeyVersions/`) ? ref.split('/').pop()! : null)
+    const adapter: EnterpriseEnvelopeAdapter = {
+      driverId: 'open-mercato/gcp-kms',
+      profileId: 'prod-gcp',
+      settingsRevision: 'rev-1',
+      deploymentNamespace: 'prod-eu',
+      kekIdentity: cryptoKey,
+      allowedKekRefs: [cryptoKey],
+      isKekRefAllowed: (ref) => versionOf(ref) !== null,
+      async wrap({ dekBytes, context }) {
+        const pinned = honourPinnedVersion ? versionOf(context.kekIdentity) : null
+        const version = pinned ?? primary
+        if (!honourPinnedVersion) primary = primary === '1' ? '2' : '1'
+        const iv = crypto.randomBytes(12)
+        const cipher = crypto.createCipheriv('aes-256-gcm', secrets.get(version)!, iv)
+        cipher.setAAD(context.aadBytes)
+        const enc = Buffer.concat([cipher.update(dekBytes), cipher.final()])
+        return {
+          wrappedBlob: Buffer.concat([Buffer.from([Number(version)]), iv, cipher.getAuthTag(), enc]),
+          kekRef: `${cryptoKey}/cryptoKeyVersions/${version}`,
+          wrapFormat: 'gcp-test-v1',
+        }
+      },
+      async unwrap({ wrappedBlob, context }) {
+        const decipher = crypto.createDecipheriv('aes-256-gcm', secrets.get(String(wrappedBlob[0]))!, wrappedBlob.subarray(1, 13))
+        decipher.setAAD(context.aadBytes)
+        decipher.setAuthTag(wrappedBlob.subarray(13, 29))
+        return Buffer.concat([decipher.update(wrappedBlob.subarray(29)), decipher.final()])
+      },
+      async probe() {},
+      close() {},
+    }
+    await store.initializeBinding({
+      deploymentNamespace: 'prod-eu',
+      driverId: 'open-mercato/gcp-kms',
+      profileId: 'prod-gcp',
+      settingsRevision: 'rev-1',
+      allowedKekRefs: [cryptoKey, `${cryptoKey}/cryptoKeyVersions/1`],
+    })
+    const before = crypto.randomUUID()
+    const after = crypto.randomUUID()
+    const drifting = crypto.randomUUID()
+    for (const id of [before, after, drifting]) {
+      await store.registerScope({ deploymentNamespace: 'prod-eu', scopeKind: 'tenant', logicalKeyId: id })
+    }
+    const service = new EnterpriseEnvelopeKmsService({ adapter, store })
+    const first = (await service.createTenantDek(before))!
+    primary = '2'
+    const second = (await service.createTenantDek(after))!
+    expect((await store.getActiveEnvelope('prod-eu', after))?.envelope?.kekRef).toBe(`${cryptoKey}/cryptoKeyVersions/2`)
+
+    honourPinnedVersion = false
+    await expect(service.createTenantDek(drifting)).rejects.toMatchObject({ code: 'wrap_failed' })
+    expect((await store.getActiveEnvelope('prod-eu', drifting))?.scope.status).toBe('never_issued')
+
+    const restarted = new EnterpriseEnvelopeKmsService({ adapter, store })
+    expect((await restarted.getTenantDek(before))?.key).toBe(first.key)
+    expect((await restarted.getTenantDek(after))?.key).toBe(second.key)
+    await service.close()
+    await restarted.close()
+  })
 })

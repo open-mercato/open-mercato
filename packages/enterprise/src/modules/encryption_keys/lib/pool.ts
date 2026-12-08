@@ -1,4 +1,5 @@
 import { Pool, type PoolConfig, type QueryResultRow } from 'pg'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   probeOptionalKmsDatabaseBinding,
   registerKmsDatabaseBindingChecker,
@@ -11,6 +12,19 @@ export const KMS_KEYSTORE_QUERY_TIMEOUT_ENV = 'OM_KMS_KEYSTORE_QUERY_TIMEOUT_MS'
 export const DEFAULT_KMS_KEYSTORE_POOL_MAX = 3
 export const MAX_KMS_KEYSTORE_POOL_MAX = 10
 export const DEFAULT_KMS_KEYSTORE_QUERY_TIMEOUT_MS = 5_000
+
+const logger = createLogger('enterprise').child({ component: 'encryption_keys.pool' })
+
+function attachKeyStorePoolErrorSinks(pool: Pool): void {
+  pool.on('error', (err: unknown) => {
+    logger.warn('Idle KMS key-store pg client error (connection reaped/terminated)', { err })
+  })
+  pool.on('connect', (client) => {
+    client.on('error', (err: unknown) => {
+      logger.warn('KMS key-store pg client error (connection reaped/terminated)', { err })
+    })
+  })
+}
 
 export type KeyStoreSqlClient = {
   query<Row extends QueryResultRow = QueryResultRow>(
@@ -71,6 +85,7 @@ export function createEnterpriseKeyStorePool(options: {
     application_name: 'open-mercato-enterprise-kms-store',
   }
   const pool = options.pool ?? new Pool(poolConfig)
+  if (ownsPool) attachKeyStorePoolErrorSinks(pool)
 
   return {
     async query<Row extends QueryResultRow = QueryResultRow>(
@@ -82,6 +97,7 @@ export function createEnterpriseKeyStorePool(options: {
     },
     async withTransaction<T>(fn: (client: KeyStoreTransactionClient) => Promise<T>): Promise<T> {
       const client = await pool.connect()
+      let releaseError: Error | undefined
       try {
         await client.query('BEGIN')
         const value = await fn({
@@ -96,10 +112,12 @@ export function createEnterpriseKeyStorePool(options: {
         await client.query('COMMIT')
         return value
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined)
+        await client.query('ROLLBACK').catch((rollbackError: unknown) => {
+          releaseError = rollbackError instanceof Error ? rollbackError : new Error('[internal] ROLLBACK failed')
+        })
         throw error
       } finally {
-        client.release()
+        client.release(releaseError)
       }
     },
     async close(): Promise<void> {
