@@ -7,6 +7,7 @@ import { StatusSettings } from '../../../components/StatusSettings'
 import { TaxRatesSettings } from '../../../components/TaxRatesSettings'
 import { DocumentNumberSettings } from '../../../components/DocumentNumberSettings'
 import { OrderEditingSettings } from '../../../components/OrderEditingSettings'
+import { QuoteCustomerSettings } from '../../../components/QuoteCustomerSettings'
 import { ShippingMethodsSettings } from '../../../components/ShippingMethodsSettings'
 import { PaymentMethodsSettings } from '../../../components/PaymentMethodsSettings'
 import { AdjustmentKindSettings } from '../../../components/AdjustmentKindSettings'
@@ -38,6 +39,7 @@ export default async function SalesConfigurationPage({
         <TaxRatesSettings />
         <OrderEditingSettings />
         <QuoteValiditySettings />
+        <QuoteCustomerSettings />
         <DocumentNumberSettings />
       </PageBody>
     </Page>

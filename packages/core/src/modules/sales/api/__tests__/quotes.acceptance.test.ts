@@ -31,6 +31,17 @@ const mockEm: Record<string, jest.Mock> = {
   getKysely: jest.fn(() => createSalesDocumentLockKyselyFixture('quote-lock')),
 }
 
+jest.mock('../../lib/quoteViewTracking', () => ({
+  ...jest.requireActual('../../lib/quoteViewTracking'),
+  loadPublicViewTracking: jest.fn(async ({ controllerName }: { controllerName: string }) => ({
+    mode: 'off',
+    controllerName,
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+  })),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))
@@ -674,17 +685,15 @@ describe('public view - tenant isolation (fix: cross-tenant auth returns 404)', 
     return new Request(`http://localhost/api/sales/quotes/public/${TOKEN}`)
   }
 
-  function makePublicCtx() {
-    return { params: { token: TOKEN } } as any
+  function makePublicCtx(auth: { tenantId: string } | null = null) {
+    return { params: { token: TOKEN }, auth } as never
   }
 
-  beforeEach(async () => {
+  beforeEach(() => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.findOne.mockResolvedValue({ ...baseQuote })
     mockEm.find.mockResolvedValue([])
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
   })
 
   test('unauthenticated request returns quote (200)', async () => {
@@ -695,21 +704,24 @@ describe('public view - tenant isolation (fix: cross-tenant auth returns 404)', 
   })
 
   test('authenticated same-tenant request returns quote (200)', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: TENANT_ID })
-
-    const res = await getPublicQuote(makePublicReq(), makePublicCtx())
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: TENANT_ID }))
     expect(res.status).toBe(200)
   })
 
   test('authenticated cross-tenant request returns 404', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: OTHER_TENANT_ID })
-
-    const res = await getPublicQuote(makePublicReq(), makePublicCtx())
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: OTHER_TENANT_ID }))
     expect(res.status).toBe(404)
     const body = await res.json()
     expect(body.error).toBeTruthy()
+  })
+
+  test('the dispatcher-resolved ctx.auth governs the guard, not the request credentials', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: TENANT_ID })
+
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: OTHER_TENANT_ID }))
+    expect(res.status).toBe(404)
+    expect(getAuthFromRequest).not.toHaveBeenCalled()
   })
 })
 

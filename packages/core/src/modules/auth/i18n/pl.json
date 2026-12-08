@@ -353,6 +353,8 @@
   "auth.acl.features.sales.orders.manage": "Zarządzaj zamówieniami sprzedaży",
   "auth.acl.features.sales.orders.view": "Wyświetl zamówienia sprzedaży",
   "auth.acl.features.sales.payments.manage": "Zarządzaj płatnościami za zamówienia",
+  "auth.acl.features.sales.quote_views.manage": "Zarządzaj rejestrowaniem wyświetleń ofert i usuwaj dane wyświetleń",
+  "auth.acl.features.sales.quote_views.view": "Wyświetl wyświetlenia ofert i zamówień przez klientów",
   "auth.acl.features.sales.quotes.manage": "Zarządzaj ofertami sprzedaży",
   "auth.acl.features.sales.quotes.view": "Wyświetl oferty sprzedaży",
   "auth.acl.features.sales.reopen": "Otwieranie ponownie transakcji CRM",

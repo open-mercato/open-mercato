@@ -1,6 +1,6 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Check, Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT, type SalesDocumentNumberKind } from '../lib/documentNumberTokens'
 import type { ShipmentItemSnapshot } from '../lib/shipments/types'
@@ -2038,4 +2038,193 @@ export class SalesDocumentTagAssignment {
 
   @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+export type SalesQuoteTrackingMode = 'off' | 'notice' | 'consent'
+export type SalesQuoteViewChannel = 'public_link' | 'portal'
+export type SalesQuoteViewRecordingMode = 'consent' | 'notice'
+
+@Entity({ tableName: 'sales_quote_customer_settings' })
+@Unique({ name: 'sales_quote_customer_settings_scope_unique', properties: ['tenantId', 'organizationId'] })
+@Check({
+  name: 'sales_quote_customer_settings_tracking_mode_chk',
+  expression: `"tracking_mode" in ('off', 'notice', 'consent')`,
+})
+@Check({
+  name: 'sales_quote_customer_settings_retention_days_chk',
+  expression: `"retention_days" between 30 and 1095`,
+})
+export class SalesQuoteCustomerSettings {
+  [OptionalProps]?: 'trackingMode' | 'retentionDays' | 'privacyPolicyUrl' | 'portalLinksEnabled' | 'lastPurgedAt' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tracking_mode', type: 'text', default: 'off' })
+  trackingMode: SalesQuoteTrackingMode = 'off'
+
+  @Property({ name: 'retention_days', type: 'integer', default: 180 })
+  retentionDays: number = 180
+
+  @Property({ name: 'privacy_policy_url', type: 'text', nullable: true })
+  privacyPolicyUrl?: string | null
+
+  @Property({ name: 'portal_links_enabled', type: 'boolean', default: false })
+  portalLinksEnabled: boolean = false
+
+  @Property({ name: 'last_purged_at', type: Date, nullable: true })
+  lastPurgedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()' })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, defaultRaw: 'now()' })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'sales_quote_views' })
+@Index({
+  name: 'sales_quote_views_quote_started_idx',
+  expression:
+    'create index "sales_quote_views_quote_started_idx" on "sales_quote_views" ("tenant_id", "organization_id", "quote_id", "started_at" desc)',
+})
+@Index({
+  name: 'sales_quote_views_order_idx',
+  expression:
+    'create index "sales_quote_views_order_idx" on "sales_quote_views" ("tenant_id", "organization_id", "order_id") where "order_id" is not null',
+})
+@Index({ name: 'sales_quote_views_retention_idx', properties: ['organizationId', 'startedAt'] })
+@Index({
+  name: 'sales_quote_views_customer_user_idx',
+  expression:
+    'create index "sales_quote_views_customer_user_idx" on "sales_quote_views" ("customer_user_id") where "customer_user_id" is not null',
+})
+@Index({
+  name: 'sales_quote_views_viewer_person_idx',
+  expression:
+    'create index "sales_quote_views_viewer_person_idx" on "sales_quote_views" ("tenant_id", "organization_id", "viewer_person_entity_id") where "viewer_person_entity_id" is not null',
+})
+@Check({
+  name: 'sales_quote_views_channel_chk',
+  expression: `"channel" in ('public_link', 'portal')`,
+})
+@Check({
+  name: 'sales_quote_views_recording_mode_chk',
+  expression: `"recording_mode" in ('consent', 'notice')`,
+})
+export class SalesQuoteView {
+  [OptionalProps]?:
+    | 'orderId'
+    | 'customerUserId'
+    | 'viewerLabel'
+    | 'viewerPersonEntityId'
+    | 'activeSeconds'
+    | 'tabSeconds'
+    | 'maxScrollPercent'
+    | 'printedAt'
+    | 'createdAt'
+    | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'quote_id', type: 'uuid' })
+  quoteId!: string
+
+  @Property({ name: 'order_id', type: 'uuid', nullable: true })
+  orderId?: string | null
+
+  @Property({ name: 'channel', type: 'text' })
+  channel!: SalesQuoteViewChannel
+
+  @Property({ name: 'customer_user_id', type: 'uuid', nullable: true })
+  customerUserId?: string | null
+
+  @Property({ name: 'viewer_label', type: 'text', nullable: true })
+  viewerLabel?: string | null
+
+  @Property({ name: 'viewer_person_entity_id', type: 'uuid', nullable: true })
+  viewerPersonEntityId?: string | null
+
+  @Property({ name: 'recording_mode', type: 'text' })
+  recordingMode!: SalesQuoteViewRecordingMode
+
+  @Property({ name: 'secret_hash', type: 'text' })
+  secretHash!: string
+
+  @Property({ name: 'started_at', type: Date })
+  startedAt!: Date
+
+  @Property({ name: 'last_pulse_at', type: Date })
+  lastPulseAt!: Date
+
+  @Property({ name: 'last_active_at', type: Date })
+  lastActiveAt!: Date
+
+  @Property({ name: 'active_seconds', type: 'integer', default: 0 })
+  activeSeconds: number = 0
+
+  @Property({ name: 'tab_seconds', type: 'integer', default: 0 })
+  tabSeconds: number = 0
+
+  @Property({ name: 'max_scroll_percent', type: 'smallint', default: 0 })
+  maxScrollPercent: number = 0
+
+  @Property({ name: 'printed_at', type: Date, nullable: true })
+  printedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'sales_quote_view_objections' })
+@Index({
+  name: 'sales_quote_view_objections_unique',
+  expression:
+    'create unique index "sales_quote_view_objections_unique" on "sales_quote_view_objections" ("quote_id", "channel", coalesce("customer_user_id", \'00000000-0000-0000-0000-000000000000\'))',
+})
+@Index({ name: 'sales_quote_view_objections_quote_channel_idx', properties: ['quoteId', 'channel'] })
+@Index({ name: 'sales_quote_view_objections_scope_idx', properties: ['tenantId', 'organizationId'] })
+@Check({
+  name: 'sales_quote_view_objections_channel_chk',
+  expression: `"channel" in ('public_link', 'portal')`,
+})
+export class SalesQuoteViewObjection {
+  [OptionalProps]?: 'customerUserId' | 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'quote_id', type: 'uuid' })
+  quoteId!: string
+
+  @Property({ name: 'channel', type: 'text' })
+  channel!: SalesQuoteViewChannel
+
+  @Property({ name: 'customer_user_id', type: 'uuid', nullable: true })
+  customerUserId?: string | null
+
+  @Property({ name: 'created_at', type: Date, defaultRaw: 'now()' })
+  createdAt: Date = new Date()
 }

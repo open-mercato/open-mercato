@@ -1,0 +1,82 @@
+---
+title: Quote view tracking and Save as PDF
+description: See when and for how long customers read a sent quote, keep the recording privacy-friendly, and let customers save a branded PDF.
+sidebar_label: Quote view tracking
+---
+
+When you send a quote by email, the customer opens it through a public link. Open Mercato can record **when** and **for how long** that page is read, and the customer can **save the quote as a PDF** with your organization's name and logo.
+
+:::note Not legal advice
+Recording how an external person reads a document is personal data and can fall under the ePrivacy rules (Art. 5(3)) and the GDPR. Your organization is the controller and decides whether and how to record. This page describes what the software does; it is not legal advice.
+:::
+
+## Turn recording on
+
+Go to **Sales → Configuration** and open **Quote customer experience**. Changing these settings requires `sales.settings.manage` and `sales.quote_views.manage` (by default only the **admin** role). Users without `sales.quote_views.manage` see the settings read-only.
+
+| Setting | What it does |
+|---|---|
+| **Record customer views of quotes** | **Off** (default): nothing is recorded. **Notice with objection**: visits are recorded while a notice is shown, and the customer can object. **Ask for consent first**: nothing is recorded until the customer clicks **Allow**. Choose consent mode when you serve visitors in the EU without a documented exemption. |
+| **Your privacy policy (https)** | Optional. Linked from the notice the customer sees. Only `https://` addresses are accepted. |
+| **Keep view data for (days)** | 30–1095 days, default 180. Older visits are deleted automatically. |
+
+Switching recording **off** stops new visits and updates immediately. Existing data stays until the retention period removes it.
+
+Settings are saved per organization. Choose a single organization in the organization switcher before editing them.
+
+## What is recorded
+
+A **visit** is one page load of the quote that reached at least 3 seconds of active reading. For each visit Open Mercato stores:
+
+- when the visit started and when it was last seen;
+- **active time**: time while the page was visible and someone interacted with it (scrolling, typing, pointer or touch) in the last 30 seconds; opening or returning to the page counts as interaction;
+- **tab time**: time while the page was visible, also without interaction;
+- how far down the quote was scrolled;
+- whether the print dialog was opened (shown as **Print opened**; the browser does not say whether the PDF was actually saved);
+- the mode the visit was recorded under (notice or consent).
+
+It does **not** store the IP address, the browser or device, the referring page, cookies or browser storage. The public link is anonymous: a visit means "someone with the link", never a named person. Link scanners, crawlers and automated browsers are not recorded.
+
+## What the customer sees
+
+When recording is on, the quote page shows a short bar at the bottom: "{Organization} collects view statistics for this quote to follow up on it." A **Details** link opens the full text with the retention period and your privacy policy.
+
+- **Notice with objection**: the bar has **OK** (hides the bar for this visit) and **Don't record visits of this quote**. The objection is stored on the server and stops recording of that quote on later opens too. The current visit is deleted.
+- **Ask for consent first**: the bar has **Allow** and **Don't allow**, with the same size and style. Nothing is sent before **Allow**. A refusal is not stored, so the question is asked again on the next open.
+
+After a choice the bar shrinks to a line such as **View statistics: on — Change**. From there the customer can stop recording at any time (**Stop recording** in consent mode), which deletes the current visit and stores an objection. The notice is never printed.
+
+## Customer views tab
+
+Open a sent quote and choose the **Customer views** tab (requires `sales.quote_views.view`; granted to the **employee** role by default). After the customer accepts the quote, the same history appears under the resulting order.
+
+- KPIs: visits, total active time (with total tab time), deepest scroll, print opened, first and last view.
+- **Viewing now** appears while someone is actively reading; the tab refreshes about every 20 seconds while it is shown.
+- One row per visit with start time, active and tab time, scroll depth, print and channel.
+
+An empty tab reads "No recorded views yet", never "not opened": many readers are not recorded (see the limits below).
+
+### Objections and erasure
+
+- If the customer objected, the tab says so. A user with `sales.quote_views.manage` and `sales.quotes.manage` can click **Allow recording again**, which removes the objection. Do this only when the customer asks for it.
+- To answer a data-subject request, a user with `sales.quote_views.manage` and `sales.quotes.manage` (or `sales.orders.manage` on an order) can click **Delete view data**. All visits of that document are deleted permanently and the action is written to the audit log. Deleting view data does not by itself stop recording: if the customer still has the quote open, or opens it again later, a new visit can be recorded. Recording stops only when the customer objected (**Don't record visits of this quote** or **Stop recording**). Erasure keeps stored objections, so a customer who objected stays excluded.
+- Deleting the customer (person or company) also deletes the visits of their quotes and orders. Restoring the customer with undo does not bring the visits back.
+
+## Accuracy limits
+
+Viewing times are estimates:
+
+- If the tab is closed abruptly (crash, the phone suspends the browser, lost connection), up to 10 seconds of active time, or up to 60 seconds of idle tab time, may be missing.
+- Reading for more than 30 seconds without any interaction counts as tab time, not active time.
+- Two open tabs produce two visits whose times overlap; the summary adds them up.
+- Depending on the browser and operating system, a window covered by another app, or open on a second monitor, can still count as visible, so tab time can be higher than real reading time.
+- Not recorded: visits shorter than 3 seconds, visitors without JavaScript, visitors who declined in consent mode, and visitors who objected.
+- **Your own previews**: opening the link in a browser where you are signed in to Open Mercato with access to the quote's organization is not recorded. Opening the link on **another device or browser** (for example your phone) counts as a customer visit.
+
+## Save as PDF
+
+The quote page has a **Save as PDF** button. It opens the browser's print dialog with a print layout: the buttons and the notice are hidden, every page keeps top and bottom margins, and the browser's own header and footer (which would print the page address) are switched off. Choose "Save as PDF" as the printer. Pressing Ctrl/Cmd+P gives the same result. If you change the page margins in the print dialog, some browsers print their header and footer again.
+
+### Logo on quotes
+
+The document header shows your organization's name and logo. The logo is shown only when it is set in **Directory → Branding** as a public `https://` address. A logo uploaded as a file stays private and is not shown to customers, and plain `http://` addresses are never used. The customer's browser loads an external logo directly from its host each time the quote is opened.

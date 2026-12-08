@@ -124,6 +124,7 @@ const sidebars: SidebarsConfig = {
             "user-guide/sales/adjustments",
             "user-guide/sales/order-items",
             "user-guide/sales/sales-settings",
+            "user-guide/sales/quote-view-tracking",
           ],
         },
         {

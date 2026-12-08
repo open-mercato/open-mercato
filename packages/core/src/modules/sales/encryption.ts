@@ -63,6 +63,10 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'country' },
     ],
   },
+  {
+    entityId: 'sales:sales_quote_view',
+    fields: [{ field: 'viewer_label' }],
+  },
 ]
 
 export default defaultEncryptionMaps

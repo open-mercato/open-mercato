@@ -9,6 +9,10 @@
  * `applySuperAdminScope` run, so the null-tenant envelope that defeated the guard is produced by
  * the actual code instead of by a hand-written mock.
  *
+ * The public quote GET reads the dispatcher-resolved `ctx.auth`, so `getPublicQuoteAs` resolves the
+ * cookie with the same `resolveAuthFromRequestDetailed` the API dispatcher runs and hands it over
+ * through the route context.
+ *
  * Scope caveat: only the database round-trip is stubbed. `resolveCanonicalStaffAuthContext` is
  * mocked to echo its input, which also bypasses session binding — the tokens below carry no `sid`,
  * so real production auth would reject them. This is route-level coverage of the tenant guard, not
@@ -17,6 +21,7 @@
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { resolveAuthFromRequestDetailed } from '@open-mercato/shared/lib/auth/server'
 import { isForeignTenantActor, resolveEffectiveTenantId } from '@open-mercato/core/modules/sales/lib/publicQuoteTenantScope'
 
 const TENANT_A = '00000000-0000-4000-8000-00000000000a'
@@ -33,6 +38,17 @@ const mockEm: Record<string, jest.Mock> = {
   flush: jest.fn(),
   transactional: jest.fn().mockImplementation(async (callback: (trx: unknown) => Promise<unknown>) => callback(mockEm)),
 }
+
+jest.mock('../../lib/quoteViewTracking', () => ({
+  ...jest.requireActual('../../lib/quoteViewTracking'),
+  loadPublicViewTracking: jest.fn(async ({ controllerName }: { controllerName: string }) => ({
+    mode: 'off',
+    controllerName,
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+  })),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
@@ -87,8 +103,10 @@ function makeRequest(cookie?: string) {
   })
 }
 
-function makeCtx() {
-  return { params: { token: TOKEN } } as never
+async function getPublicQuoteAs(cookie?: string) {
+  const request = makeRequest(cookie)
+  const { auth } = await resolveAuthFromRequestDetailed(request)
+  return getPublicQuote(request, { params: { token: TOKEN }, auth })
 }
 
 function makeAcceptRequest(cookie?: string) {
@@ -120,7 +138,7 @@ beforeEach(() => {
 
 describe('public quote view — tenant guard against the real auth resolver (#4309)', () => {
   test('anonymous request still returns the quote (public link is intentional)', async () => {
-    const res = await getPublicQuote(makeRequest(), makeCtx())
+    const res = await getPublicQuoteAs()
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.quote.quoteNumber).toBe('SQ-4309')
@@ -128,13 +146,13 @@ describe('public quote view — tenant guard against the real auth resolver (#43
 
   test('same-tenant staff session returns the quote', async () => {
     const cookie = `auth_token=${staffToken({ tenantId: TENANT_A, orgId: null })}`
-    const res = await getPublicQuote(makeRequest(cookie), makeCtx())
+    const res = await getPublicQuoteAs(cookie)
     expect(res.status).toBe(200)
   })
 
   test('cross-tenant staff session is rejected with 404', async () => {
     const cookie = `auth_token=${staffToken({ tenantId: TENANT_B, orgId: null })}`
-    const res = await getPublicQuote(makeRequest(cookie), makeCtx())
+    const res = await getPublicQuoteAs(cookie)
     expect(res.status).toBe(404)
   })
 
@@ -146,16 +164,13 @@ describe('public quote view — tenant guard against the real auth resolver (#43
   // covers the nulled-tenant fallback directly.
   test('cross-tenant superadmin with a blank tenant cookie is rejected with 404', async () => {
     const token = staffToken({ tenantId: TENANT_B, orgId: null, isSuperAdmin: true })
-    const res = await getPublicQuote(makeRequest(`auth_token=${token}; om_selected_tenant=`), makeCtx())
+    const res = await getPublicQuoteAs(`auth_token=${token}; om_selected_tenant=`)
     expect(res.status).toBe(404)
   })
 
   test('superadmin explicitly scoped to the owning tenant still sees the quote', async () => {
     const token = staffToken({ tenantId: TENANT_B, orgId: null, isSuperAdmin: true })
-    const res = await getPublicQuote(
-      makeRequest(`auth_token=${token}; om_selected_tenant=${TENANT_A}`),
-      makeCtx(),
-    )
+    const res = await getPublicQuoteAs(`auth_token=${token}; om_selected_tenant=${TENANT_A}`)
     expect(res.status).toBe(200)
   })
 })

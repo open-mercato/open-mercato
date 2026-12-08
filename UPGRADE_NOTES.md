@@ -1,5 +1,14 @@
 # Upgrade Notes
 
+## Sales quote view tracking and printable quotes
+
+Sales adds optional view tracking for the public quote link and a printable quote page. Tracking is off for every organization until an admin turns it on under Sales configuration, so behavior is unchanged after the upgrade. The release ships one `sales` migration that adds the `sales_quote_customer_settings`, `sales_quote_views` and `sales_quote_view_objections` tables and backfills the encryption map for `sales:sales_quote_view`.
+
+- **ACL features.** `sales.quote_views.view` (granted to `employee` by default) and `sales.quote_views.manage` (covered by `admin`'s `sales.*`; not granted to `employee`). Existing tenants run `yarn mercato auth sync-role-acls` to receive the new default grants.
+- **Retention schedule.** The daily retention job (queue `sales-quote-view-retention`) is registered as a system schedule when the sales defaults are seeded and every time an admin saves the quote customer settings. It needs the `scheduler` module; without it, retention still runs when the settings are saved and once a day on tracking traffic. Installs that enabled tracking before upgrading to a release that registers the schedule re-save the settings once.
+- **Organization logo on customer documents.** Quotes show the organization logo only when it is set in Branding as an absolute public `https:` URL outside `/api/attachments/...`. A logo uploaded as a file stays private and is not shown to customers.
+- **Rate limits.** The public tracking routes use the optional `RATE_LIMIT_SALES_QUOTE_VIEW_*` variables documented in `apps/mercato/.env.example`. Per-IP limits apply only when `RATE_LIMIT_TRUST_PROXY_DEPTH` is at least 1.
+
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 
 No database migration.

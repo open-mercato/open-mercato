@@ -20,3 +20,8 @@ export {
 } from '../../helpers/integration/generalFixtures'
 export { createDictionaryFixture } from '../../helpers/integration/dictionariesFixtures'
 export { createRoleFixture, deleteRoleIfExists, createUserFixture, deleteUserIfExists } from '../../helpers/integration/authFixtures'
+export {
+  createHumanLikeContext,
+  createHumanLikeRequestContext,
+  humanLikeUserAgent,
+} from '../../helpers/integration/humanLikeContext'

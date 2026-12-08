@@ -67,6 +67,7 @@ export const setup: ModuleSetupConfig = {
       'sales.returns.manage',
       'sales.invoices.manage',
       'sales.credit_memos.manage',
+      'sales.quote_views.view',
     ],
   },
 
@@ -123,7 +124,7 @@ export const setup: ModuleSetupConfig = {
     }
   },
 
-  async seedDefaults({ em, tenantId, organizationId }) {
+  async seedDefaults({ em, tenantId, organizationId, container }) {
     const { seedSalesStatusDictionaries, seedSalesAdjustmentKinds } = await import('./lib/dictionaries')
     const { ensureExampleShippingMethods, ensureExamplePaymentMethods } = await import('./seed/examples-data')
     const { seedSalesChannelsToggle } = await import('./lib/salesChannelsToggleSeed')
@@ -134,6 +135,8 @@ export const setup: ModuleSetupConfig = {
     await ensureExampleShippingMethods(em, scope)
     await ensureExamplePaymentMethods(em, scope)
     await seedSalesChannelsToggle(em)
+    const { registerQuoteViewRetentionSchedule } = await import('./lib/quoteViewRetention')
+    await registerQuoteViewRetentionSchedule(container)
   },
 
   async seedExamples({ em, container, tenantId, organizationId }) {
