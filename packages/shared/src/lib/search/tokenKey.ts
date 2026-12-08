@@ -27,6 +27,7 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 
 export const SEARCH_TOKEN_KEY_CACHE_TTL_MS = 15 * 60 * 1000
 export const SEARCH_TOKEN_HKDF_INFO = 'om-search-token-v1'
+export const SEARCH_TOKEN_ENCRYPTED_HKDF_INFO = 'om-search-token-encrypted-v1'
 export const SEARCH_TOKEN_SYSTEM_KEY_ID = 'system:query_index:search_token'
 
 const SEARCH_TOKEN_KEY_VERSION_LABEL = 'om-search-token-key-version-v1'
@@ -41,8 +42,18 @@ const SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY = Symbol.for(
   '@open-mercato/shared/search-token-key-invalidation-registered',
 )
 
+export type SearchTokenKeyDomain = 'plaintext' | 'encrypted'
+
 export type SearchTokenKeyMaterial = {
   key: Buffer
+  keyVersion: number
+  scope: 'tenant' | 'instance'
+  domain?: SearchTokenKeyDomain
+}
+
+export type SearchTokenKeySet = {
+  plaintext: SearchTokenKeyMaterial
+  encrypted: SearchTokenKeyMaterial
   keyVersion: number
   scope: 'tenant' | 'instance'
 }
@@ -69,7 +80,7 @@ export class SearchTokenKeyConfigurationError extends Error {
 }
 
 type CacheEntry = {
-  material: SearchTokenKeyMaterial
+  keySet: SearchTokenKeySet
   expiresAt: number
 }
 
@@ -161,6 +172,15 @@ function copyKeyMaterial(material: SearchTokenKeyMaterial): SearchTokenKeyMateri
   return { ...material, key: Buffer.from(material.key) }
 }
 
+function copyKeySet(keySet: SearchTokenKeySet): SearchTokenKeySet {
+  return {
+    plaintext: copyKeyMaterial(keySet.plaintext),
+    encrypted: copyKeyMaterial(keySet.encrypted),
+    keyVersion: keySet.keyVersion,
+    scope: keySet.scope,
+  }
+}
+
 function readScopeEntry(map: Map<string, CacheEntry>, key: string, now: number): CacheEntry | null {
   const entry = map.get(key)
   if (!entry) return null
@@ -171,25 +191,25 @@ function readScopeEntry(map: Map<string, CacheEntry>, key: string, now: number):
   return entry
 }
 
-function readWarmWriteScopeKey(tenantId: string | null): SearchTokenKeyMaterial | null {
+function readWarmWriteScopeKeySet(tenantId: string | null): SearchTokenKeySet | null {
   const state = getKeyCacheState()
   const entry = readScopeEntry(state.writeByScope, scopeCacheKey(tenantId), Date.now())
-  return entry ? copyKeyMaterial(entry.material) : null
+  return entry ? copyKeySet(entry.keySet) : null
 }
 
-function readWarmReadScopeKey(tenantId: string | null): SearchTokenKeyMaterial | null {
+function readWarmReadScopeKeySet(tenantId: string | null): SearchTokenKeySet | null {
   const state = getKeyCacheState()
   const key = scopeCacheKey(tenantId)
   const now = Date.now()
   const writeEntry = readScopeEntry(state.writeByScope, key, now)
   const readEntry = readScopeEntry(state.readByScope, key, now)
   if (writeEntry && readEntry) {
-    return copyKeyMaterial(
-      writeEntry.expiresAt >= readEntry.expiresAt ? writeEntry.material : readEntry.material,
+    return copyKeySet(
+      writeEntry.expiresAt >= readEntry.expiresAt ? writeEntry.keySet : readEntry.keySet,
     )
   }
   const entry = writeEntry ?? readEntry
-  return entry ? copyKeyMaterial(entry.material) : null
+  return entry ? copyKeySet(entry.keySet) : null
 }
 
 function writeScopeCacheEntry(
@@ -207,11 +227,11 @@ function writeScopeCacheEntry(
   map.set(scopeKey, entry)
 }
 
-function deriveAndCacheSearchTokenKey(
+function deriveAndCacheSearchTokenKeySet(
   dekBytes: Buffer,
   scope: { tenantId: string | null },
   options?: { updateScopeWarmCache?: boolean; warmCacheBucket?: 'write' | 'read' },
-): SearchTokenKeyMaterial {
+): SearchTokenKeySet {
   const state = getKeyCacheState()
   const now = Date.now()
   const normalizedTenantId = normalizeScopeTenantId(scope.tenantId)
@@ -228,15 +248,15 @@ function deriveAndCacheSearchTokenKey(
       writeScopeCacheEntry(
         targetScopeMap,
         sKey,
-        { material: hit.material, expiresAt: hit.expiresAt },
+        { keySet: hit.keySet, expiresAt: hit.expiresAt },
         resolveKeyCacheMaxEntries(),
         now,
       )
     }
-    return copyKeyMaterial(hit.material)
+    return copyKeySet(hit.keySet)
   }
 
-  const material = deriveSearchTokenKey(dekBytes, normalizedScope)
+  const keySet = deriveSearchTokenKeySet(dekBytes, normalizedScope)
   const expiresAt = now + SEARCH_TOKEN_KEY_CACHE_TTL_MS
   const maxEntries = resolveKeyCacheMaxEntries()
   if (state.byDekFingerprint.has(cacheKey)) {
@@ -244,11 +264,11 @@ function deriveAndCacheSearchTokenKey(
   } else {
     evictExpiredAndCap(state.byDekFingerprint, maxEntries, now)
   }
-  state.byDekFingerprint.set(cacheKey, { material, expiresAt })
+  state.byDekFingerprint.set(cacheKey, { keySet, expiresAt })
   if (options?.updateScopeWarmCache !== false) {
-    writeScopeCacheEntry(targetScopeMap, sKey, { material, expiresAt }, maxEntries, now)
+    writeScopeCacheEntry(targetScopeMap, sKey, { keySet, expiresAt }, maxEntries, now)
   }
-  return copyKeyMaterial(material)
+  return copyKeySet(keySet)
 }
 
 function decodeDekBytes(dek: TenantDek): Buffer {
@@ -316,6 +336,15 @@ function dedupeKeyMaterials(materials: readonly SearchTokenKeyMaterial[]): Searc
   return result
 }
 
+function dedupeKeySets(keySets: readonly SearchTokenKeySet[]): SearchTokenKeySet[] {
+  const result: SearchTokenKeySet[] = []
+  for (const candidate of keySets) {
+    if (result.some((existing) => existing.plaintext.key.equals(candidate.plaintext.key))) continue
+    result.push(candidate)
+  }
+  return result
+}
+
 function isVaultOrExplicitDriverMode(mode: string): boolean {
   return (
     mode === 'vault'
@@ -341,14 +370,16 @@ export function deriveSearchTokenKeyVersion(derivedKey: Buffer): number {
 }
 
 /**
- * Derive a dedicated 32-byte HMAC key via HKDF-SHA256 with explicit domain and
- * tenant separation (`info = 'om-search-token-v1'`, `salt = 'tenant:<id>'` or
- * `'instance:global'`). Never reuses the raw AES-GCM DEK directly as the HMAC key.
+ * Derive paired 32-byte HMAC keys via HKDF-SHA256 for plaintext (`info = 'om-search-token-v1'`)
+ * and encrypted PII (`info = 'om-search-token-encrypted-v1'`) columns under explicit tenant/instance
+ * salt separation (`salt = 'tenant:<id>'` or `'instance:global'`). Both domains share one identical
+ * 15-bit `keyVersion` derived from the plaintext key so rotation and rekey status track one DEK
+ * version per tenant without cross-domain oracle leakage.
  */
-export function deriveSearchTokenKey(
+export function deriveSearchTokenKeySet(
   dek: Buffer,
   scope: { tenantId: string | null },
-): SearchTokenKeyMaterial {
+): SearchTokenKeySet {
   if (!dek.length) {
     throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
@@ -356,14 +387,46 @@ export function deriveSearchTokenKey(
   const salt = tenantId
     ? Buffer.from(`tenant:${tenantId}`, 'utf8')
     : Buffer.from('instance:global', 'utf8')
-  const info = Buffer.from(SEARCH_TOKEN_HKDF_INFO, 'utf8')
-  const key = Buffer.from(crypto.hkdfSync('sha256', dek, salt, info, 32))
-  const keyVersion = deriveSearchTokenKeyVersion(key)
+  const resolvedScope: 'tenant' | 'instance' = tenantId ? 'tenant' : 'instance'
+  const plaintextKey = Buffer.from(
+    crypto.hkdfSync('sha256', dek, salt, Buffer.from(SEARCH_TOKEN_HKDF_INFO, 'utf8'), 32),
+  )
+  const encryptedKey = Buffer.from(
+    crypto.hkdfSync('sha256', dek, salt, Buffer.from(SEARCH_TOKEN_ENCRYPTED_HKDF_INFO, 'utf8'), 32),
+  )
+  const keyVersion = deriveSearchTokenKeyVersion(plaintextKey)
   return {
-    key,
+    plaintext: {
+      key: plaintextKey,
+      keyVersion,
+      scope: resolvedScope,
+      domain: 'plaintext',
+    },
+    encrypted: {
+      key: encryptedKey,
+      keyVersion,
+      scope: resolvedScope,
+      domain: 'encrypted',
+    },
     keyVersion,
-    scope: tenantId ? 'tenant' : 'instance',
+    scope: resolvedScope,
   }
+}
+
+/**
+ * Derive a dedicated 32-byte HMAC key via HKDF-SHA256 with explicit domain and
+ * tenant separation (`info = 'om-search-token-v1'` for `'plaintext'` or
+ * `'om-search-token-encrypted-v1'` for `'encrypted'`, `salt = 'tenant:<id>'` or
+ * `'instance:global'`). Never reuses the raw AES-GCM DEK directly as the HMAC key.
+ * Both domains share the same 15-bit `keyVersion` via `deriveSearchTokenKeySet`.
+ */
+export function deriveSearchTokenKey(
+  dek: Buffer,
+  scope: { tenantId: string | null },
+  domain: SearchTokenKeyDomain = 'plaintext',
+): SearchTokenKeyMaterial {
+  const keySet = deriveSearchTokenKeySet(dek, scope)
+  return domain === 'encrypted' ? keySet.encrypted : keySet.plaintext
 }
 
 /**
@@ -444,10 +507,10 @@ function resolveTenantKmsConfigured(
   return isKmsServiceConfigured(fallbackKms)
 }
 
-export async function resolveSearchTokenWriteKey(
+export async function resolveSearchTokenWriteKeySet(
   scope: { tenantId: string | null },
   deps?: SearchTokenKeyDeps,
-): Promise<SearchTokenKeyMaterial> {
+): Promise<SearchTokenKeySet> {
   const tenantId = normalizeScopeTenantId(scope.tenantId)
   const normalizedScope = { tenantId }
   if (tenantId !== null) {
@@ -463,7 +526,7 @@ export async function resolveSearchTokenWriteKey(
           ? await requireServiceWriteDek(deps.encryptionService, tenantId, { secret: true })
           : await resolveWriteDek(kms!, tenantId, { createIfMissing: true })
       } catch (err) {
-        const cached = readWarmWriteScopeKey(tenantId)
+        const cached = readWarmWriteScopeKeySet(tenantId)
         if (cached) {
           reportKmsWarmCacheFallback(err, false)
           return cached
@@ -473,20 +536,20 @@ export async function resolveSearchTokenWriteKey(
       if (!dek?.key) {
         throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
       }
-      return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
+      return deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
     }
 
     const secret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: true })
     if (!secret) {
       throw new EncryptionUnavailableError({ retryAfterSeconds: null })
     }
-    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(secret), normalizedScope, { warmCacheBucket: 'write' })
+    return deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(secret), normalizedScope, { warmCacheBucket: 'write' })
   }
 
   // Null-tenant scope (`tenantId === null`, e.g. tenant-global catalogues)
   const explicitInstanceKey = normalizeEnv(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY)
   if (explicitInstanceKey) {
-    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(explicitInstanceKey), normalizedScope, {
+    return deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(explicitInstanceKey), normalizedScope, {
       warmCacheBucket: 'write',
     })
   }
@@ -502,7 +565,7 @@ export async function resolveSearchTokenWriteKey(
     try {
       dek = await resolveWriteDek(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
     } catch (err) {
-      const cached = readWarmWriteScopeKey(null)
+      const cached = readWarmWriteScopeKeySet(null)
       if (cached) {
         reportKmsWarmCacheFallback(err, true)
         return cached
@@ -512,12 +575,12 @@ export async function resolveSearchTokenWriteKey(
     if (!dek?.key) {
       throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
     }
-    return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
+    return deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
   }
 
   const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
   if (envSecret) {
-    return deriveAndCacheSearchTokenKey(normalizeSecretToIkm(envSecret), normalizedScope, {
+    return deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(envSecret), normalizedScope, {
       warmCacheBucket: 'write',
     })
   }
@@ -529,10 +592,10 @@ export async function resolveSearchTokenWriteKey(
     try {
       const dek = await resolveWriteDek(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
       if (dek?.key) {
-        return deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
+        return deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, { warmCacheBucket: 'write' })
       }
     } catch (err) {
-      const cached = readWarmWriteScopeKey(null)
+      const cached = readWarmWriteScopeKeySet(null)
       if (cached) {
         reportKmsWarmCacheFallback(err, true)
         return cached
@@ -544,15 +607,24 @@ export async function resolveSearchTokenWriteKey(
   throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
 }
 
+export async function resolveSearchTokenWriteKey(
+  scope: { tenantId: string | null },
+  deps?: SearchTokenKeyDeps,
+  options?: { domain?: SearchTokenKeyDomain },
+): Promise<SearchTokenKeyMaterial> {
+  const keySet = await resolveSearchTokenWriteKeySet(scope, deps)
+  return options?.domain === 'encrypted' ? keySet.encrypted : keySet.plaintext
+}
+
 /**
- * Resolve all valid read keys (current key first, followed by any configured rotation
- * fallback / old keys) for dual-read search during key rotation.
+ * Resolve all valid read key sets (current DEK first, followed by any configured rotation
+ * fallback / old DEKs), each containing paired plaintext and encrypted domain keys.
  */
-export async function resolveSearchTokenReadKeys(
+export async function resolveSearchTokenReadKeySets(
   scope: { tenantId: string | null },
   deps?: SearchTokenKeyDeps,
   options?: { updateScopeWarmCache?: boolean },
-): Promise<SearchTokenKeyMaterial[]> {
+): Promise<SearchTokenKeySet[]> {
   const updateWarmCache = options?.updateScopeWarmCache !== false
   const tenantId = normalizeScopeTenantId(scope.tenantId)
   const normalizedScope = { tenantId }
@@ -563,7 +635,7 @@ export async function resolveSearchTokenReadKeys(
       if (!kmsConfigured) {
         throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
       }
-      const materials: SearchTokenKeyMaterial[] = []
+      const keySets: SearchTokenKeySet[] = []
       let lookupError: unknown
 
       try {
@@ -573,8 +645,8 @@ export async function resolveSearchTokenReadKeys(
         for (let index = 0; index < deks.length; index += 1) {
           const dek = deks[index]
           if (!dek?.key) continue
-          materials.push(
-            deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, {
+          keySets.push(
+            deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, {
               updateScopeWarmCache: updateWarmCache && index === 0,
               warmCacheBucket: 'read',
             }),
@@ -584,15 +656,15 @@ export async function resolveSearchTokenReadKeys(
         lookupError = err
       }
 
-      if (!materials.length) {
-        const cached = readWarmReadScopeKey(tenantId)
+      if (!keySets.length) {
+        const cached = readWarmReadScopeKeySet(tenantId)
         if (cached) {
           if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, false)
-          materials.push(cached)
+          keySets.push(cached)
         }
       }
 
-      if (!materials.length) {
+      if (!keySets.length) {
         throw lookupError !== undefined
           ? normalizeUnavailableError(lookupError)
           : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
@@ -602,23 +674,23 @@ export async function resolveSearchTokenReadKeys(
       if (oldKeySecret) {
         const oldDek = await deriveTenantDekWithSecret(oldKeySecret, tenantId)
         if (oldDek?.key) {
-          materials.push(
-            deriveAndCacheSearchTokenKey(decodeDekBytes(oldDek), normalizedScope, {
+          keySets.push(
+            deriveAndCacheSearchTokenKeySet(decodeDekBytes(oldDek), normalizedScope, {
               updateScopeWarmCache: false,
             }),
           )
         }
       }
 
-      return dedupeKeyMaterials(materials)
+      return dedupeKeySets(keySets)
     }
 
-    const materials: SearchTokenKeyMaterial[] = []
+    const keySets: SearchTokenKeySet[] = []
     const currentSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: true })
     if (!currentSecret) {
       throw new EncryptionUnavailableError({ retryAfterSeconds: null })
     }
-    materials.push(deriveAndCacheSearchTokenKey(normalizeSecretToIkm(currentSecret), normalizedScope, {
+    keySets.push(deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(currentSecret), normalizedScope, {
       updateScopeWarmCache: updateWarmCache,
       warmCacheBucket: 'read',
     }))
@@ -628,18 +700,18 @@ export async function resolveSearchTokenReadKeys(
       normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY),
     ].filter((value) => value.length > 0)
     for (const oldSecret of oldSecrets) {
-      materials.push(
-        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldSecret), normalizedScope, {
+      keySets.push(
+        deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(oldSecret), normalizedScope, {
           updateScopeWarmCache: false,
         }),
       )
     }
 
-    return dedupeKeyMaterials(materials)
+    return dedupeKeySets(keySets)
   }
 
   // Null-tenant scope (`tenantId === null`)
-  const materials: SearchTokenKeyMaterial[] = []
+  const keySets: SearchTokenKeySet[] = []
   let lookupError: unknown
   const explicitInstanceKey = normalizeEnv(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY)
   const kms = deps?.kmsService ?? createKmsService()
@@ -647,8 +719,8 @@ export async function resolveSearchTokenReadKeys(
   const vaultOrDriver = isVaultOrExplicitDriverMode(mode)
 
   if (explicitInstanceKey) {
-    materials.push(
-      deriveAndCacheSearchTokenKey(normalizeSecretToIkm(explicitInstanceKey), normalizedScope, {
+    keySets.push(
+      deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(explicitInstanceKey), normalizedScope, {
         updateScopeWarmCache: updateWarmCache,
         warmCacheBucket: 'read',
       }),
@@ -662,8 +734,8 @@ export async function resolveSearchTokenReadKeys(
         for (let index = 0; index < systemDeks.length; index += 1) {
           const dek = systemDeks[index]
           if (!dek?.key) continue
-          materials.push(
-            deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, {
+          keySets.push(
+            deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, {
               updateScopeWarmCache: updateWarmCache && !explicitInstanceKey && index === 0,
               warmCacheBucket: 'read',
             }),
@@ -673,18 +745,18 @@ export async function resolveSearchTokenReadKeys(
         lookupError = err
       }
     }
-    if (!materials.length && kms.isConfigured?.() !== false) {
-      const cached = readWarmReadScopeKey(null)
+    if (!keySets.length && kms.isConfigured?.() !== false) {
+      const cached = readWarmReadScopeKeySet(null)
       if (cached) {
         if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
-        materials.push(cached)
+        keySets.push(cached)
       }
     }
   } else {
     const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
     if (envSecret) {
-      materials.push(
-        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(envSecret), normalizedScope, {
+      keySets.push(
+        deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(envSecret), normalizedScope, {
           updateScopeWarmCache: updateWarmCache && !explicitInstanceKey,
           warmCacheBucket: 'read',
         }),
@@ -697,8 +769,8 @@ export async function resolveSearchTokenReadKeys(
           for (let index = 0; index < systemDeks.length; index += 1) {
             const dek = systemDeks[index]
             if (!dek?.key) continue
-            materials.push(
-              deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, {
+            keySets.push(
+              deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, {
                 updateScopeWarmCache: updateWarmCache && !explicitInstanceKey && !envSecret && index === 0,
                 warmCacheBucket: 'read',
               }),
@@ -708,17 +780,17 @@ export async function resolveSearchTokenReadKeys(
           lookupError = err
         }
       }
-      if (!materials.length && kms.isConfigured?.() !== false) {
-        const cached = readWarmReadScopeKey(null)
+      if (!keySets.length && kms.isConfigured?.() !== false) {
+        const cached = readWarmReadScopeKeySet(null)
         if (cached) {
           if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
-          materials.push(cached)
+          keySets.push(cached)
         }
       }
     }
   }
 
-  if (!materials.length) {
+  if (!keySets.length) {
     throw lookupError !== undefined
       ? normalizeUnavailableError(lookupError)
       : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
@@ -729,8 +801,8 @@ export async function resolveSearchTokenReadKeys(
     normalizeEnv(process.env.LOOKUP_HASH_OLD_PEPPER),
   ].filter((value) => value.length > 0)
   for (const oldSecret of oldInstanceSecrets) {
-    materials.push(
-      deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldSecret), normalizedScope, {
+    keySets.push(
+      deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(oldSecret), normalizedScope, {
         updateScopeWarmCache: false,
       }),
     )
@@ -739,29 +811,55 @@ export async function resolveSearchTokenReadKeys(
   const oldEncryptionKey = normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY)
   if (oldEncryptionKey) {
     if (!vaultOrDriver) {
-      materials.push(
-        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldEncryptionKey), normalizedScope, {
+      keySets.push(
+        deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(oldEncryptionKey), normalizedScope, {
           updateScopeWarmCache: false,
         }),
       )
     }
     const derivedOldSystemDek = await deriveTenantDekWithSecret(oldEncryptionKey, SEARCH_TOKEN_SYSTEM_KEY_ID)
     if (derivedOldSystemDek?.key) {
-      materials.push(
-        deriveAndCacheSearchTokenKey(decodeDekBytes(derivedOldSystemDek), normalizedScope, {
+      keySets.push(
+        deriveAndCacheSearchTokenKeySet(decodeDekBytes(derivedOldSystemDek), normalizedScope, {
           updateScopeWarmCache: false,
         }),
       )
     }
   }
 
-  const deduped = dedupeKeyMaterials(materials)
+  const deduped = dedupeKeySets(keySets)
   if (!deduped.length) {
     throw lookupError !== undefined
       ? normalizeUnavailableError(lookupError)
       : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
   return deduped
+}
+
+const DEFAULT_READ_KEY_DOMAINS: readonly SearchTokenKeyDomain[] = ['plaintext', 'encrypted']
+
+/**
+ * Resolve all valid read keys (current DEK first, followed by any configured rotation
+ * fallback / old DEKs) for dual-read search across plaintext and encrypted domains.
+ * Returns both `'plaintext'` and `'encrypted'` keys per DEK by default; pass
+ * `options.domains` to narrow to a specific domain (e.g. operational collision checks).
+ */
+export async function resolveSearchTokenReadKeys(
+  scope: { tenantId: string | null },
+  deps?: SearchTokenKeyDeps,
+  options?: { updateScopeWarmCache?: boolean; domains?: readonly SearchTokenKeyDomain[] },
+): Promise<SearchTokenKeyMaterial[]> {
+  const keySets = await resolveSearchTokenReadKeySets(scope, deps, {
+    updateScopeWarmCache: options?.updateScopeWarmCache,
+  })
+  const domains = options?.domains ?? DEFAULT_READ_KEY_DOMAINS
+  const materials: SearchTokenKeyMaterial[] = []
+  for (const keySet of keySets) {
+    for (const domain of domains) {
+      materials.push(domain === 'encrypted' ? keySet.encrypted : keySet.plaintext)
+    }
+  }
+  return dedupeKeyMaterials(materials)
 }
 
 function fingerprintSearchTokenKeyConfig(mode: string, configured: boolean): string {

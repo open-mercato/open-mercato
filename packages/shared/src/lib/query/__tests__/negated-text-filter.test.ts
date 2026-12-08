@@ -322,4 +322,28 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     expect(shortCompiled.parameters).toContainEqual(prunedHashes)
     expect(shortCompiled.sql).not.toContain('having count(distinct token_hash) >=')
   })
+
+  test('#11995: 2-domain dual-read keys emit CASE word-slot HAVING predicate for multi-word not_ilike', async () => {
+    const plainKey: SearchTokenKeyMaterial = {
+      key: Buffer.alloc(32, 0x31),
+      keyVersion: 7,
+      scope: 'tenant',
+      domain: 'plaintext',
+    }
+    const encKey: SearchTokenKeyMaterial = {
+      key: Buffer.alloc(32, 0x32),
+      keyVersion: 7,
+      scope: 'tenant',
+      domain: 'encrypted',
+    }
+    const compiled = await compileCompact('%Daniel Harris%', {
+      readKeys: [plainKey, encKey],
+    })
+    expect(compiled.sql).toContain('group by entity_id')
+    expect(compiled.sql).toContain('count(distinct (case when token_hash = any(')
+    const { allHashes, hashesByWord } = hashSearchTokenCandidates(['daniel', 'harris'], [plainKey, encKey])
+    expect(allHashes).toHaveLength(4)
+    expect(hashesByWord).toHaveLength(2)
+    expect(compiled.parameters).toContainEqual(allHashes)
+  })
 })
