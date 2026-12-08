@@ -303,6 +303,7 @@ describe('customer list URL search state', () => {
     expect(flash).toHaveBeenCalledWith(polishMessages[`customers.${listName}.list.error.load`], 'error')
     expect(dataTablePropsCapture.current?.data).toEqual(originalRows)
     expect(dataTablePropsCapture.current?.isLoading).toBe(false)
+    expect(dataTablePropsCapture.current?.error).toBe(polishMessages[`customers.${listName}.list.error.load`])
 
     apiCallMock.mockResolvedValueOnce({
       ok: true,
@@ -315,6 +316,7 @@ describe('customer list URL search state', () => {
 
     expect(dataTablePropsCapture.current?.data).toEqual([expect.objectContaining({ id: 'customer-2' })])
     expect(flash).toHaveBeenCalledTimes(1)
+    expect(dataTablePropsCapture.current?.error).toBeNull()
   })
 
   it.each([
@@ -328,6 +330,7 @@ describe('customer list URL search state', () => {
     renderWithProviders(<ListPage />)
 
     await waitFor(() => expect(flash).toHaveBeenCalledWith(refusal.message, 'error'))
+    expect(dataTablePropsCapture.current?.error).toBe(refusal.message)
   })
 
   it.each([
@@ -433,6 +436,29 @@ describe('customer list URL search state', () => {
     expect(new URL(requestedUrl, 'http://test').searchParams.get('search')).toBe('Harborview')
     expect(dataTablePropsCapture.current?.searchValue).toBe('Harborview')
     expect(replaceMock).not.toHaveBeenCalledWith('/backend/customers/companies', expect.anything())
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage],
+    ['companies', CustomersCompaniesPage],
+  ] as const)('shows a failed initial %s response and clears it after retry', async (listName, ListPage) => {
+    activePathname = `/backend/customers/${listName}`
+    const message = 'List temporarily unavailable'
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 503, result: { error: message } })
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => expect(dataTablePropsCapture.current?.error).toBe(message))
+    expect(dataTablePropsCapture.current?.data).toEqual([])
+    expect(dataTablePropsCapture.current?.isLoading).toBe(false)
+
+    await act(async () => {
+      const refresh = dataTablePropsCapture.current?.refreshButton as { onRefresh: () => void }
+      refresh.onRefresh()
+    })
+
+    expect(dataTablePropsCapture.current?.error).toBeNull()
+    expect(dataTablePropsCapture.current?.isLoading).toBe(false)
   })
 
   it.each([

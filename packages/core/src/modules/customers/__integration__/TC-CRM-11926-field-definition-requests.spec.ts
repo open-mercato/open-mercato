@@ -70,6 +70,32 @@ test.describe('TC-CRM-11926: list custom-field definition requests', () => {
     })
   }
 
+  test('Companies displays a failed list read and recovers after refresh', async ({ page, request }) => {
+    const token = await authenticateCrm(page, request)
+    const marker = `CrmError${randomUUID().replaceAll('-', '')}`
+    const id = await createCompanyFixture(request, token, marker)
+    const message = 'Company list temporarily unavailable'
+    await page.route((url) => url.pathname === '/api/customers/companies', async (route) => {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: message }) })
+    }, { times: 1 })
+
+    try {
+      await page.goto(`/backend/customers/companies?search=${encodeURIComponent(marker)}`)
+      const errorRow = page.getByRole('row').filter({ hasText: message })
+      await expect(errorRow).toBeVisible()
+      await expect(page.getByRole('row').filter({ hasText: marker })).toHaveCount(0)
+
+      const recovered = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/customers/companies'
+        && response.request().method() === 'GET' && response.ok())
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+      await (await recovered).finished()
+      await expect(errorRow).toHaveCount(0)
+      await expect(page.getByRole('row').filter({ hasText: marker })).toBeVisible()
+    } finally {
+      await deleteEntityIfExists(request, token, '/api/customers/companies', id)
+    }
+  })
+
   test('Companies keeps advanced filter options in the selected organization during a late refresh', async ({ page, request, baseURL }) => {
     test.setTimeout(90_000)
     if (!baseURL) throw new Error('[internal] A base URL is required for the organization selector cookies')
