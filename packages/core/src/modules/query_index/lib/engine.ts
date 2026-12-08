@@ -62,12 +62,20 @@ import {
   type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '@open-mercato/shared/lib/search/availability'
-import { tokenizeStrictQuery } from '@open-mercato/shared/lib/search/tokenize'
+import { tokenizeQueryForField } from '@open-mercato/shared/lib/search/tokenize'
+import {
+  isLongTextSearchField,
+  isPlaintextBypassField,
+  resolveEntitySearchFieldPolicy,
+  resolveEntityTokenParentSource,
+  type ResolvedEntitySearchFieldPolicy,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
 import { buildContainmentPatterns } from '@open-mercato/shared/lib/search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '@open-mercato/shared/lib/search/tokenContainment'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from '@open-mercato/shared/lib/query/query-extension-runner'
 import { warnOnCiphertextLikeFallback, warnOnQueryCiphertextEqualityFilters, type CiphertextSearchWarning } from '@open-mercato/shared/lib/query/ciphertext-search-warning'
 import {
+  fieldNameCandidates,
   matchEncryptedSortFields,
   resolveEncryptedFieldNames,
   resolveEncryptedSortFields,
@@ -90,7 +98,6 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'engine' })
-const phoneCallLiteralSearchFields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
 function customDocumentValue(row: Record<string, unknown>, field: string): unknown {
   const bare = field.replace(/^cf[:_]/, '')
@@ -414,6 +421,8 @@ type SearchRuntime = {
    * nothing on a custom field, because an ILIKE on its doc value could be running against ciphertext.
    */
   encryptedCustomFieldKeys?: Set<string> | null
+  multilineCustomFieldKeys?: Set<string>
+  fieldPolicy?: ResolvedEntitySearchFieldPolicy
   /** Per-`query()` alias minter for `search_tokens` subqueries (see #2738). */
   mintAlias: () => string
 }
@@ -435,6 +444,32 @@ function isKnownEncryptedSearchField(search: SearchRuntime | undefined, field: s
 function isKnownPlaintextCustomField(search: SearchRuntime | undefined, key: string): boolean {
   const encrypted = search?.encryptedCustomFieldKeys
   return encrypted != null && !encrypted.has(key.replace(/^cf[:_]/, ''))
+}
+
+function isPlaintextBasePolicyBypass(search: SearchRuntime | undefined, field: string): boolean {
+  if (!search || search.config.useIlikeForNonEncryptedFields === true) return false
+  if (!search.fieldPolicy || search.knownEncryptedFields == null) return false
+  if (isEncryptedLikeField(search.knownEncryptedFields, field)) return false
+  return fieldNameCandidates(field).some((candidate) => isPlaintextBypassField(search.fieldPolicy!, candidate))
+}
+
+function isPlaintextCfPolicyBypass(search: SearchRuntime | undefined, key: string): boolean {
+  if (!search || search.config.useIlikeForNonEncryptedFields === true) return false
+  if (!search.fieldPolicy || !isKnownPlaintextCustomField(search, key)) return false
+  const normalizedKey = key.startsWith('cf:') ? key : `cf:${key.replace(/^cf[:_]/, '')}`
+  return isPlaintextBypassField(search.fieldPolicy, normalizedKey)
+}
+
+function isLongTextRuntimeField(search: SearchRuntime | undefined, field: string): boolean {
+  if (field.startsWith('cf:')) {
+    const bare = field.slice(3)
+    if (search?.multilineCustomFieldKeys?.has(bare)) return true
+    return Boolean(search?.fieldPolicy && isLongTextSearchField(search.fieldPolicy, field))
+  }
+  return Boolean(
+    search?.fieldPolicy
+    && fieldNameCandidates(field).some((candidate) => isLongTextSearchField(search.fieldPolicy!, candidate)),
+  )
 }
 
 type EncryptionResolver = () => {
@@ -844,7 +879,12 @@ export class HybridQueryEngine implements QueryEngine {
       const hasSearchTokens = searchEnabled && searchSources.length && sourceSearchFilters.length
         ? await this.searchAvailability().anySourceHasTokens(searchSources, opts.tenantId ?? null, orgScope)
         : false
-      const searchRuntime: SearchRuntime = { ...searchRuntimeBase, searchSources, enabled: searchEnabled && hasSearchTokens }
+      const searchRuntime: SearchRuntime = {
+        ...searchRuntimeBase,
+        searchSources,
+        enabled: searchEnabled && hasSearchTokens,
+        fieldPolicy: resolveEntitySearchFieldPolicy(String(entity), searchConfig),
+      }
       if (
         searchRuntime.enabled &&
         sourceSearchFilters.some((filter) => !String(filter.field).startsWith('cf:'))
@@ -869,10 +909,12 @@ export class HybridQueryEngine implements QueryEngine {
         searchRuntime.enabled &&
         sourceSearchFilters.some((filter) => String(filter.field).startsWith('cf:'))
       ) {
-        searchRuntime.encryptedCustomFieldKeys = await this.resolveEncryptedCustomFieldKeys(
+        const cfMeta = await this.resolveCustomFieldSearchMeta(
           Array.from(new Set(indexSources.map((source) => String(source.entityId)))),
           opts.tenantId ?? null,
         )
+        searchRuntime.encryptedCustomFieldKeys = cfMeta.encryptedKeys
+        searchRuntime.multilineCustomFieldKeys = cfMeta.multilineKeys
       }
       const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
       if (searchFilters.length) {
@@ -903,7 +945,7 @@ export class HybridQueryEngine implements QueryEngine {
         const baseSearchFilters = [...baseFilters, ...cfFilters]
           .filter((filter) => filter.op === 'like' || filter.op === 'ilike')
         const fallbackFields = baseSearchFilters
-          .filter((filter) => !searchRuntime.enabled || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
+          .filter((filter) => !searchRuntime.enabled || typeof filter.value !== 'string' || tokenizeQueryForField(filter.value, searchConfig, { isLongText: isLongTextRuntimeField(searchRuntime, String(filter.field)) }).hashes.length === 0)
           .map((filter) => String(filter.field))
         if (fallbackFields.length) {
           await warnOnCiphertextLikeFallback({
@@ -928,8 +970,9 @@ export class HybridQueryEngine implements QueryEngine {
         const hasJoinedTokens = searchEnabled
           ? await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
           : false
+        const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
         const fallbackFields = filters
-          .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
+          .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeQueryForField(filter.value, searchConfig, { isLongText: fieldNameCandidates(filter.column).some((candidate) => isLongTextSearchField(joinedPolicy, candidate)) }).hashes.length === 0)
           .map((filter) => filter.column)
         if (!fallbackFields.length) continue
         await warnOnCiphertextLikeFallback({
@@ -1303,7 +1346,19 @@ export class HybridQueryEngine implements QueryEngine {
         const searchAvailable = await this.searchAvailability().hasTokens(String(join.entityId), opts.tenantId ?? null, orgScope)
         if (!searchAvailable) return unchanged
 
-        const tokens = tokenizeStrictQuery(String(filter.value), searchConfig)
+        const joinedPolicy = resolveEntitySearchFieldPolicy(String(join.entityId), searchConfig)
+        if (
+          searchConfig.useIlikeForNonEncryptedFields !== true &&
+          fieldNameCandidates(filter.column).some((candidate) => isPlaintextBypassField(joinedPolicy, candidate))
+        ) {
+          const joinedEncrypted = await this.resolveKnownEncryptedLikeFields(String(join.entityId), opts.tenantId ?? null)
+          if (joinedEncrypted != null && !isEncryptedLikeField(joinedEncrypted, filter.column)) {
+            return unchanged
+          }
+        }
+
+        const joinedIsLongText = fieldNameCandidates(filter.column).some((candidate) => isLongTextSearchField(joinedPolicy, candidate))
+        const tokens = tokenizeQueryForField(String(filter.value), searchConfig, { isLongText: joinedIsLongText })
         if (!tokens.hashes.length) {
           // The joined column falls back to ILIKE, which only answers plaintext. On a column the
           // joined entity's map KNOWS is encrypted that ILIKE would run against ciphertext, so a
@@ -1859,14 +1914,31 @@ export class HybridQueryEngine implements QueryEngine {
       const encryptionService = this.getEncryptionService()
       const readEncryptedFieldNames = encryptionService?.getEncryptedFieldNames?.bind(encryptionService)
       if (readEncryptedFieldNames) {
+        const parentEntityId = resolveEntityTokenParentSource(entity)?.entityId
+          ?? (entity === 'customers:customer_person_profile' || entity === 'customers:customer_company_profile'
+            ? 'customers:customer_entity'
+            : null)
+        const cacheEntityKey = parentEntityId && parentEntityId !== entity
+          ? `${entity}+${parentEntityId}`
+          : entity
         return await resolveEncryptedLikeFieldSet(
-          () => readEncryptedFieldNames(
-            entity as EntityId,
-            tenantId,
-            null,
-            { ignoreRuntimeHealth: true },
-          ),
-          entity,
+          async () => {
+            const ownNames = await readEncryptedFieldNames(
+              entity as EntityId,
+              tenantId,
+              null,
+              { ignoreRuntimeHealth: true },
+            )
+            if (!parentEntityId || parentEntityId === entity) return ownNames
+            const parentNames = await readEncryptedFieldNames(
+              parentEntityId as EntityId,
+              tenantId,
+              null,
+              { ignoreRuntimeHealth: true },
+            )
+            return [...ownNames, ...parentNames]
+          },
+          cacheEntityKey,
           tenantId,
         )
       } else if (isTenantDataEncryptionEnabled()) {
@@ -1889,21 +1961,43 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
+  private async resolveCustomFieldSearchMeta(
+    entityIds: string[],
+    tenantId: string | null,
+  ): Promise<{ encryptedKeys: Set<string> | null; multilineKeys: Set<string> }> {
+    const encryptionEnabled = isTenantDataEncryptionEnabled()
+    try {
+      const defs = await this.resolveCustomFieldDefs(entityIds, tenantId)
+      const multilineKeys = new Set<string>()
+      for (const def of defs) {
+        if (String(def.kind ?? '').toLowerCase() === 'multiline') {
+          multilineKeys.add(def.key)
+        }
+      }
+      return {
+        encryptedKeys: encryptionEnabled ? encryptedCustomFieldKeysOf(defs) : new Set(),
+        multilineKeys,
+      }
+    } catch (err) {
+      logger.warn('search: custom-field definitions unavailable; short custom-field search terms match nothing', {
+        entity: entityIds,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return {
+        encryptedKeys: encryptionEnabled ? null : new Set(),
+        multilineKeys: new Set(),
+      }
+    }
+  }
+
   /**
    * Bare keys of the custom fields stored encrypted on these entities. An empty set when
    * encryption is off; `null` when the definitions cannot be read.
    */
   private async resolveEncryptedCustomFieldKeys(entityIds: string[], tenantId: string | null): Promise<Set<string> | null> {
     if (!isTenantDataEncryptionEnabled()) return new Set()
-    try {
-      return encryptedCustomFieldKeysOf(await this.resolveCustomFieldDefs(entityIds, tenantId))
-    } catch (err) {
-      logger.warn('search: custom-field definitions unavailable; short custom-field search terms match nothing', {
-        entity: entityIds,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return null
-    }
+    const meta = await this.resolveCustomFieldSearchMeta(entityIds, tenantId)
+    return meta.encryptedKeys
   }
 
   private applySearchTokens(
@@ -1989,8 +2083,8 @@ export class HybridQueryEngine implements QueryEngine {
     search?: SearchRuntime
   ): any | null {
     if (!sources.length) return null
-    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
-      const tokens = tokenizeStrictQuery(String(value), search.config)
+    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
+      const tokens = tokenizeQueryForField(String(value), search.config, { isLongText: isLongTextRuntimeField(search, key) })
       const hashes = tokens.hashes
       if (!hashes.length) {
         this.logSearchDebug('search:cf-skip-empty-hashes', {
@@ -2213,8 +2307,8 @@ export class HybridQueryEngine implements QueryEngine {
     const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
-    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
-      const tokens = tokenizeStrictQuery(String(value), search.config)
+    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
+      const tokens = tokenizeQueryForField(String(value), search.config, { isLongText: isLongTextRuntimeField(search, key) })
       const hashes = tokens.hashes
       if (hashes.length) {
         const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
@@ -2316,8 +2410,8 @@ export class HybridQueryEngine implements QueryEngine {
     search?: SearchRuntime,
   ): AnyBuilder {
     const textExpr = sql<string | null>`(${sql.ref(alias + '.doc')} ->> ${key})`
-    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string') {
-      const tokens = tokenizeStrictQuery(String(value), search.config)
+    if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextBasePolicyBypass(search, key)) {
+      const tokens = tokenizeQueryForField(String(value), search.config, { isLongText: isLongTextRuntimeField(search, key) })
       const hashes = tokens.hashes
       if (hashes.length) {
         const applied = q.where((expressionBuilder: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => this.buildSearchTokensPredicate(expressionBuilder, {
@@ -2400,12 +2494,8 @@ export class HybridQueryEngine implements QueryEngine {
       return this.buildIndexDocFilterExpression(eb, 'ei', entity, fieldName, filter.op, filter.value, 'b.id', searchRuntime)
     }
     if (
-      entity === 'phone_calls:phone_call' &&
-      phoneCallLiteralSearchFields.includes(baseField) &&
       isSearchFilterOp(filter.op) &&
-      searchRuntime.config.useIlikeForNonEncryptedFields !== true &&
-      searchRuntime.knownEncryptedFields != null &&
-      !isEncryptedLikeField(searchRuntime.knownEncryptedFields, baseField)
+      isPlaintextBasePolicyBypass(searchRuntime, baseField)
     ) {
       return this.buildColumnFilterExpression(eb, qualify(baseField), filter.op, filter.value)
     }
@@ -2418,7 +2508,7 @@ export class HybridQueryEngine implements QueryEngine {
       typeof filter.value === 'string' &&
       (searchRuntime.encryptedFields == null || isEncryptedLikeField(searchRuntime.encryptedFields, fieldName))
     ) {
-      const tokens = tokenizeStrictQuery(String(filter.value), searchRuntime.config)
+      const tokens = tokenizeQueryForField(String(filter.value), searchRuntime.config, { isLongText: isLongTextRuntimeField(searchRuntime, baseField) })
       const narrowing = this.resolvePlaintextNarrowingPatterns(filter.value, searchRuntime, fieldName)
       if (tokens.hashes.length) {
         const sources: SearchTokenSource[] = (searchRuntime.searchSources && searchRuntime.searchSources.length
@@ -2605,6 +2695,7 @@ export class HybridQueryEngine implements QueryEngine {
     const searchRuntime: SearchRuntime = {
       enabled: searchEnabled && hasSearchTokens,
       config: searchConfig,
+      fieldPolicy: resolveEntitySearchFieldPolicy(String(entity), searchConfig),
       organizationScope: orgScope,
       tenantId: opts.tenantId ?? null,
       mintAlias: createSearchAliasMinter(),
@@ -3548,12 +3639,13 @@ export class HybridQueryEngine implements QueryEngine {
       (filter.op === 'like' || filter.op === 'ilike') &&
       search?.enabled &&
       typeof filter.value === 'string' &&
+      !isPlaintextBasePolicyBypass(search, search.field) &&
       // Plaintext base columns keep exact SQL ILIKE -- see SearchRuntime.encryptedFields.
       // Membership runs across name-shape candidates: maps may declare `displayName` while the
       // filter carries the column name `display_name`.
       (search.encryptedFields == null || isEncryptedLikeField(search.encryptedFields, search.field))
     ) {
-      const tokens = tokenizeStrictQuery(String(filter.value), search.config)
+      const tokens = tokenizeQueryForField(String(filter.value), search.config, { isLongText: isLongTextRuntimeField(search, search.field) })
       const hashes = tokens.hashes
       const narrowing = this.resolvePlaintextNarrowingPatterns(filter.value, search, search.field)
       if (hashes.length) {

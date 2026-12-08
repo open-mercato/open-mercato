@@ -1,3 +1,4 @@
+import { notifyDekInvalidated } from './dekInvalidation'
 import type { KmsService, TenantDek } from './kms'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
@@ -650,6 +651,7 @@ class SelectedKmsDriverService implements KmsService {
 
   invalidateDek(tenantId: string): void {
     this.inner.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
