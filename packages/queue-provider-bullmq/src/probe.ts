@@ -1,8 +1,9 @@
 import { failedProbe, type QueuePendingProbeOptions, type QueuePendingProbeResult } from '@open-mercato/queue-provider-kit/default-provider'
 import type { RedisConnectionOptions } from '@open-mercato/queue-provider-kit/types'
+import { bullMQOptions } from './prefix'
 
 type BullMQModuleShape = {
-  Queue: new <T>(name: string, opts: { connection: RedisConnectionOptions }) => {
+  Queue: new <T>(name: string, opts: { connection: RedisConnectionOptions; prefix?: string }) => {
     getJobCounts: (...states: string[]) => Promise<Record<string, number>>
     close: () => Promise<void>
   }
@@ -43,7 +44,7 @@ export async function probeAsyncQueue(
 
   let queue: InstanceType<BullMQModuleShape['Queue']> | null = null
   try {
-    queue = new bullmq.Queue(queueName, { connection })
+    queue = new bullmq.Queue(queueName, bullMQOptions({ connection }))
     const counts = await queue.getJobCounts('waiting', 'delayed', 'active')
     const waiting = counts.waiting ?? 0
     const delayed = counts.delayed ?? 0

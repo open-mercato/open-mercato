@@ -28,6 +28,7 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { bullMQOptions, getBullMQPrefix } from './prefix'
 
 const packageLogger = createLogger('queue')
 
@@ -97,12 +98,13 @@ interface BullWorkerInterface {
 }
 
 interface BullMQModule {
-  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown }) => BullQueueInterface<T>
+  Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown; prefix?: string }) => BullQueueInterface<T>
   Worker: new <T>(
     name: string,
     processor: (job: { id?: string; data: T; attemptsMade: number }) => Promise<void>,
     opts: {
       connection: ConnectionOptions
+      prefix?: string
       concurrency: number
       telemetry?: unknown
       lockDuration?: number
@@ -226,7 +228,7 @@ export function resolveBullMQResourceIdentity(name: string, options?: AsyncQueue
     connection.host?.toLowerCase(),
     connection.port ?? 6379,
     connection.db ?? 0,
-    'bull',
+    getBullMQPrefix() ?? 'bull',
     name,
   ])).digest('hex')
 }
@@ -249,6 +251,7 @@ export function createAsyncQueue<T = unknown>(
   options?: AsyncQueueOptions<T>
 ): Queue<T> {
   const connection = resolveBullMQConnection(options?.connection)
+  const keyPrefixOptions = bullMQOptions({})
   const concurrency = options?.concurrency ?? 1
   const attempts = options?.attempts ?? 3
   const lockDuration = options?.lockDuration
@@ -458,7 +461,7 @@ export function createAsyncQueue<T = unknown>(
       bullQueuePromise = (async () => {
         const { Queue: BullQueueClass } = await getBullMQ()
         const telemetry = await getQueueTelemetry()
-        bullQueue = new BullQueueClass<QueuedJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+        bullQueue = new BullQueueClass<QueuedJob<T>>(name, { connection, ...keyPrefixOptions, ...(telemetry ? { telemetry } : {}) })
         return bullQueue
       })().catch((error: unknown) => {
         bullQueuePromise = null
@@ -543,6 +546,7 @@ export function createAsyncQueue<T = unknown>(
       },
       {
         connection,
+        ...keyPrefixOptions,
         concurrency,
         ...(telemetry ? { telemetry } : {}),
         ...(lockDuration !== undefined ? { lockDuration } : {}),
