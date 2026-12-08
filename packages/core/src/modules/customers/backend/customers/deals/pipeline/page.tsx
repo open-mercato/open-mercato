@@ -1,5 +1,6 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -56,11 +57,12 @@ import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
-import type { FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
+import { mapDictionaryColorToTone, type FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
 import { ViewTabsRow, VIEW_TABS_ROW_COMPONENT_ID, type ViewTabsRowProps } from './components/ViewTabsRow'
 import { LANE_WIDTH_CLASS } from './components/constants'
 import { useCurrencyDictionary } from '../../../../components/detail/hooks/useCurrencyDictionary'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../../lib/duplicateDeal'
+import { isPipelineStageColorTone } from '../../../../lib/pipelineStageColors'
 import { FilterBarRow, type KanbanFilterChip } from './components/FilterBarRow'
 import { Lane, type LaneStage } from './components/Lane'
 import { LaneCurrencyBreakdown } from './components/LaneCurrencyBreakdown'
@@ -142,9 +144,6 @@ type PipelineStageRecord = {
   order: number
   pipelineId: string
   defaultProbability?: number | null
-  // `color` is sourced from the `customer_dictionary_entries` row that backs each stage
-  // (kind = 'pipeline_stage'). After the 2026-05-19 hex→tone migration this stores a
-  // canonical tone identifier ('success', 'warning', etc.) rather than a hex string.
   color?: string | null
 }
 
@@ -285,6 +284,7 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
     id,
     title,
     status,
+    record: item,
     valueAmount,
     valueCurrency,
     probability,
@@ -297,36 +297,18 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
   }
 }
 
-// Canonical tone identifiers stored in `customer_dictionary_entries.color` after the
-// 2026-05-19 hex→tone migration. Keep in sync with `TONE_OPTIONS` in `AddStageDialog.tsx`.
-const KNOWN_STAGE_TONES: ReadonlySet<string> = new Set([
-  'success',
-  'warning',
-  'info',
-  'error',
-  'neutral',
-  'brand',
-  'pink',
-])
-
 function buildLaneStages(
   stages: PipelineStageRecord[],
   unassignedLabel: string,
   hasUnassigned: boolean,
 ): LaneStage[] {
   const sorted = stages.slice().sort((a, b) => a.order - b.order)
-  const lanes: LaneStage[] = sorted.map((stage, index) => ({
-    id: stage.id,
-    label: stage.label,
-    // Prefer the stage's persisted tone (now stored as a canonical identifier post-migration)
-    // so colors picked by operators in AddStageDialog actually show up on the kanban. Falls
-    // back to the position-based rotation for stages with no color set or unmapped legacy
-    // values that survived the migration's neutral-fallback arm.
-    tone:
-      stage.color && KNOWN_STAGE_TONES.has(stage.color)
-        ? (stage.color as FilterOptionTone)
-        : FALLBACK_TONES[index % FALLBACK_TONES.length],
-  }))
+  const lanes: LaneStage[] = sorted.map((stage, index) => {
+    const color = typeof stage.color === 'string' ? stage.color.trim() : undefined
+    const hexColor = color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined
+    const tone = isPipelineStageColorTone(color) ? color : mapDictionaryColorToTone(hexColor)
+    return { id: stage.id, label: stage.label, tone: tone ?? FALLBACK_TONES[index % FALLBACK_TONES.length], hexColor }
+  })
   if (hasUnassigned) {
     lanes.push({ id: '__unassigned', label: unassignedLabel, tone: 'neutral' })
   }
@@ -447,6 +429,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
 
   const [search, setSearch] = React.useState('')
@@ -524,10 +507,10 @@ export default function DealsKanbanPage(): React.ReactElement {
   }, [])
 
   const staffQuery = useQuery<AssignableStaffMember[]>({
-    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     enabled: canViewAssignableStaff,
-    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
   })
 
   const ownerNamesById = React.useMemo(() => {
@@ -2439,7 +2422,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // Async loaders for entity-filter popovers (Owner / People / Companies)
   const loadOwnerOptions = React.useCallback(
     async (query: string, _signal: AbortSignal): Promise<EntityFilterOption[]> => {
-      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
       const opts: EntityFilterOption[] = items
         .filter((user) => !!user.userId && !!user.displayName)
         .map((user) => ({ value: user.userId!, label: user.displayName! }))
@@ -2451,7 +2434,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       })
       return opts
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
   const loadPeopleOptions = React.useCallback(
     async (query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {
@@ -2631,8 +2614,8 @@ export default function DealsKanbanPage(): React.ReactElement {
                  * surfaces the full breakdown and missing-rate disclosure. Clicking the
                  * popover trigger here gives the operator the same board-level detail view.
                  */
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                  <span className="whitespace-nowrap">
                     {translateWithFallback(
                       t,
                       'customers.deals.kanban.boardSummary.count',

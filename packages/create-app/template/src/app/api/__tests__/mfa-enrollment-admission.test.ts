@@ -1,10 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { NextRequest } from 'next/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findApiRouteManifestMatch } from '@open-mercato/shared/modules/registry'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { enforceTenantSelection } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
@@ -24,6 +27,7 @@ jest.mock('@open-mercato/shared/modules/registry', () => ({
   findApiRouteManifestMatch: jest.fn(), getApiRouteManifests: () => [], registerApiRouteManifests: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  attachTrustedAuthContext: jest.requireActual('@open-mercato/shared/lib/auth/server').attachTrustedAuthContext,
   resolveAuthFromRequestDetailed: async () => ({ auth: mockAuth, status: mockAuth ? 'authenticated' : 'missing' }),
   shareDispatcherAuthResolution: jest.fn(),
 }))
@@ -122,6 +126,32 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(mockResolve).toHaveBeenCalledWith('mfaEnforcementService')
   })
 
+  test('checks MFA admission inside the verified database tenant scope', async () => {
+    const tenantId = 'a3c6a483-ba43-4415-a445-078442e9a264'
+    mockAuth = { ...mockAuth!, tenantId }
+    const storage = new AsyncLocalStorage<DatabaseExecutionContext>()
+    const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const globals = globalThis as Record<symbol, unknown>
+    registerDatabaseRuntimeAdapter({
+      id: 'mfa-admission-test', version: '1', configurationKey: 'mfa-admission-test',
+      configurePool: () => { throw new Error('[internal] No pool in the admission test') },
+      run: (context, callback) => storage.run(context, callback),
+    })
+    let admissionScope: DatabaseExecutionContext | undefined
+    mockCompliance.mockImplementationOnce(async () => {
+      admissionScope = storage.getStore()
+      return { enforced: true, compliant: false, deadline: new Date(0) }
+    })
+    try {
+      expect((await dispatch()).status).toBe(403)
+      expect(mockCompliance).toHaveBeenCalledTimes(1)
+      expect(admissionScope).toMatchObject({ kind: 'tenant', tenantId, source: 'api' })
+      expect(mockHandler).not.toHaveBeenCalled()
+    } finally {
+      delete globals[runtimeKey]
+    }
+  })
+
   test('preserves canonical superadmin wildcard policy for feature-gated request hooks', async () => {
     mockAuth = { ...mockAuth!, isSuperAdmin: true }
     mockGrants = []
@@ -157,6 +187,20 @@ describe('MFA enrollment through the real API dispatcher and interceptor runner'
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ reached: true })
     expect(mockHandler).toHaveBeenCalledTimes(1)
+  })
+
+  test('answers a handler key-outage error translated, with its Retry-After, and other typed errors unchanged', async () => {
+    mockCompliance.mockResolvedValue({ enforced: false, compliant: false })
+    mockHandler.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 2 }))
+    const unavailable = await dispatch()
+    expect(unavailable.status).toBe(503)
+    expect(unavailable.headers.get('retry-after')).toBe('2')
+    expect(await unavailable.json()).toEqual({ error: 'Service temporarily unavailable', code: 'ENCRYPTION_UNAVAILABLE' })
+
+    mockHandler.mockRejectedValueOnce(new CrudHttpError(409, { error: 'test conflict' }))
+    const conflict = await dispatch()
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toEqual({ error: 'test conflict' })
   })
 
   test.each(['auth/profile', 'auth/logout', 'security/profile', 'security/profile/password', 'security/mfa/provider/totp', 'security/mfa/verify'])
