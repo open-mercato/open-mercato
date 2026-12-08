@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   ALLOWLISTED_PACKAGES,
   DEFAULT_BASE_REF,
@@ -10,6 +15,8 @@ import {
   parseArgs,
   parseChangedLineRanges,
   readChangedFiles,
+  readChangedLineRanges,
+  selectScopedFiles,
 } from '../stryker/scope.mjs'
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
@@ -305,4 +312,124 @@ test('with changed lines, a file with no added lines (pure deletion or rename) i
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
 
   assert.deepEqual(matrix.include, [])
+})
+
+test('readChangedLineRanges skips invoking git when no in-scope paths are selected', () => {
+  let called = false
+  const runGit = () => {
+    called = true
+    return ''
+  }
+
+  const ranges = readChangedLineRanges('origin/main', runGit, [])
+
+  assert.equal(called, false)
+  assert.equal(ranges.size, 0)
+})
+
+test('readChangedLineRanges narrows git diff to literal pathspecs when paths are provided', () => {
+  const calls = []
+  const runGit = (args) => {
+    calls.push(args)
+    return [
+      '+++ b/packages/shared/src/modules/auth/backend/roles/[id]/edit/page.meta.ts',
+      '@@ -1,0 +1,2 @@',
+    ].join('\n')
+  }
+
+  const targetPath = 'packages/shared/src/modules/auth/backend/roles/[id]/edit/page.meta.ts'
+  const ranges = readChangedLineRanges('origin/main', runGit, [targetPath])
+
+  assert.deepEqual(calls, [
+    [
+      'diff',
+      '--unified=0',
+      '--no-color',
+      '--no-ext-diff',
+      '--diff-filter=d',
+      'origin/main...HEAD',
+      '--',
+      `:(top,literal)${targetPath}`,
+    ],
+  ])
+  assert.deepEqual(ranges.get(targetPath), [{ start: 1, end: 2 }])
+})
+
+test('selectScopedFiles returns kept and truncated files deterministically per allowlisted package', () => {
+  const selected = selectScopedFiles(
+    [
+      'packages/core/src/lib/ignored.ts',
+      'packages/shared/src/lib/zebra.ts',
+      'packages/shared/src/lib/alpha.ts',
+      'packages/shared/src/lib/alpha.ts',
+    ],
+    { maxFiles: 1 },
+  )
+
+  assert.deepEqual(selected, [
+    {
+      packageName: 'shared',
+      kept: ['src/lib/alpha.ts'],
+      truncated: ['src/lib/zebra.ts'],
+    },
+  ])
+})
+
+test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths in a real git repo', () => {
+  const scopeScriptPath = fileURLToPath(new URL('../stryker/scope.mjs', import.meta.url))
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-pathspec-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope test'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+
+    const dynamicDir = path.join(repository, 'packages/shared/src/modules/auth/backend/roles/[id]/edit')
+    fs.mkdirSync(dynamicDir, { recursive: true })
+    fs.writeFileSync(path.join(dynamicDir, 'page.meta.ts'), 'export const title = "v1"\n')
+    fs.writeFileSync(path.join(repository, 'README.md'), 'init\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const baseSha = runGit(['rev-parse', 'HEAD']).trim()
+
+    // Commit 1: >1 MiB out-of-scope change only — should return empty matrix without diffing it.
+    const hugeOutOfScope = 'out-of-scope documentation line for pathspec regression\n'.repeat(30_000)
+    assert.ok(Buffer.byteLength(hugeOutOfScope) > 1024 * 1024)
+    fs.writeFileSync(path.join(repository, 'README.md'), hugeOutOfScope)
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'huge docs change'])
+
+    const emptyOutput = execFileSync(process.execPath, [scopeScriptPath, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(emptyOutput), { include: [] })
+
+    // Commit 2: add an in-scope edit in a Next.js [id] path alongside the >1 MiB out-of-scope diff.
+    fs.writeFileSync(
+      path.join(dynamicDir, 'page.meta.ts'),
+      'export const title = "v2"\nexport const order = 1\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'edit dynamic route meta'])
+
+    const scopedOutput = execFileSync(process.execPath, [scopeScriptPath, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(scopedOutput), {
+      include: [
+        {
+          package: 'shared',
+          mutate: 'src/modules/auth/backend/roles/[id]/edit/page.meta.ts:1-2',
+        },
+      ],
+    })
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
 })
