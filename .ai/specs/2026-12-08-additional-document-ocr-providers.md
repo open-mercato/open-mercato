@@ -125,7 +125,7 @@ When `OM_DOCUMENT_OCR_PROVIDER=open-mercato/claude` is selected, Mercato SHALL d
 
 #### ADDED Requirement: Hardened headless CLI OCR providers (Claude CLI, Antigravity, Codex)
 
-When a subprocess CLI provider (`open-mercato/antigravity`, `open-mercato/codex`, or `open-mercato/claude` in `cli` mode) executes, Mercato SHALL isolate the page image in a `0o700` per-invocation temp directory with an allowlisted filename, spawn the binary without a shell using an explicit environment allowlist (excluding Mercato server secrets), enforce abort/timeout termination, and delete the temp directory on every outcome.
+When a subprocess CLI provider (`open-mercato/antigravity`, `open-mercato/codex`, or `open-mercato/claude` in `cli` mode) executes, Mercato SHALL enforce the per-invocation filesystem boundary below, isolate the page image in a `0o700` per-invocation temp directory with an allowlisted filename, spawn the binary without a shell using an explicit environment allowlist (excluding Mercato server secrets), enforce abort/timeout termination, and delete the temp directory on every outcome.
 
 ##### Scenario: Happy-path headless CLI extraction
 
@@ -136,6 +136,11 @@ When a subprocess CLI provider (`open-mercato/antigravity`, `open-mercato/codex`
 
 - WHEN a CLI OCR invocation is aborted via `signal`, exceeds its deadline, or exits non-zero
 - THEN the child process is terminated, the temp directory is removed, and a sanitized `OcrProviderError` (`aborted`, `timeout`, or `transient`) is thrown without exposing raw stderr or secrets.
+
+##### Scenario: Filesystem isolation and unavailable isolation backend
+
+- For each CLI provider, host/provider integration tests use a CLI fixture that can read the current image and write its result under the real isolation backend. The fixture and a descendant must be denied reads of an external sentinel, a synthetic service configuration file, a sibling invocation's image, and a symlink from the invocation directory to an external fixture. Set up readable synthetic files outside the boundary so the test measures the boundary itself. Verify their contents never reach OCR output or provider request data.
+- With isolation unavailable or setup deliberately failed, test that the host reports the provider unavailable, recognition returns a sanitized error, launches no CLI, sends no image, and cleans up any partial staging.
 
 ## 📝 Architecture
 
@@ -170,15 +175,16 @@ All HTTP providers (`ollama`, `openrouter`, `azure`, `google`, `claude` API mode
 
 All CLI providers (`antigravity`, `codex`, `claude` `cli` mode) share strict subprocess hardening:
 
-1. **Explicit environment allowlist**: Never inherit `process.env`. Construct child `env` from an explicit allowlist only: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `TERM`, `NO_COLOR=1`, plus only the provider's own optional CLI auth/config vars (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` for `claude`; `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `CODEX_HOME` for `codex`; `GOOGLE_GENERATIVE_AI_API_KEY` / `XDG_CONFIG_HOME` for `agy`). Mercato server secrets (`DATABASE_URL`, `JWT_SECRET`, `AUTH_SECRET`, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `VAULT_TOKEN`, etc.) are NEVER passed.
-2. **No shell, fixed `argv`, `--` separator**: Spawn via `node:child_process` `spawn(binary, args, { shell: false, cwd: tmpDir, env: allowlistedEnv, stdio: ['ignore', 'pipe', 'pipe'] })`. Reject `binary` containing NUL/CR/LF. Validate any `model` / `effort` string against `^[a-zA-Z0-9._:/-]{1,128}$` (no leading `-`, whitespace, or control chars). Always place `--` before positional prompt arguments.
-3. **Private temp directory & allowlisted filename**: Create `mkdtemp(join(tmpdir(), 'om-ocr-'))` with mode `0o700`, write `page.<ext>` derived strictly from the validated `mediaType` (`png`, `jpg`, `webp`, `gif`), and delete recursively in `finally`.
-4. **Tool & permission lockdown**:
+1. **Mandatory filesystem isolation**: Run each invocation and all descendants in an OS-enforced, deny-by-default filesystem boundary. Use an isolated worker filesystem or an equivalent enforced per-invocation read allowlist. Expose only the read-only CLI/runtime files, the current page image, private writable scratch/output and the selected provider's narrowly provisioned authentication material. Exclude Mercato configuration, host homes, unrelated mounts, sibling invocation directories and inherited file descriptors. Image and result paths must resolve within the invocation boundary, including through symlinks. CLI flags are defense in depth. `probe()` reports `unavailable` when isolation cannot be established. `recognizePage()` applies the same gate before exposing the image or launching the CLI and returns sanitized `unavailable` on failure, with no fallback.
+2. **Explicit environment allowlist**: Build the environment from scratch. Set `PATH`, `HOME`, `TMPDIR` and any required CLI config directory to worker-local locations. Provision only the selected provider's credentials and endpoint configuration. Never load an existing service account profile or CLI session.
+3. **No shell, fixed `argv`, `--` separator**: Spawn via `node:child_process` `spawn(binary, args, { shell: false, cwd: tmpDir, env: allowlistedEnv, stdio: ['ignore', 'pipe', 'pipe'] })`. Reject `binary` containing NUL/CR/LF. Validate any `model` / `effort` string against `^[a-zA-Z0-9._:/-]{1,128}$` (no leading `-`, whitespace, or control chars). Always place `--` before positional prompt arguments.
+4. **Private temp directory & allowlisted filename**: Inside the boundary, create `mkdtemp(join(tmpdir(), 'om-ocr-'))` with mode `0o700`, write `page.<ext>` derived strictly from the validated `mediaType` (`png`, `jpg`, `webp`, `gif`), and delete recursively in `finally`.
+5. **Tool & permission lockdown**:
    - `codex`: `codex exec -i <imagePath> --sandbox read-only --skip-git-repo-check -o <resultPath> [--model <model>] [-c model_reasoning_effort=<effort>] -- <prompt>` (Codex attaches the image directly in read-only sandbox with no shell writes).
    - `claude` (`cli` mode): `claude -p --bare --output-format text --tools Read --allowedTools Read --strict-mcp-config --no-session-persistence --add-dir <tmpDir> [--model <model>] -- <prompt>` (restricts tool surface strictly to `Read`, disables hooks/MCP/memory/session persistence).
    - `agy`: `agy -p --output-format text --disable-slash-commands --sandbox --add-dir <tmpDir> [--model <model>] [--effort <effort>] -- <prompt>` (NEVER passes `--dangerously-skip-permissions`).
-   - Document in operator docs that CLI providers execute local agent binaries on untrusted document images and should run in an OS/container-isolated worker when deployed in multi-tenant production.
-5. **Bounded output & kill escalation**: Cap buffered stdout/stderr at `DEFAULT_MAX_SUBPROCESS_OUTPUT_BYTES = 1024 * 1024` (1 MiB) and truncate recognized text to `maxOutputChars`. On `signal` abort or timeout, send `SIGTERM` and escalate to `SIGKILL` after 2 seconds if still alive.
+   - Document in operator docs that CLI providers execute local agent binaries on untrusted document images and require this filesystem boundary on every deployment. Document how to provision worker-local credentials and diagnose an unavailable isolation backend.
+6. **Bounded output & kill escalation**: Cap buffered stdout/stderr at `DEFAULT_MAX_SUBPROCESS_OUTPUT_BYTES = 1024 * 1024` (1 MiB) and truncate recognized text to `maxOutputChars`. On `signal` abort or timeout, send `SIGTERM` and escalate to `SIGKILL` after 2 seconds if still alive.
 
 ### Environment variable matrix
 
@@ -233,7 +239,7 @@ No new UI screens or components beyond the read-only partition disclosure in `.a
 
 | Severity | Failure and affected area | Mitigation | Residual risk |
 | --- | --- | --- | --- |
-| High | Indirect prompt injection in untrusted document images processed by CLI agent binaries (`agy`, `codex`, `claude` CLI). | Explicit env allowlist (no server secrets), `shell: false`, `--` arg guard, `0o700` temp dir, read-only sandbox / Read-only tool restriction, no `--dangerously-skip-permissions`, operator docs requiring container isolation for multi-tenant production. | Agent CLI still runs under the OS user's local CLI credentials; operators should prefer pure API/local providers (`ollama`, `tesseract`, `azure`, `google`, `claude` API) in untrusted multi-tenant environments. |
+| High | An untrusted document image influences the CLI agent to read unrelated files. | Require OS-enforced per-invocation filesystem isolation, worker-local credentials, and negative read-isolation integration tests. Disable CLI execution if isolation setup fails. | OCR output can still contain model-generated commentary. Provider authentication material remains accessible to its trusted runtime. |
 | High | SSRF or credential leakage via custom base URLs or Azure polling headers. | `@open-mercato/shared/lib/url-safety` (`resolveSafeOutboundUrl` / `safeOutboundFetch`), explicit `OLLAMA_OCR_ALLOW_PRIVATE_HOSTS` opt-in, same-origin polling validation, and 3xx redirect rejection. | Operator-configured public hosts receive page images by design. |
 | Medium | VLM output formatting variance (markdown fences, commentary) across models. | Concise OCR prompt requesting extracted text only, trim + `maxOutputChars` cap, and live qualification against local Ollama Qwen and configured API keys. | Minor phrasing/layout differences vs OpenAI `gpt-4o`. |
 
@@ -241,7 +247,7 @@ No new UI screens or components beyond the read-only partition disclosure in `.a
 
 1. **Phase 1 — Open-source Ollama & OpenRouter packages**: Implement `@open-mercato/ocr-provider-ollama` (all 3 drivers, Qwen default, dynamic `processingLocation`) and `@open-mercato/ocr-provider-openrouter`, pass shared conformance tests, and verify live against local Ollama Qwen and `OPENROUTER_API_KEY`.
 2. **Phase 2 — Enterprise Cloud OCR packages (Azure, Google, Claude)**: Implement `@open-mercato/ocr-provider-azure`, `@open-mercato/ocr-provider-google`, and `@open-mercato/ocr-provider-claude`, pass shared conformance tests with HTTP/CLI stubs, and verify live against available env keys (`AZURE_OPENAI_*`, `GOOGLE_GENERATIVE_AI_API_KEY`, `ANTHROPIC_API_KEY`).
-3. **Phase 3 — Agent CLI OCR packages (Antigravity, Codex), App Registration & Integration**: Implement `@open-mercato/ocr-provider-antigravity` and `@open-mercato/ocr-provider-codex`, wire lazy registrations in `apps/mercato/src/providers/ocr.ts` with `scripts/template-sync.ts` transform for `packages/create-app/template`, add host/UI selection integration coverage, verify live against installed CLIs, and archive the Delta.
+3. **Phase 3 — Agent CLI OCR packages (Antigravity, Codex), App Registration & Integration**: Implement `@open-mercato/ocr-provider-antigravity` and `@open-mercato/ocr-provider-codex`, wire lazy registrations in `apps/mercato/src/providers/ocr.ts` with `scripts/template-sync.ts` transform for `packages/create-app/template`, add host/UI selection integration coverage and run the real-boundary acceptance cases for all three CLI providers, then verify live against installed CLIs inside the boundary, and archive the Delta.
 
 ## 📋 Implementation Plan
 
@@ -253,7 +259,7 @@ Implemented alongside `.ai/specs/2026-12-07-document-ocr-providers.md` in a sing
 4. **Implement `@open-mercato/ocr-provider-google`** — `cloud-vision` (`DOCUMENT_TEXT_DETECTION`) and `gemini-vision` (`generateContent`) modes with auto-detection, offline HTTP-stub conformance + unit tests.
 5. **Implement `@open-mercato/ocr-provider-claude`** — Anthropic Messages API (`api`, default) and hardened headless `claude` CLI (`cli`, env allowlist, `--tools Read`, `--strict-mcp-config`) modes, offline HTTP + fake-CLI conformance + unit tests.
 6. **Implement `@open-mercato/ocr-provider-antigravity` and `@open-mercato/ocr-provider-codex`** — hardened shell-free subprocess adapters (`agy` without `--dangerously-skip-permissions`, `codex exec -i --sandbox read-only`), explicit env allowlists, `0o700` temp dirs, abort/kill cleanup, offline fake-CLI conformance + unit tests.
-7. **Wire app registrations, template-sync transform, docs, integration tests, and live verification** — update `apps/mercato/package.json`, `apps/mercato/src/providers/ocr.ts`, `packages/create-app/template/package.json.template`, `scripts/template-sync.ts`, `.env.example`, and docs; extend host/UI integration tests for non-OpenAI `on-host`/`external` selection parity; execute non-committed local smoke verification against live Ollama Qwen, Tesseract, configured env keys, and local CLIs (reporting pass/fail with zero secret output).
+7. **Wire app registrations, template-sync transform, docs, integration tests, and live verification** — update `apps/mercato/package.json`, `apps/mercato/src/providers/ocr.ts`, `packages/create-app/template/package.json.template`, `scripts/template-sync.ts`, `.env.example`, and docs; extend host/UI integration tests for non-OpenAI `on-host`/`external` selection parity; run the filesystem isolation and unavailable-backend integration scenarios for all three CLI providers, then execute non-committed local smoke verification against live Ollama Qwen, Tesseract, configured env keys, and isolated local CLIs (reporting pass/fail with zero secret output).
 8. **Archive the Delta** — record all implemented capability requirements and evidence into `.ai/specs/capabilities/document-ocr-providers.md` on the implementation PR.
 
 ## Final Compliance Report
@@ -262,8 +268,8 @@ Implemented alongside `.ai/specs/2026-12-07-document-ocr-providers.md` in a sing
 | --- | --- | --- |
 | Module ownership & decoupling | PASS | Seven isolated `packages/ocr-provider-*` workspace packages with zero ORM, storage, or cross-module coupling. |
 | Backward compatibility (`BACKWARD_COMPATIBILITY.md`) | PASS | Strictly additive; `@open-mercato/ocr-provider-openai` remains the default when `OM_DOCUMENT_OCR_PROVIDER` is unset; `acceptsPartitionModelOverride: false` preserves stored `ocrModel` values. |
-| Security & SSRF / Subprocess isolation | PASS | `@open-mercato/shared/lib/url-safety` + 3xx redirect rejection + same-origin Azure polling; CLI providers enforce env allowlist, `shell: false`, `--` separator, tool/sandbox lockdown, and `0o700` temp cleanup. |
-| Encryption & sensitive data | PASS | No new DB columns; credentials stay in server env vars and are excluded from logs, errors, and child process env allowlists. |
+| Security & SSRF / Subprocess isolation | PASS (design) | URL safety, redirect rejection and same-origin Azure polling are explicit. CLI launch is gated on an enforced per-invocation filesystem boundary. Implementation acceptance requires real boundary tests for denied reads and fail-closed setup. |
+| Encryption & sensitive data | PASS | No new DB columns; server secrets are excluded from the worker environment and filesystem. Only provider-scoped authentication material is provisioned in the worker and redacted from errors and logs. |
 | Design System & UI (`AttachmentPartitionSettings`) | PASS | Reuses the read-only DS disclosure from `2026-12-07-document-ocr-providers.md`; zero new client code or bundles. |
 | Standalone template sync (`create-app`) | PASS | `scripts/template-sync.ts` transform keeps `packages/create-app/template/src/providers/ocr.ts` minimal (`openai` default + commented optional providers). |
 | Test coverage & Delta archive | PASS | Offline conformance + unit tests per package, host/UI integration coverage, live local smoke qualification, and Step 8 Delta archival. |
@@ -271,3 +277,5 @@ Implemented alongside `.ai/specs/2026-12-07-document-ocr-providers.md` in a sing
 ## Changelog
 
 - 2026-12-08 — Added extension specification for seven additional document OCR provider packages (Ollama, OpenRouter, Microsoft Azure OCR, Google OCR, Claude, Antigravity, Codex) and incorporated architectural review hardening (partition model override guard, SSRF/redirect protection, CLI env allowlist & tool lockdown, template-sync transform, complete env/MIME matrices, and Delta archive step).
+
+- 2026-12-08 — Made per-invocation CLI filesystem isolation mandatory and added fail-closed and denied-read acceptance scenarios.
