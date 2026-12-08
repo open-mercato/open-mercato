@@ -138,6 +138,69 @@ describe('rotation-verification registered maintenance profiles', () => {
     expect(closeSpy).toHaveBeenCalledTimes(2)
   })
 
+  it('prefers the driver maintenance handle over the serving driver and releases the caller abort listener when it fails', async () => {
+    const createSpy = jest.fn(() => {
+      throw new Error('serving driver must not be built for maintenance profiles')
+    })
+    const maintenanceCalls: Array<{ generation: string; tenantIds: ReadonlyArray<string>; enterprise?: string }> = []
+    const closeSpy = jest.fn()
+    let failTarget = false
+    const driver = defineKmsDriver({
+      contractVersion: 1,
+      id: 'open-mercato/aws-kms',
+      edition: 'enterprise',
+      settingsSchema: z.object({ generation: z.enum(['gen1', 'gen2']) }).strict(),
+      create: createSpy,
+      createMaintenanceHandle(settings, { tenantIds, env }) {
+        maintenanceCalls.push({ generation: settings.generation, tenantIds, enterprise: env?.OM_ENABLE_ENTERPRISE_MODULES })
+        if (failTarget && settings.generation === 'gen2') throw new Error('maintenance handle unavailable')
+        const key = settings.generation === 'gen1' ? SOURCE_DEK : TARGET_DEK
+        return { service: makeStaticKms({ [TENANT_ID]: key }), probe: async () => undefined, close: closeSpy }
+      },
+    })
+    setKmsDriverRegistrations([
+      defineKmsDriverRegistration({
+        packageMetadata: {
+          name: '@open-mercato/kms-driver-aws',
+          version: '0.11.0',
+          openMercato: { kmsDriver: { contractVersion: 1, id: 'open-mercato/aws-kms', edition: 'enterprise' } },
+        },
+        load: async () => driver,
+        settings: () => ({ generation: 'gen1' }),
+      }),
+    ])
+    setKmsMaintenanceProfiles({
+      'aws-gen1': defineKmsMaintenanceProfile({ driverId: 'open-mercato/aws-kms', settings: () => ({ generation: 'gen1' }) }),
+      'aws-gen2': defineKmsMaintenanceProfile({ driverId: 'open-mercato/aws-kms', settings: () => ({ generation: 'gen2' }) }),
+    })
+    const environment = {
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ROTATION_SOURCE_PROVIDER: 'aws-gen1',
+      OM_ROTATION_TARGET_PROVIDER: 'aws-gen2',
+    }
+
+    const resolved = await resolveRotationProviders({ scope: 'tenant', tenantId: TENANT_ID }, [TENANT_ID], environment)
+    expect((await resolved.previousKms.getTenantDek(TENANT_ID))?.key).toBe(SOURCE_DEK)
+    expect((await resolved.kms.getTenantDek(TENANT_ID))?.key).toBe(TARGET_DEK)
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(maintenanceCalls).toEqual([
+      { generation: 'gen1', tenantIds: [TENANT_ID], enterprise: 'true' },
+      { generation: 'gen2', tenantIds: [TENANT_ID], enterprise: 'true' },
+    ])
+    await resolved.close()
+    expect(closeSpy).toHaveBeenCalledTimes(2)
+
+    failTarget = true
+    closeSpy.mockClear()
+    const controller = new AbortController()
+    const removeSpy = jest.spyOn(controller.signal, 'removeEventListener')
+    await expect(
+      resolveRotationProviders({ scope: 'tenant', tenantId: TENANT_ID }, [TENANT_ID], environment, controller.signal),
+    ).rejects.toThrow('maintenance handle unavailable')
+    expect(removeSpy).toHaveBeenCalledTimes(2)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects previousKey conflict when source is a registered profile and gates Enterprise edition', async () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({

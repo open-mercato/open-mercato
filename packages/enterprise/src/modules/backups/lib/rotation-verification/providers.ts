@@ -54,13 +54,19 @@ async function resolveRegisteredProfileProvider(
 
   // Drivers that expose a dedicated read-only maintenance handle (such as Enterprise cloud KMS
   // envelope drivers) unwrap pinned envelopes directly without tripping active serving-binding checks.
-  const instance = typeof resolved.definition.createMaintenanceHandle === 'function'
-    ? await resolved.definition.createMaintenanceHandle(resolved.settings, {
-        tenantIds,
-        host,
-        env: environment,
-      })
-    : await resolved.definition.create(resolved.settings, host)
+  let instance: Awaited<ReturnType<typeof resolved.definition.create>>
+  try {
+    instance = typeof resolved.definition.createMaintenanceHandle === 'function'
+      ? await resolved.definition.createMaintenanceHandle(resolved.settings, {
+          tenantIds,
+          host,
+          env: environment,
+        })
+      : await resolved.definition.create(resolved.settings, host)
+  } catch (error) {
+    signal?.removeEventListener('abort', onAbort)
+    throw error
+  }
 
   const isolatedService: KmsService = {
     readKeyListingIsComplete: true,
