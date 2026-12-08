@@ -240,3 +240,12 @@ function executionDefinition(definition: WorkflowExecutionDefinition) {
 export function changesWorkflowExecution(previous: WorkflowExecutionDefinition | undefined, next: WorkflowExecutionDefinition): boolean {
   return !previous || !isDeepStrictEqual(executionDefinition(previous), executionDefinition(next))
 }
+
+function readMinimumEngineVersion(metadata: unknown): number | undefined {
+  const minimum = asRecord(metadata)?.minEngineVersion
+  return typeof minimum === 'number' && Number.isFinite(minimum) ? minimum : undefined
+}
+
+export function changesWorkflowExecutionMetadata(previous: unknown, next: unknown): boolean {
+  return readMinimumEngineVersion(previous) !== readMinimumEngineVersion(next)
+}

@@ -133,7 +133,7 @@ export async function POST(req: Request) {
         trx,
         StaffTimeEntry,
         { id: entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {

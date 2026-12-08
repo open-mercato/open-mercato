@@ -36,7 +36,7 @@ Staff dashboard authorization uses a bound server-only SQL predicate supplied by
 
 ## API contracts
 
-Protected message object results use the existing nullable preview and snapshot fields. Search clear and purge use an explicit scoped provider capability, and tenant index recreation returns 403 to organization-restricted actors. The CRUD factory rejects advanced filters on unavailable fields with 400 and falls back to the configured sort when the requested field is unavailable. Full exports continue honoring the route's visibility predicate.
+Protected message object results use the existing nullable preview and snapshot fields. Both signed-in message reads and access-link reads require the linked record type's explicit view policy before returning stored snapshots. Search clear and purge use an explicit scoped provider capability, and tenant index recreation returns 403 to organization-restricted actors. The CRUD factory rejects advanced filters on unavailable fields with 400 and falls back to the configured sort when the requested field is unavailable. Full exports continue honoring the route's visibility predicate. Staff time-entry widgets enforce timesheet and project grants per organization, and report reads and mutations verify access to every linked project.
 
 `POST /api/search/reindex` retains `409` for an existing fulltext job. Its formerly required `lock` object is now absent when the caller cannot see that job's organization scope; authorized progress keeps the existing object shape. The omitted job action, start time and counts would themselves disclose foreign progress if retained during a compatibility bridge.
 
@@ -51,7 +51,7 @@ Protected message object results use the existing nullable preview and snapshot 
 
 ## Risks and verification
 
-Coverage checks permitted and denied scope, ordinary valid transitions, expired invitation handling, and safe retries. Shared filter configuration can affect custom routes with virtual query fields. Provider overrides can retain tenant-wide maintenance and must explicitly implement scoped deletion to support delegated maintenance. The new SSE projection assertion exercises local delivery. The same serializer serves cross-process events, whose audience behavior is covered by the existing stream tests. Internal payloads stay available to subscribers.
+Coverage checks permitted and denied scope, ordinary valid transitions, expired invitation handling, and safe retries. Shared filter configuration can affect custom routes with virtual query fields. Provider overrides can retain tenant-wide maintenance and must explicitly implement scoped deletion to support delegated maintenance. The SSE projection is covered in local delivery and before the browser-only cross-process envelope is serialized. Internal payloads stay available to subscribers.
 
 ### Review regression coverage
 
@@ -63,6 +63,7 @@ Coverage checks permitted and denied scope, ordinary valid transitions, expired 
 
 ## Changelog
 
+- 2026-12-08 — Applied review findings on Staff project authorization, workflow advancement and milestone delivery, filter scoping, linked message snapshots, outbound quota subjects, and search maintenance and progress.
 - 2026-12-07 — Replaced historical report-ID enumeration with scoped server-only SQL predicates; added large-history, query-path and client-injection regressions from review #11886.
 - 2026-12-07 — Documented the reindex conflict progress removal, client/operator migration and separate pending named security-exception acknowledgment from review #11886.
 - 2026-12-07 — Implemented the server-side authorization, query filtering, and execution boundary fixes in one batch.

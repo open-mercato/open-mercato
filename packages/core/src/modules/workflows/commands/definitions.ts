@@ -18,7 +18,7 @@ import {
 } from '../data/validators'
 import { authorizeWorkflowDefinitionEdit, authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../lib/definition-grant'
 import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
-import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, changesWorkflowExecution, diffDefinitionStructure } from '../lib/definition-edit-safety'
+import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, changesWorkflowExecution, changesWorkflowExecutionMetadata, diffDefinitionStructure } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
 
 export const CREATE_WORKFLOW_DEFINITION_COMMAND = 'workflows.definitions.create'
@@ -163,8 +163,10 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       await ctx.beforeTransactionalWrite?.(trx, { id, changes: input })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
 
+      if (input.definition !== undefined || (input.enabled === true && !record.enabled)) {
+        await assertNoRecursiveSubWorkflow(input.definition ?? record.definition, record.workflowId)
+      }
       if (input.definition !== undefined) {
-        await assertNoRecursiveSubWorkflow(input.definition, record.workflowId)
         const structuralChanges = diffDefinitionStructure(record.definition, input.definition)
         if (structuralChanges.length) {
           const activeInstanceCount = await trx.count(WorkflowInstance, {
@@ -188,6 +190,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
         ? previousGrant
         : normalizeGrantedFeatures(input.grantedFeatures)
       const executionChanged = (input.definition !== undefined && changesWorkflowExecution(record.definition, input.definition))
+        || (input.metadata !== undefined && changesWorkflowExecutionMetadata(record.metadata, input.metadata))
         || (input.enabled === true && !record.enabled)
         || (input.version !== undefined && input.version !== record.version)
         || (input.effectiveFrom !== undefined && input.effectiveFrom?.getTime() !== record.effectiveFrom?.getTime())

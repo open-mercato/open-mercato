@@ -226,7 +226,7 @@ const crud = makeCrudRoute({
       assignedStartDate: F.assigned_start_date,
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, isAdvancedFilterFieldAllowed)
+      const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
       const filters: Record<string, unknown> = {}
       // The URL segment is authoritative: `?timeProjectId=` must never redirect
       // a caller, already authorized against the URL's project, onto a

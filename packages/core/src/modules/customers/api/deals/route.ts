@@ -307,11 +307,11 @@ const dealListFields = [
 ]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   dealListFields, undefined,
-  { allowCustomFields: true, nativeFields: [...dealListFields, 'deleted_at'] },
+  { allowCustomFields: true },
 )
 
 export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
-  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, isAdvancedFilterFieldAllowed)
+  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): void => {
       if (node.type === 'rule' && (node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {

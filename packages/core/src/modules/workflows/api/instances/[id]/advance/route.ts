@@ -16,6 +16,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { findDefinitionForInstance } from '../../../../lib/find-definition'
+import { hasInvokeAgentActivity } from '../../../../lib/agent-review'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -188,7 +189,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const definition = await findDefinitionForInstance(transaction, instance, { tenantId, organizationId })
       const step = definition?.definition.steps.find((entry) => entry.stepId === instance.currentStepId)
       if (!step || instance.status !== 'RUNNING' || step.stepType === 'USER_TASK'
-        || step.stepType === 'SUB_WORKFLOW' || step.stepType === 'INVOKE_AGENT'
+        || step.stepType === 'SUB_WORKFLOW' || hasInvokeAgentActivity(step)
         || step.stepType === 'WAIT_FOR_SIGNAL' || step.stepType === 'WAIT_FOR_TIMER'
         || step.stepType === 'WAIT_FOR_CONDITION') {
         const { translate } = await resolveTranslations()

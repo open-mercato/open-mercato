@@ -51,7 +51,9 @@ jest.mock('../../events', () => ({
   emitStaffEvent: (...args: unknown[]) => mockEmitStaffEvent(...args),
 }))
 
-const mockProjectAccess = jest.fn(async () => ({ canManageAll: true, projectIds: [], staffMemberId: null }))
+const mockProjectAccess = jest.fn(async (): Promise<{ canManageAll: boolean; projectIds: string[]; staffMemberId: string | null }> =>
+  ({ canManageAll: true, projectIds: [], staffMemberId: null }),
+)
 
 jest.mock('../../lib/time-tracking/listProjectAccess', () => ({
   resolveStaffProjectAccess: (...args: []) => mockProjectAccess(...args),
@@ -271,6 +273,19 @@ function broadcastPayload(eventId: string): Record<string, unknown> | undefined 
 }
 
 describe('staff.timesheets.reports.create', () => {
+  it('requires access to every requested project before creating the report', async () => {
+    const { commands } = await load()
+    const { em, persisted } = makeEm(new Map())
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null })
+    await expect(commands['staff.timesheets.reports.create'].execute({
+      tenantId: TENANT_ID, organizationId: ORG_ID, customerId: CUSTOMER_ID,
+      title: 'Customer report', periodKind: 'month', periodFrom: '2026-06-01', periodTo: '2026-06-30',
+      timeProjectIds: [PROJECT_ID, OTHER_PROJECT_ID],
+    }, createCtx(em))).rejects.toMatchObject({ status: 404 })
+    expect(persisted).toHaveLength(0)
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
   it('allocates the first RAP number of the year and snapshots the customer', async () => {
     const { commands, entities } = await load()
     const rows: Rows = new Map([
@@ -412,6 +427,36 @@ describe('staff.timesheets.reports.create', () => {
   })
 })
 
+describe('Staff report update and delete project boundaries', () => {
+  it.each(['update', 'delete'])('requires all current projects before %s changes a report', async (operation) => {
+    const { commands, entities } = await load()
+    const row = report()
+    const links = [PROJECT_ID, OTHER_PROJECT_ID].map((timeProjectId) => ({
+      reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId,
+    }))
+    const { em } = makeEm(new Map([[entities.StaffTimeReport, [row]], [entities.StaffTimeReportProject, links]]))
+    mockProjectAccess.mockResolvedValueOnce({ canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null })
+    await expect(commands[`staff.timesheets.reports.${operation}`].execute(
+      operation === 'update' ? { id: REPORT_ID, title: 'replacement', timeProjectIds: [PROJECT_ID] } : { id: REPORT_ID }, createCtx(em),
+    )).rejects.toMatchObject({ status: 404 })
+    expect(row).toMatchObject({ title: 'Nordvik · June', deletedAt: null })
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires the replacement projects as well as those already linked', async () => {
+    const { commands, entities } = await load()
+    const row = report()
+    const links = [{ reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, timeProjectId: PROJECT_ID }]
+    const { em, removed } = makeEm(new Map([[entities.StaffTimeReport, [row]], [entities.StaffTimeReportProject, links]]))
+    const access = { canManageAll: false, projectIds: [PROJECT_ID], staffMemberId: null }
+    mockProjectAccess.mockResolvedValueOnce(access).mockResolvedValueOnce(access)
+    await expect(commands['staff.timesheets.reports.update'].execute(
+      { id: REPORT_ID, timeProjectIds: [OTHER_PROJECT_ID] }, createCtx(em),
+    )).rejects.toMatchObject({ status: 404 })
+    expect(removed).toHaveLength(0)
+  })
+})
+
 describe('staff.timesheets.reports.close (US-G3)', () => {
   function closeFixture(entries: Array<Record<string, unknown>>, reportOverrides: Record<string, unknown> = {}) {
     return async () => {
@@ -438,6 +483,25 @@ describe('staff.timesheets.reports.close (US-G3)', () => {
       .rejects.toMatchObject({ status: 404 })
     expect(reportRow.status).toBe('draft')
     expect(persisted).toHaveLength(0)
+  })
+
+  it('reads entry values under row locks before writing the freeze', async () => {
+    const changed = entry({ durationMinutes: 45, roundedMinutes: 45 })
+    const { commands, entities, em, persisted } = await closeFixture([changed])()
+    const originalFind = em.find.getMockImplementation()
+    em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>, options?: unknown) => {
+      if (entity === entities.StaffTimeEntry && where.date) {
+        expect(options).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
+        changed.durationMinutes = 60
+        changed.roundedMinutes = 60
+      }
+      return originalFind?.(entity, where, options)
+    })
+
+    await commands['staff.timesheets.reports.close'].execute({ id: REPORT_ID }, createCtx(em))
+    expect(persisted.map(({ row }) => row)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ frozenRawMinutes: 60, frozenRoundedMinutes: 60 }),
+    ]))
   })
 
   it('freezes one snapshot per entry at the D-7 amount, locks them, and totals exactly', async () => {

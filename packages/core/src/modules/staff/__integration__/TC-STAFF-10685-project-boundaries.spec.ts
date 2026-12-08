@@ -23,6 +23,12 @@ const reportsPath = '/api/staff/timesheets/reports'
 const entriesPath = '/api/staff/timesheets/time-entries'
 const widgetsPath = '/api/dashboards/widgets/data'
 
+const widget = (entityType: string, ids: string[]) => ({
+  entityType,
+  metric: { field: 'id', aggregate: 'count' },
+  filters: [{ field: 'id', operator: 'in', value: ids }],
+})
+
 test('project membership scopes search, dashboard counts and report operations', async ({ request }) => {
   test.slow()
   const admin = await getAuthToken(request, 'admin')
@@ -65,34 +71,50 @@ test('project membership scopes search, dashboard counts and report operations',
       await expect.poll(() => search(admin)).toEqual(projectIds)
       expect(await search(member.token)).toEqual([projectA.id])
 
-      const makeReport = async (projectIds: string[], title: string) => {
-        const response = await apiRequest(request, 'POST', reportsPath, {
-          token: admin,
-          data: {
-            customerId: projectA.customer.id, title, timeProjectIds: projectIds,
-            periodKind: 'custom', periodFrom: date, periodTo: date,
-          },
-        })
-        expect(response.status()).toBe(201)
+      const reportDraft = (timeProjectIds: string[], title: string) => ({
+        customerId: projectA.customer.id, title, timeProjectIds,
+        periodKind: 'custom', periodFrom: date, periodTo: date,
+      })
+      const postReport = async (token: string, selectedProjects: string[], title: string) => {
+        const response = await apiRequest(request, 'POST', reportsPath, { token, data: reportDraft(selectedProjects, title) })
+        const status = response.status()
+        if (status !== 201) return { status, id: null }
         const id = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'draft report')
         cleanup.add(() => apiRequest(request, 'DELETE', `${reportsPath}?id=${id}`, { token: admin }))
         cleanup.add(() => apiRequest(request, 'POST', `${reportsPath}/${id}/unlock`, {
           token: admin, data: { reason: 'QA cleanup' },
         }))
+        return { status, id }
+      }
+      const createEntry = async (timeProjectId: string) => {
+        const response = await apiRequest(request, 'POST', entriesPath, {
+          token: admin,
+          data: {
+            staffMemberId: member.staffMemberId, timeProjectId, date,
+            durationMinutes: 60, source: 'manual', isBillable: false,
+          },
+        })
+        expect(response.status()).toBe(201)
+        const id = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'time entry')
+        cleanup.add(() => apiRequest(request, 'DELETE', `${entriesPath}?id=${id}`, { token: admin }))
         return id
       }
-      const entry = await apiRequest(request, 'POST', entriesPath, {
-        token: admin,
-        data: {
-          staffMemberId: member.staffMemberId, timeProjectId: projectA.id, date,
-          durationMinutes: 60, source: 'manual', isBillable: false,
-        },
+      const entryId = await createEntry(projectA.id)
+      const hiddenEntryId = await createEntry(projectB.id)
+      const ownReport = await postReport(member.token, [projectA.id], 'QA project A')
+      expect(ownReport.status).toBe(201)
+      const own = expectId(ownReport.id, 'member report')
+      const mixedReport = await postReport(admin, projectIds, 'QA both projects')
+      expect(mixedReport.status).toBe(201)
+      const mixed = expectId(mixedReport.id, 'mixed-project report')
+      expect((await postReport(member.token, projectIds, 'QA project access denial')).status).toBe(404)
+      const updateProjects = (id: string, timeProjectIds: string[]) => apiRequest(request, 'PUT', reportsPath, {
+        token: member.token, data: { id, timeProjectIds },
       })
-      expect(entry.status()).toBe(201)
-      const entryId = expectId((await readJsonSafe<{ id: string }>(entry))?.id, 'time entry')
-      cleanup.add(() => apiRequest(request, 'DELETE', `${entriesPath}?id=${entryId}`, { token: admin }))
-      const own = await makeReport([projectA.id], 'QA project A')
-      const mixed = await makeReport([projectA.id, projectB.id], 'QA both projects')
+      expect((await updateProjects(own, [projectA.id])).status()).toBe(200)
+      expect((await updateProjects(own, projectIds)).status()).toBe(404)
+      expect((await updateProjects(mixed, [projectA.id])).status()).toBe(404)
+      expect((await apiRequest(request, 'DELETE', `${reportsPath}?id=${mixed}`, { token: member.token })).status()).toBe(404)
 
       const historyPrefix = `qa-scope-history-${stamp}-`
       cleanup.add(() => withClient(async (client) => {
@@ -121,13 +143,18 @@ test('project membership scopes search, dashboard counts and report operations',
         [own, tenantId, organizationId, historyPrefix, projectA.id])
       })
 
-      const widget = (entityType: string, ids: string[]) => ({
-        entityType,
-        metric: { field: 'id', aggregate: 'count' },
-        filters: [{ field: 'id', operator: 'in', value: ids }],
-      })
+      const listParams = new URLSearchParams({ customerId: projectA.customer.id, page: '2', pageSize: '10' })
+      const list = await apiRequest(request, 'GET', `${reportsPath}?${listParams}`, { token: member.token })
+      expect(list.status()).toBe(200)
+      const listBody = await readJsonSafe<{ items: { id: string }[]; total: number }>(list)
+      expect(listBody?.total).toBe(20_002)
+      expect(listBody?.items).toHaveLength(10)
+      expect(listBody?.items.map(({ id }) => id)).not.toContain(mixed)
+
       const projectsWidget = widget('staff:staff_time_projects', [projectA.id, projectB.id])
       const reportsWidget = widget('staff:staff_time_reports', [own, mixed])
+      const entriesWidget = widget('staff:staff_time_entries', [entryId, hiddenEntryId])
+      const hiddenEntryWidget = widget('staff:staff_time_entries', [hiddenEntryId])
       for (const [token, count] of [[admin, 2], [member.token, 1]] as const) {
         const single = await apiRequest(request, 'POST', widgetsPath, { token, data: projectsWidget })
         expect(single.status()).toBe(200)
@@ -135,14 +162,22 @@ test('project membership scopes search, dashboard counts and report operations',
         const singleReport = await apiRequest(request, 'POST', widgetsPath, { token, data: reportsWidget })
         expect(singleReport.status()).toBe(200)
         expect(await readJsonSafe(singleReport)).toMatchObject({ value: count })
+        const singleEntries = await apiRequest(request, 'POST', widgetsPath, { token, data: entriesWidget })
+        expect(singleEntries.status()).toBe(200)
+        expect(await readJsonSafe(singleEntries)).toMatchObject({ value: count })
         const batch = await apiRequest(request, 'POST', `${widgetsPath}/batch`, {
           token,
-          data: { requests: [{ id: 'projects', request: projectsWidget }, { id: 'reports', request: reportsWidget }] },
+          data: { requests: [
+            { id: 'projects', request: projectsWidget },
+            { id: 'reports', request: reportsWidget },
+            { id: 'hidden-entry', request: hiddenEntryWidget },
+          ] },
         })
         expect(batch.status()).toBe(200)
         expect(await readJsonSafe(batch)).toMatchObject({ results: [
           { id: 'projects', ok: true, data: { value: count } },
           { id: 'reports', ok: true, data: { value: count } },
+          { id: 'hidden-entry', ok: true, data: { value: count - 1 } },
         ] })
       }
 
@@ -191,7 +226,7 @@ test('project membership scopes search, dashboard counts and report operations',
   })
 })
 
-test('all-organizations project search checks the view grant in each organization', async () => {
+test('all-organizations project search and entry widgets check grants in each organization', async () => {
   test.slow()
   await withCredentialIsolatedRequest(async (request) => {
     const admin = await getAuthToken(request, 'admin')
@@ -204,12 +239,13 @@ test('all-organizations project search checks the view grant in each organizatio
       const otherOrg = await createOrganizationFixture(request, operator, { tenantId, name: `QA project org ${stamp}` })
       cleanup.add(() => deleteOrganizationIfExists(request, operator, otherOrg))
       const names = [`qa-staff-split-a-${stamp}`, `qa-staff-split-b-${stamp}`]
-      const scopeA = ['search.view', 'staff.timesheets.projects.view']
+      const scopeA = ['analytics.view', 'search.view', 'staff.timesheets.projects.view', 'staff.timesheets.view']
+      const scopeB = ['analytics.view', 'search.view', 'staff.timesheets.manage_all']
       for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
         const roleId = await createRoleFixture(request, operator, { tenantId, name: names[index] })
         cleanup.add(() => deleteRoleIfExists(request, operator, roleId))
         await setRoleAclFeatures(request, operator, {
-          roleId, organizations: [selectedOrgId], features: index === 0 ? scopeA : ['search.view'],
+          roleId, organizations: [selectedOrgId], features: index === 0 ? scopeA : scopeB,
         })
       }
       const email = `qa-staff-split-${stamp}@example.test`
@@ -218,6 +254,8 @@ test('all-organizations project search checks the view grant in each organizatio
       cleanup.add(() => deleteUserIfExists(request, operator, userId))
       const memberToken = await getAuthToken(request, email, password)
       const fixtureIds: string[] = []
+      const entryIds: string[] = []
+      const date = new Date().toISOString().slice(0, 10)
       for (const [index, selectedOrgId] of [organizationId, otherOrg].entries()) {
         const create = async (path: string, data: Record<string, unknown>) => {
           const response = await apiRequestWithSelectedOrg(request, 'POST', path, { token: operator, selectedOrgId, data })
@@ -247,6 +285,10 @@ test('all-organizations project search checks the view grant in each organizatio
           staffMemberId: memberId, status: 'active', assignedStartDate: '2020-01-01',
         })
         fixtureIds.push(projectId)
+        entryIds.push(await create(entriesPath, {
+          staffMemberId: memberId, timeProjectId: projectId, date,
+          durationMinutes: 60, source: 'manual', isBillable: false,
+        }))
       }
 
       const search = async (token: string, selectedOrgId: string) => {
@@ -260,6 +302,19 @@ test('all-organizations project search checks the view grant in each organizatio
         await expect.poll(() => search(operator, selectedOrgId)).toEqual([fixtureIds[index]])
       }
       expect(await search(memberToken, '__all__')).toEqual([fixtureIds[0]])
+      const entryCounts = async (token: string) => {
+        const response = await apiRequestWithSelectedOrg(request, 'POST', `${widgetsPath}/batch`, {
+          token, selectedOrgId: '__all__',
+          data: { requests: entryIds.map((id) => ({ id, request: widget('staff:staff_time_entries', [id]) })) },
+        })
+        expect(response.status()).toBe(200)
+        return await readJsonSafe(response)
+      }
+      expect(await entryCounts(operator)).toMatchObject({ results: entryIds.map((id) => ({ id, ok: true, data: { value: 1 } })) })
+      expect(await entryCounts(memberToken)).toMatchObject({ results: [
+        { id: entryIds[0], ok: true, data: { value: 1 } },
+        { id: entryIds[1], ok: true, data: { value: 0 } },
+      ] })
       const controlRole = `qa-staff-split-control-${stamp}`
       const controlRoleId = await createRoleFixture(request, operator, { tenantId, name: controlRole })
       cleanup.add(() => deleteRoleIfExists(request, operator, controlRoleId))

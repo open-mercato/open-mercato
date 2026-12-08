@@ -249,6 +249,7 @@ it('allows projected and explicitly declared join fields while guarding hidden n
   const permits = buildAdvancedFilterFieldPolicy(['display_name'], ['profile.display_name'], {
     allowCustomFields: true,
     nativeFields: ['display_name', 'private_details'],
+    registeredCustomFields: ['customer_secret_code', 'privateDetails', 'service-code', 'policy-flag', 'policy_flag'],
   })
   expect(permits('displayName')).toBe(true)
   expect(permits('profile.display_name')).toBe(true)
@@ -258,4 +259,11 @@ it('allows projected and explicitly declared join fields while guarding hidden n
   expect(permits('private_details')).toBe(false)
   expect(permits('cf:privateDetails')).toBe(false)
   expect(permits('another_profile.display_name')).toBe(false)
+  expect(permits('cf:unregistered')).toBe(false)
+  expect(permits('cf:service-code')).toBe(true)
+  expect(permits('cf_service-code')).toBe(true)
+  expect(permits('cf:service_code')).toBe(false)
+  expect(permits('cf:policy-flag')).toBe(false)
+  expect(permits('cf:policy_flag')).toBe(false)
+  expect(permits('l10n:en:cf:customer_secret_code')).toBe(false)
 })

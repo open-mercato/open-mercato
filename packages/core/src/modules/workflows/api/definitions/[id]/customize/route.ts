@@ -28,7 +28,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures } from '../../../../lib/definition-grant'
-import { changesWorkflowExecution } from '../../../../lib/definition-edit-safety'
+import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../../../../lib/definition-edit-safety'
 import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 
 const logger = createLogger('workflows')
@@ -108,6 +108,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
       if (existingOverride) {
         const executionChanged = changesWorkflowExecution(existingOverride.definition, updatedDefinition)
+          || changesWorkflowExecutionMetadata(existingOverride.metadata, codeDef.metadata)
           || existingOverride.version !== codeDef.version
           || (!existingOverride.enabled && codeDef.enabled)
           || !!existingOverride.deletedAt

@@ -140,7 +140,7 @@ it('respects the scoped workflow-instance mutation guard before evaluating a tra
   expect(afterMutationSuccess).not.toHaveBeenCalled()
 })
 
-it.each(['USER_TASK', 'WAIT_FOR_SIGNAL', 'WAIT_FOR_TIMER', 'WAIT_FOR_CONDITION', 'SUB_WORKFLOW', 'INVOKE_AGENT'])(
+it.each(['USER_TASK', 'WAIT_FOR_SIGNAL', 'WAIT_FOR_TIMER', 'WAIT_FOR_CONDITION', 'SUB_WORKFLOW'])(
   'refuses a %s step before looking for valid transitions',
   async (stepType) => {
     transaction.findOne.mockResolvedValue({ definition: { steps: [{ stepId: 'start', stepType }] } })
@@ -150,6 +150,37 @@ it.each(['USER_TASK', 'WAIT_FOR_SIGNAL', 'WAIT_FOR_TIMER', 'WAIT_FOR_CONDITION',
     expect(findValidTransitions).not.toHaveBeenCalled()
   },
 )
+
+it.each([undefined, { signalName: 'agent_orchestrator.proposal.ready' }])(
+  'refuses a compiled invoke-agent step before looking for valid transitions (signal: %j)',
+  async (signalConfig) => {
+    transaction.findOne.mockResolvedValue({
+      definition: { steps: [{
+        stepId: 'start',
+        stepType: 'AUTOMATED',
+        activities: [{ activityId: 'invoke', activityType: 'INVOKE_AGENT' }],
+        signalConfig,
+      }] },
+    })
+    const response = await advance({})
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_STEP_NOT_MANUALLY_ADVANCEABLE' })
+    expect(findValidTransitions).not.toHaveBeenCalled()
+  },
+)
+
+it('continues evaluating transitions for ordinary automated steps', async () => {
+  transaction.findOne.mockResolvedValue({
+    definition: { steps: [{
+      stepId: 'start',
+      stepType: 'AUTOMATED',
+      activities: [{ activityId: 'email', activityType: 'SEND_EMAIL' }],
+    }] },
+  })
+  findValidTransitions.mockResolvedValue([])
+  expect((await advance({})).status).toBe(400)
+  expect(findValidTransitions).toHaveBeenCalled()
+})
 
 it.each(['PAUSED', 'WAITING_FOR_ACTIVITIES', 'FORKED', 'COMPENSATING'])(
   'leaves a %s run to its existing execution path',

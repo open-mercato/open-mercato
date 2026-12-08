@@ -30,8 +30,7 @@
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
       "channel_imap.credentials.imapTls.options.starttls": "STARTTLS (port 143)",
-      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)",
-      "data_exit.list.columns.status": "Status"
+      "channel_imap.credentials.smtpTls.options.starttls": "STARTTLS (port 587)"
     }
   }
 }

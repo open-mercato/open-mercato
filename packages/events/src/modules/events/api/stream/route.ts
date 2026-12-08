@@ -18,6 +18,7 @@ import {
   registerCrossProcessEventListener,
   registerGlobalEventTap,
 } from '../../../../bus'
+import { projectClientEventPayload } from '../../../../client-event-payload'
 import type { EmitOptions } from '../../../../types'
 
 export const metadata = {
@@ -228,9 +229,7 @@ async function broadcastEventToConnections(
   const source = payload ?? {}
   const audience = normalizeAudience(source, options)
   const data = definition.clientPayloadFields
-    ? Object.fromEntries(definition.clientPayloadFields
-      .filter((field) => Object.hasOwn(source, field))
-      .map((field) => [field, source[field]]))
+    ? projectClientEventPayload(source, definition.clientPayloadFields)
     : source
 
   const organizationId = audience.organizationScopes[0] ?? ''

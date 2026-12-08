@@ -44,7 +44,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { collectAgentInvokeGrantWarnings } from '../../../lib/agent-invoke-grant-warnings'
 import { authorizeWorkflowDefinitionEdit, normalizeGrantedFeatures } from '../../../lib/definition-grant'
-import { changesWorkflowExecution } from '../../../lib/definition-edit-safety'
+import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../../../lib/definition-edit-safety'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -240,6 +240,7 @@ export async function PUT(
         )
         if (existingOverride) {
           const executionChanged = changesWorkflowExecution(existingOverride.definition, updatedDefinition)
+            || changesWorkflowExecutionMetadata(existingOverride.metadata, codeDef.metadata)
             || existingOverride.version !== codeDef.version
             || (!existingOverride.enabled && (input.enabled ?? codeDef.enabled))
             || !!existingOverride.deletedAt

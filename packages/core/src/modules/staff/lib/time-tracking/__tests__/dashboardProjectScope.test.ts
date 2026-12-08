@@ -2,11 +2,13 @@ import { asValue, createContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getOwnStaffMemberIds } from '../../staffMemberResolver'
 import { scopeStaffProjectWidget } from '../dashboardProjectScope'
 import { resolveStaffProjectAccess } from '../listProjectAccess'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../listProjectAccess', () => ({ resolveStaffProjectAccess: jest.fn() }))
+jest.mock('../../staffMemberResolver', () => ({ getOwnStaffMemberIds: jest.fn() }))
 
 const resolveProjectAccess = jest.mocked(resolveStaffProjectAccess)
 const loadRows = jest.mocked(findWithDecryption)
@@ -15,9 +17,12 @@ const organizationId = 'organization'
 const otherOrganizationId = 'another-organization'
 const userId = 'user'
 
-function context(organizationIds = [organizationId]) {
+function context(
+  organizationIds = [organizationId],
+  decideFeatures: (required: string[], org: string) => boolean = () => true,
+) {
   const rbacService = {
-    userHasAllFeatures: jest.fn(async () => true),
+    userHasAllFeatures: jest.fn(async (_userId: string, required: string[], scope: { organizationId: string }) => decideFeatures(required, scope.organizationId)),
     getGrantedFeatures: jest.fn(async () => []),
   }
   return {
@@ -29,6 +34,7 @@ function context(organizationIds = [organizationId]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(getOwnStaffMemberIds).mockResolvedValue(['own-staff'])
   resolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds: ['visible-project'], staffMemberId: 'member' })
 })
 
@@ -79,5 +85,35 @@ it('adds an empty scope when a caller has no project memberships', async () => {
   await expect(scopeStaffProjectWidget({ entityType }, context())).resolves.toEqual({
     ok: true,
     metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { field: 'id', operator: 'in', value: [] } },
+  })
+})
+
+
+it('separately scopes entry ownership, active projects and timesheet view in each organization', async () => {
+  const thirdOrganizationId = 'yet-another-organization'
+  resolveProjectAccess.mockResolvedValueOnce({ canManageAll: true, projectIds: [], staffMemberId: null })
+  const state = context([organizationId, otherOrganizationId, thirdOrganizationId], (required, org) => {
+    if (org === thirdOrganizationId) return false
+    if (required.includes('staff.timesheets.manage_all')) return org === organizationId
+    return true
+  })
+  await expect(scopeStaffProjectWidget({ entityType: 'staff:staff_time_entries' }, state)).resolves.toMatchObject({
+    ok: true,
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: {
+      sql: expect.stringContaining('time_project_id IS NULL AND staff_member_id = ANY'),
+      params: [organizationId, otherOrganizationId, '{visible-project}', '{own-staff}', '{own-staff}'],
+    } },
+  })
+  expect(resolveProjectAccess).toHaveBeenCalledTimes(2)
+  expect(getOwnStaffMemberIds).toHaveBeenCalledWith(state.em, userId, tenantId, otherOrganizationId)
+  expect(getOwnStaffMemberIds).not.toHaveBeenCalledWith(state.em, userId, tenantId, thirdOrganizationId)
+})
+
+it('limits entry managers without project management to their visible projects and own project-less entries', async () => {
+  await expect(scopeStaffProjectWidget({ entityType: 'staff:staff_time_entries' }, context())).resolves.toMatchObject({
+    metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: {
+      sql: '(organization_id = ? AND (time_project_id = ANY(?::uuid[]) OR (time_project_id IS NULL AND staff_member_id = ANY(?::uuid[]))))',
+      params: [organizationId, '{visible-project}', '{own-staff}'],
+    } },
   })
 })

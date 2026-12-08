@@ -119,7 +119,7 @@ const personAdvancedFilterFields = [
 ]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   personListFields, personAdvancedFilterFields,
-  { allowCustomFields: true, nativeFields: [...personListFields, 'primary_email_hash', 'primary_phone_digits_hash', 'temperature', 'renewal_quarter', 'deleted_at'] },
+  { allowCustomFields: true },
 )
 
 const crud = makeCrudRoute({
@@ -152,7 +152,7 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, isAdvancedFilterFieldAllowed), 'UTC')
+      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {

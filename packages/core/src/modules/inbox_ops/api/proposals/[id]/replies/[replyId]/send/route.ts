@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { raw } from '@mikro-orm/core'
+import { z } from 'zod'
 import { Resend } from 'resend'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -23,6 +24,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('inbox_ops').child({ component: 'reply-send' })
+const budgetSubjectSchema = z.uuid()
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['inbox_ops.replies.send'] },
@@ -110,7 +112,10 @@ export async function POST(req: Request) {
     }
 
     const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
-    if (!budget) {
+    const apiKeyBudgetSubject = ctx.auth?.isApiKey
+      ? budgetSubjectSchema.safeParse(ctx.auth.userId ?? ctx.auth.keyId)
+      : null
+    if (!budget || apiKeyBudgetSubject?.success === false) {
       const { t } = await resolveTranslations()
       return NextResponse.json({ error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) }, { status: 503 })
     }
@@ -178,7 +183,7 @@ export async function POST(req: Request) {
 
     let budgetResponse: Response | null
     try {
-      budgetResponse = await budget.reserve({ tenantId: ctx.tenantId, userId: ctx.userId }, toAddress)
+      budgetResponse = await budget.reserve({ tenantId: ctx.tenantId, userId: apiKeyBudgetSubject?.data ?? ctx.userId }, toAddress)
     } catch (error) {
       await releaseSendClaim()
       throw error

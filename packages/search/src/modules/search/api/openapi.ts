@@ -178,6 +178,10 @@ export const reindexResponseSchema = z.object({
 
 export const reindexConflictResponseSchema = z.object({
   error: z.string(),
+  lock: reindexLockSchema,
+})
+
+const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
   lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
@@ -450,7 +454,7 @@ export const reindexOpenApi: OpenApiRouteDoc = {
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
+        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],
@@ -470,6 +474,8 @@ export const reindexCancelOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Cancel result', schema: reindexCancelResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 503, description: 'Search service or scoped cancellation unavailable', schema: errorResponseSchema },
       ],
     },
   },

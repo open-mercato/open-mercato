@@ -258,14 +258,12 @@ export async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAcc
 const protectedTimeEntryFields = new Set(['rateoverrideamount', 'ratecurrencycode', 'currencycode', 'cost'])
 
 function canFilterOnTimeEntryField(field: string): boolean {
-  const column = (field.trim().split('.').at(-1) ?? '').replace(/^cf[:_]/i, '').replaceAll('_', '').toLowerCase()
+  const leaf = field.trim().split('.').at(-1) ?? ''
+  const column = leaf.replace(/^l10n:[^:]+:/i, '').replace(/^cf[:_]/i, '').replaceAll('_', '').toLowerCase()
   return !protectedTimeEntryFields.has(column)
 }
 
-export async function buildScopedTimeEntryListFilters(
-  query: EntryListQuery,
-  ctx: CrudCtx,
-): Promise<Record<string, unknown>> {
+async function assertTimeEntryRateQuery(query: EntryListQuery, ctx: CrudCtx): Promise<void> {
   const sortField = query.sortField ?? query.sort
   const requestsRateField = (typeof sortField === 'string' && !canFilterOnTimeEntryField(sortField))
     || hasDisallowedAdvancedFilterField(query, canFilterOnTimeEntryField)
@@ -273,6 +271,13 @@ export async function buildScopedTimeEntryListFilters(
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(403, { error: translate('staff.errors.forbidden', 'Forbidden') })
   }
+}
+
+export async function buildScopedTimeEntryListFilters(
+  query: EntryListQuery,
+  ctx: CrudCtx,
+): Promise<Record<string, unknown>> {
+  await assertTimeEntryRateQuery(query, ctx)
   const filters = buildTimeEntryListFilters(query)
 
   // The task narrowing is applied before the access branches and never instead of
@@ -498,8 +503,12 @@ const crud = makeCrudRoute({
       roundedMinutes: F.rounded_minutes,
     },
     buildFilters: buildScopedTimeEntryListFilters,
+    cacheScope: async (_query, ctx) => (await resolveListProjectAccess(ctx)).canManageAll
+      ? (await callerHasRatesView(ctx) ? 'time-entry-rates:visible' : 'time-entry-rates:hidden')
+      : null,
   },
   hooks: {
+    beforeList: assertTimeEntryRateQuery,
     afterList: attachTimeEntryTotals,
   },
   actions: {

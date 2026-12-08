@@ -157,6 +157,20 @@ describe('resolveCachedDictionaryEntryValue', () => {
     expect(setOptions?.tags).toEqual([buildRecordTag('dictionaries.entry', TENANT_A, 'entry-a')])
   })
 
+  it('tags organization-scoped values for eviction by both generic and Sales status commands', async () => {
+    const { em } = createEntityManager(rows)
+    const cache = createCache()
+    await resolveCachedDictionaryEntryValue(em, 'entry-a', { tenantId: TENANT_A, organizationId: 'org-a' },
+      cache as unknown as import('@open-mercato/cache').CacheStrategy)
+    expect(cache.set).toHaveBeenCalledWith(expect.any(String), 'Approved (A)', expect.objectContaining({
+      tags: expect.arrayContaining([
+        buildRecordTag('dictionaries.entry', TENANT_A, 'entry-a'),
+        buildRecordTag('sales.order-status', TENANT_A, 'entry-a'),
+        buildRecordTag('sales.payment-status', TENANT_A, 'entry-a'),
+      ]),
+    }))
+  })
+
   it('does not cache a missing entry (re-reads on the next lookup)', async () => {
     const { em, findOne } = createEntityManager(rows)
     const cache = createCache()
@@ -174,7 +188,7 @@ describe('resolveSalesStatusValue', () => {
   const orgA = { tenantId: TENANT_A, organizationId: 'org-a' }
   const siblingOrg = { tenantId: TENANT_A, organizationId: 'org-b' }
 
-  it('only accepts status entries in the document organization even after a cache hit for a sibling', async () => {
+  it('only accepts status entries in the document organization', async () => {
     const { em } = createEntityManager([
       { id: 'status-a', ...orgA, value: 'Approved' },
     ])

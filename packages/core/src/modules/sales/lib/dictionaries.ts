@@ -7,7 +7,7 @@ import {
 } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
+import { buildRecordTag, isCrudCacheEnabled } from '@open-mercato/shared/lib/crud/cache'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -139,16 +139,17 @@ export async function resolveDictionaryEntryValue(
 // few status / fulfillment / payment entry ids are re-resolved for EVERY order, so a bulk import
 // re-reads them per order — a measured N+1 that dominates once the aggregate write itself is cheap.
 // The value is non-PII config, tenant-scoped via `runWithCacheTenant` and short-TTL'd. It is tagged with
-// the platform CRUD record tag for `dictionaries.entry`, so the command bus's own `invalidateCrudCache`
-// (fired on every entry create/update/delete) drops this entry on edit — the 60s TTL is only a backstop.
+// generic and Sales dictionary resource tags so entry commands evict the value when it changes.
 // Callers pass the (soft-resolved) cache; `undefined` reads straight through.
 const DICTIONARY_ENTRY_VALUE_CACHE_TTL_MS = 60_000
 const DICTIONARY_ENTRY_RESOURCE_KIND = 'dictionaries.entry'
 const dictionaryEntryValueCacheKey = (entryId: string, organizationId?: string): string =>
   organizationId ? `sales:dictionary-entry-value:${organizationId}:${entryId}` : `sales:dictionary-entry-value:${entryId}`
-const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string): string[] => [
-  buildRecordTag(DICTIONARY_ENTRY_RESOURCE_KIND, tenantId, entryId),
-]
+const salesDictionaryResourceKinds = Object.values(DEFINITIONS).map(({ resourceKind }) => resourceKind)
+const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string, organizationId?: string): string[] => [
+  DICTIONARY_ENTRY_RESOURCE_KIND,
+  ...(organizationId === undefined ? [] : salesDictionaryResourceKinds),
+].map((resourceKind) => buildRecordTag(resourceKind, tenantId, entryId))
 
 export async function resolveCachedDictionaryEntryValue(
   em: EntityManager,
@@ -166,7 +167,7 @@ export async function resolveCachedDictionaryEntryValue(
     if (value != null) {
       await cache.set(cacheKey, value, {
         ttl: DICTIONARY_ENTRY_VALUE_CACHE_TTL_MS,
-        tags: dictionaryEntryValueCacheTags(entryId, scope.tenantId),
+        tags: dictionaryEntryValueCacheTags(entryId, scope.tenantId, scope.organizationId),
       })
     }
     return value
@@ -179,7 +180,8 @@ export async function resolveSalesStatusValue(
   scope: { tenantId: string; organizationId: string },
   cache?: CacheStrategy,
 ): Promise<string | null> {
-  return requireSalesStatusValue(entryId, await resolveCachedDictionaryEntryValue(em, entryId, scope, cache))
+  const value = await resolveCachedDictionaryEntryValue(em, entryId, scope, cache && isCrudCacheEnabled() ? cache : undefined)
+  return requireSalesStatusValue(entryId, value)
 }
 
 export async function requireSalesStatusValue(

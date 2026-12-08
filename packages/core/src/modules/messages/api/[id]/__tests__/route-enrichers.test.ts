@@ -282,6 +282,24 @@ describe('GET /api/messages/[id] — response enrichers', () => {
     })
   })
 
+  it.each([undefined, {}])('withholds object data without an explicit view policy (%p)', async (definition) => {
+    const loadPreview = jest.fn()
+    getMessageObjectTypeMock.mockReturnValue(definition && { ...definition, loadPreview })
+    resolveMessageContextMock.mockImplementationOnce(async () => makeCtx([
+      { id: 'object-a', entityModule: 'custom', entityType: 'record', entityId: 'record-id', entitySnapshot: { name: 'Stored snapshot' } },
+    ]))
+
+    const response = await GET(new Request(`http://localhost/api/messages/${messageId}`), {
+      params: { id: messageId },
+    })
+
+    expect(response.status).toBe(200)
+    expect(loadPreview).not.toHaveBeenCalled()
+    await expect(response.json()).resolves.toMatchObject({
+      objects: [{ id: 'object-a', snapshot: null, preview: null }],
+    })
+  })
+
   it('propagates a critical enricher failure instead of degrading silently', async () => {
     // `critical: true` is specified as "enricher errors propagate as HTTP errors"
     // (`response-enricher.ts`), and it is the only error the runner re-throws.

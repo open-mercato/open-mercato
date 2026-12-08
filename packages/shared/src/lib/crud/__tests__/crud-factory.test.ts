@@ -29,7 +29,7 @@ import {
   getAllOptimisticLockReaders,
   registerOptimisticLockReaders,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
-import { loadCustomFieldDefinitionIndex, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
+import { buildCustomFieldFiltersFromQuery, loadCustomFieldDefinitionIndex, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import {
@@ -923,14 +923,64 @@ describe('CRUD Factory', () => {
     expect(fieldsResolver).toHaveBeenCalled()
   })
 
-  it('GET normalizes custom field sort selectors for the query engine path', async () => {
+  function mockActivePriorityField() {
+    const find = jest.fn(() => ({ properties: { title: { fieldNames: ['title'] } } }))
+    em.getMetadata.mockReturnValueOnce({ find })
+    jest.mocked(loadCustomFieldDefinitionIndex).mockResolvedValueOnce(new Map([
+      ['priority', [{ key: 'priority', label: 'Priority', kind: 'text', multi: false, priority: 0, updatedAt: 0 }]],
+    ]))
+    return find
+  }
+
+  it('GET normalizes registered custom field sort selectors for the query engine path', async () => {
+    mockActivePriorityField()
     await route.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=cf_priority&sortDir=desc'))
 
-    expect(queryEngine.query).toHaveBeenCalled()
     const queryArgs = queryEngine.query.mock.calls.at(-1)?.[1]
-    expect(queryArgs?.sort).toEqual([
-      { field: 'cf:priority', dir: 'desc' },
-    ])
+    expect(queryArgs?.sort).toEqual([{ field: 'cf:priority', dir: 'desc' }])
+    expect(queryArgs?.authorizedCustomFields).toEqual({ 'example.todo': ['priority'] })
+    expect(loadCustomFieldDefinitionIndex).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: defaultTenantId, organizationIds: [defaultOrganizationId], entityIds: 'example.todo',
+    }))
+  })
+
+  it('GET preserves legacy membership filters for active custom fields on string-named ORM entities', async () => {
+    const findMetadata = mockActivePriorityField()
+    const findDefinitions = jest.fn(async () => [{ key: 'priority', kind: 'text', entityId: 'example.todo' }])
+    const filterEntityManager = { find: findDefinitions } as unknown as Parameters<typeof buildCustomFieldFiltersFromQuery>[0]['em']
+    const legacyRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: 'Todo' },
+      list: {
+        schema: querySchema.passthrough(),
+        entityId: 'example.todo',
+        fields: ['id', 'title'],
+        buildFilters: (query) => buildCustomFieldFiltersFromQuery({
+          query, em: filterEntityManager, entityId: 'example.todo', tenantId: defaultTenantId,
+        }),
+      },
+    })
+
+    const allowed = await legacyRoute.GET(new Request('http://x/api/example/todos?cf_priorityIn=standard,high'))
+    expect(allowed.status).toBe(200)
+    expect(findMetadata).toHaveBeenCalledWith('Todo')
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
+      authorizedCustomFields: { 'example.todo': ['priority'] },
+      filters: { 'cf:priority': { $in: ['standard', 'high'] } },
+    })
+
+    mockActivePriorityField()
+    const denied = await legacyRoute.GET(new Request('http://x/api/example/todos?cf_retiredIn=standard,high'))
+    expect(denied.status).toBe(400)
+    expect(findDefinitions).toHaveBeenCalledTimes(1)
+  })
+
+  it('GET falls back to default sorting when it cannot identify active custom fields', async () => {
+    em.getMetadata.mockReturnValueOnce(undefined)
+    await route.GET(new Request('http://x/api/example/todos?sortField=cf_priority&sortDir=desc'))
+
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]?.sort).toEqual([{ field: 'id', dir: 'asc' }])
+    expect(loadCustomFieldDefinitionIndex).not.toHaveBeenCalled()
   })
 
   // Routes that delegate the fallback order to `list.defaultSort` leave `sortField`
@@ -1008,6 +1058,49 @@ describe('CRUD Factory', () => {
     params.set('filter[conditions][0][field]', 'title')
     const allowed = await projectedRoute.GET(new Request(`http://x/api/example/todos?${params}`))
     expect(allowed.status).toBe(200)
+  })
+
+  it('GET compares and sorts the declared field when query selectors use a public alias', async () => {
+    const projectedRoute = makeSortedRoute({
+      schema: sortableQuerySchema.passthrough(),
+      sortFieldMap: undefined,
+      fields: ['id', 'display_name'],
+    })
+    const params = new URLSearchParams({
+      'filter[conditions][0][field]': 'displayName',
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': 'Kyle',
+      sortField: 'DISPLAY_NAME',
+    })
+    const result = await projectedRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+
+    expect(result.status).toBe(200)
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
+      filters: { display_name: { $eq: 'Kyle' } },
+      sort: [{ field: 'display_name', dir: 'asc' }],
+    })
+  })
+
+  it('GET sends authorized custom filters to the engine and refuses unregistered keys', async () => {
+    const customRoute = makeSortedRoute({ schema: sortableQuerySchema.passthrough() })
+    const params = new URLSearchParams({
+      'filter[conditions][0][field]': 'cf:priority',
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': 'standard',
+    })
+    mockActivePriorityField()
+    const allowed = await customRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(allowed.status).toBe(200)
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
+      authorizedCustomFields: { 'example.todo': ['priority'] },
+      filters: { 'cf:priority': { $eq: 'standard' } },
+    })
+
+    mockActivePriorityField()
+    params.set('filter[conditions][0][field]', 'cf:legacy_internal_slot')
+    const refused = await customRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(refused.status).toBe(400)
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
   })
 
   it('GET forwards fallback columns only for the sort key configured with them', async () => {
@@ -1466,6 +1559,39 @@ describe('CRUD Factory', () => {
     expect(ownRowsOnly.mock.calls[0]?.[0]).not.toHaveProperty('title')
     const lastQueryCall = queryEngine.query.mock.calls.at(-1)
     expect(lastQueryCall?.[1]?.filters).toEqual({ created_by: { $eq: expect.anything() } })
+  })
+
+  it('validates client advanced selectors when a full export is rewritten and keeps the interceptor scope', async () => {
+    registerApiInterceptors([{
+      moduleId: 'example',
+      interceptors: [{
+        id: 'example.export-scope',
+        targetRoute: 'example/todos',
+        methods: ['GET'],
+        async before(request) {
+          return { ok: true, query: { ...request.query, ownRecords: true } }
+        },
+      }],
+    }])
+    const buildFilters = jest.fn((query: Record<string, unknown>, ctx: CrudCtx) =>
+      query.ownRecords ? { created_by: { $eq: ctx.auth?.sub } } : { id: { $eq: null } },
+    )
+    const fullRoute = makeSortedRoute({ schema: querySchema.passthrough(), buildFilters })
+    const params = new URLSearchParams({
+      format: 'json',
+      exportScope: 'full',
+      'filter[conditions][0][field]': 'internal_note',
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': 'sample',
+    })
+    const denied = await fullRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(denied.status).toBe(400)
+    expect(buildFilters).not.toHaveBeenCalled()
+
+    params.set('filter[conditions][0][field]', 'title')
+    const allowed = await fullRoute.GET(new Request(`http://x/api/example/todos?${params}`))
+    expect(allowed.status).toBe(200)
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]?.filters).toEqual({ created_by: { $eq: 'u1' } })
   })
 
   describe('afterList hook ordering on the export paths', () => {

@@ -14,24 +14,73 @@ function normalizeFilterField(field: string): string {
   return field.trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
 }
 
+export function readCustomFilterField(field: string): string | null {
+  return /^cf[:_]([a-zA-Z0-9_][a-zA-Z0-9_.-]*)$/.exec(field)?.[1] ?? null
+}
+
+export type CrudListFieldPolicy = {
+  allows: (field: string) => boolean
+  registeredCustomFields?: Readonly<Record<string, readonly string[]>>
+}
+
+type FilterFieldPolicyOptions = {
+  allowCustomFields: boolean
+  nativeFields?: readonly unknown[]
+  registeredCustomFields?: readonly string[]
+}
+
+export function isAdvancedFilterFieldParameter(key: string): boolean {
+  return /^filter\[.*\]\[field\]$/.test(key)
+}
+
+export function buildAdvancedFilterFieldResolver(
+  fields: readonly unknown[] | undefined,
+  explicitFields: readonly string[] | undefined,
+  options: FilterFieldPolicyOptions,
+): (field: string) => string | undefined {
+  const declaredFields = [...(fields ?? []), ...(explicitFields ?? [])]
+    .filter((field): field is string => typeof field === 'string')
+  const exactFields = new Set(declaredFields)
+  const allowed = new Map<string, string>()
+  for (const field of declaredFields) {
+    const alias = normalizeFilterField(field)
+    if (!allowed.has(alias)) allowed.set(alias, field)
+  }
+  const nativeFields = new Set((options.nativeFields ?? [])
+    .filter((field): field is string => typeof field === 'string').map(normalizeFilterField))
+  const registeredCustomFields = new Set(options.registeredCustomFields ?? [])
+  const aliases = new Map<string, number>()
+  for (const key of registeredCustomFields) {
+    const alias = key.replace(/[^a-zA-Z0-9_]/g, '_')
+    aliases.set(alias, (aliases.get(alias) ?? 0) + 1)
+  }
+
+  return (field) => {
+    const normalized = normalizeFilterField(field)
+    if (/^cf[:_]/i.test(field.trim())) {
+      const key = readCustomFilterField(field)
+      if (!options.allowCustomFields || !key || !registeredCustomFields.has(key)) return undefined
+      if (aliases.get(key.replace(/[^a-zA-Z0-9_]/g, '_')) !== 1) return undefined
+      const native = normalizeFilterField(key)
+      return !nativeFields.has(native) || allowed.has(native) ? `cf:${key}` : undefined
+    }
+    const translation = /^l10n:([a-z0-9]+(?:-[a-z0-9]+)*):(.+)$/.exec(normalized)
+    if (translation) {
+      const [, locale, fieldAlias] = translation
+      const base = !/^cf[:_]/.test(fieldAlias) && allowed.get(fieldAlias)
+      return options.allowCustomFields && base ? `l10n:${locale}:${base}` : undefined
+    }
+    return exactFields.has(field) ? field : allowed.get(normalized)
+  }
+}
+
 export function buildAdvancedFilterFieldPolicy(
   fields: readonly unknown[] | undefined,
   explicitFields: readonly string[] | undefined,
-  options: { allowCustomFields: boolean; nativeFields?: readonly unknown[] },
+  options: FilterFieldPolicyOptions,
 ): (field: string) => boolean {
-  const allowed = new Set([...(fields ?? []), ...(explicitFields ?? [])]
-    .filter((field): field is string => typeof field === 'string').map(normalizeFilterField))
-  const nativeFields = new Set((options.nativeFields ?? [])
-    .filter((field): field is string => typeof field === 'string').map(normalizeFilterField))
-  return (field) => {
-    const normalized = normalizeFilterField(field)
-    if (allowed.has(normalized)) return true
-    const translationField = /^l10n:[a-z0-9]+(?:-[a-z0-9]+)*:(.+)$/.exec(normalized)?.[1]
-    if (translationField) return options.allowCustomFields && allowed.has(translationField)
-    const customField = /^cf[:_]([a-z0-9_]+)$/.exec(normalized)?.[1]
-    if (!options.allowCustomFields || !customField) return false
-    return !nativeFields.has(customField) || allowed.has(customField)
-  }
+  const resolve = buildAdvancedFilterFieldResolver(fields, explicitFields, options)
+  return (field) => resolve(field) !== undefined
 }
 
 function hasDisallowedRule(group: FilterGroup, isAllowed: (field: string) => boolean): boolean {

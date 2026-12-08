@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AwilixContainer } from 'awilix'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveFeatureScopedOrganizationIds, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SearchStrategy } from '@open-mercato/shared/modules/search'
@@ -27,6 +25,7 @@ import {
   startReindexProgressJob,
 } from '../../lib/reindex-progress'
 import { tryResolve } from '../../lib/tryResolve'
+import { FULLTEXT_REINDEX_FEATURES, canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
 import { reindexOpenApi } from '../openapi'
 
 /** Strategy with optional stats support */
@@ -60,7 +59,7 @@ async function collectStrategyStats(
 }
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['search.reindex'] },
+  POST: { requireAuth: true, requireFeatures: FULLTEXT_REINDEX_FEATURES },
 }
 
 type ReindexAction = 'clear' | 'recreate' | 'reindex'
@@ -98,32 +97,20 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   try {
     const em = container.resolve<EntityManager>('em')
-    const rbac = tryResolve<RbacService>(container, 'rbacService')
-    if (!rbac) {
-      return toJson({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
-    }
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
+    const scope = await resolveReindexOrganizationScope(container, em, req, auth, tenantId)
     const forbidden = () => toJson({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
-    if (scope.selectionRejected || scope.tenantId !== tenantId || scope.filterIds?.length === 0) return forbidden()
-    const featureOrganizationIds = await resolveFeatureScopedOrganizationIds({
-      em,
-      rbac,
-      subject: auth.sub,
-      tenantId,
-      organizationIds: scope.filterIds,
-      requiredFeatures: metadata.POST.requireFeatures,
-    })
+    if (!scope.ok) {
+      return scope.status === 403 ? forbidden() : toJson({
+        error: t('search.api.errors.serviceUnavailable', 'Search service unavailable'),
+      }, { status: 503 })
+    }
     const recreatingWholeIndex = action === 'recreate' && !entityId
-    if (recreatingWholeIndex && featureOrganizationIds !== null) return forbidden()
-    const organizationIds = recreatingWholeIndex ? null : featureOrganizationIds ?? scope.filterIds
-    if (organizationIds?.length === 0) return forbidden()
+    if (recreatingWholeIndex && !scope.canRecreateTenantIndex) return forbidden()
 
-    const selectedOrganizationId = scope.selectedId ?? auth.orgId ?? null
-    const scopedOrganizationId = selectedOrganizationId
-      && (organizationIds === null || organizationIds.includes(selectedOrganizationId))
-      ? selectedOrganizationId
+    const organizationIds = recreatingWholeIndex ? null : scope.organizationIds
+    const organizationId = action === 'reindex'
+      ? scope.organizationId
       : organizationIds?.length === 1 ? organizationIds[0] : null
-    const organizationId = action === 'reindex' || organizationIds !== null ? scopedOrganizationId : null
     if (action === 'reindex' && organizationIds !== null && organizationId === null) return forbidden()
 
     return await runReindex(container, { tenantId, organizationIds, organizationId, userId: auth.sub, action, entityId, useQueue, t })
@@ -160,8 +147,7 @@ async function runReindex(container: AwilixContainer, {
   const existingLock = await getReindexLockStatus(db, tenantId, { type: 'fulltext' })
   if (existingLock) {
     const startedAt = new Date(existingLock.startedAt)
-    const canReadProgress = organizationIds === null
-      || (existingLock.organizationId != null && organizationIds.includes(existingLock.organizationId))
+    const canReadProgress = canReadReindexProgress(organizationIds, existingLock.organizationId)
     return NextResponse.json(
       {
         error: t('search.api.errors.reindexInProgress', 'A reindex operation is already in progress'),
@@ -457,6 +443,7 @@ async function runReindex(container: AwilixContainer, {
           entityType: entityId ?? null,
           tenantId,
           organizationId,
+          details: { organizationIds },
         },
       )
     } else if (entityId) {

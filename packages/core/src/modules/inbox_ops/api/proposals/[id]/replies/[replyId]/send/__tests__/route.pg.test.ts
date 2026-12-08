@@ -11,10 +11,11 @@ const tenantId = randomUUID()
 const organizationId = randomUUID()
 const userId = randomUUID()
 const mockCreateContainer = jest.fn()
+const mockAuthenticatedActor = jest.fn()
 const mockSend = jest.fn().mockResolvedValue({ data: { id: 'fixture-delivery' }, error: null })
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
+  getAuthFromRequest: () => mockAuthenticatedActor(),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: () => mockCreateContainer(),
@@ -34,6 +35,7 @@ const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : 
 
 describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
   it('releases the claim after quota refusal and delivers a permitted retry once', async () => {
+    mockAuthenticatedActor.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
     const postgres = await new GenericContainer('postgres:16-alpine')
       .withEnvironment({ POSTGRES_HOST_AUTH_METHOD: 'trust' })
       .withExposedPorts(5432)
@@ -99,8 +101,11 @@ describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
       expect(mockSend).not.toHaveBeenCalled()
 
       installServices(10)
+      const keyId = randomUUID()
+      mockAuthenticatedActor.mockResolvedValue({ sub: `api_key:${keyId}`, keyId, isApiKey: true, tenantId, orgId: organizationId })
       const sent = await POST(request())
       expect(sent.status).toBe(200)
+      expect(await em.fork().count(MessageExternalEmailWindow, { tenantId, subjectId: keyId })).toBeGreaterThan(0)
       expect((await loadReply()).metadata).toMatchObject({
         fixture: true, replySentAt: expect.any(String), sentMessageId: 'fixture-delivery',
       })
@@ -114,5 +119,5 @@ describeWithPostgres('Inbox reply send with persisted Messages quotas', () => {
         await postgres.stop()
       }
     }
-  })
+  }, 120_000)
 })

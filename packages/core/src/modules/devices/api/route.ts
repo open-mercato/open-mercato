@@ -43,7 +43,6 @@ const NO_MATCH_USER_ID = '00000000-0000-0000-0000-000000000000'
 
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(deviceListFields, undefined, {
   allowCustomFields: true,
-  nativeFields: [...deviceListFields, 'push_token', 'deleted_at'],
 })
 
 const crud = makeCrudRoute({
@@ -84,7 +83,7 @@ const crud = makeCrudRoute({
     export: { enabled: false },
     // Self-serve: always scoped to the acting user. Cross-user listing lives in api/admin/devices.
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, isAdvancedFilterFieldAllowed)
+      const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
       const filters: Record<string, unknown> = {}
       const actorUserId = resolveDeviceActorUserId(ctx.auth)
       // Self-serve visibility is strictly the acting user's own devices; cross-user listing lives in

@@ -140,7 +140,7 @@ export async function PATCH(req: Request) {
         trx,
         StaffTimeEntry,
         { id: ids.entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
