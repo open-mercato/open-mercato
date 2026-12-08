@@ -144,6 +144,10 @@ function evictExpiredAndCap(map: Map<string, CacheEntry>, maxEntries: number, no
   }
 }
 
+function copyKeyMaterial(material: SearchTokenKeyMaterial): SearchTokenKeyMaterial {
+  return { ...material, key: Buffer.from(material.key) }
+}
+
 function readWarmScopeKey(tenantId: string | null): SearchTokenKeyMaterial | null {
   const state = getKeyCacheState()
   const entry = state.byScope.get(scopeCacheKey(tenantId))
@@ -152,7 +156,7 @@ function readWarmScopeKey(tenantId: string | null): SearchTokenKeyMaterial | nul
     state.byScope.delete(scopeCacheKey(tenantId))
     return null
   }
-  return entry.material
+  return copyKeyMaterial(entry.material)
 }
 
 function deriveAndCacheSearchTokenKey(
@@ -171,7 +175,7 @@ function deriveAndCacheSearchTokenKey(
       evictExpiredAndCap(state.byScope, resolveKeyCacheMaxEntries(), now)
       state.byScope.set(sKey, { material: hit.material, expiresAt: hit.expiresAt })
     }
-    return hit.material
+    return copyKeyMaterial(hit.material)
   }
 
   const material = deriveSearchTokenKey(dekBytes, scope)
@@ -183,7 +187,7 @@ function deriveAndCacheSearchTokenKey(
     evictExpiredAndCap(state.byScope, maxEntries, now)
     state.byScope.set(sKey, { material, expiresAt })
   }
-  return material
+  return copyKeyMaterial(material)
 }
 
 function decodeDekBytes(dek: TenantDek): Buffer {

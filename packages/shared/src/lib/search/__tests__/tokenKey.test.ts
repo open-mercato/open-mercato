@@ -1,4 +1,6 @@
 import crypto from 'node:crypto'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
 import {
   assertSearchTokenKeyConfigured,
   clearSearchTokenKeyCache,
@@ -218,6 +220,22 @@ describe('search tokenKey dual-read rotation and word-slot matching', () => {
 })
 
 describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
+  it('keeps cached keys intact when callers zeroize returned buffers', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-instance-key'
+    const scope = { tenantId: 'tenant-mutable' }
+    const original = await resolveSearchTokenWriteKey(scope)
+    const expectedHash = hashSearchToken('alpha', original)
+
+    original.key.fill(0)
+    const [readKey] = await resolveSearchTokenReadKeys(scope)
+    expect(hashSearchToken('alpha', readKey)).toEqual(expectedHash)
+
+    readKey.key.fill(0)
+    const nextWrite = await resolveSearchTokenWriteKey(scope)
+    expect(hashSearchToken('alpha', nextWrite)).toEqual(expectedHash)
+  })
+
   it('enforces fail-closed startup check across KMS modes (never trusting NoopKmsService.isHealthy)', () => {
     // Encryption disabled + no env key -> must fail fast even though NoopKmsService.isHealthy() === true
     process.env.TENANT_DATA_ENCRYPTION = 'false'
@@ -287,7 +305,7 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
 
-  it('survives a transient KMS blip from warm cache, evicts on notifyDekInvalidated, and fails closed when cold', async () => {
+  it('survives a transient KMS blip from warm cache, evicts through the encryption service, and fails closed when cold', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'true'
     let fail = false
     let currentDek = makeDek('tenant-warm', 0x55)
@@ -317,14 +335,18 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     const duringOutageRead = await resolveSearchTokenReadKeys({ tenantId: 'tenant-warm' }, { kmsService: kms })
     expect(duringOutageWrite.key.equals(first.key)).toBe(true)
     expect(duringOutageRead[0].key.equals(first.key)).toBe(true)
+    duringOutageWrite.key.fill(0)
+    duringOutageRead[0].key.fill(0)
+    const nextWarmWrite = await resolveSearchTokenWriteKey({ tenantId: 'tenant-warm' }, { kmsService: kms })
+    expect(nextWarmWrite.key.equals(first.key)).toBe(true)
 
     // Cold tenant during outage -> fails closed with 503 EncryptionUnavailableError
     await expect(
       resolveSearchTokenReadKeys({ tenantId: 'tenant-cold' }, { kmsService: kms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
 
-    // Invalidate via decoupled globalThis DEK invalidation hook -> warm entry evicted, now fails closed
-    notifyDekInvalidated('tenant-warm')
+    const service = new TenantDataEncryptionService({} as EntityManager, { kms })
+    service.invalidateDek('tenant-warm')
     await expect(
       resolveSearchTokenReadKeys({ tenantId: 'tenant-warm' }, { kmsService: kms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)

@@ -13,7 +13,9 @@ import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
 import { VaultKmsClient, type VaultPreflightResult } from '@open-mercato/kms-driver-vault/client'
 import { describeKmsDriverSelection, getSelectedKmsDriverService } from './kms-driver'
-import { getTelemetryRuntime } from '../telemetry/runtime'
+import { notifyDekInvalidated } from './dekInvalidation'
+
+export { notifyDekInvalidated, registerDekInvalidationListener, type DekInvalidationListener } from './dekInvalidation'
 
 const logger = createLogger('shared').child({ component: 'kms' })
 
@@ -347,46 +349,6 @@ export class NoopKmsService implements KmsService {
 
 const DERIVED_KEY_ITERATIONS = 310_000
 const DERIVED_KEY_LENGTH = 32
-
-export type DekInvalidationListener = (tenantId: string) => void
-
-const DEK_INVALIDATION_LISTENERS_KEY = Symbol.for('@open-mercato/shared/dek-invalidation-listeners')
-
-function getDekInvalidationListeners(): Set<DekInvalidationListener> {
-  const state = globalThis as Record<symbol, unknown>
-  let listeners = state[DEK_INVALIDATION_LISTENERS_KEY] as Set<DekInvalidationListener> | undefined
-  if (!listeners) {
-    listeners = new Set<DekInvalidationListener>()
-    state[DEK_INVALIDATION_LISTENERS_KEY] = listeners
-  }
-  return listeners
-}
-
-export function registerDekInvalidationListener(listener: DekInvalidationListener): () => void {
-  const listeners = getDekInvalidationListeners()
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-  }
-}
-
-export function notifyDekInvalidated(tenantId: string): void {
-  for (const listener of getDekInvalidationListeners()) {
-    try {
-      listener(tenantId)
-    } catch (err) {
-      logger.warn('DEK invalidation listener failed', { err })
-      try {
-        getTelemetryRuntime()?.reportError(err, {
-          module: 'encryption',
-          code: 'encryption.dek_invalidation_listener_failed',
-        })
-      } catch {
-        // Telemetry reporting must not break DEK invalidation propagation.
-      }
-    }
-  }
-}
 
 const derivedTenantKeys = createBoundedTtlMemo<string>({
   ttlEnv: 'OM_KMS_DERIVED_KEY_CACHE_TTL_MS',
