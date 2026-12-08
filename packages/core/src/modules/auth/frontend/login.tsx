@@ -182,7 +182,7 @@ export default function LoginPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [hasPendingMfaChallenge])
 
   const fillDemoAccount = useCallback((account: DemoAccount) => {
     const form = formRef.current
@@ -197,6 +197,7 @@ export default function LoginPage() {
   }, [])
 
   useEffect(() => {
+    if (hasPendingMfaChallenge) return
     let cancelled = false
     const hasAclChallenge = requiredFeatures.length > 0 || requiredRoles.length > 0
     void (async () => {
@@ -560,7 +561,7 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
-          {demoAccounts.length > 0 && !authOverride?.hidePassword ? (
+          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (
             <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
               <div className="flex items-baseline justify-between gap-3">
                 <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
