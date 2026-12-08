@@ -95,15 +95,19 @@ export const ocrProvider = defineOcrProvider({
             fetchImpl: settings.fetchImpl,
           },
         )
-        if (!response.ok) {
-          throw mapHttpStatusToOcrError(response.status, 'OpenAI Vision')
+        try {
+          if (!response.ok) {
+            throw mapHttpStatusToOcrError(response.status, 'OpenAI Vision')
+          }
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, OPENAI_OCR_SUPPORTED_MEDIA_TYPES)
+        const mediaType = validateOcrImageInput(input, OPENAI_OCR_SUPPORTED_MEDIA_TYPES)
         const model = input.modelOverride?.trim() || defaultModel
-        const dataUrl = `data:${input.mediaType};base64,${input.image.toString('base64')}`
+        const dataUrl = `data:${mediaType};base64,${input.image.toString('base64')}`
         const response = await ocrOutboundFetch(
           `${baseUrl}/chat/completions`,
           {
@@ -135,6 +139,7 @@ export const ocrProvider = defineOcrProvider({
           },
         )
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined)
           throw mapHttpStatusToOcrError(response.status, 'OpenAI Vision')
         }
         const rawText = await readBoundedResponseText(response, maxResponseBytes)

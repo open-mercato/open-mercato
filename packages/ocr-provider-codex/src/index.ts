@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
@@ -106,7 +106,19 @@ export const ocrProvider = defineOcrProvider({
             maxOutputBytes: settings.maxOutputBytes,
             providerLabel: 'Codex CLI',
           })
-          const fileOutput = await readFile(outputPath, 'utf8').catch(() => '')
+          let fileOutput = ''
+          try {
+            const handle = await open(outputPath, 'r')
+            try {
+              const buf = Buffer.allocUnsafe(settings.maxOutputBytes)
+              const { bytesRead } = await handle.read(buf, 0, settings.maxOutputBytes, 0)
+              fileOutput = buf.subarray(0, bytesRead).toString('utf8')
+            } finally {
+              await handle.close()
+            }
+          } catch {
+            fileOutput = ''
+          }
           const text = fileOutput.trim().length > 0 ? fileOutput : result.stdout
           return { text: normalizeRecognizedText(text, input.maxOutputChars) }
         })

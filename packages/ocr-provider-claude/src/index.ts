@@ -135,13 +135,17 @@ export const ocrProvider = defineOcrProvider({
             fetchImpl: settings.fetchImpl,
           },
         )
-        if (!response.ok) {
-          throw mapHttpStatusToOcrError(response.status, 'Anthropic Claude')
+        try {
+          if (!response.ok) {
+            throw mapHttpStatusToOcrError(response.status, 'Anthropic Claude')
+          }
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, CLAUDE_OCR_SUPPORTED_MEDIA_TYPES)
+        const mediaType = validateOcrImageInput(input, CLAUDE_OCR_SUPPORTED_MEDIA_TYPES)
 
         if (settings.mode === 'cli') {
           return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
@@ -199,7 +203,7 @@ export const ocrProvider = defineOcrProvider({
                       type: 'image',
                       source: {
                         type: 'base64',
-                        media_type: input.mediaType,
+                        media_type: mediaType,
                         data: input.image.toString('base64'),
                       },
                     },
@@ -218,6 +222,7 @@ export const ocrProvider = defineOcrProvider({
           },
         )
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined)
           throw mapHttpStatusToOcrError(response.status, 'Anthropic Claude')
         }
         const raw = await readBoundedResponseText(response, maxResponseBytes)

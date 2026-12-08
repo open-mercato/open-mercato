@@ -143,7 +143,11 @@ export const ocrProvider = defineOcrProvider({
             { method: 'GET', headers: { 'x-goog-api-key': apiKey } },
             fetchOpts(signal),
           )
-          if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Google Gemini Vision')
+          try {
+            if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Google Gemini Vision')
+          } finally {
+            await response.body?.cancel().catch(() => undefined)
+          }
           return
         }
         // Cloud Vision has no lightweight GET models endpoint; validate API reachability via empty request check
@@ -159,13 +163,17 @@ export const ocrProvider = defineOcrProvider({
           },
           fetchOpts(signal),
         )
-        if (response.status === 401 || response.status === 403 || response.status >= 500) {
-          throw mapHttpStatusToOcrError(response.status, 'Google Cloud Vision')
+        try {
+          if (response.status === 401 || response.status === 403 || response.status === 404 || response.status >= 500) {
+            throw mapHttpStatusToOcrError(response.status, 'Google Cloud Vision')
+          }
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, supportedMediaTypes)
+        const mediaType = validateOcrImageInput(input, supportedMediaTypes)
         const base64 = input.image.toString('base64')
 
         if (mode === 'cloud-vision') {
@@ -215,7 +223,7 @@ export const ocrProvider = defineOcrProvider({
               contents: [
                 {
                   parts: [
-                    { inline_data: { mime_type: input.mediaType, data: base64 } },
+                    { inline_data: { mime_type: mediaType, data: base64 } },
                     { text: prompt },
                   ],
                 },

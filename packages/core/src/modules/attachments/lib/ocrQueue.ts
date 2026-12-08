@@ -1,3 +1,4 @@
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveAttachmentPartition } from './partitionScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Attachment } from '../data/entities'
@@ -96,7 +97,21 @@ export async function processAttachmentOcr(
     return
   }
 
-  const preCheckAttachment = await em.findOne(Attachment, { id: attachmentId })
+  const attachmentScopeFilter: Record<string, unknown> = { id: attachmentId }
+  if (payload.tenantId) attachmentScopeFilter.tenantId = payload.tenantId
+  if (payload.organizationId) attachmentScopeFilter.organizationId = payload.organizationId
+  const decryptionScope = {
+    tenantId: payload.tenantId ?? null,
+    organizationId: payload.organizationId ?? null,
+  }
+
+  const preCheckAttachment = await findOneWithDecryption(
+    em,
+    Attachment,
+    attachmentScopeFilter,
+    undefined,
+    decryptionScope,
+  )
   if (!preCheckAttachment) {
     logger.info('Attachment not found before OCR started; skipping', { attachmentId })
     return
@@ -139,7 +154,13 @@ export async function processAttachmentOcr(
       return
     }
 
-    const attachment = await em.findOne(Attachment, { id: attachmentId })
+    const attachment = await findOneWithDecryption(
+      em,
+      Attachment,
+      attachmentScopeFilter,
+      undefined,
+      decryptionScope,
+    )
     if (!attachment) {
       logger.error('Attachment not found', { attachmentId })
       return
@@ -192,7 +213,16 @@ async function persistInlineTextExtractionFallback(
       logger.info('OCR wait queue full; inline extraction produced no content', { attachmentId })
       return
     }
-    const row = await em.findOne(Attachment, { id: attachmentId })
+    const fallbackFilter: Record<string, unknown> = { id: attachmentId }
+    if (payload.tenantId) fallbackFilter.tenantId = payload.tenantId
+    if (payload.organizationId) fallbackFilter.organizationId = payload.organizationId
+    const row = await findOneWithDecryption(
+      em,
+      Attachment,
+      fallbackFilter,
+      undefined,
+      { tenantId: payload.tenantId ?? null, organizationId: payload.organizationId ?? null },
+    )
     if (!row) {
       logger.error('Attachment not found during OCR overflow fallback', { attachmentId })
       return

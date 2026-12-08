@@ -198,7 +198,11 @@ export const ocrProvider = defineOcrProvider({
             { method: 'GET', headers: { 'api-key': apiKey } },
             fetchOpts(signal),
           )
-          if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure OpenAI')
+          try {
+            if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure OpenAI')
+          } finally {
+            await response.body?.cancel().catch(() => undefined)
+          }
           return
         }
         if (mode === 'document-intelligence') {
@@ -208,7 +212,11 @@ export const ocrProvider = defineOcrProvider({
             { method: 'GET', headers: { 'Ocp-Apim-Subscription-Key': apiKey } },
             fetchOpts(signal),
           )
-          if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure Document Intelligence')
+          try {
+            if (!response.ok) throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure Document Intelligence')
+          } finally {
+            await response.body?.cancel().catch(() => undefined)
+          }
           return
         }
         // vision-read: verify endpoint reachability and auth without sending an image
@@ -218,13 +226,17 @@ export const ocrProvider = defineOcrProvider({
           { method: 'HEAD', headers: { 'Ocp-Apim-Subscription-Key': apiKey } },
           fetchOpts(signal),
         )
-        if (response.status === 401 || response.status === 403 || response.status >= 500) {
-          throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure Vision')
+        try {
+          if (response.status === 401 || response.status === 403 || response.status === 404 || response.status >= 500) {
+            throw mapHttpStatusToOcrError(response.status, 'Microsoft Azure Vision')
+          }
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, supportedMediaTypes)
+        const mediaType = validateOcrImageInput(input, supportedMediaTypes)
 
         if (mode === 'vision-read') {
           const apiVersion = settings.apiVersion ?? DEFAULT_VISION_API_VERSION
@@ -326,7 +338,7 @@ export const ocrProvider = defineOcrProvider({
         const chatUrl = isV1Base
           ? `${endpoint}/chat/completions`
           : `${endpoint}/openai/deployments/${encodeURIComponent(model)}/chat/completions?api-version=${encodeURIComponent(settings.apiVersion ?? DEFAULT_OPENAI_API_VERSION)}`
-        const dataUrl = `data:${input.mediaType};base64,${input.image.toString('base64')}`
+        const dataUrl = `data:${mediaType};base64,${input.image.toString('base64')}`
         const response = await ocrOutboundFetch(
           chatUrl,
           {

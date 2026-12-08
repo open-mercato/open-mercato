@@ -1,6 +1,6 @@
 # Handoff: Document OCR Providers
 
-- **Branch**: `feat/document-ocr-providers` (PR #11963)
-- **Completed**: Phases 1, 2, & 3 (Steps 1.1–3.6) — shared contract, CLI generator, and all 9 npm OCR provider packages built, tested, and typechecked.
-- **Next step**: `4.1` — Wire attachments host facade, upload/worker stale-job guard, structure OCR provenance, and enterprise agent orchestrator consumers.
-- **Status**: Checkpoint 2 green.
+- **PR**: #11963 (`https://github.com/open-mercato/open-mercato/pull/11963`)
+- **Spec PRs**: #11894 (merged), #11962 (`spec/additional-document-ocr-providers`)
+- **Status**: `complete` — all 15 Steps done, code review fixes landed, full validation gate + live local provider verification green, PR promoted to ready with `review` + `needs-qa`.
+- **Completed at**: `2026-12-08T15:23:00Z`

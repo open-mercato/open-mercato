@@ -667,7 +667,7 @@ async function uploadAttachment(req: Request) {
       logger.error('Failed to queue OCR processing', { err: error })
     }
   } else if (wantsLlmOcr) {
-    logger.warn('OCR requested but OPENAI_API_KEY not configured, falling back to text extraction when available')
+    logger.warn('OCR requested but no document OCR provider is available; falling back to native text extraction when supported')
   }
 
   if (dataEngine) {

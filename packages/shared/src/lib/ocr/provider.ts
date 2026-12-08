@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -150,7 +150,7 @@ export type OcrProviderDefinition<TSettings = unknown> = {
   label: string
   processingLocation: OcrProcessingLocation
   /** Optional dynamic location resolver (e.g., Ollama loopback on-host vs remote external). */
-  resolveProcessingLocation?: (settings: TSettings) => OcrProcessingLocation
+  resolveProcessingLocation?(settings: TSettings): OcrProcessingLocation
   acceptsPartitionModelOverride: boolean
   supportedMediaTypes: ReadonlyArray<string>
   settingsSchema: OcrProviderSettingsSchema<TSettings>
@@ -455,11 +455,18 @@ export function readOcrProviderManifest(manifest: OcrProviderManifest): unknown[
   return manifest.ocrProviders
 }
 
+/** Normalize an image MIME type: lowercase, strip parameters, map `image/jpg` -> `image/jpeg`. */
+export function normalizeOcrMediaType(mediaType: string): string {
+  const base = (mediaType || '').trim().toLowerCase().split(';')[0]?.trim() ?? ''
+  if (base === 'image/jpg') return 'image/jpeg'
+  return base
+}
+
 /** Validate page input at the provider boundary before invoking any transport. */
 export function validateOcrImageInput(
   input: OcrRecognizePageInput,
   supportedMediaTypes: ReadonlyArray<string>,
-): void {
+): string {
   if (input.signal?.aborted) {
     throw new OcrProviderError('aborted', '[ocr] Page recognition was aborted before execution.')
   }
@@ -469,14 +476,15 @@ export function validateOcrImageInput(
   if (!Number.isFinite(input.maxOutputChars) || input.maxOutputChars <= 0) {
     throw new OcrProviderError('invalid_settings', '[ocr] maxOutputChars must be a positive finite integer.')
   }
-  const normalizedMedia = (input.mediaType || '').trim().toLowerCase().split(';')[0]?.trim() ?? ''
-  const allowed = new Set(supportedMediaTypes.map((m) => m.trim().toLowerCase()))
+  const normalizedMedia = normalizeOcrMediaType(input.mediaType)
+  const allowed = new Set(supportedMediaTypes.map((m) => normalizeOcrMediaType(m)))
   if (!normalizedMedia || !allowed.has(normalizedMedia)) {
     throw new OcrProviderError(
       'unsupported_input',
       `[ocr] Unsupported image media type "${normalizedMedia || 'unknown'}".`,
     )
   }
+  return normalizedMedia
 }
 
 /** Trim and cap recognized text to the host's finite character budget. */
@@ -755,12 +763,12 @@ export async function runSandboxedOcrCli(options: RunSandboxedCliOptions): Promi
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
 
-    const child = spawn(options.binary, [...options.args], {
+    const child: ChildProcess = spawn(options.binary, [...options.args], {
       shell: false,
       cwd: options.cwd,
-      env: options.env,
+      env: options.env as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    }) as ChildProcess
 
     const cleanupTimers = () => {
       if (timeoutTimer) {
@@ -883,11 +891,7 @@ export async function withPrivateOcrTempImage<T>(
   }
 }
 
-// --- Process-level registry & runtime lifecycle ---
-
-let registeredProviders: OcrProviderRegistration[] | null = null
-let manifestLoader: OcrProviderManifestLoader | null = null
-let manifestVersion = 0
+// --- Process-level registry & runtime lifecycle (shared via globalThis across Next.js / bundled chunks) ---
 
 type CachedRuntime = {
   key: string
@@ -895,14 +899,38 @@ type CachedRuntime = {
   resolved: ResolvedOcrProvider
 }
 
-let cachedRuntime: CachedRuntime | null = null
+type OcrProviderGlobalState = {
+  registeredProviders: OcrProviderRegistration[] | null
+  manifestLoader: OcrProviderManifestLoader | null
+  manifestVersion: number
+  cachedRuntime: CachedRuntime | null
+  inflightResolve: { key: string; manifestVersion: number; promise: Promise<ResolvedOcrProvider> } | null
+}
+
+const OCR_PROVIDER_GLOBAL_KEY = Symbol.for('@open-mercato/shared/ocr-provider')
+
+function getGlobalState(): OcrProviderGlobalState {
+  const host = globalThis as Record<symbol, OcrProviderGlobalState | undefined>
+  if (!host[OCR_PROVIDER_GLOBAL_KEY]) {
+    host[OCR_PROVIDER_GLOBAL_KEY] = {
+      registeredProviders: null,
+      manifestLoader: null,
+      manifestVersion: 0,
+      cachedRuntime: null,
+      inflightResolve: null,
+    }
+  }
+  return host[OCR_PROVIDER_GLOBAL_KEY]!
+}
 
 export function setOcrProviderRegistrations(registrations: ReadonlyArray<unknown>): void {
-  registeredProviders = validateOcrProviderRegistrations(registrations)
-  manifestVersion += 1
-  if (cachedRuntime) {
-    const previous = cachedRuntime.resolved
-    cachedRuntime = null
+  const state = getGlobalState()
+  state.registeredProviders = validateOcrProviderRegistrations(registrations)
+  state.manifestVersion += 1
+  state.inflightResolve = null
+  if (state.cachedRuntime) {
+    const previous = state.cachedRuntime.resolved
+    state.cachedRuntime = null
     if (previous.kind === 'provider') {
       void Promise.resolve(previous.instance.close?.()).catch(() => undefined)
     }
@@ -910,12 +938,14 @@ export function setOcrProviderRegistrations(registrations: ReadonlyArray<unknown
 }
 
 export function setOcrProviderManifestLoader(loader: OcrProviderManifestLoader | null): void {
-  manifestLoader = loader
-  registeredProviders = null
-  manifestVersion += 1
-  if (cachedRuntime) {
-    const previous = cachedRuntime.resolved
-    cachedRuntime = null
+  const state = getGlobalState()
+  state.manifestLoader = loader
+  state.registeredProviders = null
+  state.manifestVersion += 1
+  state.inflightResolve = null
+  if (state.cachedRuntime) {
+    const previous = state.cachedRuntime.resolved
+    state.cachedRuntime = null
     if (previous.kind === 'provider') {
       void Promise.resolve(previous.instance.close?.()).catch(() => undefined)
     }
@@ -923,9 +953,11 @@ export function setOcrProviderManifestLoader(loader: OcrProviderManifestLoader |
 }
 
 export async function closeManagedOcrProvider(): Promise<void> {
-  if (!cachedRuntime) return
-  const previous = cachedRuntime.resolved
-  cachedRuntime = null
+  const state = getGlobalState()
+  state.inflightResolve = null
+  if (!state.cachedRuntime) return
+  const previous = state.cachedRuntime.resolved
+  state.cachedRuntime = null
   if (previous.kind === 'provider') {
     await Promise.resolve(previous.instance.close?.()).catch((error) => {
       logger.warn('Failed to close OCR provider cleanly', { err: error })
@@ -933,20 +965,23 @@ export async function closeManagedOcrProvider(): Promise<void> {
   }
 }
 
-/** Test-only helper: reset module-level registrations, manifest loader, and active provider cache. */
+/** Test-only helper: reset process-global registrations, manifest loader, and active provider cache. */
 export async function resetOcrProviderRuntimeForTests(): Promise<void> {
   await closeManagedOcrProvider()
-  registeredProviders = null
-  manifestLoader = null
-  manifestVersion += 1
+  const state = getGlobalState()
+  state.registeredProviders = null
+  state.manifestLoader = null
+  state.manifestVersion += 1
+  state.inflightResolve = null
 }
 
 async function loadRegistrations(): Promise<OcrProviderRegistration[]> {
-  if (registeredProviders !== null) return registeredProviders
-  if (!manifestLoader) return []
+  const state = getGlobalState()
+  if (state.registeredProviders !== null) return state.registeredProviders
+  if (!state.manifestLoader) return []
   let loaded: OcrProviderManifest
   try {
-    loaded = await manifestLoader()
+    loaded = await state.manifestLoader()
   } catch (error) {
     throw new OcrProviderError(
       'load_failed',
@@ -955,7 +990,7 @@ async function loadRegistrations(): Promise<OcrProviderRegistration[]> {
     )
   }
   const validated = validateOcrProviderRegistrations(readOcrProviderManifest(loaded))
-  registeredProviders = validated
+  state.registeredProviders = validated
   return validated
 }
 
@@ -1217,76 +1252,100 @@ export async function resolveManagedOcrProvider(
     }
   }
 
+  const state = getGlobalState()
   const cacheKey = buildCacheKey(selection, env)
+  const currentVersion = state.manifestVersion
   if (
     !options.bypassCache
-    && cachedRuntime
-    && cachedRuntime.key === cacheKey
-    && cachedRuntime.manifestVersion === manifestVersion
+    && state.cachedRuntime
+    && state.cachedRuntime.key === cacheKey
+    && state.cachedRuntime.manifestVersion === currentVersion
   ) {
-    return cachedRuntime.resolved
+    return state.cachedRuntime.resolved
+  }
+  if (
+    !options.bypassCache
+    && state.inflightResolve
+    && state.inflightResolve.key === cacheKey
+    && state.inflightResolve.manifestVersion === currentVersion
+  ) {
+    return state.inflightResolve.promise
   }
 
-  let registrations: OcrProviderRegistration[]
-  try {
-    registrations = await loadRegistrations()
-  } catch (error) {
-    const wrapped = isOcrProviderError(error)
-      ? error
-      : new OcrProviderError('load_failed', '[ocr] Failed to load OCR provider registrations.', { cause: error })
-    return {
-      kind: 'unavailable',
-      mode: selection.kind === 'explicit' ? 'explicit' : 'default',
-      error: wrapped,
-      snapshot: {
+  const runResolve = async (): Promise<ResolvedOcrProvider> => {
+    let registrations: OcrProviderRegistration[]
+    try {
+      registrations = await loadRegistrations()
+    } catch (error) {
+      const wrapped = isOcrProviderError(error)
+        ? error
+        : new OcrProviderError('load_failed', '[ocr] Failed to load OCR provider registrations.', { cause: error })
+      return {
+        kind: 'unavailable',
         mode: selection.kind === 'explicit' ? 'explicit' : 'default',
-        status: 'unavailable',
-        providerId: selection.kind === 'explicit' ? selection.id : DEFAULT_OCR_PROVIDER_ID,
-        label: null,
-        packageName: null,
-        packageVersion: null,
-        processingLocation: null,
-        acceptsPartitionModelOverride: selection.kind === 'default',
-        reasonCode: 'load_failed',
-      },
+        error: wrapped,
+        snapshot: {
+          mode: selection.kind === 'explicit' ? 'explicit' : 'default',
+          status: 'unavailable',
+          providerId: selection.kind === 'explicit' ? selection.id : DEFAULT_OCR_PROVIDER_ID,
+          label: null,
+          packageName: null,
+          packageVersion: null,
+          processingLocation: null,
+          acceptsPartitionModelOverride: selection.kind === 'default',
+          reasonCode: 'load_failed',
+        },
+      }
     }
-  }
 
-  const targetId = selection.kind === 'explicit' ? selection.id : DEFAULT_OCR_PROVIDER_ID
-  const mode: 'default' | 'explicit' = selection.kind === 'explicit' ? 'explicit' : 'default'
-  const match = registrations.find((entry) => entry.id === targetId)
+    const targetId = selection.kind === 'explicit' ? selection.id : DEFAULT_OCR_PROVIDER_ID
+    const mode: 'default' | 'explicit' = selection.kind === 'explicit' ? 'explicit' : 'default'
+    const match = registrations.find((entry) => entry.id === targetId)
 
-  if (!match) {
-    const err = new OcrProviderError(
-      'not_registered',
-      `[ocr] OCR provider "${targetId}" is not registered in src/providers/ocr.ts.`,
-    )
-    return {
-      kind: 'unavailable',
-      mode,
-      error: err,
-      snapshot: {
+    if (!match) {
+      const err = new OcrProviderError(
+        'not_registered',
+        `[ocr] OCR provider "${targetId}" is not registered in src/providers/ocr.ts.`,
+      )
+      return {
+        kind: 'unavailable',
         mode,
-        status: 'unavailable',
-        providerId: targetId,
-        label: mode === 'default' ? 'OpenAI Vision' : null,
-        packageName: null,
-        packageVersion: null,
-        processingLocation: mode === 'default' ? 'external' : null,
-        acceptsPartitionModelOverride: mode === 'default',
-        reasonCode: mode === 'default' && !(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim())
-          ? 'missing_openai_key'
-          : 'not_registered',
-      },
+        error: err,
+        snapshot: {
+          mode,
+          status: 'unavailable',
+          providerId: targetId,
+          label: mode === 'default' ? 'OpenAI Vision' : null,
+          packageName: null,
+          packageVersion: null,
+          processingLocation: mode === 'default' ? 'external' : null,
+          acceptsPartitionModelOverride: mode === 'default',
+          reasonCode: mode === 'default' && !(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim())
+            ? 'missing_openai_key'
+            : 'not_registered',
+        },
+      }
     }
+
+    const resolved = await instantiateRegistration(match, mode, env)
+    if (!options.bypassCache && resolved.kind === 'provider' && state.manifestVersion === currentVersion) {
+      await closeManagedOcrProvider()
+      state.cachedRuntime = { key: cacheKey, manifestVersion: currentVersion, resolved }
+    }
+    return resolved
   }
 
-  const resolved = await instantiateRegistration(match, mode, env)
-  if (!options.bypassCache && resolved.kind === 'provider') {
-    await closeManagedOcrProvider()
-    cachedRuntime = { key: cacheKey, manifestVersion, resolved }
+  if (options.bypassCache) {
+    return runResolve()
   }
-  return resolved
+
+  const promise = runResolve().finally(() => {
+    if (state.inflightResolve?.promise === promise) {
+      state.inflightResolve = null
+    }
+  })
+  state.inflightResolve = { key: cacheKey, manifestVersion: currentVersion, promise }
+  return promise
 }
 
 /**

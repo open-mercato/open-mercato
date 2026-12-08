@@ -5,6 +5,7 @@ import {
   DEFAULT_OCR_MAX_OUTPUT_CHARS,
   DEFAULT_OCR_PROVIDER_ID,
   getOcrDeploymentSnapshot,
+  normalizeOcrMediaType,
   OcrProviderError,
   resolveManagedOcrProvider,
   type OcrDeploymentSnapshot,
@@ -117,7 +118,7 @@ function wrapProviderInstance(
     const modelOverride = instance.acceptsPartitionModelOverride ? input.model : undefined
     const result = await instance.recognizePage({
       image: input.imageBuffer,
-      mediaType: input.mediaType ?? 'image/png',
+      mediaType: normalizeOcrMediaType(input.mediaType ?? 'image/png'),
       signal,
       maxOutputChars,
       ...(modelOverride ? { modelOverride } : {}),

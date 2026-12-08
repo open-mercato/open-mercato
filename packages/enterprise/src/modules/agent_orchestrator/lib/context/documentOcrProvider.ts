@@ -134,14 +134,19 @@ function splitMarkdownPages(text: string, pageCount: number): DocumentOcrResult[
 }
 
 function extensionForMime(mimeType: string, fileName?: string): string {
-  const normalized = (mimeType || '').toLowerCase()
+  const normalized = (mimeType || '').toLowerCase().split(';')[0]?.trim() ?? ''
   if (normalized === 'application/pdf') return '.pdf'
   if (normalized === 'image/png') return '.png'
-  if (normalized === 'image/jpeg') return '.jpg'
+  if (normalized === 'image/jpeg' || normalized === 'image/jpg') return '.jpg'
   if (normalized === 'image/webp') return '.webp'
   if (normalized === 'image/gif') return '.gif'
   if (normalized === 'image/tiff') return '.tiff'
-  if (fileName && fileName.includes('.')) return fileName.slice(fileName.lastIndexOf('.'))
+  if (fileName) {
+    const base = fileName.split(/[/\\]/).pop() ?? ''
+    const dotIndex = base.lastIndexOf('.')
+    const candidate = dotIndex >= 0 ? base.slice(dotIndex).toLowerCase() : ''
+    if (/^\.[a-z0-9]{1,8}$/.test(candidate)) return candidate
+  }
   return '.bin'
 }
 
@@ -186,7 +191,18 @@ function provenanceIdForManagedProvider(providerId: string | null): string {
  * explicit provider fails.
  */
 class ManagedAttachmentOcrProvider implements DocumentOcrProvider {
-  private resolvedId = 'ocr_openai_vision'
+  private resolvedId: string
+
+  constructor() {
+    const raw = process.env.OM_DOCUMENT_OCR_PROVIDER?.trim()
+    if (raw && raw.toLowerCase() !== 'off') {
+      this.resolvedId = provenanceIdForManagedProvider(raw)
+    } else if (raw?.toLowerCase() === 'off') {
+      this.resolvedId = 'ocr_disabled'
+    } else {
+      this.resolvedId = 'ocr_openai_vision'
+    }
+  }
 
   get id(): string {
     return this.resolvedId

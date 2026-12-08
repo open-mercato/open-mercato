@@ -933,10 +933,14 @@ export async function loadOcrProviderManifestFromAppRoot(appDir: string, options
   return registrations
 }
 
-/** Register the lazy OCR provider manifest loader for CLI/worker processes without instantiating unused providers. */
+/** Register the lazy OCR provider manifest loader for CLI/worker processes without throwing on invalid OCR env vars. */
 export async function prepareOcrProviderFromAppRoot(appRoot?: string): Promise<void> {
-  const selection = readSelectedOcrProvider(process.env)
-  if (selection.kind === 'off') return
+  try {
+    const selection = readSelectedOcrProvider(process.env)
+    if (selection.kind === 'off') return
+  } catch {
+    // Defer invalid OM_DOCUMENT_OCR_PROVIDER errors to OCR call sites / readiness snapshots so unrelated CLI commands still boot.
+  }
   const resolved = resolveAppRootOrThrow(appRoot)
   const manifestPath = path.join(resolved.generatedDir, OCR_PROVIDERS_GENERATED_FILE)
   if (!fs.existsSync(manifestPath)) return

@@ -95,14 +95,18 @@ export const ocrProvider = defineOcrProvider({
             fetchImpl: settings.fetchImpl,
           },
         )
-        if (!response.ok) {
-          throw mapHttpStatusToOcrError(response.status, 'OpenRouter')
+        try {
+          if (!response.ok) {
+            throw mapHttpStatusToOcrError(response.status, 'OpenRouter')
+          }
+        } finally {
+          await response.body?.cancel().catch(() => undefined)
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, OPENROUTER_OCR_SUPPORTED_MEDIA_TYPES)
-        const dataUrl = `data:${input.mediaType};base64,${input.image.toString('base64')}`
+        const mediaType = validateOcrImageInput(input, OPENROUTER_OCR_SUPPORTED_MEDIA_TYPES)
+        const dataUrl = `data:${mediaType};base64,${input.image.toString('base64')}`
         const response = await ocrOutboundFetch(
           `${baseUrl}/chat/completions`,
           {
@@ -134,6 +138,7 @@ export const ocrProvider = defineOcrProvider({
           },
         )
         if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined)
           throw mapHttpStatusToOcrError(response.status, 'OpenRouter')
         }
         const rawText = await readBoundedResponseText(response, maxResponseBytes)

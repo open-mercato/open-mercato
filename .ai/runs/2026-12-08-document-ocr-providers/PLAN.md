@@ -9,6 +9,8 @@
 
 ## Tasks
 
+PR: #11963
+
 | Phase | Step | Title | Exec | Status | Commit |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 1.1 | Characterize existing OCR call sites and agent consumers | inline | done | 3115fcbb8a |
@@ -25,7 +27,7 @@
 | 4 | 4.1 | Wire attachments host facade, upload/worker stale-job guard, structure OCR provenance, and agent orchestrator | inline | done | committed |
 | 4 | 4.2 | Add partition processing disclosure leaf, server snapshot, i18n, and UI/integration tests | inline | done | committed |
 | 4 | 4.3 | Wire app/template registries, template-sync transform, package.json, docs, and Delta archive | inline | done | committed |
-| 5 | 5.1 | Live-verify Ollama Qwen, Tesseract, env API keys, and CLIs; run full gate, review, and finalize | inline | todo | |
+| 5 | 5.1 | Live-verify Ollama Qwen, Tesseract, env API keys, and CLIs; run full gate, review, and finalize | inline | done | committed |
 
 ## Goal
 

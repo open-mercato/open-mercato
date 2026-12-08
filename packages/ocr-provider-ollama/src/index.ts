@@ -128,19 +128,19 @@ export const ocrProvider = defineOcrProvider({
         }
         if (settings.driver === 'openai-compatible') {
           const models = (parsed as { data?: Array<{ id?: string }> })?.data
-          if (Array.isArray(models) && models.length > 0 && !models.some((m) => m.id && modelMatches(m.id, settings.model))) {
+          if (Array.isArray(models) && !models.some((m) => m.id && modelMatches(m.id, settings.model))) {
             throw new OcrProviderError('unavailable', `[ocr] Configured Ollama model "${settings.model}" is not available.`)
           }
         } else {
           const models = (parsed as { models?: Array<{ name?: string }> })?.models
-          if (Array.isArray(models) && models.length > 0 && !models.some((m) => m.name && modelMatches(m.name, settings.model))) {
+          if (Array.isArray(models) && !models.some((m) => m.name && modelMatches(m.name, settings.model))) {
             throw new OcrProviderError('unavailable', `[ocr] Configured Ollama model "${settings.model}" is not installed on Ollama.`)
           }
         }
       },
 
       async recognizePage(input) {
-        validateOcrImageInput(input, OLLAMA_OCR_SUPPORTED_MEDIA_TYPES)
+        const mediaType = validateOcrImageInput(input, OLLAMA_OCR_SUPPORTED_MEDIA_TYPES)
         const base64 = input.image.toString('base64')
         let endpoint: string
         let body: Record<string, unknown>
@@ -179,7 +179,7 @@ export const ocrProvider = defineOcrProvider({
               {
                 role: 'user',
                 content: [
-                  { type: 'image_url', image_url: { url: `data:${input.mediaType};base64,${base64}` } },
+                  { type: 'image_url', image_url: { url: `data:${mediaType};base64,${base64}` } },
                   { type: 'text', text: prompt },
                 ],
               },
