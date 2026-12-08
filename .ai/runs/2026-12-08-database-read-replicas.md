@@ -22,13 +22,17 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 - **Read-only rejection is a fallback trigger.** A statement routed to a replica that fails with SQLSTATE `25006` (read-only transaction) is retried on the primary and pins the request, without opening the breaker. Defense in depth for any write that slips through.
 - **Source fallback.** `DatabaseExecutionContext.source` is only available when a runtime adapter (enterprise tenant boundary) is registered. `withReadReplica(cb, { source })` takes an optional hint used only when no execution context exists; `makeCrudRoute` passes `'api'`. With neither, the read is ineligible (fails safe to the primary).
 - **Recovery re-verifies readiness.** A replica whose runtime-adapter readiness failed for a connection reason at boot is re-registered and re-verified by the half-open probe before it can serve; a non-connection readiness failure at boot fails boot, and one discovered later keeps the replica permanently out of rotation.
-- **Real-database test instead of an app-level Playwright test.** The `.ai/qa` suite runs against an app whose env the test cannot change, so the routing/stickiness/list-cache scenarios run as a Jest integration test against real PostgreSQL (testcontainers, `OM_PG_INTEGRATION=1`, same pattern as `advisoryLock.integration.test.ts`) with a forced read-only stand-in replica.
+- **Real-database test instead of an app-level Playwright test.** The `.ai/qa` suite runs against an app whose env the test cannot change, so routing, stickiness, read-only rejection and unreachable-replica fallback run as a Jest suite against real PostgreSQL (`replica-routing.pg.test.ts`, gated on `OM_READ_REPLICA_PG_URL` like the other `.pg.test.ts` suites) with a forced read-only stand-in replica. List-cache freshness and tenant-boundary verification of replica pools are covered by unit tests; a routed read under live RLS was not exercised.
+- **Routing is active at driver construction.** The real-database run showed MikroORM v7 never calls `driver.connect()` on `init` (connections open lazily), so the router registers in the driver constructor and boot readiness creates each replica pool itself.
+- **HybridQueryEngine opts in too.** With `query_index` enabled (the default app), CRUD lists run through `HybridQueryEngine`, not `BasicQueryEngine`; it gets the same read handle + primary fallback, otherwise its untyped `getKysely()` would pin every CRUD list to the primary.
+- **Dashboard widget data uses `getConnection('read')`.** The service ran aggregations through `em.getConnection()` (a write-connection request). `getConnection('read')` is the primary unless the request is replica-eligible, so behavior without replicas is unchanged. A replica-served widget result is not cached, mirroring the list-cache rule.
+- **No `packages/shared/AGENTS.md` row.** The shared instruction chain is over budget and may only shrink; guidance lives in the docs page and `UPGRADE_NOTES.md`.
 
 ## Risks
 
 - MikroORM internals (`createReplicas`, `resolveConnectionType`, `AbstractSqlConnection.execute`) may change in a minor version — unit tests pin each assumption.
 - Replica pools add connections — `DB_READ_POOL_MIN=0` and documented sizing.
-- Docker is unavailable in the authoring environment, so the testcontainers integration test may only run in CI.
+- The real-PostgreSQL suite is gated on `OM_READ_REPLICA_PG_URL`, so CI skips it unless that variable is provided; it passed locally against PostgreSQL on localhost.
 
 ## Implementation Plan
 
