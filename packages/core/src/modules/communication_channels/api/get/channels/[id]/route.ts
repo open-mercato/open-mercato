@@ -106,6 +106,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     isActive: channel.isActive,
     status: channel.status,
     recipientFormat,
+    isPersonal: channel.userId != null,
     organizationId: channel.organizationId ?? null,
     createdAt: channel.createdAt?.toISOString?.() ?? null,
     updatedAt: channel.updatedAt?.toISOString?.() ?? null,

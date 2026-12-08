@@ -98,4 +98,16 @@ describe('GET /api/communication_channels/channels/[id]', () => {
     expect(body.recipientFormat).toBe('email')
     expect(body.status).toBe('error')
   })
+
+  it.each([
+    ['a shared channel', null, false],
+    ['the caller\'s own channel', userId, true],
+  ])('reports isPersonal for %s', async (_label, owner, expected) => {
+    findOneWithDecryptionMock.mockResolvedValue(channel({ userId: owner }))
+    getChannelAdapterMock.mockReturnValue(undefined)
+    const { status, body } = await detail()
+    expect(status).toBe(200)
+    expect(body.isPersonal).toBe(expected)
+    expect(body).not.toHaveProperty('userId')
+  })
 })

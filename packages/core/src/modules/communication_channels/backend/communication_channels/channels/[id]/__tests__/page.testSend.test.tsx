@@ -3,8 +3,10 @@
  */
 
 // The channel detail page only offers "Test send" for an active, connected
-// channel — the route answers 409 otherwise — and passes the provider's
-// recipient format down so a provider-native channel may omit the recipient.
+// channel — the route answers 409 otherwise — and only to a caller the route
+// would let through: `connect_user_channel`, plus `manage` for a shared channel.
+// It passes the provider's recipient format down so a provider-native channel
+// may omit the recipient.
 
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -16,6 +18,15 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: string) => dict[key] ?? fallback ?? key
   return { useT: () => translate }
 })
+
+const adminFeatures = ['communication_channels.view', 'communication_channels.connect_user_channel', 'communication_channels.manage']
+const employeeFeatures = ['communication_channels.view', 'communication_channels.connect_user_channel']
+let mockGrantedFeatures: string[] = adminFeatures
+let mockAccessLoading = false
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isLoading: mockAccessLoading }),
+}))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
@@ -61,7 +72,11 @@ function mockDetail(overrides: Record<string, unknown>) {
 }
 
 describe('ChannelDetailPage test send control', () => {
-  beforeEach(() => apiCallMock.mockReset())
+  beforeEach(() => {
+    apiCallMock.mockReset()
+    mockGrantedFeatures = adminFeatures
+    mockAccessLoading = false
+  })
 
   it('offers Test send for an active, connected channel', async () => {
     mockDetail({})
@@ -93,5 +108,40 @@ describe('ChannelDetailPage test send control', () => {
     render(<ChannelDetailPage params={{ id: 'channel-1' }} />)
     await screen.findByRole('button', { name: 'Send test message' })
     expect(screen.getByLabelText('Recipient')).toHaveAttribute('placeholder', 'name@example.com')
+  })
+
+  it.each([
+    ['a shared channel without manage', employeeFeatures, { isPersonal: false }],
+    ['a channel whose response omits isPersonal, without manage', employeeFeatures, { isPersonal: undefined }],
+    ['a caller without connect_user_channel', ['communication_channels.view', 'communication_channels.manage'], { isPersonal: false }],
+    ['a caller without connect_user_channel on their own channel', ['communication_channels.view'], { isPersonal: true }],
+  ])('hides Test send for %s', async (_label, features, overrides) => {
+    mockGrantedFeatures = features
+    mockDetail(overrides)
+    render(<ChannelDetailPage params={{ id: 'channel-1' }} />)
+    await screen.findByText('Discord QA')
+    expect(screen.queryByTestId('channel-test-send')).not.toBeInTheDocument()
+  })
+
+  it('hides Test send while the caller features are still loading', async () => {
+    mockAccessLoading = true
+    mockDetail({})
+    render(<ChannelDetailPage params={{ id: 'channel-1' }} />)
+    await screen.findByText('Discord QA')
+    expect(screen.queryByTestId('channel-test-send')).not.toBeInTheDocument()
+  })
+
+  it('offers Test send on the caller\'s own channel without manage', async () => {
+    mockGrantedFeatures = employeeFeatures
+    mockDetail({ isPersonal: true })
+    render(<ChannelDetailPage params={{ id: 'channel-1' }} />)
+    expect(await screen.findByRole('button', { name: 'Send test message' })).toBeInTheDocument()
+  })
+
+  it('honours a wildcard grant', async () => {
+    mockGrantedFeatures = ['communication_channels.*']
+    mockDetail({ isPersonal: false })
+    render(<ChannelDetailPage params={{ id: 'channel-1' }} />)
+    expect(await screen.findByRole('button', { name: 'Send test message' })).toBeInTheDocument()
   })
 })

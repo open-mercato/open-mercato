@@ -1207,12 +1207,17 @@ rule 3), and no variant should be considered done without it.
   (Discord) may leave the recipient empty, in which case the request body omits `to`; an `email`
   channel requires it. A HTTP 200 carrying `status: 'failed'` is rendered as a failure with the
   provider's error, never as a success.
-- `GET /channels/{id}` gained two additive response fields, `status` and `recipientFormat`
+- `GET /channels/{id}` gained additive response fields `status` and `recipientFormat`
   (adapter-declared, falling back to the stored capabilities snapshot, then `'email'`) — additive
   under `BACKWARD_COMPATIBILITY.md` Cat. 7. The `test-send` request contract is unchanged.
-- Coverage is unit-level (component, page, detail route). A browser/integration case driving the
-  control against a seeded channel was not added: it would run only under
-  `OM_ENABLE_TEST_CHANNEL_SEEDING`, which is set nowhere in CI.
+- The control is shown only to a caller the route would let through: `connect_user_channel`, plus
+  `communication_channels.manage` for a shared channel (`assertCanManageChannel`). The default
+  `employee` role therefore sees it on its own channel only. To tell the two apart, `GET
+  /channels/{id}` also gained an additive `isPersonal` flag (the owner id itself is not exposed).
+- Coverage: component, page and detail-route unit tests, plus `TC-CHANNEL-TEST-SEND-001`, which
+  stubs the channel detail, health and `test-send` responses in the browser (no seeding, nothing
+  sent) and covers a sent and a failed result, the omitted `to` for an empty recipient, the hidden
+  control for a channel that is not connected, and the `employee` gating on shared vs own channels.
 
 ### 2026-10-29 — Bound public signed interaction bodies (#7241)
 
