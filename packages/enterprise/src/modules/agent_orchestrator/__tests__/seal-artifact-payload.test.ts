@@ -79,9 +79,9 @@ describe('sealArtifactPayload', () => {
     const FILE_REF = { entityId: 'agent_orchestrator:agent_run_artifact', field: 'caption' }
     const originalToggle = process.env.TENANT_DATA_ENCRYPTION
 
-    async function executeModulePolicy(_sql: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
-      const entityId = params[0]
-      return defaultEncryptionMaps.filter((map) => map.entityId === entityId).map((map) => ({
+    async function executeModulePolicy(sql: string, params: unknown[]): Promise<Array<Record<string, unknown>>> {
+      const entityId = /entity_id = \?/.test(sql) ? params[0] : null
+      return defaultEncryptionMaps.filter((map) => entityId === null || map.entityId === entityId).map((map) => ({
         entity_id: map.entityId,
         tenant_id: null,
         organization_id: null,
