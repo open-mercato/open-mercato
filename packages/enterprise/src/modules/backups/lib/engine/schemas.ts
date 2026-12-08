@@ -49,7 +49,7 @@ export type Manifest = z.infer<typeof manifestSchema>
 export type BackupIndex = z.infer<typeof indexSchema>
 export type Chunk = z.infer<typeof chunkSchema>
 
-export const preparedBackupSchema = z.object({ backupId: z.string().uuid(), startedAt: z.string(), recipients: z.array(z.string()), encryption: z.boolean(), chunkSizeBytes: z.number(), index: indexSchema }).strict()
+export const preparedBackupSchema = z.object({ backupId: z.string().uuid(), startedAt: z.string(), recipients: z.array(z.string()), encryption: z.boolean(), chunkSizeBytes: z.number(), index: indexSchema, kmsCustodyDigest: digest.optional() }).strict()
 export const backupJournalEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('chunk'), chunk: chunkSchema }).strict(),
   z.object({ kind: z.literal('entity-complete'), entityKey: z.string() }).strict(),

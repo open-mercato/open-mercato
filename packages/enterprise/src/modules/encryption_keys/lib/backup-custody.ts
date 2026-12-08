@@ -1,31 +1,22 @@
 import crypto from 'node:crypto'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import type { BackupKmsCustodyInventory } from '../../../lib/backup-kms-custody'
 import { assertValidDekBytes, buildCanonicalEnvelopeContext } from './context'
 import { DEFAULT_OPERATION_DEADLINE_MS, type EnterpriseEnvelopeAdapter } from './envelope-runtime'
 import { EnterpriseKmsError, requireEnterpriseKmsEnabled } from './errors'
 import { runKmsRewrap } from './rewrap'
 import type { EnterpriseKeyStore } from './store'
 
-export type BackupKmsCustodyInventory = {
-  schemaVersion: 1
-  deploymentNamespace: string
-  bindingEpoch: number
-  activeDriverId: string
-  activeProfileId: string | null
-  drivers: string[]
-  wrapFormats: string[]
-  kekRefs: string[]
-  scopeCount: number
-  envelopeCount: number
-  /** SHA-256 hex digest over canonical binding + sorted envelope metadata and wrapped-blob hashes (ZERO plaintext DEKs). */
-  inventoryDigest: string
-}
+export type { BackupKmsCustodyInventory } from '../../../lib/backup-kms-custody'
+
+type CustodyStore = Pick<EnterpriseKeyStore, 'getBinding' | 'listScopes' | 'listAllEnvelopes'>
 
 export type VerifyRestoredCustodyOptions = {
-  store: EnterpriseKeyStore
+  store: CustodyStore
   expectedCustody: BackupKmsCustodyInventory
   /** Read-only source unwrap adapters keyed by driverId (needs ONLY decrypt/unwrap permission). */
-  adaptersByDriver: ReadonlyMap<string, EnterpriseEnvelopeAdapter>
+  adaptersByDriver?: ReadonlyMap<string, EnterpriseEnvelopeAdapter>
+  resolveAdapter?: (reference: { driverId: string; profileId: string; settingsRevision: string }) => Promise<EnterpriseEnvelopeAdapter>
   /** Optional sample encrypted payloads per logicalKeyId to prove end-to-end decryptability. */
   sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string>>
   operationDeadlineMs?: number
@@ -51,10 +42,13 @@ function sha256Hex(value: Buffer | string): string {
  * zero KMS unwrap permissions and zero plaintext key material touches backup manifests.
  */
 export async function buildBackupKmsCustodyInventory(
-  store: EnterpriseKeyStore,
+  store: CustodyStore,
 ): Promise<BackupKmsCustodyInventory | null> {
   const binding = await store.getBinding()
-  if (!binding || binding.status === 'unadopted' || !binding.driverId) return null
+  if (!binding || binding.status === 'unadopted') return null
+  if (binding.status !== 'active' || !binding.driverId || !binding.profileId) {
+    throw new EnterpriseKmsError('custody_unverified', '[internal] The KMS binding is fenced or incomplete.')
+  }
 
   const scopes = await store.listScopes(binding.deploymentNamespace)
   const envelopes = await store.listAllEnvelopes(binding.deploymentNamespace)
@@ -72,6 +66,8 @@ export async function buildBackupKmsCustodyInventory(
       deploymentNamespace: binding.deploymentNamespace,
       driverId: binding.driverId,
       profileId: binding.profileId,
+      settingsRevision: binding.settingsRevision,
+      allowedKekRefs: [...binding.allowedKekRefs].sort(compareStrings),
       epoch: binding.epoch,
     },
     scopes: scopes.map((scope) => ({
@@ -82,11 +78,14 @@ export async function buildBackupKmsCustodyInventory(
       activeWrapperRevision: scope.activeWrapperRevision,
     })),
     envelopes: retainedEnvelopes.map((env) => ({
+      scopeKind: env.scopeKind,
       logicalKeyId: env.logicalKeyId,
       generation: env.generation,
       wrapperRevision: env.wrapperRevision,
       driverId: env.driverId,
       profileId: env.profileId,
+      settingsRevision: env.settingsRevision,
+      bindingEpoch: env.bindingEpoch,
       kekRef: env.kekRef,
       wrapFormat: env.wrapFormat,
       contextDigest: env.contextDigest,
@@ -139,6 +138,13 @@ export async function verifyRestoredKmsCustody(
     || !crypto.timingSafeEqual(expectedDigestBuf, actualDigestBuf)
     || actual.deploymentNamespace !== options.expectedCustody.deploymentNamespace
     || actual.bindingEpoch !== options.expectedCustody.bindingEpoch
+    || actual.activeDriverId !== options.expectedCustody.activeDriverId
+    || actual.activeProfileId !== options.expectedCustody.activeProfileId
+    || actual.scopeCount !== options.expectedCustody.scopeCount
+    || actual.envelopeCount !== options.expectedCustody.envelopeCount
+    || JSON.stringify(actual.drivers) !== JSON.stringify(options.expectedCustody.drivers)
+    || JSON.stringify(actual.wrapFormats) !== JSON.stringify(options.expectedCustody.wrapFormats)
+    || JSON.stringify(actual.kekRefs) !== JSON.stringify(options.expectedCustody.kekRefs)
   ) {
     throw new EnterpriseKmsError(
       'custody_unverified',
@@ -148,13 +154,16 @@ export async function verifyRestoredKmsCustody(
 
   const scopes = await options.store.listScopes(actual.deploymentNamespace)
   const envelopes = await options.store.listAllEnvelopes(actual.deploymentNamespace)
-  const activeEnvelopes = envelopes.filter((e) => e.status === 'active')
-
-  let verifiedScopes = 0
+  const retainedEnvelopes = envelopes.filter((envelope) => envelope.status === 'active' || envelope.status === 'historical')
+  const activeScopes = scopes.filter((scope) => scope.status === 'active')
+  const verifiedScopes = new Set<string>()
   let verifiedEnvelopes = 0
 
-  for (const envelope of activeEnvelopes) {
-    const adapter = options.adaptersByDriver.get(envelope.driverId)
+  const activeScopesById = new Map(activeScopes.map((scope) => [scope.id, scope]))
+  for (const envelope of retainedEnvelopes) {
+    const adapter = options.resolveAdapter
+      ? await options.resolveAdapter(envelope)
+      : options.adaptersByDriver?.get(envelope.driverId)
     if (!adapter) {
       throw new EnterpriseKmsError(
         'custody_unverified',
@@ -193,25 +202,34 @@ export async function verifyRestoredKmsCustody(
     } finally {
       clearTimeout(timer)
     }
-    assertValidDekBytes(dekBytes)
-    verifiedEnvelopes += 1
-
-    const samples = options.sampleCiphertexts?.get(envelope.logicalKeyId)
-    if (samples?.length) {
-      const dekBase64 = dekBytes.toString('base64')
-      for (const ciphertext of samples) {
-        if (decryptWithAesGcm(ciphertext, dekBase64) === null) {
-          throw new EnterpriseKmsError(
-            'custody_unverified',
-            '[internal] Restored application ciphertext failed authenticated decrypt under restored DEK.',
-          )
+    try {
+      assertValidDekBytes(dekBytes)
+      verifiedEnvelopes += 1
+      const scope = activeScopesById.get(envelope.scopeId)
+      if (
+        envelope.status === 'active' && scope
+        && envelope.scopeKind === scope.scopeKind
+        && envelope.logicalKeyId === scope.logicalKeyId
+        && envelope.generation === scope.activeGeneration
+        && envelope.wrapperRevision === scope.activeWrapperRevision
+      ) {
+        const samples = options.sampleCiphertexts?.get(scope.logicalKeyId) ?? []
+        for (const ciphertext of samples) {
+          if (decryptWithAesGcm(ciphertext, dekBytes.toString('base64')) === null) {
+            throw new EnterpriseKmsError(
+              'custody_unverified',
+              '[internal] Restored application ciphertext failed authenticated decrypt under restored DEK.',
+            )
+          }
         }
+        verifiedScopes.add(scope.id)
       }
+    } finally {
+      dekBytes.fill(0)
     }
   }
 
-  verifiedScopes = scopes.filter((s) => s.status === 'active').length
-  if (verifiedEnvelopes < verifiedScopes) {
+  if (verifiedScopes.size !== activeScopes.length) {
     throw new EnterpriseKmsError(
       'custody_unverified',
       '[internal] Not every active restored encryption scope had a verified DEK envelope.',
@@ -222,7 +240,7 @@ export async function verifyRestoredKmsCustody(
     status: 'passed',
     deploymentNamespace: actual.deploymentNamespace,
     bindingEpoch: actual.bindingEpoch,
-    verifiedScopes,
+    verifiedScopes: verifiedScopes.size,
     verifiedEnvelopes,
     quarantineReleasable: true,
   }
