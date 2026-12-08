@@ -9,6 +9,7 @@ import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActi
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupRunStatusBadge, BackupVerifyStatusBadge } from './BackupStatusBadge'
 import { formatBytes, formatUtcTimestamp } from './format'
+import type { BackupStorageMode } from '@open-mercato/shared/lib/backups/storage-driver'
 import type { BackupRunDto } from './types'
 
 interface BackupHistoryTableProps {
@@ -18,6 +19,8 @@ interface BackupHistoryTableProps {
   loadingMore: boolean
   canManage: boolean
   busyRunId: string | null
+  activeProviderId?: string | null
+  activeTargetMode?: BackupStorageMode | null
   onLoadMore: () => void
   onVerify: (run: BackupRunDto) => void
   onResume: (run: BackupRunDto) => void
@@ -32,6 +35,8 @@ export function BackupHistoryTable({
   loadingMore,
   canManage,
   busyRunId,
+  activeProviderId,
+  activeTargetMode,
   onLoadMore,
   onVerify,
   onResume,
@@ -89,6 +94,32 @@ export function BackupHistoryTable({
             ) : null}
           </div>
         ),
+      },
+      {
+        id: 'provider',
+        header: t('backups.ui.history.columns.provider', 'Provider'),
+        cell: ({ row }) => {
+          const isForeign = row.original.matchesActiveTarget === false
+          const providerId = row.original.storageProviderId
+          return (
+            <div className="flex flex-col gap-0.5">
+              {providerId ? (
+                <span className="font-mono text-xs text-foreground">{providerId}</span>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  {isForeign
+                    ? t('backups.ui.history.previousTarget', 'Previous target')
+                    : '—'}
+                </span>
+              )}
+              {isForeign && providerId ? (
+                <span className="text-xs text-muted-foreground">
+                  {t('backups.ui.history.previousTarget', 'Previous target')}
+                </span>
+              ) : null}
+            </div>
+          )
+        },
       },
       {
         id: 'consistency',
@@ -203,10 +234,23 @@ export function BackupHistoryTable({
         </div>
       ) : null}
 
-      <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-        {t(
-          'backups.ui.history.restoreHint',
-          'Restore: mercato-backup restore --artifact <path> --target-service <service> (see operator guide). No restore over HTTP.',
+      <div
+        className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        data-testid="backups-restore-hint"
+      >
+        {activeTargetMode === 'remote' && activeProviderId ? (
+          <span>
+            {t(
+              'backups.ui.history.restoreHintRemote',
+              'Restore: OM_BACKUP_STORAGE_PROVIDER={providerId} mercato-backup restore --artifact-id <BACKUP_ID> --target-service <service> (see operator guide). No restore over HTTP.',
+              { providerId: activeProviderId },
+            )}
+          </span>
+        ) : (
+          t(
+            'backups.ui.history.restoreHint',
+            'Restore: mercato-backup restore --artifact <path> --target-service <service> (see operator guide). No restore over HTTP.',
+          )
         )}
       </div>
     </section>
