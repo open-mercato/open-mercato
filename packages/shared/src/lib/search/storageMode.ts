@@ -13,7 +13,7 @@ export const LEGACY_SHADOW_STORAGE_MODE_TTL_MS = 5_000
 
 const STORAGE_MODE_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-storage-mode-cache')
 
-const SCHEMA_MISMATCH_PG_CODES = new Set(['42883', '42703', '22P02', '42804'])
+const SCHEMA_MISMATCH_PG_CODES = new Set(['42883', '42703', '42804'])
 
 type StorageModeCacheEntry = {
   mode: SearchTokenStorageMode
@@ -67,6 +67,11 @@ export function isSearchTokenSchemaMismatchError(
   const code = readPgErrorCode(error)
   if (code === null) return false
   if (SCHEMA_MISMATCH_PG_CODES.has(code)) return true
+  // Invalid text representation (`22P02`) occurs when a legacy query sends `text`
+  // hashes/entity_types/fields against a table that just swapped to `compact_v2`
+  // (`bigint`/`smallint`/`uuid`). When already in `compact_v2`, `22P02` reflects a
+  // caller/query input error (e.g. malformed UUID), not a schema flip.
+  if (code === '22P02' && cachedMode !== 'compact_v2') return true
   // During `legacy_v1_with_shadow`, a concurrent `search-tokens:swap` renames
   // `search_tokens_v2` -> `search_tokens`, so an in-flight dual-write/delete sees 42P01.
   if (code === '42P01' && cachedMode === 'legacy_v1_with_shadow') return true
@@ -129,7 +134,7 @@ export async function detectSearchTokenStorageMode(
           join pg_catalog.pg_attribute a on a.attrelid = c.oid
           where n.nspname = current_schema()
             and c.relname = 'search_tokens'
-            and c.relkind = 'r'
+            and c.relkind in ('r', 'p')
             and a.attname = 'token_hash'
             and not a.attisdropped
           limit 1
@@ -140,7 +145,7 @@ export async function detectSearchTokenStorageMode(
           join pg_catalog.pg_namespace n on n.oid = c.relnamespace
           where n.nspname = current_schema()
             and c.relname = 'search_tokens_v2'
-            and c.relkind = 'r'
+            and c.relkind in ('r', 'p')
         ) as has_shadow
     `.execute(db)
 
@@ -156,15 +161,22 @@ export async function detectSearchTokenStorageMode(
       return 'compact_v2'
     }
   } catch (error) {
-    logger.warn('Failed to probe search_tokens storage mode; defaulting to compact_v2', { err: error })
+    const inTransaction = db.isTransaction === true
+    logger.warn(
+      inTransaction
+        ? 'Failed to probe search_tokens storage mode inside transaction; rethrowing'
+        : 'Failed to probe search_tokens storage mode; defaulting to compact_v2',
+      { err: error },
+    )
     try {
       reportTelemetryError(error, {
         module: 'search',
         code: 'search.storage_mode_probe_failed',
       })
     } catch {
-      // Telemetry faults must never break the compact_v2 fallback return.
+      // Telemetry faults must never mask database errors or break the fallback return.
     }
+    if (inTransaction) throw error
     return 'compact_v2'
   }
 
@@ -198,6 +210,7 @@ export async function withSearchTokenStorageModeRetry<T>(
     invalidateAllSearchTokenSchemaCaches()
     if (db.isTransaction) throw error
     const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+    if (nextMode === mode) throw error
     return operation(nextMode)
   }
 }
