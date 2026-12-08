@@ -537,7 +537,7 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(getEncryptedFieldNames).toHaveBeenCalledWith(
       'customers:customer_person_profile',
       tenantId,
-      null,
+      orgId,
       { ignoreRuntimeHealth: true },
     )
     expect(replaceSingleSpy).toHaveBeenCalledTimes(1)
@@ -672,5 +672,79 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(offBatchPayload.encryptedFields).toBeInstanceOf(Set)
     expect(offBatchPayload.encryptedFields!.size).toBe(0)
     expect(offBatchPayload.multilineCustomFields?.has('cf:secret_note')).toBe(true)
+  })
+
+  it('preserves org-scoped encrypted custom fields and org-scoped encryption_maps without cross-org leakage (#11995)', async () => {
+    const tenantId = '00000000-0000-4000-8000-000000000099'
+    const orgA = '00000000-0000-4000-8000-0000000000a1'
+    const orgB = '00000000-0000-4000-8000-0000000000b2'
+    const recordIdA = '00000000-0000-4000-8000-000000000071'
+    const recordIdB = '00000000-0000-4000-8000-000000000072'
+
+    const getEncryptedFieldNames = jest.fn(async (_entityId: string, _tenantId: string | null | undefined, organizationId?: string | null) => {
+      return organizationId === orgA ? ['first_name', 'org_a_secret'] : ['first_name']
+    })
+    const replaceBatchSpy = jest
+      .spyOn(searchTokensModule, 'replaceSearchTokensForBatch')
+      .mockResolvedValue(undefined)
+
+    const { db } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "custom_field_defs"')) {
+        return [
+          {
+            key: 'org_secret',
+            kind: 'text',
+            config_json: { encrypted: true },
+            organization_id: orgA,
+            tenant_id: tenantId,
+            updated_at: new Date('2026-01-01T00:00:00.000Z'),
+          },
+        ]
+      }
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db, {
+      encryptionService: { getEncryptedFieldNames } as never,
+    })
+
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    await strategy.bulkIndex([
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId: recordIdA,
+        tenantId,
+        organizationId: orgA,
+        fields: { first_name: 'Ada', org_a_secret: 'classified', cf_org_secret: 'org-a-only' },
+      },
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId: recordIdB,
+        tenantId,
+        organizationId: orgB,
+        fields: { first_name: 'Bob', org_a_secret: 'plain-in-b', cf_org_secret: 'plain-in-b' },
+      },
+    ])
+
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith(
+      'customers:customer_person_profile',
+      tenantId,
+      orgA,
+      { ignoreRuntimeHealth: true },
+    )
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith(
+      'customers:customer_person_profile',
+      tenantId,
+      orgB,
+      { ignoreRuntimeHealth: true },
+    )
+
+    const payloads = replaceBatchSpy.mock.calls[0]![1]
+    const payloadA = payloads.find((p) => p.recordId === recordIdA)!
+    const payloadB = payloads.find((p) => p.recordId === recordIdB)!
+    expect(payloadA.encryptedFields?.has('org_a_secret')).toBe(true)
+    expect(payloadA.encryptedFields?.has('cf:org_secret')).toBe(true)
+    expect(payloadB.encryptedFields?.has('org_a_secret')).toBe(false)
+    expect(payloadB.encryptedFields?.has('cf:org_secret')).toBe(false)
   })
 })

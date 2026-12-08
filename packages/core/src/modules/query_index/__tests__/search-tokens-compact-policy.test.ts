@@ -203,6 +203,49 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       candidateDoc: { lifecycle_stage: 'vip' },
     })
     expect(resolvedCamel?.has('lifecycle_stage')).toBe(true)
+
+    // Organization-scoped encryption_maps are resolved when organizationId is provided (and parent entity inherits it).
+    const orgEncryption = {
+      getEncryptedFieldNames: jest.fn(async (_entity: string, _tenant: string | null | undefined, orgId?: string | null) =>
+        orgId === ORG_ID ? ['org_secret'] : []),
+    }
+    const resolvedOrg = await resolveEncryptedFieldsForTokenPolicy({
+      entityType: 'customers:customer_person_profile',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      encryption: orgEncryption,
+    })
+    expect(orgEncryption.getEncryptedFieldNames).toHaveBeenCalledWith(
+      'customers:customer_person_profile',
+      TENANT_ID,
+      ORG_ID,
+      { ignoreRuntimeHealth: true },
+    )
+    expect(orgEncryption.getEncryptedFieldNames).toHaveBeenCalledWith(
+      'customers:customer_entity',
+      TENANT_ID,
+      ORG_ID,
+      { ignoreRuntimeHealth: true },
+    )
+    expect(resolvedOrg?.has('org_secret')).toBe(true)
+
+    // buildCompactSearchTokenRows rejects a plaintext token when given an encrypted-domain single key material.
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: null }, { env: process.env })
+    expect(() =>
+      buildCompactSearchTokenRows(
+        {
+          entityType: 'customers:customer_entity',
+          recordId: RECORD_UUID,
+          tenantId: null,
+          organizationId: null,
+          doc: { notes: 'public text' },
+          encryptedFields: new Set(),
+        },
+        keySet.encrypted,
+        1,
+        new Map([['notes', 1]]),
+      ),
+    ).toThrow(/plaintext fields cannot use an encrypted-domain key/i)
   })
 
   it('tokenizes longTextFields and multiline custom fields whole-word by default and allows OM_SEARCH_LONG_TEXT_PARTIALS opt-in', () => {

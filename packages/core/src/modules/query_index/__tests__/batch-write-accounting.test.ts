@@ -457,6 +457,27 @@ describe('upsertIndexBatch write accounting (GSM-266)', () => {
     expect(mockResolveEncryptedFields.mock.calls.map((call) => call[0].tenantId).sort()).toEqual(['tenant-1', 'tenant-2'])
   })
 
+  it('caches and forwards distinct organizationId scopes to resolveEncryptedFieldsForTokenPolicy within a tenant (#11995)', async () => {
+    const fake = createFakeDb()
+    mockResolveEncryptedFields.mockImplementation(async (params) => (
+      params.organizationId === 'org-a' ? new Set(['org_secret']) : new Set()
+    ))
+
+    const rows: AnyRow[] = [
+      { id: '1', title: 'one', organization_id: 'org-a', tenant_id: 'tenant-1' },
+      { id: '2', title: 'two', organization_id: 'org-a', tenant_id: 'tenant-1' },
+      { id: '3', title: 'three', organization_id: 'org-b', tenant_id: 'tenant-1' },
+    ]
+
+    await upsertIndexBatch(fake.db, 'example:todo', rows, {})
+
+    expect(mockResolveEncryptedFields).toHaveBeenCalledTimes(2)
+    expect(mockResolveEncryptedFields.mock.calls.map((call) => call[0].organizationId).sort()).toEqual(['org-a', 'org-b'])
+    const payloads = mockReplaceSearchTokens.mock.calls.at(-1)?.[1] ?? []
+    expect(payloads.find((p) => p.recordId === '1')?.encryptedFields?.has('org_secret')).toBe(true)
+    expect(payloads.find((p) => p.recordId === '3')?.encryptedFields?.has('org_secret')).toBe(false)
+  })
+
   it('propagates null encryptedFields and records token failure when replaceSearchTokensForBatch fails closed (#11995)', async () => {
     const fake = createFakeDb()
     mockResolveEncryptedFields.mockResolvedValueOnce(null)

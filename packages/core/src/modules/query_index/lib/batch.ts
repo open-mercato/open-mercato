@@ -530,13 +530,17 @@ export async function upsertIndexBatch(
   }
 
   const tenantEncryptedFieldsCache = new Map<string, Promise<Set<string> | null>>()
-  const resolveBaseEncryptedFields = (tenantId: string | null): Promise<Set<string> | null> => {
-    const cacheKey = tenantId ?? '__null__'
+  const resolveBaseEncryptedFields = (
+    tenantId: string | null,
+    organizationId: string | null,
+  ): Promise<Set<string> | null> => {
+    const cacheKey = `${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
     const cached = tenantEncryptedFieldsCache.get(cacheKey)
     if (cached) return cached
     const pending = resolveEncryptedFieldsForTokenPolicy({
       entityType,
       tenantId,
+      organizationId,
       encryption: options.encryptionService,
     })
     tenantEncryptedFieldsCache.set(cacheKey, pending)
@@ -549,7 +553,7 @@ export async function upsertIndexBatch(
   }
 
   const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {
-    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id)
+    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id, payload.organization_id)
     const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
     let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
       ? null

@@ -829,16 +829,17 @@ async function loadBackfillDocsForChunk(params: {
       }
     }
 
-    const tenantCacheKey = tenantId ?? '__null__'
-    let baseEncryptedFields = encryptedFieldsByTenant.get(tenantCacheKey)
+    const scopeCacheKey = `${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
+    let baseEncryptedFields = encryptedFieldsByTenant.get(scopeCacheKey)
     if (baseEncryptedFields === undefined) {
       baseEncryptedFields = await resolveEncryptedFieldsForTokenPolicy({
         entityType: target.entityType,
         tenantId,
+        organizationId,
         encryption,
         policy,
       })
-      encryptedFieldsByTenant.set(tenantCacheKey, baseEncryptedFields)
+      encryptedFieldsByTenant.set(scopeCacheKey, baseEncryptedFields)
     }
 
     let mergedEncryptedFields: Set<string> | null
@@ -969,15 +970,18 @@ async function backfillLockedCandidateBatch(params: {
 
   const prewarmedEncryptedFields = new Map<string, Set<string> | null>()
   const prewarmedKeySetsByTenant = new Map<string, SearchTokenKeySet>()
-  for (const tenantId of prewarmTenantIds) {
-    const scopeKey = tenantId ?? '__null__'
+  for (const [scopeKey, { tenantId, organizationId }] of prewarmScopes.entries()) {
     const resolvedFields = await resolveEncryptedFieldsForTokenPolicy({
       entityType: target.entityType,
       tenantId,
+      organizationId,
       encryption,
       policy,
     })
     prewarmedEncryptedFields.set(scopeKey, resolvedFields)
+  }
+  for (const tenantId of prewarmTenantIds) {
+    const scopeKey = tenantId ?? '__null__'
     if (encryption && tenantId !== null && typeof encryption.getReadDeks === 'function') {
       try {
         await encryption.getReadDeks(tenantId)

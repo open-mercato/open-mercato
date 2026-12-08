@@ -634,6 +634,7 @@ export async function reindexSearchTokensForRecord(
   const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
     entityType: args.entityType,
     tenantId: args.tenantId ?? null,
+    organizationId: args.organizationId ?? null,
     encryption,
     encryptedCustomFields,
     candidateDoc: searchDoc,

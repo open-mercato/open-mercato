@@ -98,6 +98,7 @@ export type EncryptionFieldNameLookup = Pick<TenantDataEncryptionService, 'getEn
 export async function resolveEncryptedFieldsForTokenPolicy(params: {
   entityType: string
   tenantId: string | null
+  organizationId?: string | null
   encryption?: EncryptionFieldNameLookup
   encryptedCustomFields?: ReadonlySet<string> | null
   policy?: ResolvedEntitySearchFieldPolicy
@@ -120,8 +121,9 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   if (!encryption || typeof encryption.getEncryptedFieldNames !== 'function') {
     return null
   }
+  const organizationId = params.organizationId ?? null
   try {
-    const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, null, {
+    const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, organizationId, {
       ignoreRuntimeHealth: true,
     })
     for (const field of ownFields) {
@@ -132,7 +134,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     }
     const parentEntityId = policy.tokenParentSource?.entityId
     if (parentEntityId && parentEntityId !== params.entityType) {
-      const parentFields = await encryption.getEncryptedFieldNames(parentEntityId, params.tenantId, null, {
+      const parentFields = await encryption.getEncryptedFieldNames(parentEntityId, params.tenantId, organizationId, {
         ignoreRuntimeHealth: true,
       })
       for (const field of parentFields) {
@@ -608,6 +610,9 @@ export function buildCompactSearchTokenRows(
     } else {
       if (domain === 'encrypted' && keySetOrMaterial.domain !== 'encrypted') {
         throw new Error('[internal] Compact search token hashing for encrypted fields requires SearchTokenKeySet')
+      }
+      if (domain === 'plaintext' && keySetOrMaterial.domain === 'encrypted') {
+        throw new Error('[internal] Compact search token hashing for plaintext fields cannot use an encrypted-domain key')
       }
       keyMaterial = keySetOrMaterial
     }

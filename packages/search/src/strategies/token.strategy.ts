@@ -702,7 +702,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       '@open-mercato/shared/lib/search/fieldPolicy'
     )
 
-    const cfKeysByEntity = new Map<string, { keys: Set<string>; tenantIds: Set<string> }>()
+    const cfKeysByEntity = new Map<string, { keys: Set<string>; tenantIds: Set<string>; organizationIds: Set<string> }>()
     for (const record of records) {
       if (!record.doc) continue
       for (const key of Object.keys(record.doc)) {
@@ -711,11 +711,12 @@ export class TokenSearchStrategy implements SearchStrategy {
         if (!bare) continue
         let bucket = cfKeysByEntity.get(record.entityType)
         if (!bucket) {
-          bucket = { keys: new Set<string>(), tenantIds: new Set<string>() }
+          bucket = { keys: new Set<string>(), tenantIds: new Set<string>(), organizationIds: new Set<string>() }
           cfKeysByEntity.set(record.entityType, bucket)
         }
         bucket.keys.add(bare)
         if (record.tenantId) bucket.tenantIds.add(record.tenantId)
+        if (record.organizationId) bucket.organizationIds.add(record.organizationId)
       }
     }
 
@@ -757,6 +758,7 @@ export class TokenSearchStrategy implements SearchStrategy {
               deletedAt: null,
               updatedAt: row.updated_at ?? null,
             })),
+            { organizationIds: Array.from(bucket.organizationIds) },
           ),
         )
       } catch (error) {
@@ -796,8 +798,12 @@ export class TokenSearchStrategy implements SearchStrategy {
             for (const key of Object.keys(record.doc)) {
               if (!key.startsWith('cf:')) continue
               const bare = key.slice(3)
-              const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
-              const def = selectDefinitionForRecord(definitions, record.organizationId, record.tenantId)
+              const allDefinitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
+              const scopedDefinitions = allDefinitions.filter((entry) =>
+                (entry.tenantId == null || entry.tenantId === record.tenantId)
+                && (entry.organizationId == null || entry.organizationId === record.organizationId),
+              )
+              const def = selectDefinitionForRecord(scopedDefinitions, record.organizationId, record.tenantId)
               if (!def) continue
               const normalizedCf = `cf:${bare.toLowerCase()}`
               if (encryptionEnabled && def.encrypted === true) encryptedCustomFields.add(normalizedCf)
@@ -823,7 +829,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       }
 
       const policy = resolveEntitySearchFieldPolicy(record.entityType)
-      const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}`
+      const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}|${record.organizationId ?? '__null__'}`
       let baseEncrypted: Set<string> | null
       const cached = baseEncryptedCache.get(cacheKey)
       if (cached !== undefined) {
@@ -833,6 +839,7 @@ export class TokenSearchStrategy implements SearchStrategy {
         baseEncrypted = await resolveEncryptedFieldsForTokenPolicy({
           entityType: record.entityType,
           tenantId: record.tenantId,
+          organizationId: record.organizationId,
           encryption: { getEncryptedFieldNames },
           policy,
         })
