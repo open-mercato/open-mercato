@@ -103,7 +103,7 @@ test.describe('TC-CRM-11926: list custom-field definition requests', () => {
           entityId: profile,
           key: fieldKey,
           kind: 'select',
-          configJson: { label: fieldLabel, options: [{ value: label, label: optionLabel }], filterable: true },
+          configJson: { label: fieldLabel, options: [optionLabel], filterable: true },
         },
       })
       expect(definition.ok(), await definition.text()).toBeTruthy()
