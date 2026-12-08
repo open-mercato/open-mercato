@@ -334,6 +334,65 @@ No published throughput or memory guarantee applies to arbitrary deployments. Re
 
 When `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=true` are enabled, superadmins gain an instance-level **Settings → System → Backups** page (`/backend/config/backups`) backed by the same encrypted backup engine facade in queue workers.
 
+### Step-by-step: creating and restoring a backup
+
+#### 1. Create a backup (Admin UI or CLI)
+
+- **Via Admin UI (`Settings → System → Backups`)**:
+  1. Ensure the environment variables below (`OM_BACKUP_RECIPIENTS_FILE`, `OM_BACKUP_SOURCE_SERVICE`, `PGSERVICEFILE`, `PGPASSFILE`, `OM_BACKUP_WORKSPACE`, and either `OM_BACKUP_S3_BUCKET` + credentials or `OM_BACKUP_OUTPUT_DIR`) are provisioned on both the web and worker hosts.
+  2. Click **Back up now**, optionally add a human-readable label (for example `Pre-upgrade 0.10`), and confirm.
+  3. Watch live per-entity progress in the **Current run** card (or top-bar Progress Jobs). Once completed, the new row appears in **History**.
+  4. Optional: open row actions (`⋯`) → **Verify** to run offline cryptographic integrity verification (requires `OM_BACKUP_IDENTITY_FILE`), or **Download manifest** to save the non-secret `manifest.json` and record its `manifestSha256` digest independently.
+- **Via scheduled backups**:
+  1. In the **Schedule** card, toggle **Scheduled backups enabled**, choose a frequency (`Daily`, `Every 12 hours`, `Weekly`, or a 5-field UTC cron with ≥ 1 hour interval), optionally enable **Verify each backup after it completes**, and click **Save schedule**.
+- **Via CLI (standalone, without web app)**:
+  ```sh
+  mercato-backup preflight --source-service source --json
+  mercato-backup create \
+    --source-service source \
+    --output /srv/recovery/output \
+    --workspace /srv/recovery/workspace \
+    --recipients-file /srv/recovery/custody/recipients.txt \
+    --json
+  ```
+  Record the returned `backupId` and `manifestSha256` in a separate trusted record.
+
+#### 2. Restore a backup (CLI-only, isolated target)
+
+Restore is intentionally **never exposed over HTTP** — always run it from the operator CLI against a fresh empty target database (`template0`, matching PostgreSQL major version, encoding, and collation; do not pre-create extensions).
+
+1. **Locate the archive and trusted digest**:
+   - If the backup was stored in a directory target (`OM_BACKUP_OUTPUT_DIR`), the archive path is `<OM_BACKUP_OUTPUT_DIR>/<engineBackupId>`.
+   - If the backup was stored in S3 (`OM_BACKUP_S3_BUCKET`), download the `<prefix>/<engineBackupId>/` prefix to a private (`0700`) staging directory on the recovery host first (for example via `aws s3 sync s3://<bucket>/<prefix>/<engineBackupId> /srv/recovery/staging/<engineBackupId>`).
+   - Take the `manifestSha256` from the run record or your independent creation log (never trust a digest read solely from an untrusted copy of the archive).
+2. **Run restore preflight to verify target isolation and obtain a one-time challenge**:
+   ```sh
+   mercato-backup preflight \
+     --operation restore \
+     --target-service scratch \
+     --artifact /srv/recovery/staging/<BACKUP_ID> \
+     --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+     --identity-file /srv/recovery/custody/identity.txt \
+     --workspace /srv/recovery/workspace \
+     --json
+   ```
+   Inspect the output to verify the target database identity is your empty scratch target (never production), and copy the returned `challenge`.
+3. **Execute the encrypted restore into quarantine**:
+   ```sh
+   mercato-backup restore \
+     --target-service scratch \
+     --confirm-target <FRESH_CHALLENGE> \
+     --artifact /srv/recovery/staging/<BACKUP_ID> \
+     --trusted-manifest-sha256 <TRUSTED_MANIFEST_SHA256> \
+     --identity-file /srv/recovery/custody/identity.txt \
+     --workspace /srv/recovery/workspace \
+     --json
+   ```
+   By default, `restore` authenticates every chunk against `TRUSTED_MANIFEST_SHA256` before writing, loads schema + table chunks + sequences inside tracked transactions, and leaves the restored database quarantined (`promotionReady: false`) for operator verification.
+4. **Verify and cut over manually**:
+   - Optionally run `mercato-backup exercise` with `--checks-file` (and `--canary-keys-file` for application field-encryption verification) before promoting.
+   - Ensure the historical application encryption keys (`TENANT_DATA_ENCRYPTION` / KMS Vault keys) are available to the application connecting to the restored database, then perform traffic cutover as a separate operator step.
+
 ### Security boundaries
 
 - **Superadmin only**: `backups.view`, `backups.manage`, and `backups.schedule` are granted to `superadmin` by default.
