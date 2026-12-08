@@ -179,8 +179,14 @@ function deriveAndCacheSearchTokenKey(
   const cacheKey = `${sKey}:${dekFp}`
   const hit = state.byDekFingerprint.get(cacheKey)
   if (hit && hit.expiresAt > now) {
+    state.byDekFingerprint.delete(cacheKey)
+    state.byDekFingerprint.set(cacheKey, hit)
     if (options?.updateScopeWarmCache !== false) {
-      evictExpiredAndCap(state.byScope, resolveKeyCacheMaxEntries(), now)
+      if (state.byScope.has(sKey)) {
+        state.byScope.delete(sKey)
+      } else {
+        evictExpiredAndCap(state.byScope, resolveKeyCacheMaxEntries(), now)
+      }
       state.byScope.set(sKey, { material: hit.material, expiresAt: hit.expiresAt })
     }
     return copyKeyMaterial(hit.material)
@@ -189,10 +195,18 @@ function deriveAndCacheSearchTokenKey(
   const material = deriveSearchTokenKey(dekBytes, normalizedScope)
   const expiresAt = now + SEARCH_TOKEN_KEY_CACHE_TTL_MS
   const maxEntries = resolveKeyCacheMaxEntries()
-  evictExpiredAndCap(state.byDekFingerprint, maxEntries, now)
+  if (state.byDekFingerprint.has(cacheKey)) {
+    state.byDekFingerprint.delete(cacheKey)
+  } else {
+    evictExpiredAndCap(state.byDekFingerprint, maxEntries, now)
+  }
   state.byDekFingerprint.set(cacheKey, { material, expiresAt })
   if (options?.updateScopeWarmCache !== false) {
-    evictExpiredAndCap(state.byScope, maxEntries, now)
+    if (state.byScope.has(sKey)) {
+      state.byScope.delete(sKey)
+    } else {
+      evictExpiredAndCap(state.byScope, maxEntries, now)
+    }
     state.byScope.set(sKey, { material, expiresAt })
   }
   return copyKeyMaterial(material)
@@ -370,6 +384,27 @@ export function hashSearchTokenCandidates(
  * whenever key material is missing or unavailable — `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`
  * can never disable keyed hashing.
  */
+function isKmsServiceConfigured(kms: KmsService | null | undefined): boolean {
+  if (!kms) return false
+  if (kms.isConfigured?.() === false) return false
+  if (safeDescribeKmsMode(kms) === 'none') return false
+  return true
+}
+
+function resolveTenantKmsConfigured(
+  deps: SearchTokenKeyDeps | undefined,
+  fallbackKms: KmsService | null,
+): boolean {
+  if (deps?.kmsService) return isKmsServiceConfigured(deps.kmsService)
+  if (deps?.encryptionService) {
+    if (typeof deps.encryptionService.isKmsConfigured === 'function') {
+      return deps.encryptionService.isKmsConfigured()
+    }
+    return true
+  }
+  return isKmsServiceConfigured(fallbackKms)
+}
+
 export async function resolveSearchTokenWriteKey(
   scope: { tenantId: string | null },
   deps?: SearchTokenKeyDeps,
@@ -379,7 +414,7 @@ export async function resolveSearchTokenWriteKey(
   if (tenantId !== null) {
     if (isTenantDataEncryptionEnabled()) {
       const kms = deps?.kmsService ?? (!deps?.encryptionService ? createKmsService() : null)
-      const kmsConfigured = kms?.isConfigured?.() !== false
+      const kmsConfigured = resolveTenantKmsConfigured(deps, kms)
       let dek: TenantDek | null = null
       try {
         dek = deps?.encryptionService
@@ -469,13 +504,15 @@ export async function resolveSearchTokenWriteKey(
 export async function resolveSearchTokenReadKeys(
   scope: { tenantId: string | null },
   deps?: SearchTokenKeyDeps,
+  options?: { updateScopeWarmCache?: boolean },
 ): Promise<SearchTokenKeyMaterial[]> {
+  const updateWarmCache = options?.updateScopeWarmCache !== false
   const tenantId = normalizeScopeTenantId(scope.tenantId)
   const normalizedScope = { tenantId }
   if (tenantId !== null) {
     if (isTenantDataEncryptionEnabled()) {
       const kms = deps?.kmsService ?? (!deps?.encryptionService ? createKmsService() : null)
-      const kmsConfigured = kms?.isConfigured?.() !== false
+      const kmsConfigured = resolveTenantKmsConfigured(deps, kms)
       const materials: SearchTokenKeyMaterial[] = []
       let lookupError: unknown
 
@@ -488,7 +525,7 @@ export async function resolveSearchTokenReadKeys(
           if (!dek?.key) continue
           materials.push(
             deriveAndCacheSearchTokenKey(decodeDekBytes(dek), normalizedScope, {
-              updateScopeWarmCache: index === 0,
+              updateScopeWarmCache: updateWarmCache && index === 0,
             }),
           )
         }
@@ -530,7 +567,9 @@ export async function resolveSearchTokenReadKeys(
     if (!currentSecret) {
       throw new EncryptionUnavailableError({ retryAfterSeconds: null })
     }
-    materials.push(deriveAndCacheSearchTokenKey(normalizeSecretToIkm(currentSecret), normalizedScope))
+    materials.push(deriveAndCacheSearchTokenKey(normalizeSecretToIkm(currentSecret), normalizedScope, {
+      updateScopeWarmCache: updateWarmCache,
+    }))
     const oldSecrets = [
       normalizeEnv(process.env.OM_SEARCH_TOKEN_OLD_INSTANCE_KEY),
       normalizeEnv(process.env.LOOKUP_HASH_OLD_PEPPER),

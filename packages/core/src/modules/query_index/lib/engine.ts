@@ -61,12 +61,13 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
   detectSearchTokenStorageMode,
-  invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
   type SearchTokenStorageMode,
 } from '@open-mercato/shared/lib/search/storageMode'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import {
+  clearSearchTokenPresenceCache,
   createSearchTokenAvailability,
   isSearchFilterOp,
   hasSearchFilter,
@@ -661,9 +662,9 @@ export class HybridQueryEngine implements QueryEngine {
     retriedSearchTokenMode: boolean,
   ): Promise<QueryResult<T>> {
     let usedSearchTokens = false
-    let cachedSearchTokenMode: SearchTokenStorageMode | undefined
+    const observedSearchTokenModes = new Set<SearchTokenStorageMode>()
     const recordSearchTokenMode = (mode: SearchTokenStorageMode | undefined): void => {
-      if (mode !== undefined) cachedSearchTokenMode = mode
+      if (mode !== undefined) observedSearchTokenModes.add(mode)
     }
     try {
       const debugEnabled = this.isDebugVerbosity()
@@ -1983,13 +1984,14 @@ export class HybridQueryEngine implements QueryEngine {
       if (
         !retriedSearchTokenMode
         && usedSearchTokens
-        && cachedSearchTokenMode !== undefined
-        && isSearchTokenSchemaMismatchError(err, cachedSearchTokenMode)
+        && observedSearchTokenModes.size > 0
+        && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
         && this.canRetrySearchTokenSchemaMismatch()
       ) {
-        invalidateAllSearchTokenSchemaCaches()
         const nextMode = await detectSearchTokenStorageMode(this.getDb(), { forceRefresh: true })
-        if (nextMode !== cachedSearchTokenMode) {
+        if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
+          clearSearchTokenDictionaryCache()
+          clearSearchTokenPresenceCache()
           return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
         }
       }

@@ -70,6 +70,7 @@ export type WriteKeyService = TenantKeyService & {
   createDek?(keyId: string): Promise<TenantDek | null>
   requireWriteDek?(keyId: string | null | undefined, options?: RequireWriteDekOptions): Promise<TenantDek | null>
   runWithPinnedWriteDek?<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T>
+  isKmsConfigured?(): boolean
 }
 
 /**

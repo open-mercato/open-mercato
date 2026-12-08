@@ -168,7 +168,7 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
       context,
       context.recordIdIsUuid && isSingleOrganization(context)
         ? { recordId: sql.ref(context.recordIdColumn), entityId: sql`entity_id` }
-        : { recordId: sql`${sql.ref(context.recordIdColumn)}::text`, entityId: sql`entity_id::text` },
+        : { recordId: sql`lower(${sql.ref(context.recordIdColumn)}::text)`, entityId: sql`entity_id::text` },
       matchFilters,
       tokens.length === 1 ? null : buildCompactWordSlotHaving(hashesByWord, readKeys.length > 1),
     )

@@ -19,7 +19,7 @@
 
 **Key Points:**
 - On a synthetic 100k-entity multi-tenant benchmark dataset (1.67M records, 1.06M interactions), PostgreSQL's `search_tokens` table consumes **66.44 GB across 202.0M rows — 91% of the entire 68 GB database** — and uses unkeyed `SHA-256(token)` hashes that allow an offline dictionary of 3–4-character strings plus domain vocabulary to reverse **99.4% of rows** without encryption keys, undermining at-rest tenant data encryption on searchable PII fields.
-- This specification combines **tokenization policy reduction** (removing the `search_text` aggregate from `search_tokens`, long-text prefix expansion, plaintext low-cardinality enums, icon/color metadata, duplicate parent copies on customer profiles, and indexer log/job tables), a **compact row + covering index layout** (`token_hash int8`, `entity_id uuid`, `entity_type`/`field`/`key_version smallint`, no surrogate `id` or raw `token` column), and **per-tenant HKDF keyed `HMAC-SHA256 → int8` hashing** into **one single-reindex cutover**.
+- This specification combines **tokenization policy reduction** (removing the `search_text` aggregate from `search_tokens`, long-text prefix expansion, plaintext low-cardinality enums, icon/color metadata, duplicate parent copies on customer profiles, and indexer log/job tables), a **compact row + covering index layout** (`token_hash int8`, `entity_id uuid`, `field integer`, `entity_type`/`key_version smallint`, no surrogate `id` or raw `token` column), and **per-tenant HKDF keyed `HMAC-SHA256 → int8` hashing** into **one single-reindex cutover**.
 - Measured impact on the 100k-entity benchmark dataset: table + index footprint drops **90% (66.44 GB → ~6.7 GB; 202.0M → 32.9M rows)** so the entire token index fits in page cache; steady-state write WAL per record drops **~12×** (and **~20×** after checkpoints); cold list lookups drop from **240 ms–22.8 s to 2–57 ms**; and offline dictionary reversal without keys drops from **99.4% to ~0%**.
 
 **Scope:**
@@ -38,7 +38,7 @@
 **Concerns:**
 - **Non-additive §8 DB schema replacement on `search_tokens` & §13 startup fail-fast on key-less installs (PR 2):** replacing `search_tokens`'s column types and dropping `id` and `token`, refusing raw-token writes under `OM_SEARCH_STORE_RAW_TOKENS=true`, and failing fast (exit `78`) when `OM_SEARCH_ENABLED=true` with no key source (including `TENANT_DATA_ENCRYPTION=false` installs) require the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception (dated entry, `UPGRADE_NOTES.md`, `security` label, and named core-team maintainer sign-off on PR 2), justified because `search_tokens` is a derived internal index and retaining unkeyed/plaintext token columns keeps the 99.4% dictionary-reversal exposure live.
 - **Deterministic per-key residual leakage:** within a single tenant's key scope, identical normalized tokens produce identical 64-bit hashes, so token frequency and co-occurrence remain observable to a database reader — the accepted trade-off of deterministic searchable indexes.
-- **Dictionary `smallint` capacity (32,767):** `search_token_entity_types` and `search_token_fields` use `smallint` (`1..32767`); monitored with a warning at 25,000 entries and fail-closed overflow error (the 100k-entity benchmark dataset has 47 entity types and 118 fields).
+- **Dictionary capacities (`entity_type smallint` 32,767 / `field integer` 2,147,483,647):** `search_token_entity_types` uses `smallint` (`1..32,767`, warning at 25,000) while `search_token_fields` uses `integer` (`1..2,147,483,647`, warning at 1,500,000,000; fits inside the existing 2 B MAXALIGN tail padding with 0 extra heap/index bytes) with fail-closed overflow errors.
 
 ---
 
@@ -373,7 +373,7 @@ All in-process caches live on `globalThis` via `Symbol.for(...)` so standalone N
 
 ### 1. Compact `search_tokens` (Phase 2)
 
-Columns ordered strictly by PostgreSQL alignment (`int8`/`timestamptz` 8 B → `uuid` 16 B → `int2` 2 B) to eliminate padding holes:
+Columns ordered strictly by PostgreSQL alignment (`int8`/`timestamptz` 8 B → `uuid` 16 B → `int4` 4 B → `int2` 2 B) to eliminate padding holes:
 
 | Column | PostgreSQL Type | Nullable | Default | Size & Purpose |
 |---|---|---|---|---|
@@ -382,11 +382,11 @@ Columns ordered strictly by PostgreSQL alignment (`int8`/`timestamptz` 8 B → `
 | `tenant_id` | `uuid` | `NULL` | `NULL` | 16 B — tenant isolation key (`NULL` only for declared tenant-global catalogues) |
 | `organization_id` | `uuid` | `NULL` | `NULL` | 16 B — organization isolation key |
 | `entity_id` | `uuid` | `NOT NULL` | — | 16 B — target record UUID (non-UUID PK entities skipped cleanly at writer boundary) |
+| `field` | `integer` (`int4`) | `NOT NULL` | — | 4 B — logical dictionary ID referencing `search_token_fields(id)` (no physical FK — see note below) |
 | `entity_type` | `smallint` (`int2`) | `NOT NULL` | — | 2 B — logical dictionary ID referencing `search_token_entity_types(id)` (no physical FK — see note below) |
-| `field` | `smallint` (`int2`) | `NOT NULL` | — | 2 B — logical dictionary ID referencing `search_token_fields(id)` (no physical FK — see note below) |
 | `key_version` | `smallint` (`int2`) | `NOT NULL` | `0` | 2 B — deterministic 15-bit HMAC key version (`1..32767`; `0` sentinel) |
 
-- **Tuple size verification:** 24 B header + 8 + 8 + 16 + 16 + 16 + 2 + 2 + 2 = **94 B → MAXALIGN(8) = 96 B** (+ 4 B line pointer = 100 B/row; ~101 B/row with page header overhead). Adding `key_version smallint` adds **literally 0 bytes** to heap size (92 B → 94 B, both pad to 96 B).
+- **Tuple size verification:** 24 B header + 8 + 8 + 16 + 16 + 16 + 4 + 2 + 2 = **96 B exact (0 B internal/tail padding)** (+ 4 B line pointer = 100 B/row; ~101 B/row with page header overhead). Promoting `field` to `integer` (`int4`) before `entity_type`/`key_version` fills the prior 2 B MAXALIGN tail padding with **0 extra bytes** in heap and **0 extra bytes** across all 3 indexes.
 - **Logical dictionary IDs (no physical `FOREIGN KEY` on `search_tokens`):** Physical FK constraints on a 33M-row table fire 66M `RI_FKey_check_ins` triggers during backfill and acquire concurrent `FOR KEY SHARE` locks on the same ~47/`~118` dictionary rows across parallel workers and live writes, creating heavy PostgreSQL `MultiXact` contention. Because `search_token_entity_types` and `search_token_fields` are strictly append-only (never updated or deleted) and written exclusively through `packages/shared/src/lib/search/dictionary.ts`, `entity_type` and `field` are enforced logically without physical FK constraints on `search_tokens` / `search_tokens_v2`.
 - **Removed columns:** surrogate `id uuid` (saved 8.38 GB PK index + 16 B/row) and `token text` (security risk; 100% NULL by default).
 - **MikroORM representation (empirically verified against `@mikro-orm/core@7.1.14` & CLI generators):** `SearchToken` in `packages/core/src/modules/query_index/data/entities.ts` becomes a **plain exported TypeScript class (no `@Entity` decorator)** preserving the exported symbol and updated compact property types. Specifically: (1) `packages/cli/src/lib/generators/entity-ids.ts:31-49` collects all exported classes regardless of decorators, so `E.query_index.search_token` remains preserved in `entities.ids.generated.ts` (§14 compliant; note `generated/entities/search_token/index.ts` updates its generated field list to compact v2 with zero internal callers); (2) while `packages/cli/src/lib/generators/module-entities.ts:138-147,223-232` still emits plain exported classes into `entities` and `entityOwnershipEntries` (only `ormEntityExportNamespaces` skips them via `entity-class-declarations.ts`), MikroORM v7.1.14 `MetadataDiscovery` silently ignores undecorated functions whenever `@Entity()` classes coexist (verified empirically — whereas `@Entity({ virtual: true })` without `expression` crashes MikroORM v7.1.14 `getPkGetter`); (3) `yarn db:generate` never emits a 4th PK index or drifts on `INCLUDE (entity_id)` (`dropTables: false` in `packages/cli/src/lib/db/commands.ts:389` ensures removing `search_tokens` from `.snapshot-open-mercato.json` never emits `DROP TABLE`; note legacy no-hyphen `.snapshot-openmercato.json` is inert and must not be edited); (4) `generate-rls-table-inventory.mjs` omits `search_tokens` from ORM metadata so `query_index/database.ts` `storageTables` registers `search_tokens`, `search_tokens_v2`, and `search_tokens_legacy` cleanly with zero collision; and (5) **known Enterprise `database_usage` side effect:** because `packages/enterprise/src/modules/database_usage/lib/inventory.ts:190-235` attributes module tables strictly via MikroORM metadata, `search_tokens` (~6.7 GB) moves from `query_index`-attributed module storage to unattributed database storage (non-crashing; teaching `database_usage` to also read `storageTables` is an optional independent follow-up). Physical table DDL is owned by the explicit `query_index` SQL migration (same pattern as `vector_search` in `packages/search/src/vector/drivers/pgvector/storage.ts:257-262`).
@@ -423,11 +423,11 @@ Global dictionary mapping canonical entity IDs (`module:entity`) to `smallint`:
 
 ### 3. `search_token_fields` (Entity: `SearchTokenField`, Singular)
 
-Global dictionary mapping field names (`display_name`, `cf:preferred_pronouns`, `l10n:en:title`, …) to `smallint`:
+Global dictionary mapping field names (`display_name`, `cf:preferred_pronouns`, `l10n:en:title`, …) to `integer`:
 
 | Column | PostgreSQL Type | Constraints |
 |---|---|---|
-| `id` | `smallint` | `PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY` (`1..32767`) |
+| `id` | `integer` | `PRIMARY KEY GENERATED BY DEFAULT AS IDENTITY` (`1..2,147,483,647`) |
 | `name` | `text` | `NOT NULL UNIQUE` (`search_token_fields_name_unique`) |
 | `created_at` | `timestamptz(6)` | `NOT NULL DEFAULT now()` |
 
@@ -895,12 +895,12 @@ All integration tests MUST be self-contained (create required fixtures via API/h
 - **Mitigation**: (a) Birthday bound is $p \approx n^2 / 2^{65}$ ($10^{-8}$ at 615k distinct tokens, $0.00027\%$ at 10M; 0 collisions measured on the 100k-entity benchmark); plaintext columns additionally apply `tokenContainment` narrowing, and encrypted collisions only surface a benign extra candidate. (b) `search-tokens:rekey --force` rewrites all tenant records regardless of `key_version`, and dual-read matches by `token_hash` (never filtering on `key_version`).
 - **Residual risk**: Benign false-positive candidate on an encrypted field at extreme cardinality (>100M distinct tokens within one tenant); accepted as standard 64-bit blind-index math.
 
-#### 6. Dictionary `smallint` Exhaustion (`search_token_fields`)
-- **Scenario**: A multi-tenant deployment creates >32,767 distinct custom field key names across tenants, exhausting positive `smallint` IDs in `search_token_fields`.
-- **Severity**: Medium
-- **Affected area**: `search_token_fields` inserts for newly created custom field keys.
-- **Mitigation**: `search-tokens:status` reports dictionary utilization, writers emit a structured warning + telemetry signal starting at 25,000 entries, and ID allocation fails loudly before wraparound rather than corrupting IDs. The 100k-entity benchmark has 47 entity types and 118 fields (< 0.4% capacity).
-- **Residual risk**: Deployments generating unbounded dynamic field names across thousands of tenants would require migrating `search_token_fields.id` from `smallint` to `integer` in a future release.
+#### 6. Dictionary Capacity Exhaustion (`search_token_entity_types` `smallint` / `search_token_fields` `integer`)
+- **Scenario**: A multi-tenant deployment registers >32,767 distinct entity types in `search_token_entity_types` (`smallint`), or unbounded dynamic fields in `search_token_fields` (`integer`, 2.14B capacity).
+- **Severity**: Low (`search_token_fields` promoted to `integer` at 0 B heap/index overhead; `search_token_entity_types` remains `smallint` for ORM-registered entities)
+- **Affected area**: Dictionary ID allocation for newly introduced entity types or field keys.
+- **Mitigation**: `search_token_fields.id` and `search_tokens.field` use `integer` (`1..2,147,483,647`, warning at 1,500,000,000); `search_token_entity_types.id` uses `smallint` (`1..32,767`, warning at 25,000). `search-tokens:status` monitors `count`, `max(id)`, and sequence `last_value`, and writers fail closed before wraparound.
+- **Residual risk**: Keeping `entity_type` as `smallint` avoids growing tuples from 96 B → 104 B; custom-entity registration quotas should remain bounded if tenant-defined custom entities are indexed into `search_tokens`.
 
 #### 7. Residual Deterministic Frequency & Co-Occurrence Leakage
 - **Scenario**: An attacker with database read access inspects `search_tokens` without encryption keys and observes posting-list cardinalities and token co-occurrence within a single tenant.

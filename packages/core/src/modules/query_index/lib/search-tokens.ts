@@ -153,11 +153,15 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
       entityType: params.entityType,
       err: error,
     })
-    reportTelemetryError(error, {
-      module: 'query_index',
-      code: 'query_index.encryption_map_lookup_failed',
-      attributes: { entityType: params.entityType },
-    })
+    try {
+      reportTelemetryError(error, {
+        module: 'query_index',
+        code: 'query_index.encryption_map_lookup_failed',
+        attributes: { entityType: params.entityType },
+      })
+    } catch {
+      // Telemetry failures must not break fail-closed policy resolution.
+    }
     return null
   }
 }
@@ -479,7 +483,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
 
 /**
  * Builds compact `search_tokens` rows (`int8` keyed HMAC hash, `uuid` `entity_id`,
- * `smallint` `entity_type`/`field`/`key_version`, no `id` or raw `token` column).
+ * `integer` `field`, `smallint` `entity_type`/`key_version`, no `id` or raw `token` column).
  */
 export function buildCompactSearchTokenRows(
   params: BuildTokenOptions,
@@ -708,13 +712,17 @@ function applyNullableScope<T extends NullableScopeWhereBuilder<T>>(
   return value === null ? query.where(column, 'is', null) : query.where(column, '=', value)
 }
 
-function sanitizeWriteKeyUnavailableError(error: unknown): EncryptionUnavailableError {
+export function sanitizeWriteKeyUnavailableError(error: unknown): EncryptionUnavailableError {
   let retryAfterSeconds: number | null = null
   if (isEncryptionUnavailableError(error) && error.headers) {
-    const rawRetryAfter = new Headers(error.headers).get('retry-after')
-    const parsed = rawRetryAfter !== null ? Number(rawRetryAfter) : Number.NaN
-    if (Number.isFinite(parsed) && parsed > 0) {
-      retryAfterSeconds = parsed
+    try {
+      const rawRetryAfter = new Headers(error.headers).get('retry-after')
+      const parsed = rawRetryAfter !== null ? Number(rawRetryAfter) : Number.NaN
+      if (Number.isFinite(parsed) && parsed > 0) {
+        retryAfterSeconds = parsed
+      }
+    } catch {
+      retryAfterSeconds = null
     }
   }
   // Construct a clean EncryptionUnavailableError without forwarding raw KMS/Vault `cause`
@@ -737,11 +745,15 @@ async function resolveWriteKeyOrThrow(
       hasTenant: tenantId !== null,
       code: sanitized.code,
     })
-    reportTelemetryError(sanitized, {
-      module: 'query_index',
-      code: 'query_index.search_token_key_unavailable',
-      attributes: { entityType },
-    })
+    try {
+      reportTelemetryError(sanitized, {
+        module: 'query_index',
+        code: 'query_index.search_token_key_unavailable',
+        attributes: { entityType },
+      })
+    } catch {
+      // Telemetry failures must not mask the sanitized EncryptionUnavailableError.
+    }
     throw sanitized
   }
 }
@@ -1306,6 +1318,7 @@ async function writeCompactBatchToTable(
   }> = []
 
   for (const entry of normalizedByPayload) {
+    if (!entry.tokens.length) continue
     const tenantId = entry.payload.tenantId ?? null
     const tenantKeyCacheKey = tenantId ?? '__null__'
     let keyMaterial = tenantKeys.get(tenantKeyCacheKey)
@@ -1692,15 +1705,13 @@ export async function replaceSearchTokensForBatch(
           }
 
           if (compactTargetTable !== null) {
-            const entityTypeId = await lookupSearchTokenEntityTypeId(trx, bucket.entityType)
-            if (entityTypeId === null) continue
             const uuidIds = Array.from(bucket.ids)
               .filter((id) => isSearchTokenUuid(id))
               .map((id) => normalizeSearchTokenUuid(id))
             if (!uuidIds.length) continue
             let entry = compactByEntityType.get(bucket.entityType)
             if (!entry) {
-              entry = { entityType: bucket.entityType, entityTypeId, allUuidIds: new Set(), buckets: [] }
+              entry = { entityType: bucket.entityType, entityTypeId: -1, allUuidIds: new Set(), buckets: [] }
               compactByEntityType.set(bucket.entityType, entry)
             }
             for (const id of uuidIds) entry.allUuidIds.add(id)
@@ -1713,17 +1724,36 @@ export async function replaceSearchTokensForBatch(
         }
 
         if (compactTargetTable !== null && compactByEntityType.size > 0) {
+          const allLockKeys: string[] = []
           const orderedEntries = Array.from(compactByEntityType.values()).sort(
             (a, b) => (a.entityType < b.entityType ? -1 : a.entityType > b.entityType ? 1 : 0),
           )
           for (const entry of orderedEntries) {
-            await acquireSearchTokenShadowLocks(trx, entry.entityType, entry.allUuidIds)
+            for (const id of entry.allUuidIds) {
+              allLockKeys.push(`om:st:${entry.entityType}:${id}`)
+            }
+          }
+          if (allLockKeys.length > 0) {
+            await sql`
+              select pg_advisory_xact_lock(k)
+              from (
+                select distinct hashtextextended(lock_key, 0) as k
+                from unnest(${sql.val(Array.from(new Set(allLockKeys)))}::text[]) as lock_key
+                order by 1 asc
+              ) as locks
+            `.execute(trx)
+          }
+          for (const entry of orderedEntries) {
+            const entityTypeId = await lookupSearchTokenEntityTypeId(trx, entry.entityType, {
+              bypassNegativeCache: true,
+            })
+            if (entityTypeId === null) continue
             for (const bucket of entry.buckets) {
               await applyNullableScope(
                 applyNullableScope(
                   trx
                     .deleteFrom(compactTargetTable as any)
-                    .where('entity_type' as any, '=', entry.entityTypeId),
+                    .where('entity_type' as any, '=', entityTypeId),
                   'organization_id',
                   bucket.organizationId,
                 ),

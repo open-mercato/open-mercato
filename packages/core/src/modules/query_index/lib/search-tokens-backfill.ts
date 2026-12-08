@@ -52,6 +52,7 @@ import {
   logNonUuidSearchTokenSkip,
   normalizeSearchTokenUuid,
   resolveEncryptedFieldsForTokenPolicy,
+  sanitizeWriteKeyUnavailableError,
   type CompactSearchTokenRow,
 } from './search-tokens'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
@@ -1024,7 +1025,15 @@ async function backfillLockedCandidateBatch(params: {
       for (const item of itemsWithTokens) {
         const scopeKey = item.tenantId ?? '__null__'
         if (!keyByTenant.has(scopeKey)) {
-          const material = await resolveSearchTokenWriteKey({ tenantId: item.tenantId }, keyDeps)
+          let material: SearchTokenKeyMaterial
+          try {
+            material = await resolveSearchTokenWriteKey({ tenantId: item.tenantId }, keyDeps)
+          } catch (error) {
+            if (isEncryptionUnavailableError(error)) {
+              throw sanitizeWriteKeyUnavailableError(error)
+            }
+            throw error
+          }
           keyByTenant.set(scopeKey, material)
         }
       }
@@ -1115,7 +1124,7 @@ export async function getSearchTokensStatus(
     tableExistsInCurrentSchema(db, 'search_tokens_legacy'),
   ])
 
-  const [entityTypeCountRes, fieldCountRes] = await Promise.all([
+  const [entityTypeCountRes, fieldCountRes, entityTypeSeqLast, fieldSeqLast] = await Promise.all([
     sql<{ count: string | number; high_water: string | number }>`
       select count(*) as count, greatest(count(*), coalesce(max(id), 0)) as high_water
       from "search_token_entity_types"
@@ -1132,11 +1141,31 @@ export async function getSearchTokensStatus(
       reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
       return { rows: [{ count: 0, high_water: 0 }] }
     }),
+    sql<{ last_value: string | number | null }>`
+      select case
+        when pg_get_serial_sequence('search_token_entity_types', 'id') is not null
+        then pg_sequence_last_value(pg_get_serial_sequence('search_token_entity_types', 'id')::regclass)
+        else null
+      end as last_value
+    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch(() => 0),
+    sql<{ last_value: string | number | null }>`
+      select case
+        when pg_get_serial_sequence('search_token_fields', 'id') is not null
+        then pg_sequence_last_value(pg_get_serial_sequence('search_token_fields', 'id')::regclass)
+        else null
+      end as last_value
+    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch(() => 0),
   ])
   const entityTypeCount = Number(entityTypeCountRes.rows[0]?.count ?? 0)
-  const entityTypeHighWater = Number(entityTypeCountRes.rows[0]?.high_water ?? entityTypeCount)
+  const entityTypeHighWater = Math.max(
+    Number(entityTypeCountRes.rows[0]?.high_water ?? entityTypeCount),
+    Number.isFinite(entityTypeSeqLast) ? entityTypeSeqLast : 0,
+  )
   const fieldCount = Number(fieldCountRes.rows[0]?.count ?? 0)
-  const fieldHighWater = Number(fieldCountRes.rows[0]?.high_water ?? fieldCount)
+  const fieldHighWater = Math.max(
+    Number(fieldCountRes.rows[0]?.high_water ?? fieldCount),
+    Number.isFinite(fieldSeqLast) ? fieldSeqLast : 0,
+  )
 
   const stateRows = await db
     .selectFrom('search_token_backfill_state' as any)
@@ -1251,8 +1280,8 @@ export async function getSearchTokensStatus(
       try {
         const readKeys = await resolveSearchTokenReadKeys({ tenantId: scopeTenantId }, keyDeps)
         if (readKeys.length > 1) {
-          const activeKeyVersion = readKeys[0]!.keyVersion
-          if (readKeys.slice(1).some((oldKey) => oldKey.keyVersion === activeKeyVersion)) {
+          const activeKey = readKeys[0]!
+          if (readKeys.some((candidate) => !candidate.key.equals(activeKey.key) && candidate.keyVersion === activeKey.keyVersion)) {
             keyVersionCollisionWithOldKey = true
             break
           }
@@ -1397,7 +1426,9 @@ export async function backfillSearchTokens(
   }
 
   const dekKeyCache = new Map<string | null, string | null>()
-  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache)
+  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache, {
+    throwOnEncryptionUnavailable: true,
+  })
   const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   // Pre-check optional metadata tables ONCE before entering READ COMMITTED transactions so
   // missing tables (e.g. isolated test schemas without entity_translations) never trigger PG 25P02.
@@ -1926,6 +1957,65 @@ export async function swapSearchTokensTables(
           )
         }
 
+        const policyRes = await sql<{
+          relname: string
+          polname: string
+          polcmd: string
+          polpermissive: boolean
+          polroles: string
+          qual: string | null
+          with_check: string | null
+        }>`
+          select
+            c.relname,
+            p.polname,
+            p.polcmd::text as polcmd,
+            p.polpermissive,
+            coalesce(
+              (
+                select string_agg(
+                  case when role_oid = 0 then 'PUBLIC' else coalesce(r.rolname, role_oid::text) end,
+                  ',' order by 1
+                )
+                from unnest(p.polroles) as role_oid
+                left join pg_catalog.pg_roles r on r.oid = role_oid
+              ),
+              ''
+            ) as polroles,
+            pg_catalog.pg_get_expr(p.polqual, p.polrelid) as qual,
+            pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) as with_check
+          from pg_catalog.pg_policy p
+          join pg_catalog.pg_class c on c.oid = p.polrelid
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = current_schema()
+            and c.relname in ('search_tokens', 'search_tokens_v2')
+          order by c.relname, p.polname
+        `.execute(trx)
+        const serializePolicies = (relname: string) =>
+          policyRes.rows
+            .filter((row) => row.relname === relname)
+            .map((row) => JSON.stringify([
+              row.polname,
+              row.polcmd,
+              Boolean(row.polpermissive),
+              row.polroles,
+              row.qual ?? null,
+              row.with_check ?? null,
+            ]))
+            .sort()
+        const oldPolicies = serializePolicies('search_tokens')
+        const newPolicies = serializePolicies('search_tokens_v2')
+        if (
+          oldPolicies.length !== newPolicies.length
+          || oldPolicies.some((entry, idx) => entry !== newPolicies[idx])
+        ) {
+          throw new Error(
+            `[internal] Cannot swap search_tokens tables: RLS policies differ between "search_tokens" ` +
+            `(${oldPolicies.length} policy/policies) and "search_tokens_v2" (${newPolicies.length} policy/policies). ` +
+            `Replicate identical RLS policies onto "search_tokens_v2" before swapping.`,
+          )
+        }
+
         const triggerRes = await sql<{ relname: string; tgname: string }>`
           select c.relname, t.tgname
           from pg_catalog.pg_trigger t
@@ -2171,14 +2261,21 @@ export async function rekeySearchTokens(
   const keyDeps: SearchTokenKeyDeps = effectiveEncryption
     ? { encryptionService: effectiveEncryption, kmsService }
     : { kmsService }
-  const writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
+  let writeKey: SearchTokenKeyMaterial
+  try {
+    writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
+  } catch (error) {
+    if (isEncryptionUnavailableError(error)) {
+      throw sanitizeWriteKeyUnavailableError(error)
+    }
+    throw error
+  }
   const targetKeyVersion = writeKey.keyVersion
 
   let effectiveForce = Boolean(options.force)
   try {
     const readKeys = await resolveSearchTokenReadKeys({ tenantId: options.tenantId }, keyDeps)
-    const oldKeys = readKeys.slice(1)
-    if (oldKeys.some((oldKey) => oldKey.keyVersion === targetKeyVersion)) {
+    if (readKeys.some((candidate) => !candidate.key.equals(writeKey.key) && candidate.keyVersion === targetKeyVersion)) {
       logger.warn(
         'Detected 15-bit key_version collision between active write key and an older read key; forcing full rekey pass',
         {
@@ -2193,6 +2290,14 @@ export async function rekeySearchTokens(
       tenantId: options.tenantId,
       err: error,
     })
+    try {
+      reportTelemetryError(error, {
+        module: 'query_index',
+        code: 'query_index.rekey_collision_check_failed',
+      })
+    } catch {
+      // Telemetry failures must not abort rekey execution.
+    }
   }
 
   const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
@@ -2203,7 +2308,9 @@ export async function rekeySearchTokens(
   })
 
   const dekKeyCache = new Map<string | null, string | null>()
-  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache)
+  const { decryptDoc, ciphertextGuard } = createTokenDocDecryptor(encryption, dekKeyCache, {
+    throwOnEncryptionUnavailable: true,
+  })
   const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   const optionalTables = await detectOptionalBackfillTables(db)
 
@@ -2406,7 +2513,15 @@ export async function rekeySearchTokens(
   }
 
   let remainingStaleRows = 0
-  if (resolvedEntityTypeIds.length > 0) {
+  if (!options.entityType) {
+    const remainingRes = await sql<{ count: string | number }>`
+      select count(*)::bigint as count
+      from "search_tokens"
+      where ${tenantScopePredicate}
+        and key_version <> ${targetKeyVersion}
+    `.execute(db)
+    remainingStaleRows = Number(remainingRes.rows[0]?.count ?? 0)
+  } else if (resolvedEntityTypeIds.length > 0) {
     const remainingRes = await sql<{ count: string | number }>`
       select count(*)::bigint as count
       from "search_tokens"

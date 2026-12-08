@@ -690,6 +690,12 @@ export class TenantDataEncryptionService {
     return typeof this.kms.resolveTenantWriteDek === 'function' && !this.usesOverriddenGetDek()
   }
 
+  isKmsConfigured(): boolean {
+    if (this.kms.isConfigured?.() === false) return false
+    if (typeof this.kms.describeMode === 'function' && this.kms.describeMode() === 'none') return false
+    return true
+  }
+
   private readStrictWriteEntry(keyId: string): StrictWriteEntry | null {
     const entry = this.strictWriteDeks.get(keyId)
     if (!entry) return null

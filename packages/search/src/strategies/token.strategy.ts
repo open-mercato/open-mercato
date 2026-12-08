@@ -87,11 +87,11 @@ function buildWordSlotExpr(
   columnRef: RawBuilder<unknown>,
   hashesByWord: readonly (readonly string[])[],
 ): RawBuilder<number> {
-  if (hashesByWord.length <= 1) return sql<number>`0::smallint`
+  if (hashesByWord.length <= 1) return sql<number>`0::integer`
   const whenClauses = hashesByWord.map((wordHashes, idx) =>
     wordHashes.length === 1
-      ? sql`when ${columnRef} = ${sql.val(wordHashes[0])}::bigint then ${idx}::smallint`
-      : sql`when ${columnRef} = any(${sql.val(Array.from(wordHashes))}::bigint[]) then ${idx}::smallint`,
+      ? sql`when ${columnRef} = ${sql.val(wordHashes[0])}::bigint then ${idx}::integer`
+      : sql`when ${columnRef} = any(${sql.val(Array.from(wordHashes))}::bigint[]) then ${idx}::integer`,
   )
   return sql<number>`(case ${sql.join(whenClauses, sql` `)} end)`
 }
@@ -554,7 +554,7 @@ export class TokenSearchStrategy implements SearchStrategy {
           for (const arm of activeParentArms) {
             const parentPredicates: RawBuilder<boolean>[] = [
               sql<boolean>`st.tenant_id = ${options.tenantId}`,
-              sql<boolean>`st.entity_type = ${arm.parentTypeId}`,
+              sql<boolean>`st.entity_type = ${arm.parentTypeId}::smallint`,
               sql<boolean>`st.token_hash = any(${sql.val(tenantAllHashes)}::bigint[])`,
               sql<boolean>`p.tenant_id = ${options.tenantId}`,
               sql<boolean>`st.organization_id is not distinct from p.organization_id`,
@@ -951,14 +951,11 @@ export class TokenSearchStrategy implements SearchStrategy {
       entityTypeValue: string | number,
       entityIds?: readonly string[],
     ): Promise<void> => {
-      let query = executor
-        .deleteFrom(tableName)
-        .where(
-          typeof entityTypeValue === 'number'
-            ? sql<boolean>`entity_type = ${entityTypeValue}::smallint`
-            : (eb) => eb('entity_type', '=', entityTypeValue),
-        )
-        .where('tenant_id', '=', tenantId)
+      let query = executor.deleteFrom(tableName)
+      query = typeof entityTypeValue === 'number'
+        ? query.where(sql<boolean>`entity_type = ${entityTypeValue}::smallint`)
+        : query.where('entity_type', '=', entityTypeValue)
+      query = query.where('tenant_id', '=', tenantId)
       if (normalizedOrganizationId !== null) {
         query = query.where('organization_id', '=', normalizedOrganizationId)
       }

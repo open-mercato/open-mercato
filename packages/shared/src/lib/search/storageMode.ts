@@ -207,10 +207,14 @@ export async function withSearchTokenStorageModeRetry<T>(
     return await operation(mode)
   } catch (error) {
     if (!isSearchTokenSchemaMismatchError(error, mode)) throw error
-    invalidateAllSearchTokenSchemaCaches()
-    if (db.isTransaction) throw error
+    if (db.isTransaction) {
+      invalidateAllSearchTokenSchemaCaches()
+      throw error
+    }
     const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
     if (nextMode === mode) throw error
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenPresenceCache()
     return operation(nextMode)
   }
 }

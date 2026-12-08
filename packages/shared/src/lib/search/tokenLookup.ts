@@ -248,7 +248,9 @@ async function buildCrossTenantUnnestVectors(
     tenantIds,
     CROSS_TENANT_KEY_RESOLUTION_CONCURRENCY,
     async (tenantId) => {
-      const readKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps)
+      const readKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps, {
+        updateScopeWarmCache: false,
+      })
       const { hashesByWord } = hashSearchTokenCandidates(tokens, readKeys)
       return { tenantId, hashesByWord }
     },
@@ -319,7 +321,7 @@ async function findCompactEntityIdsCrossTenant(params: {
             inner join unnest(
               ${sql.val(vTenantIds)}::uuid[],
               ${sql.val(vTokenHashes)}::bigint[],
-              ${sql.val(vWordSlots)}::smallint[]
+              ${sql.val(vWordSlots)}::integer[]
             ) as v(tenant_id, token_hash, word_slot)
               on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
             where ${sql.join(predicates, sql` and `)}
@@ -330,7 +332,7 @@ async function findCompactEntityIdsCrossTenant(params: {
             inner join unnest(
               ${sql.val(vTenantIds)}::uuid[],
               ${sql.val(vTokenHashes)}::bigint[],
-              ${sql.val(vWordSlots)}::smallint[]
+              ${sql.val(vWordSlots)}::integer[]
             ) as v(tenant_id, token_hash, word_slot)
               on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
             where ${sql.join(predicates, sql` and `)}
@@ -757,7 +759,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
                 inner join unnest(
                   ${sql.val(vTenantIds)}::uuid[],
                   ${sql.val(vTokenHashes)}::bigint[],
-                  ${sql.val(vWordSlots)}::smallint[]
+                  ${sql.val(vWordSlots)}::integer[]
                 ) as v(tenant_id, token_hash, word_slot)
                   on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
                 where ${sql.join(predicates, sql` and `)}
@@ -771,7 +773,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
               inner join unnest(
                 ${sql.val(vTenantIds)}::uuid[],
                 ${sql.val(vTokenHashes)}::bigint[],
-                ${sql.val(vWordSlots)}::smallint[]
+                ${sql.val(vWordSlots)}::integer[]
               ) as v(tenant_id, token_hash, word_slot)
                 on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
               inner join ${sql.table(mapped.table)} as m on ${sql.ref(`m.${mapped.sourceColumn}`)} = st.entity_id
@@ -819,11 +821,11 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
               ...basePredicates,
             ]
             const wordSlotExpr = tokens.length === 1
-              ? sql<number>`0::smallint`
+              ? sql<number>`0::integer`
               : buildCompactWordSlotCaseSql(sql.ref('st.token_hash'), nullTenantRead.hashesByWord)
             if (!mapped) {
               return sql`
-                select st.entity_id::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
+                select st.entity_id::text as resolved_entity_id, (${wordSlotExpr})::integer as word_slot
                 from search_tokens st
                 where ${sql.join(predicates, sql` and `)}
               `
@@ -831,7 +833,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
             predicates.push(sql<boolean>`${sql.ref(`m.${mapped.tenantColumn}`)} is null`)
             appendOrganizationPredicates(predicates, sql.ref(`m.${mapped.organizationColumn}`), scope, orgIds)
             return sql`
-              select ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
+              select ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, (${wordSlotExpr})::integer as word_slot
               from search_tokens st
               inner join ${sql.table(mapped.table)} as m on ${sql.ref(`m.${mapped.sourceColumn}`)} = st.entity_id
               where ${sql.join(predicates, sql` and `)}

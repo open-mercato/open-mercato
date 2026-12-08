@@ -164,6 +164,8 @@ function toNonNegativeInt(value: number | undefined, fallback = 0): number {
   return n
 }
 
+const PG_INT4_MAX = 2_147_483_647
+
 function parseExplicitPositiveIntOption(
   args: ParsedArgs,
   flagLabel: string,
@@ -178,12 +180,32 @@ function parseExplicitPositiveIntOption(
     }
     const trimmed = raw.trim()
     const parsed = Number(trimmed)
-    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed <= 0 || parsed > PG_INT4_MAX) {
       return { ok: false, error: `Invalid ${flagLabel} "${trimmed}": expected a positive integer.` }
     }
     return { ok: true, value: parsed }
   }
   return { ok: true, value: undefined }
+}
+
+function strictConfirmFlag(args: ParsedArgs, ...keys: string[]): { ok: true; confirmed: boolean } | { ok: false; error: string } {
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue
+    const raw = args[key]
+    if (raw === undefined) continue
+    if (raw === true) return { ok: true, confirmed: true }
+    if (raw === false) return { ok: true, confirmed: false }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      const parsed = parseBooleanToken(trimmed)
+      if (parsed === null) {
+        return { ok: false, error: `Invalid --yes value "${trimmed}": pass --yes or --yes=true to confirm.` }
+      }
+      return { ok: true, confirmed: parsed }
+    }
+    return { ok: false, error: 'Invalid --yes value: pass --yes or --yes=true to confirm.' }
+  }
+  return { ok: true, confirmed: false }
 }
 
 const DEFAULT_BATCH_SIZE = 200
@@ -1279,8 +1301,15 @@ const searchTokensStatus: ModuleCli = {
   command: 'search-tokens:status',
   async run(rest) {
     const args = parseArgs(rest)
+    const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
+      || Object.prototype.hasOwnProperty.call(args, 'tenantId')
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
     const jsonOutput = flagEnabled(args, 'json')
+    if (hasTenantOption && !tenantArg) {
+      console.error('Invalid --tenant: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
     if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
       console.error(`Invalid --tenant UUID: ${tenantArg}`)
       process.exitCode = 1
@@ -1340,7 +1369,14 @@ const searchTokensBackfill: ModuleCli = {
   command: 'search-tokens:backfill',
   async run(rest) {
     const args = parseArgs(rest)
+    const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
+      || Object.prototype.hasOwnProperty.call(args, 'tenantId')
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    if (hasTenantOption && !tenantArg) {
+      console.error('Invalid --tenant: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
     if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
       console.error(`Invalid --tenant UUID: "${tenantArg}". Pass a valid UUID or "null".`)
       process.exitCode = 1
@@ -1361,7 +1397,7 @@ const searchTokensBackfill: ModuleCli = {
       process.exitCode = 1
       return
     }
-    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize')
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize', 'batch-size')
     if (!parsedBatch.ok) {
       console.error(parsedBatch.error)
       process.exitCode = 1
@@ -1507,8 +1543,13 @@ const searchTokensDropLegacy: ModuleCli = {
   command: 'search-tokens:drop-legacy',
   async run(rest) {
     const args = parseArgs(rest)
-    const confirmed = flagEnabled(args, 'yes', 'y')
-    if (!confirmed) {
+    const confirm = strictConfirmFlag(args, 'yes', 'y')
+    if (!confirm.ok) {
+      console.error(confirm.error)
+      process.exitCode = 1
+      return
+    }
+    if (!confirm.confirmed) {
       console.error('Refusing to drop search_tokens_legacy without --yes confirmation flag.')
       process.exitCode = 1
       return
@@ -1559,7 +1600,7 @@ const searchTokensRekey: ModuleCli = {
       process.exitCode = 1
       return
     }
-    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize')
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', 'batch', 'batchSize', 'batch-size')
     if (!parsedBatch.ok) {
       console.error(parsedBatch.error)
       process.exitCode = 1
@@ -1611,10 +1652,20 @@ const searchTokensRekey: ModuleCli = {
         process.exitCode = 1
         return
       }
+      if (result.remainingStaleRows > 0) {
+        console.error(
+          `Search tokens rekey incomplete: ${result.remainingStaleRows} stale row(s) still on old key_version ` +
+          `(tenant=${result.tenantId ?? '<global>'}, targetKeyVersion=${result.targetKeyVersion}, ` +
+          `entities=${result.entitiesScanned}, scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}). ` +
+          `Re-run search-tokens:rekey before retiring the previous key.`,
+        )
+        process.exitCode = 1
+        return
+      }
       console.log(
         `Search tokens rekey complete (tenant=${result.tenantId ?? '<global>'}, ` +
         `targetKeyVersion=${result.targetKeyVersion}, entities=${result.entitiesScanned}, ` +
-        `scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed})`,
+        `scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}, remainingStaleRows=${result.remainingStaleRows})`,
       )
     } catch (error) {
       if (error instanceof SearchTokenKeyConfigurationError) {

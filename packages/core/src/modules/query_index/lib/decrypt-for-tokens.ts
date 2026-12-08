@@ -27,6 +27,7 @@ export async function decryptIndexDocForTokens(
   cache: Map<string | null, string | null>,
   status: TokenDecryptStatus,
   kinds?: CustomFieldKindMap | null,
+  options?: { throwOnEncryptionUnavailable?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
     return await decryptIndexDocForSearch(entityType, doc, scope, service, cache, kinds ?? undefined, status)
@@ -38,11 +39,16 @@ export async function decryptIndexDocForTokens(
       entityType,
       tenantId: scope.tenantId,
     })
-    reportTelemetryError(err, {
-      module: 'query_index',
-      code: 'query_index.decrypt_encryption_unavailable',
-      attributes: { entityType },
-    })
+    try {
+      reportTelemetryError(err, {
+        module: 'query_index',
+        code: 'query_index.decrypt_encryption_unavailable',
+        attributes: { entityType },
+      })
+    } catch {
+      // Telemetry failures must not disrupt error handling.
+    }
+    if (options?.throwOnEncryptionUnavailable) throw err
     return doc
   }
 }
@@ -65,6 +71,7 @@ export type TokenDocDecryptor = {
 export function createTokenDocDecryptor(
   encryption: TenantDataEncryptionService | null,
   dekKeyCache: Map<string | null, string | null> = new Map(),
+  options?: { throwOnEncryptionUnavailable?: boolean },
 ): TokenDocDecryptor {
   let lastStatus: TokenDecryptStatus | undefined
   let keyUnavailable = 0
@@ -81,6 +88,8 @@ export function createTokenDocDecryptor(
         encryption,
         dekKeyCache,
         status,
+        undefined,
+        options,
       )
       if (status.encryptionUnavailable) keyUnavailable += 1
       return decrypted

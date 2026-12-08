@@ -64,7 +64,7 @@ test.describe('TC-INBOX-010: Proposal token search', () => {
           await client.query(
             `insert into search_tokens
                (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
-             values ($1::bigint, now(), $2::uuid, $3::uuid, $4::uuid, $5::smallint, $6::smallint, $7::smallint)`,
+             values ($1::bigint, now(), $2::uuid, $3::uuid, $4::uuid, $5::smallint, $6::integer, $7::smallint)`,
             [hash, scope.tenantId, scope.organizationId, proposalId, entityTypeId, fieldId, keyVersion],
           )
         }

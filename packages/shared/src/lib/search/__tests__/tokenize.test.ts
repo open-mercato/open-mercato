@@ -248,6 +248,15 @@ describe('tokenizeQuery maxTerms (#11484)', () => {
     expect(result.tokens).toEqual(words.slice(0, 3))
     expect(result.hashes).toHaveLength(3)
   })
+
+  it('applies maxTerms before prefix pruning so early words are not dropped by later extensions', () => {
+    const partialCfg: SearchConfig = { ...config, enablePartials: true, maxTokensPerField: 5000 }
+    const query = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo alphabet'
+    const result = tokenizeQueryForField(query, partialCfg, { isLongText: false, maxTerms: 10 })
+    expect(result.tokens).toContain('alpha')
+    expect(result.tokens).not.toContain('alphabet')
+    expect(result.tokens).toHaveLength(10)
+  })
 })
 
 describe('resolveSearchMaxQueryTerms', () => {

@@ -253,7 +253,7 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     )
     expect(compiled.sql).not.toContain('entity_id::text = "base"."id"::text')
     expect(compiled.parameters).toContain('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
-    expect(compiled.sql).toMatch(/and not \("base"\."id"::text in \(\s*select entity_id::text from search_tokens/)
+    expect(compiled.sql).toMatch(/and not \(lower\("base"\."id"::text\) in \(\s*select entity_id::text from search_tokens/)
     expect(compiled.sql).not.toContain("|| '|'")
   })
 
@@ -261,7 +261,7 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     const compiled = await compileCompact('%Daniel Harris%', {
       organizationScope: { ids: ['org-1', 'org-2'], includeNull: true },
     })
-    expect(compiled.sql).toMatch(/and not \(\("base"\."id"::text \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(\s*select entity_id::text \|\| '\|' \|\| coalesce\(organization_id::text, ''\) from search_tokens/)
+    expect(compiled.sql).toMatch(/and not \(\(lower\("base"\."id"::text\) \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(\s*select entity_id::text \|\| '\|' \|\| coalesce\(organization_id::text, ''\) from search_tokens/)
     expect(compiled.sql).toContain('group by entity_id, organization_id')
     expect(compiled.sql).toContain('having count(distinct token_hash) >=')
     expect(compiled.parameters).toEqual(expect.arrayContaining([2, 'org-1', 'org-2']))

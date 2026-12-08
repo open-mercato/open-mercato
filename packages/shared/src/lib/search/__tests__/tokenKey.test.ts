@@ -602,4 +602,44 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       EncryptionUnavailableError,
     )
   })
+
+  it('refuses warm-cache fallback when encryptionService reports KMS unconfigured or NoopKmsService mode is none', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const tenantId = 'tenant-unconfigured-kms'
+    const dek = makeDek(tenantId, 0x99)
+    let configured = true
+    let fail = false
+
+    const service = {
+      isKmsConfigured: () => configured,
+      requireWriteDek: async () => {
+        if (fail) throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+        return dek
+      },
+      getReadDeks: async () => {
+        if (fail) throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+        return [dek]
+      },
+    }
+
+    // Warm the scope cache while configured
+    const warm = await resolveSearchTokenWriteKey({ tenantId }, { encryptionService: service })
+    expect(warm.key.length).toBe(32)
+
+    // When KMS becomes unconfigured, warm cache must NOT be served
+    configured = false
+    fail = true
+    await expect(resolveSearchTokenWriteKey({ tenantId }, { encryptionService: service })).rejects.toBeInstanceOf(
+      EncryptionUnavailableError,
+    )
+    await expect(resolveSearchTokenReadKeys({ tenantId }, { encryptionService: service })).rejects.toBeInstanceOf(
+      EncryptionUnavailableError,
+    )
+
+    // NoopKmsService (describeMode() === 'none') also must NOT serve warm cache
+    const noop = new NoopKmsService()
+    await expect(resolveSearchTokenReadKeys({ tenantId }, { kmsService: noop })).rejects.toBeInstanceOf(
+      EncryptionUnavailableError,
+    )
+  })
 })

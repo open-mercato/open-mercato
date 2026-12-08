@@ -120,7 +120,7 @@ export type SearchTokenLimits = {
   maxTokensPerRecord: number
 }
 
-const DEFAULT_BLOCKLIST = ['password', 'token', 'secret', 'hash']
+const DEFAULT_BLOCKLIST = ['password', 'token', 'secret', 'hash', 'private_key', 'credential']
 
 const ENTITY_BLOCKLIST_SEPARATOR = '@'
 

@@ -15,12 +15,14 @@ import {
 } from './join-utils'
 import { resolveSearchConfig } from '../search/config'
 import {
+  clearSearchTokenPresenceCache,
   createSearchTokenAvailability,
   isSearchFilterOp,
   type SearchTokenAvailability,
   type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '../search/availability'
+import { clearSearchTokenDictionaryCache } from '../search/dictionary'
 import {
   buildSearchTokensInPredicate,
   prepareCompactSearchTokenReadContext,
@@ -28,7 +30,6 @@ import {
 } from '../search/tokenLookup'
 import {
   detectSearchTokenStorageMode,
-  invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
   type SearchTokenStorageMode,
 } from '../search/storageMode'
@@ -1939,9 +1940,10 @@ export class BasicQueryEngine implements QueryEngine {
         && isSearchTokenSchemaMismatchError(err, cachedSearchTokenMode)
         && (db as { isTransaction?: boolean }).isTransaction !== true
       ) {
-        invalidateAllSearchTokenSchemaCaches()
         const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
         if (nextMode !== cachedSearchTokenMode) {
+          clearSearchTokenDictionaryCache()
+          clearSearchTokenPresenceCache()
           return this.queryCore<T>(entity, opts, true)
         }
       }
@@ -2291,6 +2293,9 @@ export class BasicQueryEngine implements QueryEngine {
         return new Set()
       }
     } catch (err) {
+      if ((this.getDb() as { isTransaction?: boolean }).isTransaction === true) {
+        throw err
+      }
       // The fallback is safe (the old rewrite-everything behavior), but taking it silently
       // would hide that the gate has stopped working.
       logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
@@ -2363,6 +2368,9 @@ export class BasicQueryEngine implements QueryEngine {
       }
       return { encryptedKeys, multilineKeys }
     } catch (err) {
+      if ((this.getDb() as { isTransaction?: boolean }).isTransaction === true) {
+        throw err
+      }
       logger.warn('search: custom-field definitions unavailable; keeping token rewrite for custom fields', {
         entity: uniqueEntityIds,
         error: err instanceof Error ? err.message : String(err),

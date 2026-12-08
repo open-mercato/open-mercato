@@ -122,15 +122,21 @@ export function hashToken(token: string, config?: SearchConfig): string {
   return crypto.createHash(cfg.hashAlgorithm).update(token).digest('hex')
 }
 
-function collectIndexTokens(text: string, cfg: SearchConfig): string[] {
+function collectIndexTokens(text: string, cfg: SearchConfig, maxWords?: number): string[] {
   const limits = resolveSearchTokenLimits(cfg)
   const boundedText = limits.maxFieldChars > 0 ? text.slice(0, limits.maxFieldChars) : text
   const tokenLimit = limits.maxTokensPerField > 0 ? limits.maxTokensPerField : Number.POSITIVE_INFINITY
+  const wordLimit = maxWords !== undefined && maxWords > 0 ? maxWords : Number.POSITIVE_INFINITY
   const seen = new Set<string>()
+  const seenWords = new Set<string>()
   const tokens: string[] = []
 
   for (const token of splitTokens(boundedText, cfg.minTokenLength)) {
     if (tokens.length >= tokenLimit) break
+    if (!seenWords.has(token)) {
+      if (seenWords.size >= wordLimit) break
+      seenWords.add(token)
+    }
     appendExpandedToken(token, cfg, seen, tokens, tokenLimit)
   }
 
@@ -156,8 +162,12 @@ export function tokenizeIndexField(
   return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
 }
 
-export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
-  const expanded = collectIndexTokens(text, cfg)
+export function tokenizeStrictQuery(
+  text: string,
+  cfg: SearchConfig,
+  options?: { maxTerms?: number },
+): TokenizationResult {
+  const expanded = collectIndexTokens(text, cfg, options?.maxTerms)
   // Under the legacy prefix budget, the longest selected token may be a truncated word.
   const sorted = cfg.enablePartials ? [...expanded].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : []
   const redundant = new Set(sorted.filter((token, index) => sorted[index + 1]?.startsWith(token)))
@@ -210,15 +220,9 @@ export function tokenizeQueryForField(
   options?: { isLongText?: boolean; maxTerms?: number },
 ): TokenizationResult {
   const cfg = config ?? resolveSearchConfig()
+  const maxTermsOpt = options?.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined
   if (options?.isLongText) {
-    return tokenizeQuery(text, cfg, options.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined)
+    return tokenizeQuery(text, cfg, maxTermsOpt)
   }
-  const result = tokenizeStrictQuery(text, cfg)
-  if (options?.maxTerms && options.maxTerms > 0 && result.tokens.length > options.maxTerms) {
-    return {
-      tokens: result.tokens.slice(0, options.maxTerms),
-      hashes: result.hashes.slice(0, options.maxTerms),
-    }
-  }
-  return result
+  return tokenizeStrictQuery(text, cfg, maxTermsOpt)
 }

@@ -144,11 +144,11 @@ function recordEntry(
     throw err
   }
   const state = getDictionaryCacheState()
+  const bucket = state[kind]
+  bucket.missingUntil.delete(name)
   if (cacheEntry) {
-    const bucket = state[kind]
     bucket.byName.set(name, id)
     bucket.byId.set(id, name)
-    bucket.missingUntil.delete(name)
   }
 
   if (id >= warnThreshold && !state.warnedCapacity.has(kind)) {

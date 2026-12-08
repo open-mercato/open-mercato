@@ -523,6 +523,11 @@ export async function upsertIndexBatch(
       encryption: options.encryptionService,
     })
     tenantEncryptedFieldsCache.set(cacheKey, pending)
+    pending.catch(() => {
+      if (tenantEncryptedFieldsCache.get(cacheKey) === pending) {
+        tenantEncryptedFieldsCache.delete(cacheKey)
+      }
+    })
     return pending
   }
 

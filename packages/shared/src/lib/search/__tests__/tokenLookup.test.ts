@@ -410,7 +410,7 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
   })
 })
 
-describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, dual-read, superadmin)', () => {
+describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins, dual-read, superadmin)', () => {
   const originalEnv = { ...process.env }
 
   beforeEach(() => {
@@ -445,7 +445,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
     return { db, executed }
   }
 
-  it('uses int8 bigint[] HMAC hashes and smallint dict IDs for single-source lookup', async () => {
+  it('uses int8 bigint[] HMAC hashes and compact dict IDs for single-source lookup', async () => {
     const { db, executed } = createCompactCapturingDb((sqlText) => {
       if (sqlText.includes('search_token_entity_types')) return [{ id: 11, name: 'customers:customer_entity' }]
       if (sqlText.includes('search_token_fields')) return [{ id: 22, name: 'display_name' }]
