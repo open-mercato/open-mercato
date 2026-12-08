@@ -54,8 +54,8 @@ Read and validate the standard OpenTelemetry `OTEL_METRIC_EXPORT_INTERVAL` and `
 
 ### Phase 1: Parse metric export env vars and wire `OtlpProvider`
 
-- [ ] 1.1 Parse and validate OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT in packages/telemetry/src/env.ts
-- [ ] 1.2 Pass configured interval and clamped timeout to PeriodicExportingMetricReader in packages/telemetry/src/provider/otlp-provider.ts
+- [x] 1.1 Parse and validate OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT in packages/telemetry/src/env.ts — dfc9c08388
+- [x] 1.2 Pass configured interval and clamped timeout to PeriodicExportingMetricReader in packages/telemetry/src/provider/otlp-provider.ts — dfc9c08388
 
 ### Phase 2: Add unit tests
 
