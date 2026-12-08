@@ -7,6 +7,6 @@ export const metadata: ModuleInfo = {
   description: 'Posts finalized sales invoices to the General Ledger as balanced journal entries.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['ledger', 'sales', 'currencies'],
+  requires: ['ledger', 'sales', 'currencies', 'configs'],
   ejectable: true,
 }

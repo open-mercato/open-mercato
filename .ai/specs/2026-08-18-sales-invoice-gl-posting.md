@@ -770,7 +770,7 @@ export const metadata: ModuleInfo = {
     'Posts finalized sales invoices to the General Ledger as balanced journal entries.',
   author: 'Open Mercato Team',
   license: 'MIT',
-  requires: ['ledger', 'sales', 'currencies'],
+  requires: ['ledger', 'sales', 'currencies', 'configs'],
   ejectable: true,
 }
 ```
@@ -962,6 +962,13 @@ retry delivery. The Phase 2 payment bridge adds a separate subscriber.
   this module's authority. The Phase 2 payment bridge is the one planned
   write, through `commandBus.execute('sales.payments.create', ...)`, not a
   direct entity write.
+- **`configs` (hard dependency).** The four settings rows live in
+  `module_configs` and are read and written through the `ModuleConfig`
+  entity (`lib/moduleConfig.ts`), one `insert … on conflict` per save in
+  the lock transaction (Module Config). Without these rows an organization
+  cannot post, so the dependency is declared in `requires`, as
+  `upgrade_actions` does (it imports `configs` code and the `ModuleConfig`
+  entity and declares `requires: ['configs', 'directory']`).
 - **`ledger` (hard dependency).** Writes exclusively through
   `commandBus.execute('ledger.postJournalEntry', { input, ctx })` —
   the real, two-argument `execute(commandId, options)` signature.
@@ -2403,3 +2410,7 @@ Not yet re-reviewed after these edits.
 - The settings routes and the account options route share `lib/routeContext.ts` (`resolveScopedRouteContext`, `routeErrorResponse`) with the posting routes; the AR-2 `lib/settingsContext.ts` is removed.
 - `routeErrorResponse` takes a stable `failureCode` and reports an unexpected failure to telemetry before the translated 500: `sales_invoices_gl_posting.settings_route_failed` for the settings and account options routes, `sales_invoices_gl_posting.posting_route_failed` for the posting routes.
 - `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post` reads its body with `readJsonBody`: a body that is not JSON answers a translated 400 `INVALID_JSON` before the schema and the mutation guards run.
+
+### 2026-12-08 — `configs` declared as a hard dependency (PR 11389)
+
+- Module Dependency: `requires` gains `configs`. `lib/moduleConfig.ts` reads and writes the settings through the `configs` entity `ModuleConfig`, which `check:module-coupling` reported as `R1:sales_invoices_gl_posting:configs`. The dependency is hard: without the settings rows the module cannot post. Cross-module integration lists `configs`.
