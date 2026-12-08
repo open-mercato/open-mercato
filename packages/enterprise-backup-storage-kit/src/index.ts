@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, realpath, rename, rm, stat, statfs } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -174,22 +174,6 @@ export async function digestAsyncIterable(
   return { sha256: hash.digest('hex'), bytes }
 }
 
-async function checkDiskReserve(targetDir: string, reserveBytes: bigint): Promise<void> {
-  if (reserveBytes <= 0n) return
-  try {
-    const fsInfo = await statfs(targetDir)
-    const freeBytes = BigInt(fsInfo.bavail) * BigInt(fsInfo.bsize)
-    if (freeBytes < reserveBytes) {
-      throw new BackupStorageDriverError(
-        'staging_limit_exceeded',
-        'Insufficient free disk space in staging directory to honor reserveBytes.',
-      )
-    }
-  } catch (error) {
-    if (error instanceof BackupStorageDriverError) throw error
-  }
-}
-
 export async function writeStreamToPrivateFile(
   destPath: string,
   stream: AsyncIterable<Uint8Array>,
@@ -197,35 +181,57 @@ export async function writeStreamToPrivateFile(
 ): Promise<{ bytes: bigint }> {
   const parent = dirname(destPath)
   await mkdir(parent, { recursive: true, mode: 0o700 })
-  if (options.reserveBytes && options.reserveBytes > 0n) {
-    await checkDiskReserve(parent, options.reserveBytes)
-  }
-
+  const reserveBytes = options.reserveBytes ?? 0n
   const tmpPath = join(parent, `.tmp.${randomUUID()}`)
   let bytes = 0n
 
-  async function* boundedSource(): AsyncIterable<Buffer> {
-    for await (const chunk of stream) {
-      options.signal?.throwIfAborted()
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      bytes += BigInt(buf.byteLength)
-      if (options.maxDownloadBytes !== undefined && bytes > options.maxDownloadBytes) {
-        throw new BackupStorageDriverError(
-          'staging_limit_exceeded',
-          `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()}).`,
-        )
-      }
-      yield buf
+  async function checkDiskReserve(nextBytes: bigint): Promise<void> {
+    if (reserveBytes <= 0n) return
+    const fsInfo = await statfs(parent, { bigint: true }).catch((error: unknown) => {
+      throw new BackupStorageDriverError(
+        'staging_limit_exceeded',
+        'Could not check free disk space in staging directory to honor reserveBytes.',
+        { cause: error },
+      )
+    })
+    const blockSize = fsInfo.frsize || fsInfo.bsize
+    const usedBlocks = (bytes + blockSize - 1n) / blockSize
+    const nextBlocks = (nextBytes + blockSize - 1n) / blockSize
+    if ((fsInfo.bavail - (nextBlocks - usedBlocks)) * blockSize < reserveBytes) {
+      throw new BackupStorageDriverError(
+        'staging_limit_exceeded',
+        'Insufficient free disk space in staging directory to honor reserveBytes.',
+      )
     }
   }
 
+  await checkDiskReserve(0n)
+  options.signal?.throwIfAborted()
+  const handle = await open(tmpPath, 'wx', 0o600)
+
   try {
-    await pipeline(
-      boundedSource(),
-      createWriteStream(tmpPath, { mode: 0o600, flags: 'wx' }),
-      ...(options.signal ? [{ signal: options.signal }] : []),
-    )
-    await chmod(tmpPath, 0o600)
+    try {
+      await pipeline(stream, async (source: AsyncIterable<Uint8Array>, { signal } = {}) => {
+        for await (const chunk of source) {
+          signal?.throwIfAborted()
+          const nextBytes = bytes + BigInt(chunk.byteLength)
+          if (options.maxDownloadBytes !== undefined && nextBytes > options.maxDownloadBytes) {
+            throw new BackupStorageDriverError(
+              'staging_limit_exceeded',
+              `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()}).`,
+            )
+          }
+          await checkDiskReserve(nextBytes)
+          signal?.throwIfAborted()
+          await handle.writeFile(chunk, { signal })
+          bytes = nextBytes
+        }
+      }, { signal: options.signal })
+      await handle.chmod(0o600)
+    } finally {
+      await handle.close()
+    }
+    options.signal?.throwIfAborted()
     await rename(tmpPath, destPath)
     return { bytes }
   } catch (error) {

@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs'
+import { addAbortSignal, type Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 import {
@@ -77,18 +78,45 @@ interface GcsFileLike {
   readonly name: string
   exists(): Promise<[boolean]>
   createWriteStream(options?: Record<string, unknown>): NodeJS.WritableStream
-  createReadStream(): AsyncIterable<Uint8Array> & NodeJS.ReadableStream
+  createReadStream(): Readable & AsyncIterable<Uint8Array>
   delete(options?: { ignoreNotFound?: boolean }): Promise<unknown>
 }
 
 interface GcsBucketLike {
   exists(): Promise<[boolean]>
   file(name: string): GcsFileLike
-  getFiles(options?: { prefix?: string; maxResults?: number; pageToken?: string }): Promise<[GcsFileLike[], Record<string, unknown> | null | undefined]>
+  getFiles(options?: { prefix?: string; maxResults?: number; pageToken?: string; autoPaginate?: boolean }): Promise<[GcsFileLike[], Record<string, unknown> | null | undefined]>
 }
 
 interface GcsStorageLike {
   bucket(name: string): GcsBucketLike
+}
+
+async function waitForGcsRequest<Result>(request: () => Promise<Result>, signal: AbortSignal): Promise<Result> {
+  signal.throwIfAborted()
+  let onAbort: () => void = () => undefined
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([aborted, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return request()
+    })])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
+async function* readGcsFile(file: GcsFileLike, signal: AbortSignal): AsyncIterable<Uint8Array> {
+  signal.throwIfAborted()
+  const stream = addAbortSignal(signal, file.createReadStream())
+  try {
+    yield* stream
+  } finally {
+    stream.destroy()
+  }
 }
 
 function classifyGcsError(error: unknown, fallback: 'auth_failed' | 'permission_denied' | 'upload_failed' | 'download_failed' | 'delete_failed' | 'probe_failed'): BackupStorageDriverError {
@@ -113,6 +141,27 @@ export function createGcsDriverFromClient(
   const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
   const fingerprint = computeGcsFingerprint(settings)
   const bucket = storageClient.bucket(settings.bucket)
+
+  async function withDeadline<Result>(
+    signal: AbortSignal | undefined,
+    operation: (operationSignal: AbortSignal) => Promise<Result>,
+  ): Promise<Result> {
+    signal?.throwIfAborted()
+    const deadline = new AbortController()
+    const operationSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    const timer = setTimeout(() => {
+      deadline.abort(new BackupStorageDriverError('timeout', 'GCS operation timed out.'))
+    }, timeoutMs)
+    timer.unref()
+    try {
+      return await operation(operationSignal)
+    } catch (error) {
+      operationSignal.throwIfAborted()
+      throw error
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 
   const descriptor: BackupStorageTargetDescriptor = {
     providerId: GCS_PROVIDER_ID,
@@ -149,12 +198,17 @@ export function createGcsDriverFromClient(
     async probe(operation, signal) {
       signal?.throwIfAborted()
       try {
-        const [exists] = await bucket.exists()
-        if (!exists) {
-          return { ok: false, code: 'probe_failed', detail: `GCS bucket "${settings.bucket}" does not exist.` }
-        }
-        await bucket.getFiles({ prefix: `${normalizedPrefix}/`, maxResults: 1 })
-        return { ok: true, detail: `GCS bucket reachable for ${operation}.` }
+        return await withDeadline(signal, async (operationSignal) => {
+          const [exists] = await waitForGcsRequest(() => bucket.exists(), operationSignal)
+          if (!exists) {
+            return { ok: false, code: 'probe_failed' as const, detail: `GCS bucket "${settings.bucket}" does not exist.` }
+          }
+          await waitForGcsRequest(
+            () => bucket.getFiles({ prefix: `${normalizedPrefix}/`, maxResults: 1 }),
+            operationSignal,
+          )
+          return { ok: true, detail: `GCS bucket reachable for ${operation}.` }
+        })
       } catch (error) {
         const mapped = classifyGcsError(error, 'probe_failed')
         return { ok: false, code: mapped.code, detail: mapped.message }
@@ -165,13 +219,15 @@ export function createGcsDriverFromClient(
       signal?.throwIfAborted()
       const key = objectKey(storagePrefix, relativePath)
       try {
-        const file = bucket.file(key)
-        const ws = file.createWriteStream({
-          resumable: true,
-          validation: 'crc32c',
-          contentType: relativePath.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+        await withDeadline(signal, async (operationSignal) => {
+          const file = bucket.file(key)
+          const stream = file.createWriteStream({
+            resumable: true,
+            validation: 'crc32c',
+            contentType: relativePath.endsWith('.json') ? 'application/json' : 'application/octet-stream',
+          })
+          await pipeline(createReadStream(localPath), stream, { signal: operationSignal })
         })
-        await pipeline(createReadStream(localPath), ws, ...(signal ? [{ signal }] : []))
       } catch (error) {
         throw classifyGcsError(error, 'upload_failed')
       }
@@ -181,11 +237,13 @@ export function createGcsDriverFromClient(
       signal?.throwIfAborted()
       const key = objectKey(storagePrefix, relativePath)
       try {
-        const file = bucket.file(key)
-        const [exists] = await file.exists()
-        if (!exists) return false
-        const { sha256, bytes } = await digestAsyncIterable(file.createReadStream(), signal)
-        return sha256 === expected.sha256 && bytes.toString() === expected.cipherBytes
+        return await withDeadline(signal, async (operationSignal) => {
+          const file = bucket.file(key)
+          const [exists] = await waitForGcsRequest(() => file.exists(), operationSignal)
+          if (!exists) return false
+          const { sha256, bytes } = await digestAsyncIterable(readGcsFile(file, operationSignal), operationSignal)
+          return sha256 === expected.sha256 && bytes.toString() === expected.cipherBytes
+        })
       } catch (error) {
         const code = (error as { code?: number })?.code
         if (code === 404) return false
@@ -200,11 +258,13 @@ export function createGcsDriverFromClient(
       try {
         let pageToken: string | undefined
         do {
-          signal?.throwIfAborted()
-          const [files, nextQuery] = await bucket.getFiles({
-            prefix: cleanPrefix,
-            ...(pageToken ? { pageToken } : {}),
-          })
+          const [files, nextQuery] = await withDeadline(signal, (operationSignal) =>
+            waitForGcsRequest(() => bucket.getFiles({
+              prefix: cleanPrefix,
+              autoPaginate: false,
+              ...(pageToken ? { pageToken } : {}),
+            }), operationSignal),
+          )
           for (const file of files) {
             if (file.name.startsWith(cleanPrefix)) {
               const rel = file.name.slice(cleanPrefix.length)
@@ -228,10 +288,15 @@ export function createGcsDriverFromClient(
       options.signal?.throwIfAborted()
       const key = objectKey(storagePrefix, relativePath)
       try {
-        const file = bucket.file(key)
-        const [exists] = await file.exists()
-        if (!exists) return null
-        return await writeStreamToPrivateFile(destPath, file.createReadStream(), options)
+        return await withDeadline(options.signal, async (operationSignal) => {
+          const file = bucket.file(key)
+          const [exists] = await waitForGcsRequest(() => file.exists(), operationSignal)
+          if (!exists) return null
+          return await writeStreamToPrivateFile(destPath, readGcsFile(file, operationSignal), {
+            ...options,
+            signal: operationSignal,
+          })
+        })
       } catch (error) {
         const code = (error as { code?: number })?.code
         if (code === 404) return null
@@ -268,8 +333,12 @@ export function createGcsDriverFromClient(
       const paths = await this.listUploadedPaths(storagePrefix, signal)
       try {
         for (const relPath of paths) {
-          signal?.throwIfAborted()
-          await bucket.file(`${cleanPrefix}${relPath}`).delete({ ignoreNotFound: true })
+          await withDeadline(signal, (operationSignal) =>
+            waitForGcsRequest(
+              () => bucket.file(`${cleanPrefix}${relPath}`).delete({ ignoreNotFound: true }),
+              operationSignal,
+            ),
+          )
         }
       } catch (error) {
         throw classifyGcsError(error, 'delete_failed')
@@ -291,7 +360,10 @@ export const gcsBackupStorageDriver = defineBackupStorageDriver<GcsBackupStorage
       await assertPrivateCustodyFile(settings.keyFilename, 'OM_BACKUP_GCS_KEY_FILE')
     }
     const { Storage } = await import('@google-cloud/storage')
+    const timeoutMs = settings.timeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS
     const client = new Storage({
+      timeout: timeoutMs,
+      retryOptions: { totalTimeout: timeoutMs / 1000 },
       ...(settings.projectId ? { projectId: settings.projectId } : {}),
       ...(settings.keyFilename ? { keyFilename: settings.keyFilename } : {}),
       ...(settings.endpoint ? { apiEndpoint: settings.endpoint } : {}),

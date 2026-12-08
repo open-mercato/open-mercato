@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, realpath, rm, statfs, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -12,6 +12,11 @@ import {
   writeStreamToPrivateFile,
 } from '../index'
 
+jest.mock('node:fs/promises', () => ({
+  ...jest.requireActual('node:fs/promises'),
+  statfs: jest.fn(),
+}))
+
 describe('@open-mercato/enterprise-backup-storage-kit', () => {
   let workDir: string
 
@@ -21,6 +26,7 @@ describe('@open-mercato/enterprise-backup-storage-kit', () => {
   })
 
   afterEach(async () => {
+    jest.mocked(statfs).mockReset()
     await rm(workDir, { recursive: true, force: true })
   })
 
@@ -76,6 +82,35 @@ describe('@open-mercato/enterprise-backup-storage-kit', () => {
     await expect(
       writeStreamToPrivateFile(tooBigTarget, payload(), { maxDownloadBytes: 5n }),
     ).rejects.toThrow(/maxDownloadBytes/)
+  })
+
+  it('refuses a write that would consume the disk reserve and removes the partial file', async () => {
+    const disk = {
+      type: 0n,
+      bsize: 16n,
+      frsize: 4n,
+      blocks: 10n,
+      bfree: 4n,
+      bavail: 4n,
+      files: 100n,
+      ffree: 90n,
+    }
+    jest.mocked(statfs)
+      .mockResolvedValueOnce(disk)
+      .mockResolvedValueOnce(disk)
+      .mockResolvedValueOnce({ ...disk, bfree: 2n, bavail: 2n })
+
+    async function* payload() {
+      yield Buffer.from('12345678')
+      const [tmpFile] = await readdir(workDir)
+      expect(await readFile(join(workDir, tmpFile), 'utf8')).toBe('12345678')
+      yield Buffer.from('9')
+    }
+
+    await expect(
+      writeStreamToPrivateFile(join(workDir, 'download.bin'), payload(), { reserveBytes: 8n }),
+    ).rejects.toMatchObject({ code: 'staging_limit_exceeded' })
+    expect(await readdir(workDir)).toEqual([])
   })
 
   it('computes deterministic canonical fingerprints and endpoint hosts', () => {

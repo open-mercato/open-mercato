@@ -46,16 +46,31 @@ export function parseAzureConnectionStringIdentity(connectionString: string): {
   accountName: string | null
   blobEndpoint: string | null
 } {
-  let accountName: string | null = null
-  let blobEndpoint: string | null = null
-  for (const segment of connectionString.split(';')) {
-    const eqIdx = segment.indexOf('=')
-    if (eqIdx <= 0) continue
-    const key = segment.slice(0, eqIdx).trim().toLowerCase()
-    const val = segment.slice(eqIdx + 1).trim()
-    if (key === 'accountname' && val) accountName = val
-    if (key === 'blobendpoint' && val) blobEndpoint = val
+  if (connectionString.startsWith('UseDevelopmentStorage=true')) {
+    return { accountName: 'devstoreaccount1', blobEndpoint: 'http://127.0.0.1:10000/devstoreaccount1' }
   }
+
+  const fields = new Map<string, string>()
+  for (const segment of connectionString.split(';')) {
+    const field = segment.trim()
+    const separator = field.indexOf('=')
+    if (separator <= 0) continue
+    const name = field.slice(0, separator)
+    if (!fields.has(name)) fields.set(name, field.slice(separator + 1))
+  }
+
+  const accountName = fields.get('AccountName') || null
+  const explicitEndpoint = fields.get('BlobEndpoint')
+  if (explicitEndpoint) {
+    const blobEndpoint = explicitEndpoint.endsWith('/') ? explicitEndpoint.slice(0, -1) : explicitEndpoint
+    return { accountName, blobEndpoint }
+  }
+
+  const protocol = fields.get('DefaultEndpointsProtocol')
+  const suffix = fields.get('EndpointSuffix')
+  const blobEndpoint = accountName && protocol && suffix
+    ? `${protocol}://${accountName}.blob.${suffix}`
+    : null
   return { accountName, blobEndpoint }
 }
 
@@ -75,10 +90,16 @@ export const azureBlobSettingsSchema = z
     timeoutMs: z.coerce.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
   })
   .superRefine((val, ctx) => {
-    const parsedConn = val.connectionString
-      ? parseAzureConnectionStringIdentity(val.connectionString)
-      : { accountName: null, blobEndpoint: null }
-    if (!val.accountName && !parsedConn.accountName) {
+    if (val.connectionString) {
+      const { blobEndpoint } = parseAzureConnectionStringIdentity(val.connectionString)
+      if (!extractEndpointHost(blobEndpoint)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['connectionString'],
+          message: 'OM_BACKUP_AZURE_CONNECTION_STRING must identify an Azure Blob endpoint',
+        })
+      }
+    } else if (!val.accountName) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['accountName'],
@@ -109,25 +130,32 @@ export function resolveAzureIdentity(settings: AzureBlobBackupStorageSettings): 
   endpoint: string | null
   endpointHost: string | null
 } {
-  const fromConn = settings.connectionString
+  const target = settings.connectionString
     ? parseAzureConnectionStringIdentity(settings.connectionString)
-    : { accountName: null, blobEndpoint: null }
-  const accountName = (settings.accountName ?? fromConn.accountName ?? '').toLowerCase()
-  const endpoint = settings.endpoint ?? fromConn.blobEndpoint ?? null
+    : { accountName: settings.accountName, blobEndpoint: settings.endpoint && trimTrailingSlashes(settings.endpoint) }
+  const endpoint = target.blobEndpoint ?? null
+  const accountName = target.accountName?.toLowerCase() ?? extractEndpointHost(endpoint) ?? ''
   const endpointHost = endpoint ? extractEndpointHost(endpoint) : `${accountName}.blob.core.windows.net`
   return { accountName, endpoint, endpointHost }
+}
+
+function azureEndpointIdentity(accountName: string, endpoint: string | null): string {
+  if (!endpoint) return 'default'
+  const { host, pathname, protocol } = new URL(endpoint)
+  const path = pathname.endsWith('/') ? pathname.slice(0, -1) : pathname
+  if (protocol === 'https:' && !path && host === `${accountName}.blob.core.windows.net`) return 'default'
+  return `${protocol === 'http:' ? 'http://' : ''}${host}${path}`
 }
 
 export function computeAzureBlobFingerprint(settings: AzureBlobBackupStorageSettings): string {
   const normalizedPrefix = normalizeStoragePrefix(settings.prefix, 'backups')
   const { accountName, endpoint } = resolveAzureIdentity(settings)
-  const overrideHost = endpoint ? extractEndpointHost(endpoint) : null
   return computeCanonicalTargetFingerprint([
     AZURE_BLOB_PROVIDER_ID,
     accountName,
     settings.container,
     normalizedPrefix,
-    overrideHost ?? 'default',
+    azureEndpointIdentity(accountName, endpoint),
   ])
 }
 
@@ -382,7 +410,7 @@ export const azureBlobBackupStorageDriver = defineBackupStorageDriver<AzureBlobB
       if (settings.connectionString) {
         serviceClient = BlobServiceClient.fromConnectionString(settings.connectionString)
       } else {
-        const baseUrl = trimTrailingSlashes(endpoint ?? `https://${accountName}.blob.core.windows.net`)
+        const baseUrl = endpoint ?? `https://${accountName}.blob.core.windows.net`
         if (settings.sasToken) {
           const cleanSas = settings.sasToken.startsWith('?') ? settings.sasToken : `?${settings.sasToken}`
           serviceClient = new BlobServiceClient(`${baseUrl}${cleanSas}`)
