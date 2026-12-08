@@ -301,4 +301,58 @@ describe('@open-mercato/kms-driver-azure', () => {
     adapterV1.close()
     adapterV2.close()
   })
+
+  it('bounds wrapKey/unwrapKey by requestTimeoutMs and the caller deadline while still honouring the caller abort signal', async () => {
+    const parsed = azureKeyVaultKmsDriverSettingsSchema.safeParse({
+      keyUri: KEY_URI_V1,
+      allowedVaultOrigins: [VAULT_ORIGIN],
+      deploymentNamespace: 'prod-eu',
+      requestTimeoutMs: 500,
+    })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    const seenSignals: AbortSignal[] = []
+    const hang = (options?: { abortSignal?: AbortSignal }) =>
+      new Promise<never>((_resolve, reject) => {
+        const signal = options?.abortSignal
+        if (!signal) return reject(new Error('missing abort signal'))
+        seenSignals.push(signal)
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    const adapter = createAzureKeyVaultEnvelopeAdapter(parsed.data, {
+      credential: dummyCredential,
+      clientFactory: () => ({
+        wrapKey: (_algorithm: string, _key: Uint8Array, options?: { abortSignal?: AbortSignal }) => hang(options),
+        unwrapKey: (_algorithm: string, _key: Uint8Array, options?: { abortSignal?: AbortSignal }) => hang(options),
+      }),
+    })
+    const ctx = buildCanonicalEnvelopeContext({
+      deploymentNamespace: 'prod-eu',
+      scopeKind: 'tenant',
+      logicalKeyId: crypto.randomUUID(),
+      generation: 1,
+      driverId: AZURE_KV_KMS_DRIVER_ID,
+      kekIdentity: KEY_URI_V1,
+    })
+
+    const settingsBound = Date.now()
+    await expect(
+      adapter.wrap({ dekBytes: crypto.randomBytes(32), context: ctx, signal: new AbortController().signal, deadlineMs: 30_000 }),
+    ).rejects.toMatchObject({ code: 'wrap_failed' })
+    expect(Date.now() - settingsBound).toBeLessThan(5_000)
+
+    const deadlineBound = Date.now()
+    await expect(
+      adapter.unwrap({ wrappedBlob: Buffer.from('blob'), kekRef: KEY_URI_V1, wrapFormat: AZURE_KV_WRAP_FORMAT, context: ctx, signal: new AbortController().signal, deadlineMs: 20 }),
+    ).rejects.toMatchObject({ code: 'unwrap_failed' })
+    expect(Date.now() - deadlineBound).toBeLessThan(400)
+
+    const caller = new AbortController()
+    const pending = adapter.probe({ signal: caller.signal, deadlineMs: 30_000 })
+    caller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(seenSignals).toHaveLength(3)
+    expect(seenSignals.every((signal) => signal.aborted)).toBe(true)
+    adapter.close?.()
+  })
 })

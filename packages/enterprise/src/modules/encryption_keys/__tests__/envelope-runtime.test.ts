@@ -383,4 +383,81 @@ describe('EnterpriseEnvelopeKmsService PostgreSQL lifecycle', () => {
     await service.close()
     await restarted.close()
   })
+
+  it('createMaintenanceHandle pins the profile envelope per tenant, reads through a fenced binding, and fails closed on missing scopes', async () => {
+    const sharedSecret = crypto.randomBytes(32)
+    const servingAdapter = createInMemoryKekAdapter({ kekSecret: sharedSecret })
+    await store.initializeBinding({
+      deploymentNamespace: 'prod-eu',
+      driverId: 'open-mercato/aws-kms',
+      profileId: 'prod-aws',
+      settingsRevision: 'rev-1',
+      allowedKekRefs: [...servingAdapter.allowedKekRefs],
+    })
+    const issued = crypto.randomUUID()
+    const neverIssued = crypto.randomUUID()
+    for (const id of [issued, neverIssued]) {
+      await store.registerScope({ deploymentNamespace: 'prod-eu', scopeKind: 'tenant', logicalKeyId: id })
+    }
+    const serving = new EnterpriseEnvelopeKmsService({ adapter: servingAdapter, store })
+    const dek = (await serving.createTenantDek(issued))!
+    await serving.close()
+
+    const checkpoint = await store.createCheckpoint({
+      kind: 'rewrap',
+      sourceProfile: 'prod-aws',
+      sourceDriverId: 'open-mercato/aws-kms',
+      targetProfile: 'prod-gcp',
+      targetDriverId: 'open-mercato/gcp-kms',
+      deploymentNamespace: 'prod-eu',
+      baseEpoch: 1,
+      targetEpoch: 2,
+      scopeInventory: [issued, neverIssued],
+    })
+    await store.fenceBinding({ expectedEpoch: 1, reason: 'rotation-verification', checkpointId: checkpoint.id })
+
+    const providedPool = createEnterpriseKeyStorePool({ pool: scopedPool })
+    const closeSpy = jest.spyOn(providedPool, 'close')
+    const host = {
+      signal: new AbortController().signal,
+      deadlineMs: 3_000,
+      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      debug: false,
+    }
+    const enterpriseEnv = { OM_ENABLE_ENTERPRISE_MODULES: 'true' }
+    const defineFor = (adapter: EnterpriseEnvelopeAdapter) =>
+      defineEnterpriseEnvelopeKmsDriver({
+        id: 'open-mercato/aws-kms',
+        settingsSchema: z.object({}).strict(),
+        createAdapter: () => adapter,
+        resolveKeyStorePool: () => providedPool,
+      })
+
+    const maintenanceAdapter = createInMemoryKekAdapter({ kekSecret: sharedSecret })
+    const handle = await defineFor(maintenanceAdapter).createMaintenanceHandle!({}, {
+      tenantIds: [issued, neverIssued],
+      host,
+      env: enterpriseEnv,
+    })
+    expect((await handle.service.getTenantDek(issued))?.key).toBe(dek.key)
+    await expect(handle.service.getTenantDek(neverIssued)).rejects.toMatchObject({ code: 'scope_not_registered' })
+    await expect(handle.service.createTenantDek(neverIssued)).rejects.toMatchObject({ code: 'scope_not_provisionable' })
+    expect(await store.listAllEnvelopes('prod-eu')).toHaveLength(1)
+    await handle.close()
+    expect(closeSpy).not.toHaveBeenCalled()
+
+    const otherProfile = await defineFor(
+      createInMemoryKekAdapter({ kekSecret: sharedSecret, profileId: 'prod-aws-dr' }),
+    ).createMaintenanceHandle!({}, { tenantIds: [issued], host, env: enterpriseEnv })
+    await expect(otherProfile.service.getTenantDek(issued)).rejects.toMatchObject({ code: 'scope_not_registered' })
+    await otherProfile.close()
+
+    await expect(
+      defineFor(maintenanceAdapter).createMaintenanceHandle!({}, {
+        tenantIds: [issued],
+        host,
+        env: { OM_ENABLE_ENTERPRISE_MODULES: 'false' },
+      }),
+    ).rejects.toMatchObject({ code: 'enterprise_required' })
+  })
 })

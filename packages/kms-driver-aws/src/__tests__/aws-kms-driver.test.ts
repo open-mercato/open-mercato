@@ -232,6 +232,57 @@ describe('@open-mercato/kms-driver-aws', () => {
     adapter.close()
   })
 
+  it('bounds every KMS call by requestTimeoutMs and the caller deadline while still honouring the caller abort signal', async () => {
+    const parsed = awsKmsDriverSettingsSchema.safeParse({
+      keyArn: PRIMARY_ARN,
+      deploymentNamespace: 'prod-eu',
+      requestTimeoutMs: 500,
+    })
+    expect(parsed.success).toBe(true)
+    if (!parsed.success) return
+    const seenSignals: AbortSignal[] = []
+    const hangingClient = {
+      send: (_command: unknown, options?: { abortSignal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          const signal = options?.abortSignal
+          if (!signal) return reject(new Error('missing abort signal'))
+          seenSignals.push(signal)
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+      destroy: () => {},
+    }
+    const adapter = createAwsKmsEnvelopeAdapter(parsed.data, { client: hangingClient as never })
+    const ctx = buildCanonicalEnvelopeContext({
+      deploymentNamespace: 'prod-eu',
+      scopeKind: 'tenant',
+      logicalKeyId: crypto.randomUUID(),
+      generation: 1,
+      driverId: AWS_KMS_DRIVER_ID,
+      kekIdentity: PRIMARY_ARN,
+    })
+    const dek = crypto.randomBytes(32)
+
+    const settingsBound = Date.now()
+    await expect(
+      adapter.wrap({ dekBytes: dek, context: ctx, signal: new AbortController().signal, deadlineMs: 30_000 }),
+    ).rejects.toMatchObject({ code: 'wrap_failed' })
+    expect(Date.now() - settingsBound).toBeLessThan(5_000)
+
+    const deadlineBound = Date.now()
+    await expect(
+      adapter.unwrap({ wrappedBlob: Buffer.from('blob'), kekRef: PRIMARY_ARN, wrapFormat: AWS_KMS_WRAP_FORMAT, context: ctx, signal: new AbortController().signal, deadlineMs: 20 }),
+    ).rejects.toMatchObject({ code: 'unwrap_failed' })
+    expect(Date.now() - deadlineBound).toBeLessThan(400)
+
+    const caller = new AbortController()
+    const pending = adapter.probe({ signal: caller.signal, deadlineMs: 30_000 })
+    caller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(seenSignals).toHaveLength(3)
+    expect(seenSignals.every((signal) => signal.aborted)).toBe(true)
+    adapter.close()
+  })
+
   it('refuses creation when Enterprise activation is absent', () => {
     process.env.OM_ENABLE_ENTERPRISE_MODULES = 'false'
     const parsed = awsKmsDriverSettingsSchema.safeParse({
