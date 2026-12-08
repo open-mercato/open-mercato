@@ -49,7 +49,7 @@ Ensure every paginated reindex loop in `SearchIndexer` passes `sort: [{ field: '
 
 ### Phase 2: Regression unit tests
 
-- [ ] 2.1 Add multi-page reindex pagination regression tests
+- [x] 2.1 Add multi-page reindex pagination regression tests — 86f7d9d93a
 
 ### Phase 3: Validation and PR finalization
 
