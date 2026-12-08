@@ -574,30 +574,36 @@ describe('compact_v2 dictionary query elimination and caller-trx pool isolation'
 
     store.fieldLookups.length = 0
 
-    // Subsequent write with non-indexable metadata columns must issue ZERO search_token_fields queries.
+    // Subsequent full-record write with non-indexable metadata, booleans, enums, and cleared fields
+    // must issue ZERO search_token_fields queries because full-record replacement deletes by record scope.
     await replaceSearchTokensForRecord(store.db, {
       entityType: ENTITY_TYPE,
       recordId: RECORD_UUID,
       tenantId: TENANT_UUID,
       organizationId: ORG_UUID,
-      doc: { ...baseDoc, title: 'beta widget' },
-      encryptedFields: new Set(),
+      doc: { ...baseDoc, is_active: true, status: 'active', notes: '', color: '', title: 'beta widget' },
+      encryptedFields: new Set(['color']),
       guardCiphertext: false,
     })
 
     expect(store.fieldLookups).toEqual([])
     expect(store.tokenRows.length).toBeGreaterThan(0)
 
-    // Fields that could be indexed or encrypted (e.g. cleared `notes` or encrypted `color`) are NEVER skipped.
-    await replaceSearchTokensForRecord(store.db, {
-      entityType: ENTITY_TYPE,
-      recordId: RECORD_UUID,
-      tenantId: TENANT_UUID,
-      organizationId: ORG_UUID,
-      doc: { ...baseDoc, title: 'gamma widget', notes: '', color: '' },
-      encryptedFields: new Set(['color']),
-      guardCiphertext: false,
-    })
+    // Partial-doc callers (`scopeDeleteToDocFields: true`) still scope deletes to doc fields and
+    // look up indexable/encrypted fields (like `notes` or encrypted `color`) while skipping metadata.
+    await replaceSearchTokensForRecord(
+      store.db,
+      {
+        entityType: ENTITY_TYPE,
+        recordId: RECORD_UUID,
+        tenantId: TENANT_UUID,
+        organizationId: ORG_UUID,
+        doc: { ...baseDoc, title: 'gamma widget', notes: '', color: '' },
+        encryptedFields: new Set(['color']),
+        guardCiphertext: false,
+      },
+      { scopeDeleteToDocFields: true },
+    )
     const lookedUpNames = store.fieldLookups.flatMap((entry) => entry.names)
     expect(lookedUpNames).toContain('notes')
     expect(lookedUpNames).toContain('color')

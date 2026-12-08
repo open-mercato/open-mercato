@@ -288,16 +288,16 @@ function isVaultOrExplicitDriverMode(mode: string): boolean {
 
 /**
  * Deterministic positive 15-bit key version (`1..32767`; `0` is reserved as an
- * unversioned sentinel).
+ * unversioned sentinel). Uses HKDF-SHA256 with a dedicated domain salt/info so
+ * `key_version` derivation is cryptographically domain-separated from raw
+ * `HMAC-SHA256(derivedKey, normalizedToken)` token hashing.
  */
 export function deriveSearchTokenKeyVersion(derivedKey: Buffer): number {
   if (!derivedKey.length) {
     throw new Error('[internal] Cannot derive search token key version from an empty key')
   }
-  const digest = crypto
-    .createHmac('sha256', derivedKey)
-    .update(SEARCH_TOKEN_KEY_VERSION_LABEL, 'utf8')
-    .digest()
+  const domain = Buffer.from(SEARCH_TOKEN_KEY_VERSION_LABEL, 'utf8')
+  const digest = Buffer.from(crypto.hkdfSync('sha256', derivedKey, domain, domain, 2))
   return (digest.readUInt16BE(0) % SEARCH_TOKEN_KEY_VERSION_MODULUS) + 1
 }
 

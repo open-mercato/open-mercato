@@ -642,4 +642,18 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       EncryptionUnavailableError,
     )
   })
+
+  it('domain-separates deriveSearchTokenKeyVersion via HKDF from raw HMAC-SHA256 token hashing', () => {
+    const dek = Buffer.alloc(32, 0x42)
+    const derived = deriveSearchTokenKey(dek, { tenantId: 'tenant-domain-sep' })
+    const rawHmacDigest = crypto
+      .createHmac('sha256', derived.key)
+      .update('om-search-token-key-version-v1', 'utf8')
+      .digest()
+    const rawHmacVersion = (rawHmacDigest.readUInt16BE(0) % 32767) + 1
+    expect(deriveSearchTokenKeyVersion(derived.key)).toBe(derived.keyVersion)
+    expect(derived.keyVersion).not.toBe(rawHmacVersion)
+    expect(derived.keyVersion).toBeGreaterThanOrEqual(1)
+    expect(derived.keyVersion).toBeLessThanOrEqual(32767)
+  })
 })

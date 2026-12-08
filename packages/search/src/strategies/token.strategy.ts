@@ -889,7 +889,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       encryptedFields: policyMeta?.encryptedFields,
       multilineCustomFields: policyMeta?.multilineCustomFields,
       keyDeps: this.keyDeps,
-    })
+    }, { scopeDeleteToDocFields: true })
   }
 
   async delete(entityId: EntityId, recordId: string, tenantId: string): Promise<void> {

@@ -770,6 +770,7 @@ async function writeCompactRecordToTable(
     fieldPairs: EntityFieldPair[]
     useShadowLock: boolean
     skipUnchangedCompare: boolean
+    scopeDeleteToDocFields: boolean
   },
 ): Promise<void> {
   const rawRecordId = String(params.recordId)
@@ -790,23 +791,40 @@ async function writeCompactRecordToTable(
 
   if (!normalized.length) {
     if (options.useShadowLock) {
+      const preResolvedDeleteFieldIds = options.scopeDeleteToDocFields && options.ciphertextFields.size > 0 && !options.trx
+        ? await resolveCompactDeleteFieldIds(
+            db,
+            options.fieldPairs,
+            params.entityType,
+            options.config,
+            params.encryptedFields,
+          )
+        : null
       const runDelete = async (executor: SearchTokenExecutor): Promise<void> => {
         await acquireSearchTokenShadowLock(executor, params.entityType, recordId)
         const entityTypeId = await lookupSearchTokenEntityTypeId(executor, params.entityType, {
           bypassNegativeCache: true,
         })
         if (entityTypeId === null) return
-        let deleteFieldIds: number[] | null = null
+        let includeFieldIds: number[] | null = null
+        let excludeFieldIds: number[] | null = null
         if (options.ciphertextFields.size > 0) {
-          if (!options.fieldPairs.length) return
-          deleteFieldIds = await resolveCompactDeleteFieldIds(
-            executor,
-            options.fieldPairs,
-            params.entityType,
-            options.config,
-            params.encryptedFields,
-          )
-          if (!deleteFieldIds.length) return
+          if (options.scopeDeleteToDocFields) {
+            if (!options.fieldPairs.length) return
+            includeFieldIds = preResolvedDeleteFieldIds ?? await resolveCompactDeleteFieldIds(
+              executor,
+              options.fieldPairs,
+              params.entityType,
+              options.config,
+              params.encryptedFields,
+            )
+            if (!includeFieldIds.length) return
+          } else {
+            const preservedMap = await lookupSearchTokenFieldIds(executor, Array.from(options.ciphertextFields))
+            if (preservedMap.size > 0) {
+              excludeFieldIds = Array.from(new Set(preservedMap.values()))
+            }
+          }
         }
         let deleteQuery = applyNullableScope(
           applyNullableScope(
@@ -819,8 +837,10 @@ async function writeCompactRecordToTable(
           'tenant_id',
           tenantId,
         ).where('entity_id' as any, '=', recordId)
-        if (deleteFieldIds?.length) {
-          deleteQuery = deleteQuery.where('field' as any, 'in', deleteFieldIds)
+        if (includeFieldIds?.length) {
+          deleteQuery = deleteQuery.where('field' as any, 'in', includeFieldIds)
+        } else if (excludeFieldIds?.length) {
+          deleteQuery = deleteQuery.where('field' as any, 'not in', excludeFieldIds)
         }
         await deleteQuery.execute()
       }
@@ -917,18 +937,43 @@ async function writeCompactRecordToTable(
     })
   }
 
+  // For partial-doc callers (`scopeDeleteToDocFields: true`), pre-resolve field IDs on non-transactional
+  // `db` before entering our internal transaction so positive + 5s negative dictionary caches apply.
+  // For full-record writes (default, e.g. `indexer.ts`), we replace the entire record's compact tokens
+  // (excluding only preserved `ciphertextFields` when non-empty) with ZERO `search_token_fields` lookups
+  // and automatic cleanup of removed/blocklisted fields.
+  const preResolvedDeleteFieldIds = options.scopeDeleteToDocFields && !options.trx
+    ? await resolveCompactDeleteFieldIds(
+        db,
+        options.fieldPairs,
+        params.entityType,
+        options.config,
+        params.encryptedFields,
+        fieldIds,
+      )
+    : null
+
   const writeRows = async (executor: SearchTokenExecutor): Promise<void> => {
     if (options.useShadowLock) {
       await acquireSearchTokenShadowLock(executor, params.entityType, recordId)
     }
-    const deleteFieldIds = await resolveCompactDeleteFieldIds(
-      executor,
-      options.fieldPairs,
-      params.entityType,
-      options.config,
-      params.encryptedFields,
-      fieldIds,
-    )
+    let includeFieldIds: number[] | null = null
+    let excludeFieldIds: number[] | null = null
+    if (options.scopeDeleteToDocFields) {
+      includeFieldIds = preResolvedDeleteFieldIds ?? await resolveCompactDeleteFieldIds(
+        executor,
+        options.fieldPairs,
+        params.entityType,
+        options.config,
+        params.encryptedFields,
+        fieldIds,
+      )
+    } else if (options.ciphertextFields.size > 0) {
+      const preservedMap = await lookupSearchTokenFieldIds(executor, Array.from(options.ciphertextFields))
+      if (preservedMap.size > 0) {
+        excludeFieldIds = Array.from(new Set(preservedMap.values()))
+      }
+    }
 
     if (!options.skipUnchangedCompare) {
       const scopeCompactQuery = (query: any): any => {
@@ -941,8 +986,10 @@ async function writeCompactRecordToTable(
           'tenant_id',
           tenantId,
         ).where('entity_id' as any, '=', recordId)
-        if (deleteFieldIds.length) {
-          scoped = scoped.where('field' as any, 'in', deleteFieldIds)
+        if (includeFieldIds?.length) {
+          scoped = scoped.where('field' as any, 'in', includeFieldIds)
+        } else if (excludeFieldIds?.length) {
+          scoped = scoped.where('field' as any, 'not in', excludeFieldIds)
         }
         return scoped
       }
@@ -980,8 +1027,10 @@ async function writeCompactRecordToTable(
       'tenant_id',
       tenantId,
     ).where('entity_id' as any, '=', recordId)
-    if (deleteFieldIds.length) {
-      deleteQuery = deleteQuery.where('field' as any, 'in', deleteFieldIds)
+    if (includeFieldIds?.length) {
+      deleteQuery = deleteQuery.where('field' as any, 'in', includeFieldIds)
+    } else if (excludeFieldIds?.length) {
+      deleteQuery = deleteQuery.where('field' as any, 'not in', excludeFieldIds)
     }
     await deleteQuery.execute()
     if (!rows.length) return
@@ -1092,7 +1141,7 @@ async function replaceLegacySearchTokensForRecord(
 export async function replaceSearchTokensForRecord(
   db: Kysely<any>,
   params: BuildTokenOptions,
-  options?: { trx?: SearchTokenExecutor },
+  options?: { trx?: SearchTokenExecutor; scopeDeleteToDocFields?: boolean },
 ): Promise<void> {
   if (isTokenExcludedEntityType(params.entityType)) {
     await deleteSearchTokensForRecord(db, params, options)
@@ -1114,6 +1163,8 @@ export async function replaceSearchTokensForRecord(
     return
   }
 
+  const scopeDeleteToDocFields = options?.scopeDeleteToDocFields === true
+
   await withSearchTokenStorageModeRetry(options?.trx ?? db, async (mode: SearchTokenStorageMode) => {
     if (mode === 'compact_v2') {
       await writeCompactRecordToTable(db, 'search_tokens', params, {
@@ -1124,6 +1175,7 @@ export async function replaceSearchTokensForRecord(
         fieldPairs,
         useShadowLock: true,
         skipUnchangedCompare: false,
+        scopeDeleteToDocFields,
       })
       return
     }
@@ -1144,6 +1196,7 @@ export async function replaceSearchTokensForRecord(
         fieldPairs,
         useShadowLock: true,
         skipUnchangedCompare: true,
+        scopeDeleteToDocFields,
       })
     }
   })

@@ -898,27 +898,50 @@ async function backfillLockedCandidateBatch(params: {
   const entityTypeId = await ensureSearchTokenEntityTypeId(db, target.entityType)
   const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
 
-  // Pre-warm encrypted-field policy and write keys OUTSIDE the transaction so `trx` does not
-  // check out nested pool connections or perform KMS I/O while holding advisory locks.
+  // Pre-warm encrypted-field policy, per-(tenant, org) encryption maps, read DEKs, and HMAC write
+  // keys OUTSIDE the transaction so `trx` does not check out nested pool connections or perform
+  // KMS/Vault network I/O while holding advisory locks.
   const policy = resolveEntitySearchFieldPolicy(target.entityType)
   const prewarmTenantIds = new Set<string | null>()
+  const prewarmScopes = new Map<string, { tenantId: string | null; organizationId: string | null }>()
+  const recordPrewarmScope = (tenantId: string | null, organizationId: string | null): void => {
+    prewarmTenantIds.add(tenantId)
+    prewarmScopes.set(`${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`, { tenantId, organizationId })
+  }
   if (target.isGlobal) {
-    prewarmTenantIds.add(null)
-  } else if (tenantFilter !== undefined) {
-    prewarmTenantIds.add(tenantFilter)
-  } else if (target.hasTenantColumn) {
-    let tenantQuery = db
+    recordPrewarmScope(null, null)
+  } else if (target.hasTenantColumn || target.hasOrganizationColumn) {
+    const scopeCols: string[] = []
+    if (target.hasTenantColumn) scopeCols.push('tenant_id')
+    if (target.hasOrganizationColumn) scopeCols.push('organization_id')
+    let scopeQuery = db
       .selectFrom(qualifiedTable as any)
-      .select(['tenant_id' as any])
+      .select(scopeCols as any)
       .distinct()
       .where('id' as any, 'in', sortedIds)
+    if (typeof tenantFilter === 'string' && target.hasTenantColumn) {
+      scopeQuery = scopeQuery.where('tenant_id' as any, '=', tenantFilter)
+    } else if (tenantFilter === null && target.hasTenantColumn) {
+      scopeQuery = scopeQuery.where('tenant_id' as any, 'is', null as any)
+    }
     if (target.hasDeletedColumn) {
-      tenantQuery = tenantQuery.where('deleted_at' as any, 'is', null as any)
+      scopeQuery = scopeQuery.where('deleted_at' as any, 'is', null as any)
     }
-    const tenantRows = await tenantQuery.execute() as Array<{ tenant_id: unknown }>
-    for (const row of tenantRows) {
-      prewarmTenantIds.add(row.tenant_id == null ? null : String(row.tenant_id))
+    const scopeRows = await scopeQuery.execute() as Array<{ tenant_id?: unknown; organization_id?: unknown }>
+    for (const row of scopeRows) {
+      const tenantId = target.hasTenantColumn
+        ? (row.tenant_id == null ? null : String(row.tenant_id))
+        : (tenantFilter ?? null)
+      const organizationId = target.hasOrganizationColumn && row.organization_id != null
+        ? String(row.organization_id)
+        : null
+      recordPrewarmScope(tenantId, organizationId)
     }
+    if (!scopeRows.length && tenantFilter !== undefined) {
+      recordPrewarmScope(tenantFilter, null)
+    }
+  } else if (tenantFilter !== undefined) {
+    recordPrewarmScope(tenantFilter, null)
   }
 
   const prewarmedEncryptedFields = new Map<string, Set<string> | null>()
@@ -932,11 +955,33 @@ async function backfillLockedCandidateBatch(params: {
       policy,
     })
     prewarmedEncryptedFields.set(scopeKey, resolvedFields)
+    if (encryption && tenantId !== null && typeof encryption.getReadDeks === 'function') {
+      try {
+        await encryption.getReadDeks(tenantId)
+      } catch {
+        // Defer read-DEK unavailability errors to decryptDoc inside trx so non-encrypted targets proceed.
+      }
+    }
     try {
       const material = await resolveSearchTokenWriteKey({ tenantId }, keyDeps)
       prewarmedKeysByTenant.set(scopeKey, material)
     } catch {
       // Defer write-key errors until inside trx when tokens are actually written for this tenant.
+    }
+  }
+  if (encryption && typeof encryption.getEncryptedFieldNames === 'function') {
+    const isCustomerProfile =
+      target.entityType === 'customers:customer_person_profile'
+      || target.entityType === 'customers:customer_company_profile'
+    for (const { tenantId, organizationId } of prewarmScopes.values()) {
+      try {
+        await encryption.getEncryptedFieldNames(target.entityType, tenantId, organizationId)
+        if (isCustomerProfile) {
+          await encryption.getEncryptedFieldNames('customers:customer_entity', tenantId, organizationId)
+        }
+      } catch {
+        // Policy lookup errors are handled fail-closed during decryptDoc / policy resolution.
+      }
     }
   }
 
@@ -960,6 +1005,9 @@ async function backfillLockedCandidateBatch(params: {
       }
       const freshRows = await baseQuery.execute() as Array<Record<string, unknown>>
 
+      // Bind gateQueryEngine to `trx` so shouldIndex gates (e.g. attachment document sections)
+      // never check out a second pool connection while holding advisory locks.
+      const trxGateQueryEngine = createSearchTokenGateQueryEngine(em, trx)
       const prepared = await loadBackfillDocsForChunk({
         em,
         db: trx,
@@ -971,7 +1019,7 @@ async function backfillLockedCandidateBatch(params: {
         encryption,
         decryptDoc,
         ciphertextGuard,
-        gateQueryEngine,
+        gateQueryEngine: trxGateQueryEngine,
       })
 
       const preservedIds = new Set<string>()
@@ -2002,7 +2050,7 @@ export async function swapSearchTokensTables(
               row.qual ?? null,
               row.with_check ?? null,
             ]))
-            .sort()
+            .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
         const oldPolicies = serializePolicies('search_tokens')
         const newPolicies = serializePolicies('search_tokens_v2')
         if (

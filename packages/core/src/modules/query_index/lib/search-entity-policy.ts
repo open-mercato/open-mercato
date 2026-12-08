@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { Kysely, Transaction } from 'kysely'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -81,8 +82,15 @@ export function resolveSearchTokenIndexGates(entityType: string): SearchTokenInd
  * Query engine handed to `shouldIndex` hooks evaluated by the query index. It reads base tables
  * directly, so a hook's related-record lookups can never schedule another reindex.
  */
-export function createSearchTokenGateQueryEngine(em: EntityManager): QueryEngine {
-  return new BasicQueryEngine(em, undefined, () => resolveTenantEncryptionService(em))
+export function createSearchTokenGateQueryEngine(
+  em: EntityManager,
+  executor?: Kysely<any> | Transaction<any>,
+): QueryEngine {
+  return new BasicQueryEngine(
+    em,
+    executor ? () => executor as any : undefined,
+    () => resolveTenantEncryptionService(em),
+  )
 }
 
 /**
