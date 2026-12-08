@@ -101,8 +101,9 @@ type UnprefixedBacklogClient = {
 
 /**
  * When `REDIS_KEY_PREFIX` is set, warn if the unprefixed BullMQ keys of the same queue still
- * hold jobs: another process (or this deployment before the switch) is producing without the
- * prefix, so those jobs will never reach this worker. Informational only — never blocks startup.
+ * hold jobs: a process of this deployment may still produce without the prefix (or jobs were
+ * left from before the switch), so those jobs will never reach this worker. Another environment
+ * legitimately running unprefixed on the same Redis also triggers it. Informational only.
  */
 export async function warnOnUnprefixedBacklog(
   queueName: string,
@@ -111,17 +112,18 @@ export async function warnOnUnprefixedBacklog(
   warn: (message: string, fields: Record<string, unknown>) => void,
 ): Promise<void> {
   if (!bullPrefix || !client) return
-  const [waiting, prioritized] = await Promise.all([
+  const [waiting, prioritized, delayed] = await Promise.all([
     client.llen(`bull:${queueName}:wait`),
     client.zcard(`bull:${queueName}:prioritized`),
+    client.zcard(`bull:${queueName}:delayed`),
   ])
-  const pending = Number(waiting) + Number(prioritized)
+  const pending = Number(waiting) + Number(prioritized) + Number(delayed)
   if (pending > 0) {
-    warn('Unprefixed BullMQ jobs found while REDIS_KEY_PREFIX is set; a process without the prefix may be producing to this queue', {
+    warn('Unprefixed BullMQ jobs found while REDIS_KEY_PREFIX is set; a process of this deployment without the prefix, or another unprefixed environment on the same Redis, is producing to this queue', {
       queue: queueName,
       prefix: bullPrefix,
       unprefixedPendingJobs: pending,
-      hint: 'Set REDIS_KEY_PREFIX on every process (web, workers, scheduler, CLI) and drain the old queue before switching',
+      hint: 'If these jobs belong to this deployment, set REDIS_KEY_PREFIX on every process (web, workers, scheduler, CLI); see the shared-Redis runbook',
     })
   }
 }

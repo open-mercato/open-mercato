@@ -37,10 +37,10 @@ export function parseRedisDurability(info: string, saveConfig: unknown): boolean
 
 export function createRedisMaintenanceStore(
   client: RedisLike,
-  options: { assumeDurable?: boolean } = {},
+  options: { assumeDurable?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): MaintenanceStateStore {
-  const stateKey = prefixRedisKey(MAINTENANCE_STATE_KEY)
-  const processKeyPrefix = prefixRedisKey(MAINTENANCE_PROCESS_KEY_PREFIX)
+  const stateKey = prefixRedisKey(MAINTENANCE_STATE_KEY, options.env)
+  const processKeyPrefix = prefixRedisKey(MAINTENANCE_PROCESS_KEY_PREFIX, options.env)
 
   async function readState(): Promise<StoredStateRead> {
     const raw = await client.get(stateKey)

@@ -25,6 +25,10 @@ describe('readRateLimitConfig', () => {
     expect(readRateLimitConfig().keyPrefix).toBe('om-stg:rl')
     process.env.RATE_LIMIT_KEY_PREFIX = 'limits'
     expect(readRateLimitConfig().keyPrefix).toBe('om-stg:limits')
+    process.env.RATE_LIMIT_KEY_PREFIX = ''
+    expect(readRateLimitConfig().keyPrefix).toBe('om-stg')
+    delete process.env.REDIS_KEY_PREFIX
+    expect(readRateLimitConfig().keyPrefix).toBe('')
   })
 
   it('defaults to direct mode when proxy depth is not configured', () => {

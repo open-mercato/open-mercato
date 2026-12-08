@@ -95,6 +95,7 @@ describe('Queue - REDIS_KEY_PREFIX', () => {
     await new Promise((resolve) => setImmediate(resolve))
     expect(clientLlen).toHaveBeenCalledWith('bull:backlog-check:wait')
     expect(clientZcard).toHaveBeenCalledWith('bull:backlog-check:prioritized')
+    expect(clientZcard).toHaveBeenCalledWith('bull:backlog-check:delayed')
   })
 
   it('does not check unprefixed keys when the prefix is unset', async () => {
@@ -110,7 +111,7 @@ describe('Queue - REDIS_KEY_PREFIX', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('REDIS_KEY_PREFIX'), expect.objectContaining({
       queue: 'events',
       prefix: 'om-stg:bull',
-      unprefixedPendingJobs: 3,
+      unprefixedPendingJobs: 4,
     }))
     warn.mockClear()
     await warnOnUnprefixedBacklog('events', 'om-stg:bull', { llen: async () => 0, zcard: async () => 0 }, warn)

@@ -83,5 +83,6 @@ export async function createMaintenanceStore(config: MaintenanceConfig, env: Nod
   await waitForRedisReady(client)
   return createRedisMaintenanceStore(client, {
     assumeDurable: parseBooleanWithDefault(env.OM_MAINTENANCE_REDIS_ASSUME_DURABLE, false),
+    env,
   })
 }

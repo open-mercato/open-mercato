@@ -27,11 +27,11 @@ With the variable unset, every key name stays exactly as before.
 | Documents collaboration sidecar | `DOCUMENTS_COLLAB_REDIS_PREFIX` | `om-stg:<DOCUMENTS_COLLAB_REDIS_PREFIX>`; in production the collab prefix is no longer required and defaults to `open-mercato:documents:collab` |
 | Maintenance store (enterprise) | `om:maintenance:…` | `om-stg:om:maintenance:…` |
 
-An explicitly set `CACHE_PROVIDER_NAMESPACE` always wins. Memcached, SQLite and other non-Redis backends, and non-Redis queue providers, are not affected; they isolate through their own configuration.
+An explicitly set `CACHE_PROVIDER_NAMESPACE` always wins. The derived namespace maps `:` to `.`, so prefixes such as `om:stg` and `om.stg` share one cache namespace — pick prefixes that stay distinct after that mapping, or set `CACHE_PROVIDER_NAMESPACE` explicitly. Memcached, SQLite and other non-Redis backends, and non-Redis queue providers, are not affected; they isolate through their own configuration.
 
 ## Allowed values
 
-1–64 characters of letters, digits, `.`, `_`, `:`, `-`, `{` and `}`, starting and ending with a letter, digit or brace. One trailing `:` is stripped. An invalid value fails startup with an error naming the variable.
+1–64 characters of letters, digits, `.`, `_`, `:` and `-`, plus at most one balanced `{…}` hash tag, starting and ending with a letter, digit or brace. One trailing `:` is stripped. The first segment must not be one of the unprefixed key roots `bull`, `cache`, `tag` or `rl`, otherwise the prefixed keys would fall inside another environment's unprefixed key space. An invalid value fails startup with an error naming the variable.
 
 ### Redis Cluster and ElastiCache Serverless
 
@@ -59,6 +59,10 @@ Changing the prefix renames every key, so jobs queued under the old names are no
 A worker started with a prefix logs a warning when the unprefixed `bull:<queue>:wait` or `:prioritized` keys still hold jobs. That usually means a process was missed in step 3. The check cannot work the other way round (a worker without a prefix does not know which prefix to look for), so setting the variable everywhere remains the main safeguard.
 
 **Rollback:** unset the variable on every process and restart. Jobs queued under the prefix stay there until it is set again, so drain first.
+
+## Reinstalling
+
+`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHALL`, which wipes **every** environment on a shared Redis — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set it deletes only the `<prefix>:*` keys and leaves everything else in place. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
 
 ## Queue dashboards and tools
 

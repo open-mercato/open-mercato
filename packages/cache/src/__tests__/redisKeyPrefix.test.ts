@@ -42,6 +42,13 @@ describe('REDIS_KEY_PREFIX helpers', () => {
     ['leading dash', '-om'],
     ['trailing dot', 'om.'],
     ['too long', 'a'.repeat(65)],
+    ['a lone brace', '{'],
+    ['unbalanced braces', '{om'],
+    ['empty hash tag', '{}'],
+    ['two hash tags', '{a}{b}'],
+    ['the reserved bull root', 'bull'],
+    ['the reserved cache root', '{cache}:stg'],
+    ['the reserved rl root', 'rl'],
   ])('rejects %s without echoing other configuration', (_label, value) => {
     expect(() => getRedisKeyPrefix(envWith(value))).toThrow(/^\[internal\] REDIS_KEY_PREFIX must be/)
   })

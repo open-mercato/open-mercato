@@ -295,15 +295,6 @@ describe('cache provider contract', () => {
       expect(resolved?.namespace).toBe('deploy-1')
     })
 
-    it('still requires a namespace when the derived prefix is empty', async () => {
-      await expectProviderError(
-        resolveCacheProvider([registration()], {
-          env: { CACHE_PROVIDER: 'acme/fixture', REDIS_KEY_PREFIX: '{}' },
-        }),
-        'missing_namespace',
-      )
-    })
-
     it.each(['has space', 'a'.repeat(65), 'tenant:1', 'ns/1'])('rejects invalid namespace %p', async (namespace) => {
       const error = await expectProviderError(
         resolveCacheProvider([registration()], { env: { ...baseEnv, CACHE_PROVIDER_NAMESPACE: namespace } }),

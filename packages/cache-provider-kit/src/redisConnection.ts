@@ -62,6 +62,14 @@ export const REDIS_KEY_PREFIX_ENV = 'REDIS_KEY_PREFIX'
 export type RedisKeyPrefixEnv = Record<string, string | undefined>
 
 const REDIS_KEY_PREFIX_PATTERN = /^[A-Za-z0-9{](?:[A-Za-z0-9._:{}-]{0,62}[A-Za-z0-9}])?$/
+const BALANCED_HASH_TAG_PATTERN = /^[^{}]*(?:\{[^{}]+\}[^{}]*)?$/
+const RESERVED_REDIS_KEY_ROOTS = new Set(['bull', 'cache', 'tag', 'rl'])
+
+function isAcceptedRedisKeyPrefix(value: string): boolean {
+  if (!REDIS_KEY_PREFIX_PATTERN.test(value) || !BALANCED_HASH_TAG_PATTERN.test(value)) return false
+  const firstSegment = value.split(':')[0].replace(/[{}]/g, '')
+  return !RESERVED_REDIS_KEY_ROOTS.has(firstSegment)
+}
 
 type ResolvedRedisKeyPrefix = { raw: string | undefined; prefix: string | null }
 
@@ -71,9 +79,9 @@ function normalizeRedisKeyPrefix(raw: string | undefined): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : ''
   const value = trimmed.endsWith(':') ? trimmed.slice(0, -1) : trimmed
   if (!trimmed) return null
-  if (!REDIS_KEY_PREFIX_PATTERN.test(value)) {
+  if (!isAcceptedRedisKeyPrefix(value)) {
     throw new Error(
-      `[internal] ${REDIS_KEY_PREFIX_ENV} must be 1-64 characters of letters, digits, ".", "_", ":", "-", "{" or "}", starting and ending with a letter, digit or brace`,
+      `[internal] ${REDIS_KEY_PREFIX_ENV} must be 1-64 characters of letters, digits, ".", "_", ":", "-" and at most one balanced "{...}" hash tag, starting and ending with a letter, digit or brace, and must not start with the reserved roots bull, cache, tag or rl`,
     )
   }
   return value

@@ -50,12 +50,18 @@ Ship the optional `REDIS_KEY_PREFIX` so several environments or apps can share o
 10. Worker startup mismatch warning. Unit test.
 11. Docs, `.env.example` + template sync, `UPGRADE_NOTES.md`, cache/queue AGENTS.md notes.
 
+## Review fixes
+
+- `om-auto-review-pr` pass (independent reviewer) found 1 major + 3 minor + 3 nits; all fixed in 62708fab94: prefix-scoped `mercato init --reinstall` reset (was `FLUSHALL` across a shared Redis), stricter prefix validation (balanced hash tag, reserved roots `bull`/`cache`/`tag`/`rl`), `delayed` included in the backlog warning, maintenance store honours the passed `env`, empty `RATE_LIMIT_KEY_PREFIX` handling, tighter gate test.
+
 ## Risks
 
 - Mixed prefixes across processes strand jobs — mitigated by the runbook and the worker mismatch warning.
 - No local Redis in the authoring environment; the two-prefix live test runs in CI where `QUEUE_TEST_REDIS_URL` is supplied.
 
 ## Progress
+
+PR: #11933
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
