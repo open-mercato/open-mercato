@@ -21,7 +21,7 @@ import {
   type SearchTokenProbeDb,
   type SearchTokenProbeQueryBuilder,
 } from '../search/availability'
-import { tokenizeText } from '../search/tokenize'
+import { tokenizeStrictQuery } from '../search/tokenize'
 import { buildContainmentPatterns } from '../search/containment'
 import { buildTokenContainmentPatterns, buildTokenContainmentPredicate } from '../search/tokenContainment'
 import { fieldNameCandidates } from './encrypted-sort'
@@ -619,7 +619,7 @@ export class BasicQueryEngine implements QueryEngine {
         })
       }
       const fallbackFields = searchFilters
-        .filter((filter) => !searchActive || typeof filter.value !== 'string' || tokenizeText(filter.value, searchConfig).hashes.length === 0)
+        .filter((filter) => !searchActive || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
         .map((filter) => String(filter.field))
       if (fallbackFields.length) {
         await warnOnCiphertextLikeFallback({
@@ -646,7 +646,7 @@ export class BasicQueryEngine implements QueryEngine {
         ? await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
         : false
       const fallbackFields = filters
-        .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeText(filter.value, searchConfig).hashes.length === 0)
+        .filter((filter) => !hasJoinedTokens || typeof filter.value !== 'string' || tokenizeStrictQuery(filter.value, searchConfig).hashes.length === 0)
         .map((filter) => filter.column)
       if (!fallbackFields.length) continue
       await warnOnCiphertextLikeFallback({
@@ -676,7 +676,7 @@ export class BasicQueryEngine implements QueryEngine {
         // `display_name`, and a raw comparison would misread that ciphertext column as plaintext.
         (encryptedLikeFields === null || isEncryptedLikeField(encryptedLikeFields, fieldName))
       ) {
-        const tokens = tokenizeText(String(value), searchConfig)
+        const tokens = tokenizeStrictQuery(String(value), searchConfig)
         const hashes = tokens.hashes
         if (hashes.length) {
           const result = this.applySearchTokens(builder, {
@@ -751,7 +751,7 @@ export class BasicQueryEngine implements QueryEngine {
       const searchAvailable = await this.searchAvailability().hasTokens(join.entityId, opts.tenantId ?? null, orgScope)
       if (!searchAvailable) return { applied: false, builder }
 
-      const tokens = tokenizeText(String(filter.value), searchConfig)
+      const tokens = tokenizeStrictQuery(String(filter.value), searchConfig)
       if (!tokens.hashes.length) {
         // Same rule as the base columns: a joined column the joined entity's map KNOWS is
         // encrypted cannot answer the ILIKE fallback, so the term matches nothing (#11748).
@@ -1306,7 +1306,7 @@ export class BasicQueryEngine implements QueryEngine {
         const expr = cfValueExprByKey[key]
         if (!isCountProjection && !expr) continue
         if ((f.op === 'like' || f.op === 'ilike') && searchActive && typeof f.value === 'string') {
-          const tokens = tokenizeText(String(f.value), searchConfig)
+          const tokens = tokenizeStrictQuery(String(f.value), searchConfig)
           const hashes = tokens.hashes
           if (hashes.length) {
             const result = this.applySearchTokens(q, {
@@ -2151,7 +2151,7 @@ export class BasicQueryEngine implements QueryEngine {
     }
   ): AnyBuilder {
     if ((opts.op === 'like' || opts.op === 'ilike') && opts.searchActive && typeof opts.value === 'string') {
-      const tokens = tokenizeText(String(opts.value), opts.searchConfig)
+      const tokens = tokenizeStrictQuery(String(opts.value), opts.searchConfig)
       const hashes = tokens.hashes
       if (hashes.length) {
         const result = this.applySearchTokens(q, {
