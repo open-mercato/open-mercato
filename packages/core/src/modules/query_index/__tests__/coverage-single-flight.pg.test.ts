@@ -168,14 +168,14 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
     await expect(reads).resolves.toEqual(Array.from({ length: 16 }, () => fresh))
     expect(statements.filter(isCount)).toHaveLength(3)
     expect(statements.filter(isUpsert)).toHaveLength(1)
-    // Initial and final read for each caller, then the owner's freshness check and write lookup.
-    expect(statements.filter(isSnapshotRead)).toHaveLength(34)
+    // Initial and final read for each caller, plus the owner's write lookup.
+    expect(statements.filter(isSnapshotRead)).toHaveLength(33)
     statements = []
     await expect(snapshot(engine())).resolves.toEqual(fresh)
     expect(statements).toHaveLength(1)
   })
 
-  it('rechecks freshness when the original stale read finishes after its peer', async () => {
+  it('recounts if the initial stale read finishes after an earlier flight has settled', async () => {
     const gate = gateStatement(isSnapshotRead)
     const late = snapshot(engine())
     try {
@@ -183,7 +183,7 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
       await expect(snapshot(engine())).resolves.toEqual(fresh)
     } finally { gate.release() }
     await expect(late).resolves.toEqual(fresh)
-    expect(statements.filter(isCount)).toHaveLength(3)
+    expect(statements.filter(isCount)).toHaveLength(6)
   })
 
   it('shares optimized read work in the real event bus and keeps post-write recounts independent', async () => {
@@ -234,7 +234,8 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
 
     await expect(optimized['resolveCoverageGap'](entityType, {}, scope)).resolves.toEqual({ scope: 'scoped' })
     expect(emitted).toHaveBeenCalledTimes(2)
-    expect(statements.filter(isBaseCount)).toHaveLength(1)
+    // The two events were delivered serially. Both retain their original recount behavior.
+    expect(statements.filter(isBaseCount)).toHaveLength(2)
     await expect(snapshot(optimized)).resolves.toEqual(fresh)
   })
 
@@ -349,18 +350,30 @@ describePg('coverage refresh single-flight on PostgreSQL', () => {
     const read = (tenantId: string) => runWithDatabaseExecutionContext({ kind: 'tenant', tenantId, source: 'api' },
       () => snapshot(engine(makeEm(guarded, guarded)), null),
     )
-    const gate = gateStatement(isBaseCount)
-    const a = read(tenantA)
     try {
-      await gate.hit
-      await expect(read(tenantB)).resolves.toEqual({ baseCount: 1, indexedCount: 1 })
+      const firstCount = gateStatement(isBaseCount)
+      const a = read(tenantA)
+      try {
+        await firstCount.hit
+        await expect(read(tenantB)).resolves.toEqual({ baseCount: 1, indexedCount: 1 })
+      } finally { firstCount.release() }
+      await expect(a).resolves.toEqual({ baseCount: 2, indexedCount: 1 })
+      expect(statements.filter(isBaseCount)).toHaveLength(2)
+
+      // Tenant A captures the stale row and resumes after B refreshes the same
+      // stored tuple. A must recount even though B's timestamp is now recent.
+      await sql`update entity_index_coverage set refreshed_at = now() - interval '1 hour' where tenant_id is null`.execute(db)
+      const staleRead = gateStatement(isSnapshotRead)
+      const late = read(tenantA)
+      try {
+        await staleRead.hit
+        await expect(read(tenantB)).resolves.toEqual({ baseCount: 1, indexedCount: 1 })
+      } finally { staleRead.release() }
+      await expect(late).resolves.toEqual({ baseCount: 2, indexedCount: 1 })
+      expect(statements.filter(isBaseCount)).toHaveLength(4)
     } finally {
-      gate.release()
-      try { await expect(a).resolves.toEqual({ baseCount: 2, indexedCount: 1 }) } finally {
-        await guarded.destroy()
-        await admin.query(`drop owned by ${role}; drop role ${role}`)
-      }
+      await guarded.destroy()
+      await admin.query(`drop owned by ${role}; drop role ${role}`)
     }
-    expect(statements.filter(isBaseCount)).toHaveLength(2)
   })
 })

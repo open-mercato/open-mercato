@@ -1,6 +1,4 @@
-import type { Kysely } from 'kysely'
-
-type CoverageReadHint = { executor: Kysely<any>; ttlMs: number }
+type CoverageReadHint = { executor: object; ttlMs: number }
 
 // The in-process event bus delivers the original payload object. Use its
 // identity so the public payload stays unchanged and write-triggered recounts

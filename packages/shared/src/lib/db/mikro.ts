@@ -512,12 +512,16 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
           tenantNullable: tenant ? Boolean(tenant.nullable) : null,
         })]
       }))
-      initialized.em.getKysely()
-      if (!databasePoolLifecycle) throw new Error('[internal] Database driver did not register its runtime pool')
+    }
+    // MikroORM initializes the pool lazily. Materialize its client before the
+    // readiness check and executor registration without checking out a connection.
+    const executor = initialized.em.getConnection().getClient()
+    if (requiresRuntimeValidation && !databasePoolLifecycle) {
+      throw new Error('[internal] Database driver did not register its runtime pool')
     }
     await databasePoolLifecycle?.ready()
     if (createdPool && purpose === 'runtime') {
-      registerDatabasePoolExecutor(createdPool, initialized.em.getConnection().getClient())
+      registerDatabasePoolExecutor(createdPool, executor)
     }
   } catch (error) {
     try {

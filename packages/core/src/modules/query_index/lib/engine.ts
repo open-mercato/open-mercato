@@ -16,7 +16,7 @@ import {
 } from '@open-mercato/shared/lib/query/overlap'
 import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysely'
 import type { EventBus } from '@open-mercato/events'
-import { isCoverageSnapshotFresh, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
+import { readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
 import { markCoverageReadHint } from './coverage-refresh-hint'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
@@ -3254,7 +3254,7 @@ export class HybridQueryEngine implements QueryEngine {
         entityType: entity, tenantId, organizationId, withDeleted,
       }
       const row = await readCoverageSnapshot(db as any, scope)
-      if (row && isCoverageSnapshotFresh(row, this.coverageStatsTtlMs)) {
+      if (row && this.isCoverageSnapshotFresh(row)) {
         return { baseCount: row.baseCount, indexedCount: row.indexedCount }
       }
 
@@ -3277,6 +3277,21 @@ export class HybridQueryEngine implements QueryEngine {
       }
       return null
     }
+  }
+
+  private isCoverageSnapshotFresh(
+    row: Awaited<ReturnType<typeof readCoverageSnapshot>>
+  ): boolean {
+    if (this.coverageStatsTtlMs <= 0) return false
+    if (!row) return false
+    const refreshedAt = row.refreshed_at instanceof Date
+      ? row.refreshed_at
+      : row.refreshed_at
+        ? new Date(row.refreshed_at)
+        : null
+    const refreshedAtMs = refreshedAt?.getTime()
+    if (!refreshedAtMs || !Number.isFinite(refreshedAtMs)) return false
+    return Date.now() - refreshedAtMs <= this.coverageStatsTtlMs
   }
 
   private async scheduleAutoReindex(

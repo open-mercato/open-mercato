@@ -589,17 +589,11 @@ export async function primeColumnCache(db: Kysely<any>, checks: ColumnCheck[]): 
   }
 }
 
-export function isCoverageSnapshotFresh(row: CoverageSnapshot | null, ttlMs: number): boolean {
-  if (ttlMs <= 0 || !row?.refreshed_at) return false
-  const refreshedAt = new Date(row.refreshed_at).getTime()
-  return refreshedAt !== 0 && Number.isFinite(refreshedAt) && Date.now() - refreshedAt <= ttlMs
-}
-
 export async function refreshCoverageSnapshotForRead(
   em: EntityManager,
   scope: CoverageScope,
   ttlMs: number,
-  expectedExecutor?: CoverageExecutor,
+  expectedExecutor?: object,
 ): Promise<void> {
   const db = em.getKysely()
   // Only the registered pool-backed client is eligible. MikroORM forks share
@@ -615,7 +609,7 @@ export async function refreshCoverageSnapshotForRead(
   const baseTable = resolveEntityTableName(em, scope.entityType)
   const key = JSON.stringify([
     visibility, baseTable, scope.entityType, scope.tenantId ?? null, scope.organizationId ?? null,
-    scope.withDeleted === true, ttlMs,
+    scope.withDeleted === true,
   ])
   let pending = pendingReadRefreshes.get(db)
   if (!pending) {
@@ -625,11 +619,7 @@ export async function refreshCoverageSnapshotForRead(
   const current = pending.get(key)
   if (current) return current
 
-  const flight = (async () => {
-    // A caller's stale read may have completed just after another owner settled.
-    const stored = await readCoverageSnapshot(db, scope)
-    if (!isCoverageSnapshotFresh(stored, ttlMs)) await refreshCoverageCounts(em, db, scope, baseTable)
-  })()
+  const flight = refreshCoverageCounts(em, db, scope, baseTable).then(() => undefined)
   pending.set(key, flight)
   try {
     await flight
