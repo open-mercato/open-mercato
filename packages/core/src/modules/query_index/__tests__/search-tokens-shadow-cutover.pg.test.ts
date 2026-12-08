@@ -17,6 +17,7 @@ import { type Kysely, sql } from 'kysely'
 import { Pool } from 'pg'
 import { generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import {
   clearSearchTokenKeyCache,
@@ -34,6 +35,7 @@ import {
 import { findEntityIdsBySearchTokens } from '@open-mercato/shared/lib/search/tokenLookup'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { AttachmentDocumentSection } from '@open-mercato/core/modules/attachments/data/entities'
 import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import customersSearchConfig from '@open-mercato/core/modules/customers/search'
@@ -196,7 +198,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
     invalidateAllSearchTokenSchemaCaches()
   })
 
-  async function initSchemaOrm(prefix: string) {
+  async function initSchemaOrm(prefix: string, extraEntities: any[] = []) {
     const schemaName = `${prefix}_${randomUUID().replaceAll('-', '')}`
     createdSchemas.push(schemaName)
     const admin = new Pool({ connectionString: PG_URL })
@@ -209,7 +211,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       (entry) => typeof entry === 'function' && entry.name !== 'SearchToken',
     )
     const orm = await MikroORM.init({
-      entities: [CustomerEntity, ...entityClasses, CustomFieldDef, CustomFieldValue, EncryptionMap],
+      entities: [CustomerEntity, ...extraEntities, ...entityClasses, CustomFieldDef, CustomFieldValue, EncryptionMap],
       clientUrl: PG_URL,
       schema: schemaName,
       driverOptions: { options: `-c search_path=${schemaName}` },
@@ -656,8 +658,8 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
     }
   }, 120_000)
 
-  async function initDualWriteCustomerFixture(prefix: string) {
-    const { orm, schemaName } = await initSchemaOrm(prefix)
+  async function initDualWriteCustomerFixture(prefix: string, extraEntities: any[] = []) {
+    const { orm, schemaName } = await initSchemaOrm(prefix, extraEntities)
     const db = orm.em.getKysely<any>()
     const kmsHarness = createRotatableKms()
     for (const stmt of createLegacySearchTokensDdl()) {
@@ -1775,6 +1777,336 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         select has_table_privilege('public', current_schema() || '.search_tokens', 'SELECT') as has_priv
       `.execute(db)
       expect(publicSelectRes.rows[0]?.has_priv).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('H3a: SAVEPOINT protects batch trx when a shouldIndex gate catches a SQL error and returns false', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_gate_savepoint')
+    const savedConfigs = getSearchModuleConfigs()
+    try {
+      const badRecordId = '00000000-0000-4000-8000-000000000101'
+      const goodRecordId = '00000000-0000-4000-8000-000000000102'
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: badRecordId,
+        kind: 'person',
+        displayName: 'GateFailureRecord',
+        primaryEmail: 'gatefail@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: goodRecordId,
+        kind: 'person',
+        displayName: 'GateHealthyRecord',
+        primaryEmail: 'gategood@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      let gateTriggeredSqlError = false
+      registerSearchModuleConfigs([
+        {
+          entities: [
+            {
+              entityId: CUSTOMER_ENTITY,
+              shouldIndex: async (ctx) => {
+                if (String(ctx.record.id) === badRecordId) {
+                  try {
+                    // Execute a failing SQL statement on the transactional BasicQueryEngine
+                    // (mirroring shouldIndexDocumentSection catching a SQL error internally).
+                    await ctx.queryEngine!.query('nonexistent:missing_table' as any, {
+                      tenantId: ctx.tenantId ?? tenantId,
+                      page: { page: 1, pageSize: 1 },
+                    })
+                  } catch {
+                    gateTriggeredSqlError = true
+                    return false
+                  }
+                }
+                return true
+              },
+            },
+          ],
+        },
+      ])
+
+      const result = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 10,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+
+      expect(gateTriggeredSqlError).toBe(true)
+      expect(result.rowsWritten).toBe(1)
+      expect((await readShadowHashesForRecord(db, badRecordId)).size).toBe(0)
+      expect((await readShadowHashesForRecord(db, goodRecordId)).size).toBeGreaterThan(0)
+    } finally {
+      registerSearchModuleConfigs(savedConfigs)
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('M2: swapSearchTokensTables deterministically compares multi-role RLS policies regardless of role order', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_swap_rls_roles')
+    try {
+      const custId = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: 'MultiRoleRlsContact',
+        primaryEmail: 'multirole@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+
+      await sql.raw('alter table "search_tokens" enable row level security').execute(db)
+      await sql.raw('alter table "search_tokens_v2" enable row level security').execute(db)
+
+      // Matching policies with two roles listed in reversed order must pass parity check.
+      await sql.raw('create policy "st_allow_read" on "search_tokens" for select to public, current_user using (true)').execute(db)
+      await sql.raw('create policy "st_allow_read" on "search_tokens_v2" for select to current_user, public using (true)').execute(db)
+
+      const swapRes = await swapSearchTokensTables(orm.em, { dropLegacy: true })
+      expect(swapRes.swapped).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('M3: rekeySearchTokens returns remainingStaleEntityTypes, resets completed checkpoints on --force, resumes failed ones, and honors resume=false', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_rekey_m3')
+    try {
+      const ids = [
+        '00000000-0000-4000-8000-000000000201',
+        '00000000-0000-4000-8000-000000000202',
+        '00000000-0000-4000-8000-000000000203',
+      ]
+      const em = orm.em.fork()
+      for (let i = 0; i < ids.length; i += 1) {
+        em.create(CustomerEntity, {
+          id: ids[i]!,
+          kind: 'person',
+          displayName: `Rekey M3 Contact ${i + 1}`,
+          primaryEmail: `m3-${i + 1}@acme.example`,
+          status: 'active',
+          tenantId,
+          organizationId: orgId,
+          isActive: true,
+        })
+      }
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      const v1Key = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      const orphanEntityTypeId = await ensureSearchTokenEntityTypeId(db, 'custom:unmapped_stale_entity')
+      const customerTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+      const sampleFieldRes = await sql<{ field: number }>`
+        select field from search_tokens where entity_type = ${customerTypeId} limit 1
+      `.execute(db)
+      const sampleFieldId = Number(sampleFieldRes.rows[0]!.field)
+
+      // Seed a stale row under an entity type that is not in registered targets, so unscoped rekey
+      // finishes with remainingStaleRows > 0 and preserves checkpoints.
+      await sql`
+        insert into search_tokens (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
+        values (123456789, now(), ${tenantId}::uuid, ${orgId}::uuid, ${randomUUID()}::uuid, ${orphanEntityTypeId}, ${sampleFieldId}, ${v1Key.keyVersion})
+      `.execute(db)
+
+      kmsHarness.rotate(tenantId)
+
+      // 1. Run unscoped --force rekey -> completes customer partition, reports stale entity type, preserves 'completed' checkpoint
+      const firstForce = await rekeySearchTokens(orm.em, {
+        tenantId,
+        batchSize: 1,
+        partitions: 1,
+        force: true,
+        kmsService: kmsHarness.kms,
+      })
+      expect(firstForce.recordsScanned).toBe(3)
+      expect(firstForce.remainingStaleRows).toBe(1)
+      expect(firstForce.remainingStaleEntityTypes).toEqual(['custom:unmapped_stale_entity'])
+
+      const ckptAfterFirst = await sql<{ phase: string; last_entity_id: string | null }>`
+        select phase, last_entity_id::text as last_entity_id
+        from search_token_backfill_state
+        where scope_key like 'rekey:force:%'
+      `.execute(db)
+      expect(ckptAfterFirst.rows).toEqual([{ phase: 'completed', last_entity_id: ids[2] }])
+
+      // 2. Re-running --force (with default resume=true) MUST reset the 'completed' checkpoint cursor
+      //    and re-scan all 3 rows instead of scanning 0 rows.
+      const secondForce = await rekeySearchTokens(orm.em, {
+        tenantId,
+        batchSize: 1,
+        partitions: 1,
+        force: true,
+        kmsService: kmsHarness.kms,
+      })
+      expect(secondForce.recordsScanned).toBe(3)
+      expect(secondForce.remainingStaleRows).toBe(1)
+      expect(secondForce.remainingStaleEntityTypes).toEqual(['custom:unmapped_stale_entity'])
+
+      // 3. Crash mid-way on a --force run -> checkpoint becomes 'failed' at ids[0]
+      let forceBatch = 0
+      await expect(
+        rekeySearchTokens(orm.em, {
+          tenantId,
+          batchSize: 1,
+          partitions: 1,
+          force: true,
+          kmsService: kmsHarness.kms,
+          onCandidatesEnumerated: () => {
+            forceBatch += 1
+            if (forceBatch === 2) throw new Error('simulated OOM during force rekey')
+          },
+        }),
+      ).rejects.toThrow('simulated OOM during force rekey')
+
+      const ckptAfterCrash = await sql<{ phase: string; last_entity_id: string | null }>`
+        select phase, last_entity_id::text as last_entity_id
+        from search_token_backfill_state
+        where scope_key like 'rekey:force:%'
+      `.execute(db)
+      expect(ckptAfterCrash.rows).toEqual([{ phase: 'failed', last_entity_id: ids[0] }])
+
+      // 4. Re-running --force with default resume=true resumes the 'failed' partition from ids[0] (2 remaining rows)
+      const resumedForce = await rekeySearchTokens(orm.em, {
+        tenantId,
+        batchSize: 1,
+        partitions: 1,
+        force: true,
+        kmsService: kmsHarness.kms,
+      })
+      expect(resumedForce.recordsScanned).toBe(2)
+
+      // 5. Crash again, then re-run with resume: false -> deletes checkpoint and re-scans all 3 rows
+      let crashAgainBatch = 0
+      await expect(
+        rekeySearchTokens(orm.em, {
+          tenantId,
+          batchSize: 1,
+          partitions: 1,
+          force: true,
+          kmsService: kmsHarness.kms,
+          onCandidatesEnumerated: () => {
+            crashAgainBatch += 1
+            if (crashAgainBatch === 2) throw new Error('second simulated crash')
+          },
+        }),
+      ).rejects.toThrow('second simulated crash')
+
+      // Delete the unmapped stale row so resume=false converges to 0 stale rows
+      await sql`delete from search_tokens where entity_type = ${orphanEntityTypeId}`.execute(db)
+
+      const freshForce = await rekeySearchTokens(orm.em, {
+        tenantId,
+        batchSize: 1,
+        partitions: 1,
+        force: true,
+        resume: false,
+        kmsService: kmsHarness.kms,
+      })
+      expect(freshForce.recordsScanned).toBe(3)
+      expect(freshForce.remainingStaleRows).toBe(0)
+      expect(freshForce.remainingStaleEntityTypes).toEqual([])
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('H2 + H3b: backfillLockedCandidateBatch forks batchEm and pre-warms document section gate encryption policies with { em: batchEm, ignoreRuntimeHealth: true }', async () => {
+    const { orm, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture(
+      'st_prewarm_h2_h3b',
+      [AttachmentDocumentSection],
+    )
+    try {
+      const sectionId = randomUUID()
+      const seedEm = orm.em.fork()
+      seedEm.create(AttachmentDocumentSection, {
+        id: sectionId,
+        tenantId,
+        organizationId: orgId,
+        extractionId: randomUUID(),
+        attachmentId: randomUUID(),
+        ordinal: 1,
+        depth: 1,
+        kind: 'section',
+        heading: 'Quarterly Report Section',
+        headingPath: ['Quarterly Report Section'],
+        text: 'Quarterly revenue grew significantly across all regions.',
+        charStart: 0,
+        charEnd: 56,
+        anchorKey: 'sec-1',
+        textSha256: '0'.repeat(64),
+        tokenEstimate: 10,
+        source: 'extracted',
+      })
+      await seedEm.flush()
+
+      const encryption = resolveTenantEncryptionService(orm.em as any)
+      expect(encryption).toBeTruthy()
+      const forkedEms: unknown[] = []
+      const origFork = orm.em.fork.bind(orm.em)
+      const forkSpy = jest.spyOn(orm.em, 'fork').mockImplementation((...args: any[]) => {
+        const forked = origFork(...args)
+        forkedEms.push(forked)
+        return forked
+      })
+      const policySpy = jest.spyOn(encryption!, 'getEncryptedFieldNames')
+
+      try {
+        await backfillSearchTokens(orm.em, {
+          entityType: 'attachments:attachment_document_section',
+          partitions: 1,
+          batchSize: 10,
+          skipIndexes: true,
+          kmsService: kmsHarness.kms,
+        })
+
+        expect(forkedEms.length).toBeGreaterThanOrEqual(1)
+        const batchEm = forkedEms[0]
+        const prewarmCalls = policySpy.mock.calls.filter(
+          (call) => call[3]?.em === batchEm && call[3]?.ignoreRuntimeHealth === true,
+        )
+        const prewarmedEntities = prewarmCalls.map((call) => `${call[0]}|${call[1]}|${call[2]}`)
+        expect(prewarmedEntities).toContain(`attachments:attachment_document_section|${tenantId}|${orgId}`)
+        expect(prewarmedEntities).toContain(`attachments:attachment_document_extraction|${tenantId}|${orgId}`)
+        expect(prewarmedEntities).toContain(`attachments:attachment_partition|${tenantId}|${orgId}`)
+        expect(prewarmedEntities).toContain(`attachments:attachment_partition|${tenantId}|null`)
+      } finally {
+        forkSpy.mockRestore()
+        policySpy.mockRestore()
+      }
     } finally {
       await orm.close(true)
     }

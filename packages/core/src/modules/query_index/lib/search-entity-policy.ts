@@ -1,7 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely, Transaction } from 'kysely'
+import { type Kysely, type Transaction, sql } from 'kysely'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -78,6 +79,48 @@ export function resolveSearchTokenIndexGates(entityType: string): SearchTokenInd
   return gates
 }
 
+const SEARCH_TOKEN_GATE_SAVEPOINT = 'om_search_token_gate'
+
+function wrapEncryptionServiceWithEm(
+  service: TenantDataEncryptionService,
+  em: EntityManager,
+): TenantDataEncryptionService {
+  return new Proxy(service, {
+    get(target, prop, receiver) {
+      if (prop === 'decryptEntityPayload' && typeof target.decryptEntityPayload === 'function') {
+        return (
+          entityId: string,
+          payload: Record<string, unknown>,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: { em?: EntityManager; status?: unknown },
+        ) => target.decryptEntityPayload(
+          entityId,
+          payload,
+          tenantId,
+          organizationId,
+          { ...(options as Record<string, unknown> | undefined), em: options?.em ?? em } as any,
+        )
+      }
+      if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
+        return (
+          entityId: string,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+        ) => target.getEncryptedFieldNames(
+          entityId,
+          tenantId,
+          organizationId,
+          { ...options, em: options?.em ?? em },
+        )
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 /**
  * Query engine handed to `shouldIndex` hooks evaluated by the query index. It reads base tables
  * directly, so a hook's related-record lookups can never schedule another reindex.
@@ -85,11 +128,15 @@ export function resolveSearchTokenIndexGates(entityType: string): SearchTokenInd
 export function createSearchTokenGateQueryEngine(
   em: EntityManager,
   executor?: Kysely<any> | Transaction<any>,
+  encryptionService?: TenantDataEncryptionService | null,
 ): QueryEngine {
   return new BasicQueryEngine(
     em,
     executor ? () => executor as any : undefined,
-    () => resolveTenantEncryptionService(em),
+    () => {
+      const service = resolveTenantEncryptionService(em, encryptionService)
+      return service ? wrapEncryptionServiceWithEm(service, em) : null
+    },
   )
 }
 
@@ -97,6 +144,11 @@ export function createSearchTokenGateQueryEngine(
  * Whether every gate accepts the record. The context mirrors the one the search indexer builds
  * (`record`, `customFields` from the `cf:` keys, scope, `queryEngine`). A gate that returns
  * anything but `true`, or throws, rejects the record (fail closed).
+ *
+ * When evaluated inside a PostgreSQL transaction (`executor.isTransaction === true`), each gate
+ * runs inside `SAVEPOINT om_search_token_gate` so that a SQL error inside a gate (including one
+ * caught internally by the gate before returning `false`) is rolled back to the savepoint and
+ * never leaves the surrounding batch transaction aborted with `25P02`.
  */
 export async function passesSearchTokenIndexGates(
   entityType: string,
@@ -107,6 +159,7 @@ export async function passesSearchTokenIndexGates(
     tenantId: string | null
     organizationId: string | null
     queryEngine?: QueryEngine
+    executor?: Kysely<any> | Transaction<any>
   },
 ): Promise<boolean> {
   const customFields: Record<string, unknown> = {}
@@ -120,16 +173,49 @@ export async function passesSearchTokenIndexGates(
     tenantId: input.tenantId,
     queryEngine: input.queryEngine,
   }
+  const trx = input.executor && (input.executor as { isTransaction?: boolean }).isTransaction === true
+    ? input.executor
+    : null
+  const rollbackAndReleaseSavepoint = async () => {
+    if (!trx) return
+    await sql.raw(`ROLLBACK TO SAVEPOINT ${SEARCH_TOKEN_GATE_SAVEPOINT}`).execute(trx)
+    await sql.raw(`RELEASE SAVEPOINT ${SEARCH_TOKEN_GATE_SAVEPOINT}`).execute(trx)
+  }
   for (const gate of gates) {
+    if (trx) {
+      await sql.raw(`SAVEPOINT ${SEARCH_TOKEN_GATE_SAVEPOINT}`).execute(trx)
+    }
+    let allowed = false
     try {
-      if ((await gate(context)) !== true) return false
+      allowed = (await gate(context)) === true
     } catch (error) {
       logger.warn('shouldIndex failed, excluding record from search tokens', {
         entityType,
         recordId: input.recordId,
         error: error instanceof Error ? error.message : String(error),
       })
+      await rollbackAndReleaseSavepoint()
       return false
+    }
+    if (!allowed) {
+      // A gate such as `shouldIndexDocumentSection` may catch a SQL error internally and return
+      // `false` after PostgreSQL has already aborted the subtransaction. Rolling back to the
+      // savepoint before releasing restores the outer transaction cleanly.
+      await rollbackAndReleaseSavepoint()
+      return false
+    }
+    if (trx) {
+      try {
+        await sql.raw(`RELEASE SAVEPOINT ${SEARCH_TOKEN_GATE_SAVEPOINT}`).execute(trx)
+      } catch (error) {
+        logger.warn('shouldIndex savepoint release failed, rolling back savepoint and excluding record from search tokens', {
+          entityType,
+          recordId: input.recordId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        await rollbackAndReleaseSavepoint()
+        return false
+      }
     }
   }
   return true

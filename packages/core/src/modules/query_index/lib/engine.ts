@@ -558,6 +558,14 @@ export class HybridQueryEngine implements QueryEngine {
     }
   }
 
+  private isInTransaction(): boolean {
+    try {
+      return (this.getDb() as { isTransaction?: boolean })?.isTransaction === true
+    } catch {
+      return false
+    }
+  }
+
   private getDb(): AnyDb {
     const emAny = this.em as any
     if (typeof emAny.getKysely === 'function') return emAny.getKysely() as AnyDb
@@ -2137,6 +2145,9 @@ export class HybridQueryEngine implements QueryEngine {
         return new Set()
       }
     } catch (err) {
+      if (this.isInTransaction()) {
+        throw err
+      }
       // The fallback is safe (the old rewrite-everything behavior), but taking it silently
       // would hide that the gate has stopped working.
       logger.warn('search: encrypted-field map unavailable; keeping the token rewrite for all columns', {
@@ -2165,6 +2176,9 @@ export class HybridQueryEngine implements QueryEngine {
         multilineKeys,
       }
     } catch (err) {
+      if (this.isInTransaction()) {
+        throw err
+      }
       logger.warn('search: custom-field definitions unavailable; short custom-field search terms match nothing', {
         entity: entityIds,
         error: err instanceof Error ? err.message : String(err),

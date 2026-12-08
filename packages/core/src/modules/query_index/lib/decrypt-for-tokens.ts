@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptIndexDocForSearch } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -22,7 +23,7 @@ export type TokenDecryptStatus = DecryptStatus & {
 export async function decryptIndexDocForTokens(
   entityType: string,
   doc: Record<string, unknown>,
-  scope: { tenantId: string | null; organizationId: string | null },
+  scope: { tenantId: string | null; organizationId: string | null; em?: EntityManager },
   service: TenantDataEncryptionService | null,
   cache: Map<string | null, string | null>,
   status: TokenDecryptStatus,
@@ -30,7 +31,8 @@ export async function decryptIndexDocForTokens(
   options?: { throwOnEncryptionUnavailable?: boolean },
 ): Promise<Record<string, unknown>> {
   try {
-    return await decryptIndexDocForSearch(entityType, doc, scope, service, cache, kinds ?? undefined, status)
+    // Track 1 adds optional `em?: EntityManager` to IndexDocScope; cast here so Track 3 typechecks independently.
+    return await decryptIndexDocForSearch(entityType, doc, scope as any, service, cache, kinds ?? undefined, status)
   } catch (err) {
     if (!isEncryptionUnavailableError(err)) throw err
     status.readKeyAvailable = false
@@ -57,7 +59,7 @@ export type TokenDocDecryptor = {
   decryptDoc: (
     entityType: string,
     doc: Record<string, unknown>,
-    scope: { organizationId: string | null; tenantId: string | null },
+    scope: { organizationId: string | null; tenantId: string | null; em?: EntityManager },
   ) => Promise<Record<string, unknown>>
   ciphertextGuard: () => boolean
   keyUnavailableCount: () => number
@@ -84,7 +86,7 @@ export function createTokenDocDecryptor(
       const decrypted = await decryptIndexDocForTokens(
         entityType,
         doc,
-        { tenantId, organizationId: scope.organizationId ?? null },
+        { tenantId, organizationId: scope.organizationId ?? null, ...(scope.em ? { em: scope.em } : {}) },
         encryption,
         dekKeyCache,
         status,
