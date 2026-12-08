@@ -5,6 +5,7 @@ import {
   PostgresQueryCompiler,
   type CompiledQuery,
 } from 'kysely'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import {
@@ -791,6 +792,21 @@ function parseInsertedCompactTokenRows(
 describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction safety', () => {
   const originalEnv = { ...process.env }
 
+  const createStubEncryptionService = (options?: {
+    encryptedBaseFields?: string[]
+    dekBytes?: Buffer
+  }) => {
+    const dekBytes = options?.dekBytes ?? Buffer.alloc(32, 0x33)
+    const encryptedBaseFields = options?.encryptedBaseFields ?? []
+    return {
+      getEncryptedFieldNames: async () => encryptedBaseFields,
+      getDek: async (tenantId: string) => ({
+        tenantId,
+        key: dekBytes.toString('base64'),
+      }),
+    }
+  }
+
   beforeEach(() => {
     registerSearchModuleConfigs([])
     clearSearchTokenDictionaryCache()
@@ -859,8 +875,11 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
     })
 
     // 1. index() path
+    const dekBytes = Buffer.alloc(32, 0x41)
+    const keySet = deriveSearchTokenKeySet(dekBytes, { tenantId })
+    const encryptionService = createStubEncryptionService({ dekBytes })
     const single = makeDb()
-    await new TokenSearchStrategy(single.db).index({
+    await new TokenSearchStrategy(single.db, { encryptionService: encryptionService as any }).index({
       entityId,
       recordId: recordId1,
       tenantId,
@@ -876,13 +895,19 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
 
     const singleInserted = parseInsertedCompactTokenRows(single.executed)
     const singleTierRows = singleInserted.filter((row) => row.field === 11)
+    const singleFirstNameRows = singleInserted.filter((row) => row.field === 10)
     expect(singleTierRows.length).toBeGreaterThan(0)
     expect(singleTierRows.every((row) => row.organization_id === orgId && row.tenant_id === tenantId)).toBe(true)
+    // Encrypted CF uses the encrypted HKDF domain, while unencrypted base field uses the plaintext domain.
+    expect(singleTierRows.map((row) => row.token_hash)).toContain(hashSearchToken('platinum', keySet.encrypted).hash)
+    expect(singleTierRows.map((row) => row.token_hash)).not.toContain(hashSearchToken('platinum', keySet.plaintext).hash)
+    expect(singleFirstNameRows.map((row) => row.token_hash)).toContain(hashSearchToken('ada', keySet.plaintext).hash)
+    expect(singleFirstNameRows.map((row) => row.token_hash)).not.toContain(hashSearchToken('ada', keySet.encrypted).hash)
 
     // 2. bulkIndex() path
     clearSearchTokenDictionaryCache()
     const batch = makeDb()
-    await new TokenSearchStrategy(batch.db).bulkIndex([
+    await new TokenSearchStrategy(batch.db, { encryptionService: encryptionService as any }).bulkIndex([
       {
         entityId,
         recordId: recordId2,
@@ -899,8 +924,13 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
 
     const batchInserted = parseInsertedCompactTokenRows(batch.executed)
     const batchTierRows = batchInserted.filter((row) => row.field === 11)
+    const batchFirstNameRows = batchInserted.filter((row) => row.field === 10)
     expect(batchTierRows.length).toBeGreaterThan(0)
     expect(batchTierRows.every((row) => row.entity_id === recordId2 && row.organization_id === orgId)).toBe(true)
+    expect(batchTierRows.map((row) => row.token_hash)).toContain(hashSearchToken('diamond', keySet.encrypted).hash)
+    expect(batchTierRows.map((row) => row.token_hash)).not.toContain(hashSearchToken('diamond', keySet.plaintext).hash)
+    expect(batchFirstNameRows.map((row) => row.token_hash)).toContain(hashSearchToken('grace', keySet.plaintext).hash)
+    expect(batchFirstNameRows.map((row) => row.token_hash)).not.toContain(hashSearchToken('grace', keySet.encrypted).hash)
   })
 
   it('H1: org-scoped multiline CF uses whole-word tokenization (no prefix expansion) while non-multiline org keeps partials', async () => {
@@ -929,7 +959,10 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       return []
     })
 
-    const strategy = new TokenSearchStrategy(db)
+    const dekBytes = Buffer.alloc(32, 0x42)
+    const keySet = deriveSearchTokenKeySet(dekBytes, { tenantId })
+    const encryptionService = createStubEncryptionService({ dekBytes })
+    const strategy = new TokenSearchStrategy(db, { encryptionService: encryptionService as any })
     await strategy.bulkIndex([
       {
         entityId,
@@ -951,10 +984,14 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
     const multilineRows = inserted.filter((row) => row.entity_id === recMultiline && row.field === 12)
     const plainRows = inserted.filter((row) => row.entity_id === recPlain && row.field === 12)
 
-    // Whole-word only for orgMultiline: just 'elephant' (1 token)
+    // Whole-word only for orgMultiline: just 'elephant' (1 token) in plaintext domain
     expect(multilineRows).toHaveLength(1)
+    expect(multilineRows[0]!.token_hash).toBe(hashSearchToken('elephant', keySet.plaintext).hash)
+    expect(multilineRows[0]!.token_hash).not.toBe(hashSearchToken('elephant', keySet.encrypted).hash)
     // Prefix expansion for orgPlain ('ele', 'elep', 'eleph', 'elepha', 'elephan', 'elephant' = 6 tokens)
     expect(plainRows.length).toBeGreaterThan(1)
+    expect(plainRows.map((row) => row.token_hash)).toContain(hashSearchToken('elephant', keySet.plaintext).hash)
+    expect(plainRows.map((row) => row.token_hash)).not.toContain(hashSearchToken('elephant', keySet.encrypted).hash)
 
     // Verify single-record index() also honors org-scoped multiline CF
     const single = createCapturingDb((sqlText) => {
@@ -974,7 +1011,7 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       if (sqlText.includes('from "search_token_fields"')) return [{ id: 12, name: 'cf:bio' }]
       return []
     })
-    await new TokenSearchStrategy(single.db).index({
+    await new TokenSearchStrategy(single.db, { encryptionService: encryptionService as any }).index({
       entityId,
       recordId: recMultiline,
       tenantId,
@@ -983,6 +1020,7 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
     })
     const singleInserted = parseInsertedCompactTokenRows(single.executed).filter((row) => row.field === 12)
     expect(singleInserted).toHaveLength(1)
+    expect(singleInserted[0]!.token_hash).toBe(hashSearchToken('elephant', keySet.plaintext).hash)
   })
 
   it('H1: multi-tenant bulkIndex does not bleed Tenant A CF definitions (tenant-scoped or org-scoped) into Tenant B', async () => {
@@ -1043,7 +1081,12 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       return []
     })
 
-    await new TokenSearchStrategy(db).bulkIndex([
+    const dekBytes = Buffer.alloc(32, 0x43)
+    const keySetA = deriveSearchTokenKeySet(dekBytes, { tenantId: tenantA })
+    const keySetB = deriveSearchTokenKeySet(dekBytes, { tenantId: tenantB })
+    const encryptionService = createStubEncryptionService({ dekBytes })
+
+    await new TokenSearchStrategy(db, { encryptionService: encryptionService as any }).bulkIndex([
       {
         entityId,
         recordId: recA,
@@ -1069,23 +1112,34 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
 
     const inserted = parseInsertedCompactTokenRows(executed)
 
-    // Tenant A / orgA: retains tenant-scoped encrypted enum CF + orgA whole-word multiline CF
+    // Tenant A / orgA: retains tenant-scoped encrypted enum CF (encrypted HKDF domain) + orgA whole-word multiline CF (plaintext HKDF domain)
     const tenantATier = inserted.filter((row) => row.entity_id === recA && row.field === 21)
     const tenantABio = inserted.filter((row) => row.entity_id === recA && row.field === 22)
     expect(tenantATier.length).toBeGreaterThan(0)
+    expect(tenantATier.map((row) => row.token_hash)).toContain(hashSearchToken('platinum', keySetA.encrypted).hash)
+    expect(tenantATier.map((row) => row.token_hash)).not.toContain(hashSearchToken('platinum', keySetA.plaintext).hash)
     expect(tenantABio).toHaveLength(1)
+    expect(tenantABio[0]!.token_hash).toBe(hashSearchToken('elephant', keySetA.plaintext).hash)
+    expect(tenantABio[0]!.token_hash).not.toBe(hashSearchToken('elephant', keySetA.encrypted).hash)
 
-    // Tenant A / orgA2: inherits tenant-scoped encrypted enum CF, but orgA's multiline def does NOT bleed into orgA2
+    // Tenant A / orgA2: inherits tenant-scoped encrypted enum CF (encrypted HKDF domain), but orgA's multiline def does NOT bleed into orgA2
     const tenantA2Tier = inserted.filter((row) => row.entity_id === recAOtherOrg && row.field === 21)
     const tenantA2Bio = inserted.filter((row) => row.entity_id === recAOtherOrg && row.field === 22)
     expect(tenantA2Tier.length).toBeGreaterThan(0)
+    expect(tenantA2Tier.map((row) => row.token_hash)).toContain(hashSearchToken('platinum', keySetA.encrypted).hash)
+    expect(tenantA2Tier.map((row) => row.token_hash)).not.toContain(hashSearchToken('platinum', keySetA.plaintext).hash)
     expect(tenantA2Bio.length).toBeGreaterThan(1)
+    expect(tenantA2Bio.map((row) => row.token_hash)).toContain(hashSearchToken('elephant', keySetA.plaintext).hash)
+    expect(tenantA2Bio.map((row) => row.token_hash)).not.toContain(hashSearchToken('elephant', keySetA.encrypted).hash)
 
-    // Tenant B: enum CF omitted (NOT encrypted for Tenant B) + prefix-expanded bio (NOT multiline for Tenant B)
+    // Tenant B: enum CF omitted (NOT encrypted for Tenant B) + prefix-expanded bio in Tenant B's plaintext HKDF domain
     const tenantBTier = inserted.filter((row) => row.entity_id === recB && row.field === 21)
     const tenantBBio = inserted.filter((row) => row.entity_id === recB && row.field === 22)
     expect(tenantBTier).toHaveLength(0)
     expect(tenantBBio.length).toBeGreaterThan(1)
+    expect(tenantBBio.map((row) => row.token_hash)).toContain(hashSearchToken('elephant', keySetB.plaintext).hash)
+    expect(tenantBBio.map((row) => row.token_hash)).not.toContain(hashSearchToken('elephant', keySetB.encrypted).hash)
+    expect(tenantBBio.map((row) => row.token_hash)).not.toContain(hashSearchToken('elephant', keySetA.plaintext).hash)
   })
 
   it('M6: already-transactional db (isTransaction: true) executes index, bulkIndex, delete, and purge without nested db.transaction()', async () => {
@@ -1121,9 +1175,10 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       return []
     })
 
+    const encryptionService = createStubEncryptionService()
     await db.transaction().execute(async (trx) => {
       expect(trx.isTransaction).toBe(true)
-      const strategy = new TokenSearchStrategy(trx)
+      const strategy = new TokenSearchStrategy(trx, { encryptionService: encryptionService as any })
 
       await strategy.index({
         entityId,
@@ -1168,7 +1223,7 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       return []
     })
     await dual.db.transaction().execute(async (trx) => {
-      const strategy = new TokenSearchStrategy(trx)
+      const strategy = new TokenSearchStrategy(trx, { encryptionService: encryptionService as any })
       await strategy.index({
         entityId,
         recordId: recId1,
@@ -1223,16 +1278,20 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
       return []
     })
 
+    const encryptionService = createStubEncryptionService()
     await db.transaction().execute(async (trx) => {
-      await new TokenSearchStrategy(trx).index({
-        entityId,
-        recordId: recId,
-        tenantId,
-        organizationId: orgId,
-        fields: { cf_tier_code: 'platinum' },
-      })
+      await expect(
+        new TokenSearchStrategy(trx, { encryptionService: encryptionService as any }).index({
+          entityId,
+          recordId: recId,
+          tenantId,
+          organizationId: orgId,
+          fields: { cf_tier_code: 'platinum' },
+        }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
     })
 
+    // Catching EncryptionUnavailableError lets the outer transaction commit cleanly without 25P02
     expect(transactions).toEqual(['begin', 'commit'])
     const sqlTexts = executed.map((q) => q.sql.toUpperCase())
     const spIdx = sqlTexts.findIndex((s) => s.startsWith('SAVEPOINT OM_TOKEN_STRATEGY_CF_DEFS'))
@@ -1242,9 +1301,11 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
     expect(rbIdx).toBeGreaterThan(spIdx)
     expect(relIdx).toBeGreaterThan(rbIdx)
 
-    // Fail-closed: enum CF tokens were retained because CF metadata load failed while encryption is enabled
-    const inserted = parseInsertedCompactTokenRows(executed)
-    expect(inserted.some((row) => row.entity_id === recId && row.field === 40)).toBe(true)
+    // Fail-closed (#11995): zero INSERT or DELETE mutations hit search_tokens when CF metadata cannot be loaded
+    expect(parseInsertedCompactTokenRows(executed)).toHaveLength(0)
+    expect(
+      executed.filter((q) => /^\s*(insert|delete)\b/i.test(q.sql) && q.sql.toLowerCase().includes('"search_tokens"')),
+    ).toHaveLength(0)
   })
 
   it('M6: rethrows CF query error inside isTransaction: true when SAVEPOINT cannot recover the outer transaction', async () => {
