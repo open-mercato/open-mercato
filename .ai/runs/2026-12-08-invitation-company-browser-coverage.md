@@ -39,7 +39,7 @@ Native preparation previously exceeded 300 seconds. Diagnose preparation from it
 
 ### Phase 2: Browser regression coverage
 
-- [ ] 2.1 Prepare and explore the native disposable environment, diagnosing the preparation timeout.
+- [x] 2.1 Prepare and explore the native disposable environment, diagnosing the preparation timeout. — Cold preparation passed in approximately 305 seconds (initialization 58s, package build 14s, generation 13s, rebuild 1s, app build 204s, readiness 14s). Genuine invitation, unlink/delete refusal, valid acceptance and two-actor stale-write paths were exercised in Chromium.
 - [ ] 2.2 Add self-contained invitation scope, lifecycle, authorization, concurrency, and browser state regressions.
 - [ ] 2.3 Run the new scenarios and relevant existing coverage; record exact results and artifacts.
 
