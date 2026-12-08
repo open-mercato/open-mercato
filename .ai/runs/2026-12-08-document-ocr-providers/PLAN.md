@@ -11,7 +11,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 1.1 | Characterize existing OCR call sites and agent consumers | inline | todo | |
+| 1 | 1.1 | Characterize existing OCR call sites and agent consumers | inline | done | 3115fcbb8a |
 | 1 | 1.2 | Add shared OCR provider contract, runtime, conformance suite, and bootstrap loader | inline | todo | |
 | 1 | 1.3 | Add CLI ocr-providers generator and watch integration | inline | todo | |
 | 2 | 2.1 | Create @open-mercato/ocr-provider-openai default package (100% BC) | inline | todo | |
