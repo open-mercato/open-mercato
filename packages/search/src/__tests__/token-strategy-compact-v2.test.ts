@@ -477,7 +477,12 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
       return []
     })
 
-    const strategy = new TokenSearchStrategy(db)
+    const strategy = new TokenSearchStrategy(db, {
+      encryptionService: {
+        getEncryptedFieldNames: async () => ['first_name'],
+        getDek: async () => ({ tenantId, key: Buffer.alloc(32, 0x33).toString('base64') }),
+      } as any,
+    })
     await strategy.bulkIndex([
       {
         entityId: 'customers:customer_person_profile',
