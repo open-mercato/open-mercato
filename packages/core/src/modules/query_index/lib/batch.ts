@@ -512,19 +512,18 @@ export async function upsertIndexBatch(
     else gateRejectedPayloads.push(payload)
   }
 
-  const tenantEncryptedFieldsCache = new Map<string, Set<string> | null>()
-  const resolveBaseEncryptedFields = async (tenantId: string | null): Promise<Set<string> | null> => {
+  const tenantEncryptedFieldsCache = new Map<string, Promise<Set<string> | null>>()
+  const resolveBaseEncryptedFields = (tenantId: string | null): Promise<Set<string> | null> => {
     const cacheKey = tenantId ?? '__null__'
-    if (tenantEncryptedFieldsCache.has(cacheKey)) {
-      return tenantEncryptedFieldsCache.get(cacheKey) ?? null
-    }
-    const resolved = await resolveEncryptedFieldsForTokenPolicy({
+    const cached = tenantEncryptedFieldsCache.get(cacheKey)
+    if (cached) return cached
+    const pending = resolveEncryptedFieldsForTokenPolicy({
       entityType,
       tenantId,
       encryption: options.encryptionService,
     })
-    tenantEncryptedFieldsCache.set(cacheKey, resolved)
-    return resolved
+    tenantEncryptedFieldsCache.set(cacheKey, pending)
+    return pending
   }
 
   const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {

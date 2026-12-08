@@ -13,6 +13,7 @@ import {
   lookupSearchTokenFieldIds,
 } from '@open-mercato/shared/lib/search/dictionary'
 import {
+  DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
   isLongTextSearchField,
   normalizeSearchPolicyFieldName,
   resolveEntitySearchFieldPolicy,
@@ -103,10 +104,6 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
       if (normalized) result.add(normalized.startsWith('cf:') ? normalized : `cf:${normalized}`)
     }
   }
-  const encryption = params.encryption
-  if (!encryption || typeof encryption.getEncryptedFieldNames !== 'function') {
-    return result
-  }
   const policy = params.policy ?? resolveEntitySearchFieldPolicy(params.entityType)
   if (params.candidateDoc) {
     const hasPolicyOmitCandidate = Object.keys(params.candidateDoc).some((key) => {
@@ -119,6 +116,10 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     if (!hasPolicyOmitCandidate) {
       return result
     }
+  }
+  const encryption = params.encryption
+  if (!encryption || typeof encryption.getEncryptedFieldNames !== 'function') {
+    return isTenantDataEncryptionEnabled() ? null : result
   }
   try {
     const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, null, {
@@ -172,20 +173,28 @@ export async function acquireSearchTokenShadowLock(
 
 /**
  * Acquires the shared transaction-scoped shadow advisory locks for a batch of entity IDs
- * in deterministic ascending order so concurrent writers, deleters, and backfill batches
- * cannot deadlock on lock ordering.
+ * in deterministic ascending 64-bit hash-key order in a single SQL statement so concurrent
+ * writers, deleters, and backfill batches cannot deadlock on lock ordering.
  */
 export async function acquireSearchTokenShadowLocks(
   trx: SearchTokenExecutor,
   entityTypeId: number,
   entityIds: Iterable<string>,
 ): Promise<void> {
-  const sortedIds = Array.from(
-    new Set(Array.from(entityIds, (id) => normalizeSearchTokenUuid(id))),
-  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-  for (const entityId of sortedIds) {
-    await acquireSearchTokenShadowLock(trx, entityTypeId, entityId)
-  }
+  const lockKeys = Array.from(
+    new Set(
+      Array.from(entityIds, (id) => `om:st:${entityTypeId}:${normalizeSearchTokenUuid(id)}`),
+    ),
+  )
+  if (!lockKeys.length) return
+  await sql`
+    select pg_advisory_xact_lock(k)
+    from (
+      select distinct hashtextextended(lock_key, 0) as k
+      from unnest(${sql.val(lockKeys)}::text[]) as lock_key
+      order by 1 asc
+    ) as locks
+  `.execute(trx)
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -470,11 +479,12 @@ export function buildCompactSearchTokenRows(
   entityTypeId: number,
   fieldIds: ReadonlyMap<string, number>,
 ): CompactSearchTokenRow[] {
-  const recordId = String(params.recordId)
-  if (!isSearchTokenUuid(recordId)) {
+  const rawRecordId = String(params.recordId)
+  if (!isSearchTokenUuid(rawRecordId)) {
     logNonUuidSearchTokenSkip(params.entityType)
     return []
   }
+  const recordId = normalizeSearchTokenUuid(rawRecordId)
   const normalized = collectNormalizedSearchTokens(params)
   if (!normalized.length) return []
   const organizationId = params.organizationId ?? DEFAULT_SCOPE.organizationId
@@ -547,6 +557,58 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
   }
   debug('doc.completed', { entityType: params.entityType, recordId: params.recordId, tokenCount: rows.length })
   return rows
+}
+
+const PRESENTATION_METADATA_FIELDS = new Set<string>(DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS)
+
+function isUnconditionallyNonIndexableSearchField(
+  field: string,
+  entityType: string | null,
+  config: SearchConfig,
+  encryptedFields?: ReadonlySet<string> | null,
+): boolean {
+  const lower = field.toLowerCase()
+  if (lower === AGGREGATE_SEARCH_FIELD) return true
+  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return true
+  if (lower.endsWith('_at')) return true
+  if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return true
+  if (isSearchFieldBlocklisted(field, entityType, config)) return true
+  if (isIndexDocEnrichedKey(entityType, field)) return true
+  if (PRESENTATION_METADATA_FIELDS.has(lower)) {
+    if (encryptedFields === null) return false
+    if (encryptedFields === undefined) return !isTenantDataEncryptionEnabled()
+    return !encryptedFields.has(lower)
+  }
+  return false
+}
+
+async function resolveCompactDeleteFieldIds(
+  executor: SearchTokenExecutor,
+  fieldPairs: EntityFieldPair[],
+  entityType: string,
+  config: SearchConfig,
+  encryptedFields?: ReadonlySet<string> | null,
+  knownFieldIds?: ReadonlyMap<string, number>,
+): Promise<number[]> {
+  if (!fieldPairs.length) return []
+  const ids = new Set<number>()
+  const toLookup: string[] = []
+  for (const [, field] of fieldPairs) {
+    const knownId = knownFieldIds?.get(field)
+    if (knownId !== undefined) {
+      ids.add(knownId)
+      continue
+    }
+    if (isUnconditionallyNonIndexableSearchField(field, entityType, config, encryptedFields)) {
+      continue
+    }
+    toLookup.push(field)
+  }
+  if (toLookup.length) {
+    const lookedUp = await lookupSearchTokenFieldIds(executor, toLookup)
+    for (const id of lookedUp.values()) ids.add(id)
+  }
+  return Array.from(ids)
 }
 
 function buildFieldPairs(
@@ -692,16 +754,21 @@ async function writeCompactRecordToTable(
 
   if (!normalized.length) {
     if (options.useShadowLock) {
-      // Allocate entityTypeId on non-transactional `db` before entering the lock transaction
-      // so a zero-token live rewrite never early-returns before serializing with backfill.
-      const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
+      // Reuse caller `options.trx` when active to avoid checking out a second pool connection
+      // (self-deadlock under pool pressure); dictionary.ts already skips caching uncommitted IDs
+      // on transactional executors. When no caller trx is active, `reader === db`.
+      const entityTypeId = await ensureSearchTokenEntityTypeId(reader, params.entityType)
       const runDelete = async (executor: SearchTokenExecutor): Promise<void> => {
         await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
         let deleteFieldIds: number[] | null = null
         if (options.ciphertextFields.size > 0) {
           if (!options.fieldPairs.length) return
-          deleteFieldIds = Array.from(
-            (await lookupSearchTokenFieldIds(executor, options.fieldPairs.map(([, f]) => f))).values(),
+          deleteFieldIds = await resolveCompactDeleteFieldIds(
+            executor,
+            options.fieldPairs,
+            params.entityType,
+            options.config,
+            params.encryptedFields,
           )
           if (!deleteFieldIds.length) return
         }
@@ -727,11 +794,17 @@ async function writeCompactRecordToTable(
       return
     }
 
-    const existingTypeId = await lookupSearchTokenEntityTypeId(db, params.entityType)
+    const existingTypeId = await lookupSearchTokenEntityTypeId(reader, params.entityType)
     if (existingTypeId === null) return
 
     const deleteFieldIds = options.fieldPairs.length
-      ? Array.from((await lookupSearchTokenFieldIds(db, options.fieldPairs.map(([, f]) => f))).values())
+      ? await resolveCompactDeleteFieldIds(
+          reader,
+          options.fieldPairs,
+          params.entityType,
+          options.config,
+          params.encryptedFields,
+        )
       : null
     if (deleteFieldIds && !deleteFieldIds.length) return
 
@@ -782,11 +855,12 @@ async function writeCompactRecordToTable(
   const keyMaterial = await resolveWriteKeyOrSkip(tenantId, params.entityType, params.keyDeps)
   if (!keyMaterial) return
 
-  // Always allocate dictionary IDs on non-transactional `db` so a rolled-back outer
-  // transaction can never poison the process-global dictionary cache with phantom IDs.
-  const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
+  // Allocate dictionary IDs on `reader` (`options.trx` when caller owns a transaction so we never
+  // acquire a second pool connection and self-deadlock; `db` otherwise so IDs stay outside our
+  // internal transaction and populate the process dictionary cache).
+  const entityTypeId = await ensureSearchTokenEntityTypeId(reader, params.entityType)
   const fieldsNeeded = Array.from(new Set(normalized.map((item) => item.field)))
-  const fieldIds = await ensureSearchTokenFieldIds(db, fieldsNeeded)
+  const fieldIds = await ensureSearchTokenFieldIds(reader, fieldsNeeded)
 
   const rows: CompactSearchTokenRow[] = []
   const seen = new Set<string>()
@@ -812,9 +886,14 @@ async function writeCompactRecordToTable(
     if (options.useShadowLock) {
       await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
     }
-    const deleteFieldIds = options.fieldPairs.length
-      ? Array.from((await lookupSearchTokenFieldIds(executor, options.fieldPairs.map(([, f]) => f))).values())
-      : []
+    const deleteFieldIds = await resolveCompactDeleteFieldIds(
+      executor,
+      options.fieldPairs,
+      params.entityType,
+      options.config,
+      params.encryptedFields,
+      fieldIds,
+    )
 
     if (!options.skipUnchangedCompare) {
       const scopeCompactQuery = (query: any): any => {
@@ -1054,7 +1133,7 @@ async function deleteCompactRecordFromTable(
     : isTokenExcludedEntityType(params.entityType)
       ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
       : useShadowLock
-        ? await ensureSearchTokenEntityTypeId(db, params.entityType)
+        ? await ensureSearchTokenEntityTypeId(executor, params.entityType)
         : await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
   if (entityTypeId === null) return
   if (useShadowLock) {
@@ -1094,8 +1173,8 @@ export async function deleteSearchTokensForRecord(
         return
       }
       const entityTypeId = isExcluded
-        ? await lookupSearchTokenEntityTypeId(db, params.entityType, { bypassNegativeCache: true })
-        : await ensureSearchTokenEntityTypeId(db, params.entityType)
+        ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
+        : await ensureSearchTokenEntityTypeId(executor, params.entityType)
       if (entityTypeId === null) return
       const remove = (trx: SearchTokenExecutor) =>
         deleteCompactRecordFromTable(db, trx, 'search_tokens', params, true, entityTypeId)
@@ -1124,12 +1203,12 @@ export async function deleteSearchTokensForRecord(
         logNonUuidSearchTokenSkip(params.entityType)
         return
       }
-      // Allocate entityTypeId on non-transactional `db` before acquiring the shadow lock so
-      // deletes always serialize with concurrent shadow backfill even for newly seen entities,
-      // while avoiding smallint dictionary allocation for excluded system entities.
+      // Allocate entityTypeId on `executor` (`options.trx` when active to prevent pool self-deadlock,
+      // or non-transactional `db` otherwise) before acquiring the shadow lock so deletes always
+      // serialize with concurrent shadow backfill while avoiding smallint allocation for excluded entities.
       const entityTypeId = isExcluded
-        ? await lookupSearchTokenEntityTypeId(db, params.entityType, { bypassNegativeCache: true })
-        : await ensureSearchTokenEntityTypeId(db, params.entityType)
+        ? await lookupSearchTokenEntityTypeId(executor, params.entityType, { bypassNegativeCache: true })
+        : await ensureSearchTokenEntityTypeId(executor, params.entityType)
       if (entityTypeId === null) return
       const remove = (trx: SearchTokenExecutor) =>
         deleteCompactRecordFromTable(db, trx, 'search_tokens_v2', params, true, entityTypeId)

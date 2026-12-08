@@ -5,7 +5,9 @@ import {
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import customersSearchConfig from '../../customers/search'
+import queryIndexCli from '../cli'
 import {
+  acquireSearchTokenShadowLocks,
   buildCompactSearchTokenRows,
   collectNormalizedSearchTokens,
   isSearchTokenUuid,
@@ -130,13 +132,43 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       }),
     ).toBeNull()
 
-    // Custom fields marked encrypted are normalized to `cf:<key>`.
+    // Missing encryption fails closed when TENANT_DATA_ENCRYPTION is enabled and candidateDoc
+    // contains a policy-omit candidate (or candidateDoc is omitted).
+    expect(
+      await resolveEncryptedFieldsForTokenPolicy({
+        entityType: 'customers:customer_entity',
+        tenantId: TENANT_ID,
+        candidateDoc: { status: 'open' },
+      }),
+    ).toBeNull()
+    expect(
+      await resolveEncryptedFieldsForTokenPolicy({
+        entityType: 'customers:customer_entity',
+        tenantId: TENANT_ID,
+        encryptedCustomFields: new Set(['secret_code']),
+      }),
+    ).toBeNull()
+
+    // When candidateDoc has no policy-omit candidates, missing encryption does not need to fail closed,
+    // and custom fields marked encrypted are normalized to `cf:<key>`.
     const resolved = await resolveEncryptedFieldsForTokenPolicy({
       entityType: 'customers:customer_entity',
       tenantId: TENANT_ID,
       encryptedCustomFields: new Set(['secret_code']),
+      candidateDoc: { display_name: 'Ada Lovelace' },
     })
     expect(resolved?.has('cf:secret_code')).toBe(true)
+
+    // When TENANT_DATA_ENCRYPTION is explicitly disabled, missing encryption returns the Set instead of null.
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const resolvedDisabled = await resolveEncryptedFieldsForTokenPolicy({
+      entityType: 'customers:customer_entity',
+      tenantId: TENANT_ID,
+      encryptedCustomFields: new Set(['secret_code']),
+      candidateDoc: { status: 'open' },
+    })
+    expect(resolvedDisabled?.has('cf:secret_code')).toBe(true)
+    delete process.env.TENANT_DATA_ENCRYPTION
 
     // CamelCase names from encryption_maps (e.g. `lifecycleStage`) expand to snake_case (`lifecycle_stage`).
     const camelEncryption = {
@@ -269,6 +301,23 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       key_version: expected.keyVersion,
     })
 
+    const uppercaseUuid = '33333333-3333-4333-8333-33333333333A'
+    const normalizedRows = buildCompactSearchTokenRows(
+      {
+        entityType: 'customers:customer_entity',
+        recordId: uppercaseUuid,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        doc: { display_name: 'Ada' },
+        guardCiphertext: false,
+      },
+      key,
+      3,
+      fieldIds,
+    )
+    expect(normalizedRows.length).toBeGreaterThan(0)
+    expect(normalizedRows.every((row) => row.entity_id === uppercaseUuid.toLowerCase())).toBe(true)
+
     const skippedNonUuid = buildCompactSearchTokenRows(
       {
         entityType: 'customers:customer_entity',
@@ -283,5 +332,69 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       fieldIds,
     )
     expect(skippedNonUuid).toEqual([])
+  })
+
+  it('acquires batch shadow advisory locks in a single hash-ordered SQL query and returns early on empty input', async () => {
+    const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
+    const fakeExecutor = {
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: any) => ({
+          sql: (node.sqlFragments ?? []).join('?'),
+          parameters: (node.parameters ?? []).map((param: any) =>
+            param?.kind === 'RawNode' ? param.parameters?.[0]?.value : (param?.value ?? param),
+          ),
+        }),
+        executeQuery: async (compiled: { sql: string; parameters: readonly unknown[] }) => {
+          executed.push(compiled)
+          return { rows: [] }
+        },
+      }),
+    } as any
+
+    await acquireSearchTokenShadowLocks(fakeExecutor, 4, [])
+    expect(executed).toHaveLength(0)
+
+    const uuidA = '33333333-3333-4333-8333-33333333333A'
+    const uuidB = '44444444-4444-4444-8444-444444444444'
+    await acquireSearchTokenShadowLocks(fakeExecutor, 4, [uuidA, uuidA.toLowerCase(), uuidB])
+
+    expect(executed).toHaveLength(1)
+    const normalizedSql = executed[0]!.sql.replace(/\s+/g, ' ').toLowerCase()
+    expect(normalizedSql).toContain('select pg_advisory_xact_lock(k)')
+    expect(normalizedSql).toContain('select distinct hashtextextended(lock_key, 0) as k')
+    expect(normalizedSql).toContain('from unnest(?::text[]) as lock_key')
+    expect(normalizedSql).toContain('order by 1 asc')
+    expect(executed[0]!.parameters).toEqual([[`om:st:4:${uuidA.toLowerCase()}`, `om:st:4:${uuidB}`]])
+  })
+
+  it('validates search-tokens CLI numeric flags and rejects --global combined with --tenant with exitCode 1', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const previousExitCode = process.exitCode
+    const byName = new Map(queryIndexCli.map((entry) => [entry.command, entry]))
+    try {
+      const invalidInvocations: Array<[string, string[]]> = [
+        ['search-tokens:backfill', ['--partitions', '0']],
+        ['search-tokens:backfill', ['--partitions', 'NaN']],
+        ['search-tokens:backfill', ['--batch', '-10']],
+        ['search-tokens:backfill', ['--entity', '']],
+        ['search-tokens:swap', ['--lock-timeout-ms', '0']],
+        ['search-tokens:swap', ['--lock-timeout-ms', 'abc']],
+        ['search-tokens:swap', ['--retries', '-1']],
+        ['search-tokens:rekey', ['--global', '--tenant', TENANT_ID]],
+        ['search-tokens:rekey', ['--global', '--partitions', '0']],
+        ['search-tokens:rekey', ['--global', '--batch', 'nope']],
+      ]
+      for (const [command, args] of invalidInvocations) {
+        process.exitCode = undefined
+        const cli = byName.get(command)
+        expect(cli).toBeDefined()
+        await cli!.run(args)
+        expect(process.exitCode).toBe(1)
+      }
+    } finally {
+      process.exitCode = previousExitCode
+      errorSpy.mockRestore()
+    }
   })
 })
