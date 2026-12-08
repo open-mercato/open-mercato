@@ -101,7 +101,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   encryption?: EncryptionFieldNameLookup
   encryptedCustomFields?: ReadonlySet<string> | null
   policy?: ResolvedEntitySearchFieldPolicy
-  /** @deprecated Unused; kept for signature compatibility. Encrypted base columns are always resolved when encryption is enabled. */
+  /** Unused; retained for signature compatibility. Encrypted base columns are always resolved when encryption is enabled. */
   candidateDoc?: Record<string, unknown> | null
 }): Promise<Set<string> | null> {
   if (params.encryptedCustomFields === null) return null
