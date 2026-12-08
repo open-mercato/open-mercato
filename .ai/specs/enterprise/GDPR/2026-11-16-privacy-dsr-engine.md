@@ -1,5 +1,7 @@
 # Privacy module: subject export, erasure, retention, tenant export and purge
 
+> ⚠️ Superseded by `.ai/specs/enterprise/GDPR/2026-12-08-data-exit-gdpr-subject-erasure.md` (2026-12-08) — sections: Erasure run, Batch erasure, Admin page (subject erasure only). Current state: see the new spec.
+
 > **Tracker:** open-mercato/open-mercato#8593
 > **Program:** [program](../../GDPR/2026-11-15-gdpr-ready-deployments-program.md)
 > **Edition:** Enterprise
