@@ -86,7 +86,7 @@ import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
 import { buildQueryParams } from './query-params'
-import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, type CrudListFieldPolicy } from './advanced-filter-integration'
+import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
 import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from './optimistic-lock-store'
@@ -2129,7 +2129,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       ctx.listFieldPolicy = { allows: isAllowedQueryField, registeredCustomFields }
       const validatedQuery = validated as Record<string, unknown>
       const hasDisallowedCustomQueryField = Object.keys(validatedQuery).some((key) =>
-        key.startsWith('cf_') && !isAllowedQueryField(key.replace(/In$/, '')),
+        key.startsWith('cf_') && !resolveLegacyCustomFieldFilter(key, isAllowedQueryField),
       )
       if ((!exportFullRequested || interceptorRewroteQuery)
         && (hasDisallowedCustomQueryField || hasDisallowedAdvancedFilterField(validatedQuery, isAllowedQueryField))) {

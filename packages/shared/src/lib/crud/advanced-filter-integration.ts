@@ -33,6 +33,18 @@ export function isAdvancedFilterFieldParameter(key: string): boolean {
   return /^filter\[.*\]\[field\]$/.test(key)
 }
 
+export function resolveLegacyCustomFieldFilter(
+  parameter: string,
+  allows: (field: string) => boolean,
+): { key: string; membership: boolean } | null {
+  if (!parameter.startsWith('cf_')) return null
+  const key = parameter.slice(3)
+  if (key.endsWith('In') && allows(`cf:${key.slice(0, -2)}`)) {
+    return { key: key.slice(0, -2), membership: true }
+  }
+  return allows(`cf:${key}`) ? { key, membership: false } : null
+}
+
 export function buildAdvancedFilterFieldResolver(
   fields: readonly unknown[] | undefined,
   explicitFields: readonly string[] | undefined,
