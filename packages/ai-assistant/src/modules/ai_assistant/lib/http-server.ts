@@ -1,5 +1,8 @@
+import { authenticateHttpApiKey } from './http-api-key-auth'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { timingSafeEqual } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { AwilixContainer } from 'awilix'
@@ -8,7 +11,7 @@ import { z, type ZodType } from 'zod'
 import { getToolRegistry } from './tool-registry'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
-import { authenticateMcpRequest, extractApiKeyFromHeaders, hasRequiredFeatures } from './auth'
+import { extractApiKeyFromHeaders, hasRequiredFeatures } from './auth'
 import { jsonSchemaToZod, toSafeZodSchema } from './schema-utils'
 import { buildMcpToolAnnotations } from './mcp-tool-annotations'
 import {
@@ -29,7 +32,6 @@ import {
   type McpExposureCaller,
   type McpExposureConfig,
 } from './mcp-exposure'
-import { redactSecretForLog } from './log-redaction'
 import { runWithMcpToolExecutionObserver } from './mcp-tool-execution-observer'
 import {
   CORRELATION_ID_HEADER,
@@ -47,13 +49,34 @@ import type { AiToolDefinition, McpServerConfig, McpToolContext } from './types'
 import type { SearchService } from '@open-mercato/search/service'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { findApiKeyBySecret, findSessionApiKeyWithSecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  findApiKeyBySecret,
+  lookupSessionApiKeyWithSecret,
+  type SessionApiKeyUnavailableReason,
+} from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { isKmsUnavailableError } from '@open-mercato/core/modules/api_keys/services/kmsUnavailable'
+import { ENCRYPTION_UNAVAILABLE_CODE } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveVerifiedSessionKeyUserId } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
 import { isLoopbackHost, resolveMcpHost } from './mcp-host-resolution'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('ai_assistant').child({ component: 'mcp-http' })
 
 const MCP_SESSION_TOKEN_REQUIRED_ERROR_KEY = 'ai_assistant.errors.mcpSessionTokenRequired'
+
+const MCP_SESSION_UNAVAILABLE_MESSAGES: Record<SessionApiKeyUnavailableReason, { key: string; fallback: string }> = {
+  'key-unavailable': {
+    key: 'ai_assistant.errors.mcpSessionKeyUnavailable',
+    fallback: 'Encryption is temporarily unavailable, so your chat session could not be verified. Please try again in a few moments.',
+  },
+  'secret-missing': {
+    key: 'ai_assistant.errors.mcpSessionSecretMissing',
+    fallback: 'This chat session was started while encryption was unavailable. Please close and reopen the chat window once encryption is back.',
+  },
+}
 
 /**
  * Options for the HTTP MCP server.
@@ -91,6 +114,22 @@ export type McpHttpRequestHandlerOptions = {
 export type McpHttpRequestHandler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
 
 const SESSION_TOKEN_HEADER = 'x-om-session-token'
+
+async function isConfiguredDelegationKey(presentedKey: string): Promise<boolean> {
+  let configuredKey = process.env.MCP_SERVER_API_KEY?.trim()
+  const keyFile = process.env.MCP_SERVER_API_KEY_FILE?.trim() || process.env.MCP_API_KEY_FILE?.trim()
+  if (!configuredKey && keyFile) {
+    try {
+      configuredKey = (await readFile(keyFile, 'utf8')).trim()
+    } catch {
+      return false
+    }
+  }
+  if (!configuredKey) return false
+  const expected = Buffer.from(configuredKey)
+  const received = Buffer.from(presentedKey)
+  return received.length === expected.length && timingSafeEqual(received, expected)
+}
 
 type ResolvedSessionContext = {
   context: McpToolContext
@@ -134,30 +173,72 @@ function buildExposureHealth(exposureConfig: McpExposureConfig) {
   }
 }
 
+function resolveProcessKmsService(container: AwilixContainer): KmsService | undefined {
+  return container.resolve<KmsService | undefined>('kmsService', { allowUnregistered: true }) ?? undefined
+}
+
+type SessionResolution =
+  | { status: 'ok'; session: ResolvedSessionContext }
+  | { status: 'rejected' }
+  | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
+
+async function lookupSessionKey(
+  em: EntityManager,
+  sessionToken: string,
+  container: AwilixContainer,
+) {
+  try {
+    return await lookupSessionApiKeyWithSecret(em, sessionToken, {
+      kms: resolveProcessKmsService(container),
+      retryWithFreshKms: true,
+    })
+  } catch (error) {
+    if (!isKmsUnavailableError(error)) throw error
+    logger.warn('Tenant encryption is unavailable; cannot verify the session token', { err: error })
+    reportTelemetryError(error, { module: 'ai_assistant', code: 'ai_assistant.mcp_session_encryption_unavailable' })
+    return { status: 'unavailable' as const, reason: 'key-unavailable' as const }
+  }
+}
+
 /**
  * Resolve user context from session token.
- * Returns null if session token is invalid or expired.
+ * Returns null if the session token cannot be used, for any reason.
  * Includes the decrypted API key secret for making authenticated API calls.
  */
-async function resolveSessionContext(
+export async function resolveSessionContext(
   sessionToken: string,
   baseContext: McpToolContext,
+  transportKey: ApiKey,
+  canDelegate: boolean,
   debug?: boolean
 ): Promise<ResolvedSessionContext | null> {
+  const resolution = await resolveSession(sessionToken, baseContext, transportKey, canDelegate, debug)
+  return resolution.status === 'ok' ? resolution.session : null
+}
+
+async function resolveSession(
+  sessionToken: string,
+  baseContext: McpToolContext,
+  transportKey: ApiKey,
+  canDelegate: boolean,
+  debug?: boolean
+): Promise<SessionResolution> {
   try {
     const em = baseContext.container.resolve<EntityManager>('em')
     const rbacService = baseContext.container.resolve<RbacService>('rbacService')
 
     // Look up ephemeral key by session token with decrypted secret
-    const sessionResult = await findSessionApiKeyWithSecret(em, sessionToken)
-    if (!sessionResult) {
+    const sessionResult = await lookupSessionKey(em, sessionToken, baseContext.container)
+    if (sessionResult.status !== 'ok') {
       if (debug) {
-        logger.debug('Session token not found, expired, or secret unavailable', { sessionToken: redactSecretForLog(sessionToken) })
+        logger.debug('Session token not found, expired, or secret unavailable')
       }
-      return null
+      return sessionResult
     }
 
     const { key: sessionKey, secret: sessionSecret } = sessionResult
+    if (sessionKey.id !== transportKey.id && !canDelegate) return { status: 'rejected' }
+    if (!await isStaffTenantActive(em, sessionKey.tenantId)) return { status: 'rejected' }
 
     // Load ACL for the session user
     const userId = sessionKey.sessionUserId || sessionKey.createdBy
@@ -165,13 +246,14 @@ async function resolveSessionContext(
       if (debug) {
         logger.debug('Session key has no associated user')
       }
-      return null
+      return { status: 'rejected' }
     }
 
     const acl = await rbacService.loadAcl(`api_key:${sessionKey.id}`, {
       tenantId: sessionKey.tenantId ?? null,
       organizationId: sessionKey.organizationId ?? null,
     })
+    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, sessionKey)
 
     if (debug) {
       logger.debug('Session context resolved', {
@@ -184,7 +266,7 @@ async function resolveSessionContext(
       })
     }
 
-    return {
+    const session: ResolvedSessionContext = {
       sessionKeyId: sessionKey.id,
       context: {
         tenantId: sessionKey.tenantId ?? null,
@@ -195,13 +277,16 @@ async function resolveSessionContext(
         isSuperAdmin: acl.isSuperAdmin,
         // Use the decrypted session secret for API calls (not the MCP server key)
         apiKeySecret: sessionSecret,
+        principalApiKeyId: sessionKey.id,
+        ...(apiKeyUserId ? { apiKeyUserId } : {}),
       },
     }
+    return { status: 'ok', session }
   } catch (error) {
     if (debug) {
       logger.debug('Error resolving session context', { err: error })
     }
-    return null
+    return { status: 'rejected' }
   }
 }
 
@@ -209,7 +294,7 @@ async function resolveSessionContext(
  * Resolve user context from the server-level API key (header-based auth fallback).
  * Used when no session token is provided — loads the API key's ACL for RBAC.
  */
-async function resolveApiKeyContext(
+export async function resolveApiKeyContext(
   apiKeyRecord: ApiKey,
   baseContext: McpToolContext,
   debug?: boolean
@@ -228,6 +313,10 @@ async function resolveApiKeyContext(
       tenantId: apiKeyRecord.tenantId ?? null,
       organizationId: apiKeyRecord.organizationId ?? null,
     })
+    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(
+      baseContext.container.resolve<EntityManager>('em'),
+      apiKeyRecord,
+    )
 
     if (debug) {
       logger.debug('API key context resolved', {
@@ -247,6 +336,8 @@ async function resolveApiKeyContext(
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       apiKeySecret: baseContext.apiKeySecret,
+      principalApiKeyId: apiKeyRecord.id,
+      ...(apiKeyUserId ? { apiKeyUserId } : {}),
     }
   } catch (error) {
     if (debug) {
@@ -269,6 +360,7 @@ function buildApiKeyToolContext(
     userFeatures: [],
     isSuperAdmin: false,
     apiKeySecret,
+    principalApiKeyId: apiKeyRecord.id,
   }
 }
 
@@ -307,10 +399,11 @@ async function resolveListPrincipal(
   config: McpServerConfig,
   toolContext: McpToolContext,
   apiKeyRecord: ApiKey,
-  sessionHeaderToken: string | undefined
+  sessionHeaderToken: string | undefined,
+  canDelegate: boolean,
 ): Promise<ListPrincipal | null> {
   if (sessionHeaderToken) {
-    const resolvedSession = await resolveSessionContext(sessionHeaderToken, toolContext, config.debug)
+    const resolvedSession = await resolveSessionContext(sessionHeaderToken, toolContext, apiKeyRecord, canDelegate, config.debug)
     if (!resolvedSession) return null
     const sessionContext = resolvedSession.context
     return {
@@ -387,9 +480,10 @@ async function createMcpServerForRequest(
   apiKeyRecord: ApiKey,
   exposureConfig: McpExposureConfig,
   sessionHeaderToken: string | undefined,
+  canDelegate: boolean,
   correlationId: string
 ): Promise<McpServer | null> {
-  const listPrincipal = await resolveListPrincipal(config, toolContext, apiKeyRecord, sessionHeaderToken)
+  const listPrincipal = await resolveListPrincipal(config, toolContext, apiKeyRecord, sessionHeaderToken, canDelegate)
   if (!listPrincipal) return null
 
   const server = new McpServer(
@@ -475,7 +569,8 @@ async function createMcpServerForRequest(
           const startedAt = Date.now()
 
           // Extract session token from args
-          const sessionToken = toolArgs._sessionToken as string | undefined
+          const argumentToken = typeof toolArgs._sessionToken === 'string' ? toolArgs._sessionToken : undefined
+          const sessionToken = sessionHeaderToken ?? argumentToken
           delete toolArgs._sessionToken // Remove before passing to tool handler
 
           // Always log tool calls for debugging
@@ -523,12 +618,27 @@ async function createMcpServerForRequest(
 
           // Resolve user context from session token
           if (sessionToken) {
-            const resolvedSession = await resolveSessionContext(sessionToken, toolContext, config.debug)
-            if (resolvedSession) {
+            const tokensMatch = !argumentToken || !sessionHeaderToken || argumentToken === sessionHeaderToken
+            const resolution: SessionResolution = tokensMatch
+              ? await resolveSession(sessionToken, toolContext, apiKeyRecord, canDelegate, config.debug)
+              : { status: 'rejected' }
+            if (resolution.status === 'ok') {
+              const resolvedSession = resolution.session
               // Session context includes the decrypted API key secret + session ID for memory layer
               effectiveContext = { ...resolvedSession.context, sessionId: sessionToken }
               principal = 'session'
               sessionKeyId = resolvedSession.sessionKeyId
+            } else if (resolution.status === 'unavailable') {
+              const { translate } = await resolveTranslations()
+              const message = MCP_SESSION_UNAVAILABLE_MESSAGES[resolution.reason]
+              return complete(
+                buildToolErrorResponse({
+                  error: translate(message.key, message.fallback),
+                  code: ENCRYPTION_UNAVAILABLE_CODE,
+                }),
+                'error',
+                ENCRYPTION_UNAVAILABLE_CODE
+              )
             } else {
               // Session token expired - return user-friendly error for AI to relay
               return complete(
@@ -740,30 +850,26 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       return
     }
 
-    // Validate API key against database (prefix lookup + bcrypt verify + expiry check)
-    const em = container.resolve<EntityManager>('em')
-    const apiKeyRecord = await findApiKeyBySecret(em, providedApiKey)
-    if (!apiKeyRecord) {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
-      return
-    }
-
-    if (config.debug) {
-      logger.debug('Server-level auth passed', { method: req.method, keyPrefix: apiKeyRecord.keyPrefix })
-    }
-
-    // Create base tool context using API key's tenant/org scope
-    // Session tokens can override with user-specific permissions
-    const toolContext = buildApiKeyToolContext(apiKeyRecord, container, providedApiKey)
+    // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
+    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res, req.headers['accept-language'])
+    if (!apiKeyRecord) return
 
     try {
+      if (config.debug) {
+        logger.debug('Server-level auth passed', { method: req.method, keyPrefix: apiKeyRecord.keyPrefix })
+      }
+
+      // Create base tool context using API key's tenant/org scope
+      // Session tokens can override with user-specific permissions
+      const toolContext = buildApiKeyToolContext(apiKeyRecord, container, providedApiKey)
+
       const mcpServer = await createMcpServerForRequest(
         config,
         toolContext,
         apiKeyRecord,
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
+        await isConfiguredDelegationKey(providedApiKey),
         resolveCorrelationId(headers[CORRELATION_ID_HEADER])
       )
       if (!mcpServer) {

@@ -1,4 +1,7 @@
 /** @jest-environment node */
+import { getAuthFromRequest as getAuthFromRequestMock } from '@open-mercato/shared/lib/auth/server'
+import { resolveFeatureCheckContext as resolveFeatureCheckContextMock } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { describeReadScopeCharacterization } from './readScopeCharacterization'
 import { GET } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actions/route'
 import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/validators'
 import {
@@ -9,7 +12,7 @@ import {
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 
-const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
+const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
 const mockActionLogs = { list: jest.fn() }
 const mockEm = {}
 // Mirrors the real DI registration in `customers/di.ts` against the generic
@@ -85,6 +88,7 @@ function makeActionLogEntry(overrides: Record<string, unknown> = {}) {
 describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     customersModuleEnabled = true
     delete (mockEm as Record<string, unknown>).find
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
@@ -143,6 +147,36 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
     expect(listQuery.pageSize).toBeUndefined()
     expect(listQuery.limit).toBeUndefined()
     expect(listQuery.offset).toBeUndefined()
+  })
+
+  it('keeps CrudForm sink snapshots private while returning the rest of the action context', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    const snapshot = {
+      protocol: 'crud-form-section-sink/v1',
+      before: { supplierReference: 'previous-reference' },
+      after: { supplierReference: 'new-reference' },
+    }
+    const contextJson = {
+      source: 'ui',
+      extensions: {
+        example: { brand: snapshot, legacy: { displayLabel: 'Public activity' } },
+        erp: { supplier: snapshot },
+      },
+    }
+    mockActionLogs.list.mockResolvedValue({
+      items: [makeActionLogEntry({ resourceKind: 'example.todo', contextJson })],
+      total: 1, page: 1, pageSize: 50, totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0].context).toEqual({
+      source: 'ui', extensions: { example: { legacy: { displayLabel: 'Public activity' } } },
+    })
+    expect(contextJson.extensions.example.brand).toBe(snapshot)
+    expect(contextJson.extensions.erp.supplier).toBe(snapshot)
   })
 
   // Regression for issue #8887 — the route used to serialize decrypted CRM
@@ -976,4 +1010,20 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
       expect(mockRbac.getGrantedFeatures).not.toHaveBeenCalled()
     })
   })
+})
+
+describeReadScopeCharacterization({
+  label: 'GET /api/audit_logs/audit-logs/actions',
+  handler: GET,
+  kind: 'actions',
+  path: 'actions',
+  service: mockActionLogs,
+  rbac: mockRbac,
+  setAuth: (auth) => {
+    ;(getAuthFromRequestMock as jest.Mock).mockResolvedValue(auth)
+  },
+  setFeatureContext: (context) => {
+    ;(resolveFeatureCheckContextMock as jest.Mock).mockResolvedValue(context)
+  },
+  listSchema: actionLogListSchema,
 })

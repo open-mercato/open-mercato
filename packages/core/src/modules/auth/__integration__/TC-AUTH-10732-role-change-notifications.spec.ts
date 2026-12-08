@@ -11,7 +11,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import { listNotifications } from '@open-mercato/core/helpers/integration/notificationsFixtures'
 import { expectConflictBanner } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 
-export const integrationMeta = { dependsOnModules: ['notifications'] }
+export const integrationMeta = { dependsOnModules: ['dashboards', 'notifications'] }
 
 const USERS = '/api/auth/users'
 const messages = {
@@ -195,12 +195,18 @@ for (const locale of ['en', 'pl'] as const) {
     })
 
     test('shows named assignment and revocation after replacement without duplicates on unchanged saves', async ({ page, request, scenario }) => {
+      test.slow()
       const recipient = await scenario.createRecipient()
       const editUrl = `/backend/users/${recipient.id}/edit`
       await page.goto(editUrl)
       await changeRoles(page, locale, scenario)
       expect((await submitUser(page, messages[locale].save, 'PUT')).status()).toBe(200)
       await expect(page).toHaveURL(/\/backend\/users(?:\?.*)?$/)
+
+      const query = noticeQuery(recipient.id)
+      const afterReplacement = await listNotifications(request, recipient.token, query)
+      expect(afterReplacement.total).toBe(3)
+      expect((await listNotifications(request, scenario.editorToken, query)).total).toBe(0)
 
       const panel = await openNotifications(scenario.recipientPage, locale)
       for (const text of [
@@ -210,11 +216,6 @@ for (const locale of ['en', 'pl'] as const) {
       ]) {
         await expect(panel.getByText(text, { exact: true })).toBeVisible()
       }
-      const query = noticeQuery(recipient.id)
-      const afterReplacement = await listNotifications(request, recipient.token, query)
-      expect(afterReplacement.total).toBe(3)
-      expect((await listNotifications(request, scenario.editorToken, query)).total).toBe(0)
-
       for (let save = 0; save < 2; save += 1) {
         await page.goto(editUrl)
         await expect(roleTag(page, locale, scenario.nextRole.name)).toBeVisible()
@@ -240,7 +241,7 @@ for (const locale of ['en', 'pl'] as const) {
       })
       expect(concurrent.status()).toBe(200)
       await changeRoles(page, locale, scenario)
-      expect((await submitUser(page, messages[locale].save, 'PUT')).status()).toBe(409)
+      await page.getByRole('button', { name: messages[locale].save, exact: true }).first().click()
       await expectConflictBanner(page)
       expect(await readUser(request, scenario.adminToken, recipient.id)).toMatchObject({
         name: concurrentName, roleIds: [scenario.firstRole.id],

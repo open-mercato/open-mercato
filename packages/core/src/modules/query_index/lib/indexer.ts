@@ -3,7 +3,9 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   buildCustomFieldDefinitionIndexFromRows,
   normalizeDefinitionKey,
@@ -15,9 +17,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
-import { attachAggregateSearchField, rebuildAggregateSearchField } from './document'
+import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
   createSearchTokenGateQueryEngine,
@@ -112,6 +115,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   for (const source of docSources) {
     for (const [k, v] of Object.entries(source)) doc[k] = v
   }
+  omitCustomerPhoneLookupField(doc, params.entityType)
 
   // Attach custom fields under flat keys 'cf:<key>'
   let cfQuery = db
@@ -225,7 +229,9 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     doc[key] = multiKeys.has(fieldKey) || arr.length > 1 ? arr : arr[0]
   }
 
-  if (tryGetModules()?.some((module) => module.id === 'translations') !== false) {
+  const translationsAvailable = tryGetModules()?.some((module) => module.id === 'translations')
+    ?? listEntityMetadata(em).some((metadata) => metadata.tableName === 'entity_translations')
+  if (translationsAvailable) {
     // Attach translations under flat keys 'l10n:{locale}:{field}'
     const translationsSavepoint = db.isTransaction ? `om_translations_${randomUUID()}` : null
     if (translationsSavepoint) await sql`SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
@@ -289,7 +295,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   // Kept outside the guard below: a failure while building the aggregate search field is a
   // bug in the aggregation or its configuration, and must surface instead of being mistaken
   // for an encryption failure and silently skipping encryption.
-  doc = attachAggregateSearchField(doc, { entityType: params.entityType })
+  doc = attachAggregateSearchField(omitCustomerLookupHashes(doc, params.entityType), { entityType: params.entityType })
 
   try {
     const encryption = resolveTenantEncryptionService(em as any)
@@ -317,7 +323,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return doc
+  return omitCustomerLookupHashes(doc, params.entityType)
 }
 
 export type UpsertIndexResult = {
@@ -432,7 +438,7 @@ export async function upsertIndexRow(
   const revived = existed && wasDeleted
   // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
   // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // asynchronously after this projection update so write latency stays bounded.
+  // after this projection update and await its completion within the accepted invocation.
   if (!args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
@@ -481,14 +487,16 @@ export async function reindexSearchTokensForRecord(
     return
   }
   const encryption = resolveTenantEncryptionService(em as any)
-  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForSearch(
+  const decryptStatus: DecryptStatus = {}
+  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForTokens(
     args.entityType,
     args.doc,
     { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
     encryption,
     new Map<string | null, string | null>(),
+    decryptStatus,
   )
-  const guardCiphertext = resolveCiphertextGuard(encryption)
+  const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -515,9 +523,10 @@ export async function reindexSearchTokensForRecord(
   // rebuild and the token writer — that also makes the aggregate's blocklist filter and
   // the per-field one provably read the same snapshot, as the batch path already does.
   const searchConfig = resolveSearchConfig()
-  const searchDoc = rebuildAggregateSearchField(tokenDoc, {
+  const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,
+    guardCiphertext,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,

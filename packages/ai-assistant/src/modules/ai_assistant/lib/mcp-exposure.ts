@@ -3,7 +3,9 @@ import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { hasRequiredFeatures } from './auth'
 import type { AiToolAgentRef, AiToolMcpOptions } from './types'
 
-export type McpMutationMode = 'direct' | 'deny' | 'approval'
+import type { McpMutationMode } from '@open-mercato/shared/lib/ai/tool-types'
+
+export type { McpMutationMode } from '@open-mercato/shared/lib/ai/tool-types'
 
 export type McpExposureConfig = {
   allow: string[] | null

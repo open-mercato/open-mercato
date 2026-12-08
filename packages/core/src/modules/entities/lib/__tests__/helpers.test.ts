@@ -4,6 +4,7 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomFieldDef, CustomFieldValue } from '../../data/entities'
 import { setRecordCustomFields } from '../helpers'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 type StoredDefinition = Record<string, unknown>
 
@@ -45,11 +46,12 @@ function createScopedEm(definitions: StoredDefinition[], encryptionService?: Ten
 const TEST_DEK = Buffer.alloc(32, 7).toString('base64')
 
 function createEnabledEncryptionService(): TenantDataEncryptionService {
-  return {
+  return withRequireWriteDek({
     isEnabled: () => true,
-    getDek: async () => ({ key: TEST_DEK }),
+    getWriteDek: async () => ({ key: TEST_DEK }),
+    getCurrentReadDek: async () => ({ key: TEST_DEK }), getReadDeks: async () => [{ key: TEST_DEK }],
     createDek: async () => ({ key: TEST_DEK }),
-  } as unknown as TenantDataEncryptionService
+  }) as unknown as TenantDataEncryptionService
 }
 
 describe('setRecordCustomFields', () => {
@@ -92,11 +94,13 @@ describe('setRecordCustomFields', () => {
       process.env.TENANT_DATA_ENCRYPTION = 'yes'
       try {
         const { em, emMock } = createValueStore(true)
-        const encryptionService = {
+        const encryptionService = withRequireWriteDek({
           isEnabled: () => true,
-          getDek: async () => null,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
           createDek: async () => null,
-        } as unknown as TenantDataEncryptionService
+        }) as unknown as TenantDataEncryptionService
         const onChanged = jest.fn()
 
         await expect(setRecordCustomFields(em, {
@@ -119,15 +123,44 @@ describe('setRecordCustomFields', () => {
       }
     })
 
+    it('stores the replacement as is under the plaintext policy when the encrypted field has no key', async () => {
+      const previousEncryptionToggle = process.env.TENANT_DATA_ENCRYPTION
+      const previousPolicy = process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+      try {
+        const { em, emMock, rows } = createValueStore(true)
+        const encryptionService = withRequireWriteDek({
+          isEnabled: () => true,
+          getWriteDek: async () => null,
+          getCurrentReadDek: async () => null,
+          getReadDeks: async () => [],
+          createDek: async () => null,
+        }) as unknown as TenantDataEncryptionService
+
+        await setRecordCustomFields(em, { ...scope, encryptionService, values: { labels: ['replacement'] } })
+
+        expect(emMock.commit).toHaveBeenCalledTimes(1)
+        expect(rows.map((row) => row.valueText)).toEqual(['replacement'])
+      } finally {
+        if (previousEncryptionToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+        else process.env.TENANT_DATA_ENCRYPTION = previousEncryptionToggle
+        if (previousPolicy === undefined) delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+        else process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = previousPolicy
+      }
+    })
+
     it('rejects scalar reconciliation when the existing encrypted value cannot obtain its key', async () => {
       const { rows, em, emMock } = createValueStore(true)
       rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
       const before = structuredClone(rows)
       const cause = new Error('[internal] test key provider failure')
-      const encryptionService = {
+      const encryptionService = withRequireWriteDek({
         isEnabled: () => true,
-        getDek: async () => { throw cause },
-      } as unknown as TenantDataEncryptionService
+        getWriteDek: async () => { throw cause },
+        getCurrentReadDek: async () => { throw cause },
+        getReadDeks: async () => { throw cause },
+      }) as unknown as TenantDataEncryptionService
 
       await expect(setRecordCustomFields(em, {
         ...scope,
@@ -147,7 +180,7 @@ describe('setRecordCustomFields', () => {
         const { rows, em, emMock } = createValueStore(true)
         rows.push({ ...scope, id: 'existing', fieldKey: 'protected', valueText: 'existing value' })
         const getDek = jest.fn(async () => { throw new Error('[internal] test key provider failure') })
-        const encryptionService = { isEnabled: () => true, getDek } as unknown as TenantDataEncryptionService
+        const encryptionService = withRequireWriteDek({ isEnabled: () => true, getWriteDek: getDek, getCurrentReadDek: getDek, getReadDeks: getDek }) as unknown as TenantDataEncryptionService
 
         await setRecordCustomFields(em, { ...scope, encryptionService, values: { protected: values } })
 
@@ -422,6 +455,14 @@ describe('setRecordCustomFields', () => {
     }
 
     const makeEm = (rows: Array<Partial<CustomFieldValue>>, def: Record<string, unknown> = definition) => {
+      // The batched value read groups rows by `fieldKey`, so pin the key on fixtures whose
+      // earlier per-key lookup did not need it. Mutating in place keeps the tests' identity
+      // assertions (they read `current.valueInt` afterwards) meaningful.
+      for (const row of rows) {
+        if ((row as Record<string, unknown>).fieldKey === undefined) {
+          (row as Record<string, unknown>).fieldKey = String(def.key)
+        }
+      }
       const nativeDelete = jest.fn(async () => rows.length)
       const create = jest.fn((entity: unknown, data: Record<string, unknown>) => ({ ...data, entity }))
       const persist = jest.fn()
@@ -509,7 +550,7 @@ describe('setRecordCustomFields', () => {
       expect(find).toHaveBeenCalledWith(CustomFieldValue, {
         entityId: 'example:todo',
         recordId: 'record-1',
-        fieldKey: 'priority',
+        fieldKey: { $in: ['priority'] },
         $or: [{ tenantId: 'tenant-1' }, { tenantId: null }],
       })
     })
@@ -563,7 +604,7 @@ describe('setRecordCustomFields', () => {
       it('heals the duplicates to one row, keeping the value the caller\'s scope already holds', async () => {
         const stale = { id: 'value-org-a', organizationId: 'org-a', tenantId: 'tenant-1', valueText: 'A-stale' }
         const current = { id: 'value-org-b', organizationId: 'org-b', tenantId: 'tenant-1', valueText: 'B-ui' }
-        const { em, nativeDelete, create, persist } = makeEm([stale, current], textDefinition)
+        const { em, find, nativeDelete, create, persist } = makeEm([stale, current], textDefinition)
 
         await setRecordCustomFields(em, {
           entityId: 'auth:user',
@@ -577,6 +618,10 @@ describe('setRecordCustomFields', () => {
         // both values re-created under org-b — still two live rows for a single-value field.
         expect(nativeDelete).toHaveBeenCalledTimes(1)
         expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, { id: { $in: ['value-org-a'] } })
+        // The batched read must include the key: the branch it feeds is the one that heals.
+        expect(find).toHaveBeenCalledWith(CustomFieldValue, expect.objectContaining({
+          fieldKey: { $in: ['note'] },
+        }))
         expect(current.valueText).toBe('B-ui')
         expect(create).not.toHaveBeenCalled()
         expect(persist).not.toHaveBeenCalled()
@@ -695,7 +740,7 @@ describe('setRecordCustomFields', () => {
       expect(find).toHaveBeenCalledWith(CustomFieldValue, {
         entityId: 'example:todo',
         recordId: 'record-1',
-        fieldKey: 'priority',
+        fieldKey: { $in: ['priority'] },
         organizationId: 'org-b',
         $or: [{ tenantId: 'tenant-1' }, { tenantId: null }],
       })
@@ -714,6 +759,111 @@ describe('setRecordCustomFields', () => {
 
       const [, where] = find.mock.calls.find(([entity]) => entity === CustomFieldValue) ?? []
       expect(where).not.toHaveProperty('organizationId')
+    })
+  })
+
+  describe('batched existing-value read (#6147)', () => {
+    const scope = { entityId: 'example:todo', recordId: 'record-1', organizationId: 'org-b', tenantId: 'tenant-1' }
+
+    const define = (key: string, configJson: Record<string, unknown> = {}) => ({
+      key,
+      kind: 'text',
+      organizationId: null,
+      tenantId: 'tenant-1',
+      updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+      configJson,
+    })
+
+    const makeEm = (definitions: Array<Record<string, unknown>>, rows: Array<Record<string, unknown>>) => {
+      const nativeDelete = jest.fn(async () => 0)
+      const create = jest.fn((entity: unknown, data: Record<string, unknown>) => ({ ...data, entity }))
+      const persist = jest.fn()
+      const find = jest.fn(async (entity: unknown) => (entity === CustomFieldDef ? definitions : rows))
+      const emMock = {
+        find,
+        findOne: jest.fn(async () => null),
+        create,
+        persist,
+        nativeDelete,
+        flush: jest.fn(async () => undefined),
+        begin: jest.fn(async () => undefined),
+        commit: jest.fn(async () => undefined),
+        rollback: jest.fn(async () => undefined),
+        isInTransaction: jest.fn(() => false),
+      }
+      return { em: emMock as unknown as EntityManager, emMock, find, nativeDelete, create, persist }
+    }
+
+    const valueCalls = (find: jest.Mock) => find.mock.calls.filter(([entity]) => entity === CustomFieldValue)
+
+    it('reads every scalar key in one query, not one query per key', async () => {
+      const existing = { id: 'value-beta', fieldKey: 'beta', organizationId: 'org-b', tenantId: 'tenant-1', valueText: 'stale' }
+      const { em, find, create, nativeDelete } = makeEm(
+        [define('alpha'), define('beta'), define('gamma')],
+        [existing],
+      )
+
+      await setRecordCustomFields(em, { ...scope, values: { alpha: 'a', beta: 'b', gamma: 'c' } })
+
+      expect(valueCalls(find)).toHaveLength(1)
+      expect(valueCalls(find)[0]?.[1]).toEqual({
+        entityId: 'example:todo',
+        recordId: 'record-1',
+        fieldKey: { $in: ['alpha', 'beta', 'gamma'] },
+        $or: [{ tenantId: 'tenant-1' }, { tenantId: null }],
+      })
+      // The prefetched row is UPDATED in place; only the two keys without one are created.
+      expect(existing.valueText).toBe('b')
+      expect(nativeDelete).not.toHaveBeenCalled()
+      expect(create).toHaveBeenCalledTimes(2)
+      expect(create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ fieldKey: 'alpha' }))
+      expect(create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ fieldKey: 'gamma' }))
+      // The batched read runs before anything is written, so it cannot observe half-applied work.
+      expect(find.mock.invocationCallOrder[1]).toBeLessThan(create.mock.invocationCallOrder[0])
+    })
+
+    it('leaves a multi-value key out of the prefetch, whose rows the array branch replaces wholesale', async () => {
+      const { em, find, nativeDelete } = makeEm(
+        [define('note'), define('segments', { multi: true })],
+        [],
+      )
+
+      await setRecordCustomFields(em, { ...scope, values: { note: 'hello', segments: ['gamma', 'delta'] } })
+
+      expect(valueCalls(find)).toHaveLength(1)
+      expect(valueCalls(find)[0]?.[1]).toMatchObject({ fieldKey: { $in: ['note'] } })
+      expect(nativeDelete).toHaveBeenCalledTimes(1)
+    })
+
+    it('spends no value read when every key takes the array branch', async () => {
+      const { em, find } = makeEm([define('segments', { multi: true })], [])
+
+      await setRecordCustomFields(em, { ...scope, values: { segments: ['gamma'] } })
+
+      expect(valueCalls(find)).toHaveLength(0)
+    })
+
+    it('reconciles each prefetched key from the same read: stale rows go, a missing key is created', async () => {
+      const alphaStale = { id: 'alpha-stale', fieldKey: 'alpha', organizationId: 'org-a', tenantId: 'tenant-1', valueText: 'old' }
+      const alphaCurrent = { id: 'alpha-current', fieldKey: 'alpha', organizationId: 'org-b', tenantId: 'tenant-1', valueText: 'ui' }
+      const betaStale = { id: 'beta-stale', fieldKey: 'beta', organizationId: 'org-a', tenantId: 'tenant-1', valueText: 'old' }
+      const { em, find, nativeDelete, create } = makeEm(
+        [define('alpha'), define('beta')],
+        [alphaStale, alphaCurrent, betaStale],
+      )
+
+      await setRecordCustomFields(em, { ...scope, values: { alpha: 'A', beta: 'B' } })
+
+      expect(valueCalls(find)).toHaveLength(1)
+      expect(alphaCurrent.valueText).toBe('A')
+      expect(alphaStale.valueText).toBe('old')
+      expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, { id: { $in: ['alpha-stale'] } })
+      expect(nativeDelete).toHaveBeenCalledWith(CustomFieldValue, { id: { $in: ['beta-stale'] } })
+      expect(create).toHaveBeenCalledTimes(1)
+      expect(create).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ fieldKey: 'beta', organizationId: 'org-b' }),
+      )
     })
   })
 

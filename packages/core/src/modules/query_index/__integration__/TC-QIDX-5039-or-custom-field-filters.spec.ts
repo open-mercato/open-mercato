@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test'
 import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration/api'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-QIDX-5039: OR-combined custom-field filters return the union, not an empty list.
  *

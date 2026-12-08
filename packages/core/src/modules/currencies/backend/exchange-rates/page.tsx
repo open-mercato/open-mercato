@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/currencies/extension-points'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -31,6 +32,7 @@ type ExchangeRateRow = {
   date: string
   source: string | null
   type: string | null
+  externalReference: string | null
   isActive: boolean
   organizationId: string
   tenantId: string
@@ -55,7 +57,7 @@ export default function ExchangeRatesPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filters, setFilters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -203,16 +205,20 @@ export default function ExchangeRatesPage() {
         cell: ({ row }) => row.original.source || '—',
       },
       {
+        accessorKey: 'externalReference',
+        header: t('exchangeRates.list.columns.externalReference'),
+        cell: ({ row }) => row.original.externalReference || '—',
+      },
+      {
         accessorKey: 'type',
         header: t('exchangeRates.list.columns.type'),
         cell: ({ row }) => {
           const type = row.original.type
           if (!type) return '—'
-          return (
-            <Badge variant={type === 'buy' ? 'success' : 'info'}>
-              {type === 'buy' ? t('exchangeRates.list.type.buy') : t('exchangeRates.list.type.sell')}
-            </Badge>
-          )
+          if (type === 'buy') return <Badge variant="success">{t('exchangeRates.list.type.buy')}</Badge>
+          if (type === 'sell') return <Badge variant="info">{t('exchangeRates.list.type.sell')}</Badge>
+          if (type === 'average') return <Badge variant="info">{t('exchangeRates.list.type.average')}</Badge>
+          return type
         },
       },
       {
@@ -266,6 +272,7 @@ export default function ExchangeRatesPage() {
           { label: t('exchangeRates.list.filters.all'), value: '' },
           { label: t('exchangeRates.list.type.buy'), value: 'buy' },
           { label: t('exchangeRates.list.type.sell'), value: 'sell' },
+          { label: t('exchangeRates.list.type.average'), value: 'average' },
         ],
       },
       {
