@@ -146,9 +146,10 @@ export const ocrProvider = defineOcrProvider({
         if (settings.mode === 'cli') {
           return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
             const fullPrompt = `Read the image file at ${imagePath} and transcribe all visible text.\n\n${prompt}`
+            const hasApiKey = Boolean(cliEnv.ANTHROPIC_API_KEY)
             const args = [
               '-p',
-              '--bare',
+              ...(hasApiKey ? ['--bare'] : []),
               '--output-format',
               'text',
               '--tools',

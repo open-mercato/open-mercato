@@ -83,7 +83,6 @@ export const ocrProvider = defineOcrProvider({
         return withPrivateOcrTempImage(input.image, input.mediaType, async ({ tempDir, imagePath }) => {
           const fullPrompt = `Inspect the image at ${imagePath} and output only the transcribed text.\n\n${prompt}`
           const args = [
-            '-p',
             '--output-format',
             'text',
             '--disable-slash-commands',
@@ -92,8 +91,7 @@ export const ocrProvider = defineOcrProvider({
             tempDir,
             ...(validatedModel ? ['--model', validatedModel] : []),
             ...(settings.effort ? ['--effort', settings.effort] : []),
-            '--',
-            fullPrompt,
+            `--print=${fullPrompt}`,
           ]
           const result = await runSandboxedOcrCli({
             binary: settings.binary,
