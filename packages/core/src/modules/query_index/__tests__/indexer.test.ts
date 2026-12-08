@@ -381,6 +381,41 @@ describe('Indexer', () => {
     }
   })
 
+  test('upsertIndexRow reports a failed cleanup of stripped-column tokens instead of dropping it', async () => {
+    const originalBlocklist = process.env.OM_SEARCH_FIELD_BLOCKLIST
+    delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+    const failure = new Error('token cleanup unavailable')
+    try {
+      const fake = createFakeKysely({
+        baseTable: 'users',
+        baseRows: [{
+          id: '1',
+          name: 'Ada Lovelace',
+          password_hash: '$2b$10$abcdefghijklmnopqrstuv',
+          organization_id: 'org1',
+          tenant_id: 't1',
+        }],
+        cfValues: [],
+        tokenDeleteError: failure,
+      })
+      const em = { getKysely: () => fake.db } as unknown as EntityManager
+      const scope = { entityType: 'auth:user', recordId: '1', organizationId: 'org1', tenantId: 't1' }
+
+      await expect(upsertIndexRow(em, { ...scope, deferSearchTokens: true })).resolves.toBeDefined()
+      expect(recordIndexerError).toHaveBeenCalledWith({ em }, expect.objectContaining({
+        source: 'query_index',
+        error: failure,
+        ...scope,
+      }))
+      expect(reportTelemetryError).toHaveBeenCalledWith(failure, expect.objectContaining({
+        module: 'query_index', code: 'query_index.search_token_maintenance_failed',
+      }))
+    } finally {
+      if (originalBlocklist === undefined) delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+      else process.env.OM_SEARCH_FIELD_BLOCKLIST = originalBlocklist
+    }
+  })
+
   test('buildIndexDoc keeps encrypted payload (no decryption on write)', async () => {
     resolveEncryptionMock.mockReturnValue({
       isEnabled: () => true,

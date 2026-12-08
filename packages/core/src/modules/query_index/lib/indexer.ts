@@ -460,6 +460,7 @@ export async function upsertIndexRow(
       }, { trx: args.trx })
     } catch (error) {
       if (args.trx) throw error
+      await recordTokenMaintenanceFailure(em, args, error)
     }
   }
 
