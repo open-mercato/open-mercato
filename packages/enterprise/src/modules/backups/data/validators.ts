@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const BACKUPS_SCHEDULE_RESOURCE_KIND = 'backups.schedule'
+
 export const backupRunStatusSchema = z.enum([
   'pending',
   'running',
@@ -57,6 +59,7 @@ export type BackupScheduleItemInput = z.infer<typeof backupScheduleItemInputSche
 export const backupPutSchedulesSchema = z
   .object({
     schedules: z.array(backupScheduleItemInputSchema).min(1).max(10),
+    expectedVersions: z.array(z.object({ id: z.string().uuid(), updatedAt: z.string().datetime() }).strict()).max(100).optional(),
   })
   .strict()
 

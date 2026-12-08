@@ -10,6 +10,19 @@ import {
 import type { BackupS3TargetConfig } from '../lib/config'
 
 describe('backups artifact storage', () => {
+  const s3Config: BackupS3TargetConfig = {
+      kind: 's3',
+      bucket: 'om-backups',
+      region: 'eu-central-1',
+      endpoint: 'https://s3.local.test',
+      prefix: 'prod',
+      accessKeyId: 'AKIA123',
+      secretAccessKey: 'SECRET456',
+      sessionToken: null,
+      forcePathStyle: true,
+      label: 'S3 · eu-central-1',
+    }
+
   let tempDir: string
 
   beforeEach(async () => {
@@ -52,19 +65,6 @@ describe('backups artifact storage', () => {
   })
 
   it('signs SigV4 requests and executes S3 upload/list/download/delete via fetch', async () => {
-    const s3Config: BackupS3TargetConfig = {
-      kind: 's3',
-      bucket: 'om-backups',
-      region: 'eu-central-1',
-      endpoint: 'https://s3.local.test',
-      prefix: 'prod',
-      accessKeyId: 'AKIA123',
-      secretAccessKey: 'SECRET456',
-      sessionToken: null,
-      forcePathStyle: true,
-      label: 'S3 · eu-central-1',
-    }
-
     const url = buildS3ObjectUrl(s3Config, 'prod/id/manifest.json')
     expect(url.toString()).toBe('https://s3.local.test/om-backups/prod/id/manifest.json')
     const signed = signAwsV4Headers({
@@ -129,4 +129,64 @@ describe('backups artifact storage', () => {
     await storage.deleteArtifact(prefix)
     expect(objects.size).toBe(0)
   })
+  it('preserves entity-looking object keys and multipart upload IDs', async () => {
+    const fetchS3 = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 })
+      const requestUrl = new URL(String(input))
+      if (requestUrl.searchParams.has('uploads')) {
+        return new Response('<ListMultipartUploadsResult><Upload><Key>prod/id/item&amp;lt;.chunk</Key><UploadId>upload&amp;gt;</UploadId></Upload></ListMultipartUploadsResult>')
+      }
+      return new Response('<ListBucketResult><Contents><Key>prod/id/item&amp;lt;.chunk</Key></Contents></ListBucketResult>')
+    })
+    const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
+    await expect(storage.listUploadedPaths('prod/id')).resolves.toEqual(new Set(['item&lt;.chunk']))
+    await storage.cleanupOrphanedUploads('prod/id')
+    const requestUrl = new URL(String(fetchS3.mock.calls.at(-1)?.[0]))
+    expect(decodeURIComponent(requestUrl.pathname)).toBe('/om-backups/prod/id/item&lt;.chunk')
+    expect(requestUrl.searchParams.get('uploadId')).toBe('upload&gt;')
+  })
+
+  it.each([
+    { body: '<CompleteMultipartUploadResult><ETag>"object"</ETag></CompleteMultipartUploadResult>', succeeds: true },
+    { body: '<Error><Code>InternalError</Code></Error>', succeeds: false },
+    { body: '<CompleteMultipartUploadResult>', succeeds: false },
+  ])('waits for the multipart completion body (success: $succeeds)', async ({ body, succeeds }) => {
+    const localChunk = join(tempDir, 'large.chunk')
+    await writeFile(localChunk, Buffer.alloc(8 * 1024 * 1024 + 1))
+    let completeResponse: ((response: string) => void) | undefined
+    let receivedCompleteRequest: (() => void) | undefined
+    const completeRequest = new Promise<void>((resolve) => { receivedCompleteRequest = resolve })
+    const fetchS3 = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = new URL(String(input))
+      if (init?.method === 'PUT') return new Response(null, { headers: { etag: '"part"' } })
+      if (requestUrl.searchParams.has('uploads')) return new Response('<UploadId>id&amp;lt;</UploadId>')
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 })
+      expect(requestUrl.searchParams.get('uploadId')).toBe('id&lt;')
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          completeResponse = (response) => {
+            controller.enqueue(new TextEncoder().encode(response))
+            controller.close()
+          }
+        },
+      })
+      receivedCompleteRequest?.()
+      return new Response(stream)
+    })
+    const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
+    const result = storage.uploadFile('prod/id', 'large.chunk', localChunk)
+    const settled = jest.fn()
+    void result.then(settled, settled)
+    await completeRequest
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(settled).not.toHaveBeenCalled()
+    completeResponse?.(body)
+    if (succeeds) {
+      await expect(result).resolves.toBeUndefined()
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'upload_failed' })
+      expect(fetchS3.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+    }
+  })
+
 })

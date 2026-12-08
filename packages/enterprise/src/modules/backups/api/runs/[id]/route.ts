@@ -114,7 +114,10 @@ export async function DELETE(
     }
   }
 
-  if (run.storagePrefix && config.target) {
+  if (run.storagePrefix) {
+    if (!config.target) {
+      return backupsApiError('backup_not_configured', 412)
+    }
     try {
       const storage = createBackupArtifactStorage(config.target)
       await storage.deleteArtifact(run.storagePrefix)
@@ -165,6 +168,7 @@ export const openApi: OpenApiRouteDoc = {
         },
         { status: 404, description: 'Run not found', schema: backupsErrorSchema },
         { status: 409, description: 'Refused for running or newest completed backup', schema: backupsErrorSchema },
+        { status: 412, description: 'Backup target not configured', schema: backupsErrorSchema },
       ],
     },
   },

@@ -42,6 +42,12 @@ function createInMemoryEm(initialRows: BackupRun[] = []) {
       rows.set(run.id, run)
     },
     flush: async () => undefined,
+    nativeUpdate: async (_entity: unknown, where: Partial<BackupRun>, changes: Partial<BackupRun>) => {
+      const row = where.id && rows.get(where.id)
+      if (!row || row.status !== where.status || row.verifyStatus !== where.verifyStatus || row.updatedAt !== where.updatedAt) return 0
+      Object.assign(row, changes)
+      return 1
+    },
     findOne: async (_entity: unknown, where: { id?: string }) => {
       if (where.id) return rows.get(where.id) ?? null
       return null
@@ -191,9 +197,11 @@ describe('backups run worker', () => {
       hasRegistration: (key: string) => key === 'em',
     } as unknown as AppContainer
 
+    const enqueueVerify = jest.fn().mockRejectedValue(new Error('queue unavailable'))
+    const sourceFactory = jest.fn(() => createFakeBackupSource())
     const result = await executeBackupRun(
       container,
-      { runId: run.id, trigger: 'manual' },
+      { runId: run.id, trigger: 'manual', verifyAfter: true },
       {
         env: {
           OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
@@ -203,7 +211,8 @@ describe('backups run worker', () => {
           OM_BACKUP_RESERVE_BYTES: '0',
           OM_BACKUP_PROGRESS_THROTTLE_MS: '50',
         },
-        sourceFactory: () => createFakeBackupSource(),
+        sourceFactory,
+        enqueueVerify,
       },
     )
 
@@ -218,6 +227,17 @@ describe('backups run worker', () => {
     expect(saved.retentionExpiresAt).toBeInstanceOf(Date)
     expect(saved.progress?.percent).toBe(100)
     expect(saved.resumable).toBe(false)
+    expect(enqueueVerify).toHaveBeenCalledTimes(1)
+    expect(saved.verifyStatus).toBe('failed')
+
+    await expect(executeBackupRun(container, { runId: run.id }, { sourceFactory })).resolves.toEqual({
+      status: 'skipped', runId: run.id,
+    })
+    saved.status = 'deleted'
+    await expect(executeBackupRun(container, { runId: run.id }, { sourceFactory })).resolves.toEqual({
+      status: 'skipped', runId: run.id,
+    })
+    expect(sourceFactory).toHaveBeenCalledTimes(1)
   })
 
   it('marks an aborted run as interrupted and resumable, then resumes to completion', async () => {
@@ -266,7 +286,7 @@ describe('backups run worker', () => {
     expect(interruptedRow.resumable).toBe(true)
     expect(interruptedRow.engineBackupId).toMatch(/^[a-f0-9-]{36}$/)
 
-    // Resume from the same workspace
+    interruptedRow.status = 'pending'
     const resumed = await executeBackupRun(
       container,
       { runId: run.id, trigger: 'manual', resume: true },
@@ -348,7 +368,7 @@ describe('backups run worker', () => {
     expect(em.rows.get(run.id)!.errorCode).toBe('upload_failed')
     expect(em.rows.get(run.id)!.resumable).toBe(true)
 
-    // Resume retries uploads ONLY without invoking the database source again
+    run.status = 'pending'
     failOnManifest = false
     const sourceFactorySpy = jest.fn(() => createFakeBackupSource())
     const second = await executeBackupRun(

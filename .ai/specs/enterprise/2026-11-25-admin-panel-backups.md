@@ -59,7 +59,7 @@ flowchart LR
 
 Takeaway: the UI only enqueues and observes; every backup byte goes through the reviewed engine, and restore never leaves the CLI.
 
-Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s.
+Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s. A delivery for an existing ledger row claims it by moving it from pending to running within the single-flight transaction. Deliveries for rows outside pending status are skipped.
 
 Workspace and upload: the worker requires a **persistent workspace volume** (`OM_BACKUP_WORKSPACE`, the private persistent recovery volume #9333 adds for Docker) and uploads each chunk as soon as the engine seals it (journal-driven uploader), mirroring the journal to the target. Free space needed is bounded by in-flight chunks, not database size; resume works on the same host from the local journal, and on a new host only after the local workspace is restored from the mirror (v1: same-host only; documented).
 
@@ -67,7 +67,7 @@ Workspace and upload: the worker requires a **persistent workspace volume** (`OM
 
 `backup_runs` (renames 07-08's `backup_run`; instance-scoped, no `tenant_id`/`organization_id` — deviation and compensating controls exactly as 07-08 *Data Model*): `id`, `status` (`pending` | `running` | `completed` | `failed` | `interrupted` | `expired` | `deleted`), `trigger` (`schedule` | `manual` | `cli`), `schedule_id` null, `triggered_by_user_id` null, `engine_backup_id`, `started_at`, `finished_at`, `size_bytes`, `chunk_count`, `manifest_sha256`, `recipient_set_fingerprint`, `consistency` (`single-snapshot` | `quiesced` | `multi-snapshot`), `engine_version`, `storage_prefix`, `progress` jsonb (overall + last N entity states, throttled to 1 write / 2 s), `last_heartbeat_at`, `resumable` bool, `verify_status` (`none` | `running` | `passed` | `failed`), `verified_at`, `retention_expires_at`, `error_code`, `created_at`, `updated_at`. System-managed rows — exempt from the optimistic-lock UI contract. Indexes per 07-08.
 
-No schedule table: schedules are scheduler rows filtered by `sourceModule = 'backups'`.
+Schedules use system-scoped scheduler rows owned by the backups module. The schedules API returns each row's `updatedAt`. The Backups form submits its complete loaded version snapshot as `expectedVersions` and receives the standard 409 conflict if a schedule was changed, added, or deleted. Legacy API clients may omit the snapshot. Schedule replacements apply the guarded payload and commit registrations and removals in one transaction. Queue synchronization runs after commit.
 
 ## 📝 API Contracts
 
@@ -85,7 +85,7 @@ No schedule table: schedules are scheduler rows filtered by `sourceModule = 'bac
 | `DELETE /api/backups/runs/:id` | manage | deletes the artifact and marks the row `deleted`; refused for the newest completed backup |
 | `GET/PUT /api/backups/schedules` | view / schedule | `{ schedules: [{ id, enabled, preset: 'daily'\|'twice_daily'\|'weekly'\|'custom', cron, timezone: 'UTC', verifyAfter: boolean, nextRunAt }] }` — validated cron (min interval 1 h), stored via `schedulerService` |
 
-Events: `backups.run.started|completed|failed|interrupted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user; scheduled failures are surfaced by freshness (tenant-less notification limitation from 07-08 stands).
+Events: `backups.run.started|completed|failed|interrupted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user. The authorized Backups page polls history while idle so it can observe scheduled runs and refresh freshness without broadcasting installation backup events to tenant users.
 
 ## 📝 UI/UX
 
@@ -167,6 +167,10 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 - Reuses scheduler, queue, progress, engine — no parallel mechanisms. ✅
 
 ## Changelog
+
+### 2026-12-08
+- Document versioned schedule replacement, post-commit queue synchronization, atomic worker claims, and the authorized polling fallback.
+- Add PostgreSQL regression coverage for duplicate run delivery and atomic schedule writes. Require a completed archive and successful offline verification in the configured browser lifecycle test.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

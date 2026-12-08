@@ -179,18 +179,21 @@ function extractAllXmlTags(xml: string, tag: string): string[] {
   const values: string[] = []
   let match: RegExpExecArray | null
   while ((match = regex.exec(xml)) !== null) {
-    values.push(decodeXmlEntities(match[1].trim()))
+    values.push(match[1].trim())
   }
   return values
 }
 
+const XML_ENTITIES: Record<string, string> = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&apos;': "'",
+}
+
 function decodeXmlEntities(value: string): string {
-  return value
-    .replaceAll('&amp;', '&')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
+  return value.replace(/&(?:amp|lt|gt|quot|apos);/g, (entity) => XML_ENTITIES[entity])
 }
 
 function escapeXml(value: string): string {
@@ -368,7 +371,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
       }
 
       const completeXml = `<CompleteMultipartUpload>${parts
-        .map((p) => `<Part><PartNumber>${p.partNumber}</PartNumber><ETag>${escapeXml(p.etag)}</ETag></Part>`)
+        .map((part) => `<Part><PartNumber>${part.partNumber}</PartNumber><ETag>${escapeXml(part.etag)}</ETag></Part>`)
         .join('')}</CompleteMultipartUpload>`
       const completeRes = await this.request({
         method: 'POST',
@@ -380,6 +383,11 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
       })
       if (!completeRes.ok) {
         throw new BackupStorageError('upload_failed', `S3 CompleteMultipartUpload failed with status ${completeRes.status}`)
+      }
+      const completionBody = await completeRes.text()
+      const completionResult = /^\s*(?:<\?xml[^?]*\?>\s*)?<CompleteMultipartUploadResult(?:\s[^>]*)?>([\s\S]*)<\/CompleteMultipartUploadResult>\s*$/.exec(completionBody)
+      if (!completionResult || !extractXmlTag(completionResult[1], 'ETag')) {
+        throw new BackupStorageError('upload_failed', 'S3 did not confirm multipart upload completion')
       }
     } catch (error) {
       await this.request({
@@ -414,7 +422,8 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         throw new BackupStorageError('list_failed', `S3 ListObjectsV2 failed with status ${res.status}`)
       }
       const xml = await res.text()
-      for (const fullKey of extractAllXmlTags(xml, 'Key')) {
+      for (const rawKey of extractAllXmlTags(xml, 'Key')) {
+        const fullKey = decodeXmlEntities(rawKey)
         if (fullKey.startsWith(normalizedPrefix)) {
           const rel = fullKey.slice(normalizedPrefix.length)
           if (rel) result.add(rel)

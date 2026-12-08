@@ -99,8 +99,9 @@ export interface NotificationServiceLike {
     input: {
       recipientUserId: string
       type: string
-      title: string
-      body?: string
+      titleKey: string
+      bodyKey: string
+      bodyVariables: Record<string, string>
       severity?: 'info' | 'warning' | 'error' | 'success'
       linkHref?: string
       sourceModule?: string
@@ -193,6 +194,12 @@ function buildEventAudience(payload: {
   return audience
 }
 
+function ignoreMissingWorkspacePath(error: NodeJS.ErrnoException): null {
+  if (error.code === 'ENOENT') return null
+  reportTelemetryError(error, { module: 'backups', code: 'backups.workspace_probe_failed' })
+  return null
+}
+
 export async function hasLocalWorkspaceForRun(
   config: ResolvedBackupConfig,
   run: Pick<BackupRun, 'engineBackupId' | 'resumable'>,
@@ -204,20 +211,27 @@ export async function hasLocalWorkspaceForRun(
   const partialDir = join(outputDir, `.${run.engineBackupId}.partial`)
   const identityFile = join(config.workspaceDir, `${run.engineBackupId}.identity`)
   const [partialInfo, identityInfo] = await Promise.all([
-    lstat(partialDir).catch(() => null),
-    lstat(identityFile).catch(() => null),
+    lstat(partialDir).catch(ignoreMissingWorkspacePath),
+    lstat(identityFile).catch(ignoreMissingWorkspacePath),
   ])
   if (partialInfo?.isDirectory() && identityInfo?.isFile()) {
     return { available: true, mode: 'partial' }
   }
   if (config.target.kind === 's3') {
     const sealedManifest = join(outputDir, run.engineBackupId, 'manifest.json')
-    const sealedInfo = await lstat(sealedManifest).catch(() => null)
+    const sealedInfo = await lstat(sealedManifest).catch(ignoreMissingWorkspacePath)
     if (sealedInfo?.isFile()) {
       return { available: true, mode: 'upload-only' }
     }
   }
   return { available: false, mode: 'none' }
+}
+
+function reportBackupSideEffect(code: string, runId: string) {
+  return (error: unknown) => {
+    logger.warn('Backup side effect failed', { code, runId, err: error })
+    reportTelemetryError(error, { module: 'backups', code: `backups.${code}`, attributes: { runId } })
+  }
 }
 
 export async function reconcileStaleAndFindActiveRun(
@@ -274,9 +288,7 @@ export async function reconcileStaleAndFindActiveRun(
         status: stale.status,
         resumable: stale.resumable,
         errorCode: stale.errorCode,
-      }).catch((err) => {
-        logger.warn('Failed to emit interrupted event for stale run', { runId: stale.id, err })
-      })
+      }).catch(reportBackupSideEffect('interrupted_event_failed', stale.id))
     }
   }
 
@@ -496,7 +508,10 @@ async function mirrorPartialDirFiles(params: {
   tracker: BackupProgressTracker
   signal?: AbortSignal
 }): Promise<void> {
-  const files = await listLocalArtifactFiles(params.partialDir).catch(() => [])
+  const files = await listLocalArtifactFiles(params.partialDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })
   for (const relPath of files) {
     // Only mirror finalized chunk files incrementally; manifest.json and index.age are uploaded
     // strictly after createBackup seals the artifact so remote manifest never precedes chunks,
@@ -521,17 +536,16 @@ async function notifyManualOutcome(
   },
 ): Promise<void> {
   if (!params.userId || !params.tenantId) return
-  const notificationService = tryResolve<NotificationServiceLike>(container, 'notificationService')
-  if (!notificationService?.create) return
   try {
+    const notificationService = tryResolve<NotificationServiceLike>(container, 'notificationService')
+    if (!notificationService?.create) return
     await notificationService.create(
       {
         recipientUserId: params.userId,
         type: params.succeeded ? 'backups.run.completed' : 'backups.run.failed',
-        title: params.succeeded ? 'Backup completed' : 'Backup failed',
-        body: params.succeeded
-          ? `Backup run ${params.runId} completed and encrypted successfully.`
-          : `Backup run ${params.runId} did not complete (${params.errorCode ?? 'error'}).`,
+        titleKey: params.succeeded ? 'backups.notifications.completed.title' : 'backups.notifications.failed.title',
+        bodyKey: 'backups.notifications.body',
+        bodyVariables: { runId: params.runId },
         severity: params.succeeded ? 'success' : 'error',
         linkHref: '/backend/config/backups',
         sourceModule: 'backups',
@@ -541,7 +555,7 @@ async function notifyManualOutcome(
       { tenantId: params.tenantId, organizationId: null },
     )
   } catch (error) {
-    logger.warn('Failed to send manual backup notification', { runId: params.runId, err: error })
+    reportBackupSideEffect('notification_failed', params.runId)(error)
   }
 }
 
@@ -571,40 +585,51 @@ export async function executeBackupRun(
     userId: payload.userId,
   })
 
-  // Atomic single-flight check + scheduled run creation under advisory lock
   const claimResult = await withBackupSingleFlightLock(em, async (tx) => {
+    const now = new Date()
+    const existing = payload.runId ? await tx.findOne(BackupRun, { id: payload.runId }) : null
+    if (payload.runId && !existing) {
+      return { kind: 'missing' as const }
+    }
+    if (existing && existing.status !== 'pending') {
+      return { kind: 'already_claimed' as const, runId: existing.id }
+    }
     const activeRun = await reconcileStaleAndFindActiveRun(
       tx,
       config.heartbeatStaleMs,
-      new Date(),
+      now,
       payload.runId,
       { useExistingManager: true },
     )
     if (activeRun) {
       return { kind: 'skipped' as const, activeRunId: activeRun.id }
     }
-    if (payload.runId) {
-      const existing = await tx.findOne(BackupRun, { id: payload.runId })
-      if (!existing) {
-        return { kind: 'missing' as const }
-      }
-      return { kind: 'claimed' as const, runId: existing.id }
-    }
-    if (!config.configured) {
+    if (!existing && !config.configured) {
       return { kind: 'unconfigured' as const }
     }
-    const created = tx.create(BackupRun, {
-      status: 'pending',
+    const claimed = existing ?? tx.create(BackupRun, {
+      status: 'running',
       trigger: payload.trigger ?? 'schedule',
       scheduleId: payload.scheduleId ?? null,
       triggeredByUserId: payload.userId ?? null,
       resumable: false,
       verifyStatus: 'none',
     })
-    tx.persist(created)
+    claimed.status = 'running'
+    claimed.startedAt ??= now
+    claimed.finishedAt = null
+    claimed.lastHeartbeatAt = now
+    claimed.engineVersion = BACKUP_ENGINE_VERSION
+    claimed.recipientSetFingerprint = config.recipientSetFingerprint
+    claimed.errorCode = null
+    tx.persist(claimed)
     await tx.flush()
-    return { kind: 'claimed' as const, runId: created.id }
+    return { kind: 'claimed' as const, runId: claimed.id }
   })
+
+  if (claimResult.kind === 'already_claimed') {
+    return { status: 'skipped', runId: claimResult.runId }
+  }
 
   if (claimResult.kind === 'skipped') {
     logger.info('Skipping backup run because another run is already active', {
@@ -643,34 +668,21 @@ export async function executeBackupRun(
     if (run.progressJobId && progressService && progressCtx) {
       await progressService
         .failJob(run.progressJobId, { errorMessage: 'Backup configuration incomplete' }, progressCtx)
-        .catch(() => undefined)
+        .catch(reportBackupSideEffect('progress_fail_failed', runId))
     }
     await emitBackupEvent('backups.run.failed', {
       ...eventAudience,
       runId,
       status: 'failed',
       errorCode: 'backup_not_configured',
-    }).catch(() => undefined)
+    }).catch(reportBackupSideEffect('failed_event_failed', runId))
     return { status: 'failed', runId }
   }
 
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
   const engineOutputDir = resolveEngineOutputDir(config)
-  await mkdir(engineOutputDir, { recursive: true, mode: 0o700 })
-  await mkdir(config.workspaceDir, { recursive: true, mode: 0o700 })
-
-  const startedAt = new Date()
-  run.status = 'running'
-  run.startedAt = run.startedAt ?? startedAt
-  run.finishedAt = null
-  run.lastHeartbeatAt = startedAt
-  run.engineVersion = BACKUP_ENGINE_VERSION
-  run.recipientSetFingerprint = config.recipientSetFingerprint
-  run.errorCode = null
-  await fork.flush()
-
   if (run.progressJobId && progressService && progressCtx) {
-    await progressService.startJob(run.progressJobId, progressCtx).catch(() => undefined)
+    await progressService.startJob(run.progressJobId, progressCtx).catch(reportBackupSideEffect('progress_start_failed', runId))
   }
 
   await emitBackupEvent('backups.run.started', {
@@ -678,7 +690,7 @@ export async function executeBackupRun(
     runId,
     trigger: run.trigger,
     status: 'running',
-  }).catch(() => undefined)
+  }).catch(reportBackupSideEffect('started_event_failed', runId))
 
   const tracker = new BackupProgressTracker(config.progressThrottleMs)
   const uploadedSet = new Set<string>()
@@ -707,6 +719,7 @@ export async function executeBackupRun(
         }
       } catch (err) {
         mirrorError = err
+        reportBackupSideEffect('partial_mirror_failed', runId)(err)
       } finally {
         mirrorInFlight = null
       }
@@ -740,12 +753,10 @@ export async function executeBackupRun(
               },
               progressCtx,
             )
-            .catch(() => undefined)
+            .catch(reportBackupSideEffect('progress_update_failed', runId))
         }
       })
-      .catch((err) => {
-        logger.warn('Failed to persist backup progress snapshot', { runId, err })
-      })
+      .catch(reportBackupSideEffect('progress_persist_failed', runId))
   }
 
   // Heartbeat every 5s (configurable)
@@ -762,13 +773,15 @@ export async function executeBackupRun(
           await progressService.touchJobHeartbeat(run.progressJobId, progressCtx)
         }
       } catch (err) {
-        logger.warn('Failed to update backup worker heartbeat', { runId, err })
+        reportBackupSideEffect('heartbeat_failed', runId)(err)
       }
     })()
   }, config.heartbeatIntervalMs)
   heartbeatTimer.unref()
 
   try {
+    await mkdir(engineOutputDir, { recursive: true, mode: 0o700 })
+    await mkdir(config.workspaceDir, { recursive: true, mode: 0o700 })
     const isResume = Boolean(payload.resume && run.engineBackupId)
     let artifactPath: string | null = null
     let manifestSha256: string | null = run.manifestSha256 ?? null
@@ -780,7 +793,7 @@ export async function executeBackupRun(
       storage.kind === 's3' &&
       typeof run.engineBackupId === 'string' &&
       run.engineBackupId.length > 0 &&
-      (await lstat(join(engineOutputDir, run.engineBackupId, 'manifest.json')).catch(() => null))?.isFile()
+      (await lstat(join(engineOutputDir, run.engineBackupId, 'manifest.json')).catch(ignoreMissingWorkspacePath))?.isFile()
 
     if (uploadOnlyResume && run.engineBackupId) {
       artifactPath = join(engineOutputDir, run.engineBackupId)
@@ -873,8 +886,11 @@ export async function executeBackupRun(
     if (storage.kind === 's3' && storagePrefix && artifactPath) {
       if (mirrorError) {
         // Refresh uploaded set before uploading remaining chunks so we skip already-uploaded chunks
-        const existingRemote = await storage.listUploadedPaths(storagePrefix, overrides.signal).catch(() => new Set<string>())
-        for (const p of existingRemote) uploadedSet.add(p)
+        const existingRemote = await storage.listUploadedPaths(storagePrefix, overrides.signal).catch((error: unknown) => {
+          reportBackupSideEffect('remote_list_failed', runId)(error)
+          return new Set<string>()
+        })
+        for (const remotePath of existingRemote) uploadedSet.add(remotePath)
       }
       await uploadRemainingFiles({
         storage,
@@ -884,8 +900,6 @@ export async function executeBackupRun(
         tracker,
         signal: overrides.signal,
       })
-      // Clean up local staging artifact after durable remote upload
-      await rm(artifactPath, { recursive: true, force: true }).catch(() => undefined)
     }
 
     const finishedAt = new Date()
@@ -912,6 +926,11 @@ export async function executeBackupRun(
     }
     await completeFork.flush()
 
+    if (storage.kind === 's3' && artifactPath) {
+      await rm(artifactPath, { recursive: true, force: true })
+        .catch(reportBackupSideEffect('workspace_cleanup_failed', runId))
+    }
+
     if (completedRow.progressJobId && progressService && progressCtx) {
       await progressService
         .completeJob(
@@ -926,7 +945,7 @@ export async function executeBackupRun(
           },
           progressCtx,
         )
-        .catch(() => undefined)
+        .catch(reportBackupSideEffect('progress_complete_failed', runId))
     }
 
     await emitBackupEvent('backups.run.completed', {
@@ -937,7 +956,7 @@ export async function executeBackupRun(
       sizeBytes: manifest.totalCipherBytes,
       chunkCount: manifest.chunkCount,
       consistency: completedRow.consistency,
-    }).catch(() => undefined)
+    }).catch(reportBackupSideEffect('completed_event_failed', runId))
 
     if (completedRow.trigger === 'manual') {
       await notifyManualOutcome(container, {
@@ -950,16 +969,29 @@ export async function executeBackupRun(
 
     if (payload.verifyAfter) {
       const enqueueVerifyFn = overrides.enqueueVerify ?? enqueueBackupVerify
-      await enqueueVerifyFn({
-        runId,
-        tenantId: payload.tenantId ?? null,
-        userId: payload.userId ?? null,
-      })
+      try {
+        await enqueueVerifyFn({
+          runId,
+          tenantId: payload.tenantId ?? null,
+          userId: payload.userId ?? null,
+        })
+      } catch (error) {
+        reportBackupSideEffect('verify_enqueue_failed', runId)(error)
+        try {
+          await completeFork.nativeUpdate(
+            BackupRun,
+            { id: runId, status: 'completed', verifyStatus: 'running', updatedAt: completedRow.updatedAt },
+            { verifyStatus: 'failed' },
+          )
+        } catch (stateError) {
+          reportBackupSideEffect('verify_enqueue_state_failed', runId)(stateError)
+        }
+      }
     }
 
     return { status: 'completed', runId }
   } catch (error) {
-    await persistChain.catch(() => undefined)
+    await persistChain.catch(reportBackupSideEffect('progress_chain_failed', runId))
     const aborted = Boolean(overrides.signal?.aborted)
     const mapped = mapBackupErrorCode(error, aborted)
     const errorBackupId =
@@ -994,7 +1026,7 @@ export async function executeBackupRun(
     if (failedRow?.progressJobId && progressService && progressCtx) {
       await progressService
         .failJob(failedRow.progressJobId, { errorMessage: mapped.code }, progressCtx)
-        .catch(() => undefined)
+        .catch(reportBackupSideEffect('progress_fail_failed', runId))
     }
 
     const eventId = finalStatus === 'interrupted' ? 'backups.run.interrupted' : 'backups.run.failed'
@@ -1004,7 +1036,7 @@ export async function executeBackupRun(
       status: finalStatus,
       resumable: isResumable,
       errorCode: mapped.code,
-    }).catch(() => undefined)
+    }).catch(reportBackupSideEffect('failure_event_failed', runId))
 
     if (failedRow?.trigger === 'manual') {
       await notifyManualOutcome(container, {

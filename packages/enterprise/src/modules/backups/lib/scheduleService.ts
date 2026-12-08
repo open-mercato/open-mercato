@@ -1,8 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { validateCron, validateCronExpression, type ScheduleRegistration } from '@open-mercato/scheduler'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { ScheduledJob, validateCron, validateCronExpression, type SchedulerService } from '@open-mercato/scheduler'
+import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isResourceLockEnabled, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import {
+  OPTIMISTIC_LOCK_ENV_VAR,
+  OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+  type OptimisticLockConflictBody,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import type { BackupScheduleItemInput, BackupSchedulePreset } from '../data/validators'
+import {
+  BACKUPS_SCHEDULE_RESOURCE_KIND,
+  type BackupPutSchedulesInput,
+  type BackupScheduleItemInput,
+  type BackupSchedulePreset,
+} from '../data/validators'
 import type { ResolvedBackupConfig } from './config'
 import { BACKUPS_RETENTION_QUEUE, BACKUPS_RUN_QUEUE } from './runService'
 
@@ -22,13 +38,17 @@ export interface ScheduledJobLike {
   targetPayload?: Record<string, unknown> | null
   isEnabled: boolean
   nextRunAt?: Date | string | null
+  updatedAt?: Date | string
   sourceModule?: string | null
+  sourceType?: 'user' | 'module'
+  scopeType?: 'system' | 'organization' | 'tenant'
+  tenantId?: string | null
+  organizationId?: string | null
   deletedAt?: Date | null
 }
 
 export interface SchedulerServiceLike {
-  register(registration: ScheduleRegistration): Promise<void>
-  unregister(scheduleId: string): Promise<void>
+  register: SchedulerService['register']
   findByModule(moduleId: string, limit?: number): Promise<ScheduledJobLike[]>
   exists(scheduleId: string): Promise<boolean>
 }
@@ -41,6 +61,7 @@ export interface BackupScheduleDto {
   timezone: 'UTC'
   verifyAfter: boolean
   nextRunAt: string | null
+  updatedAt: string
 }
 
 export type BackupCronValidationResult =
@@ -141,6 +162,7 @@ function toScheduleDto(job: ScheduledJobLike): BackupScheduleDto {
     timezone: 'UTC',
     verifyAfter,
     nextRunAt,
+    updatedAt: normalizeScheduleVersion(job.updatedAt),
   }
 }
 
@@ -155,7 +177,9 @@ export async function listBackupSchedules(
 
   const jobs = await scheduler.findByModule('backups', 100)
   const backupJobs = jobs.filter(
-    (job) => !job.deletedAt && job.targetQueue === BACKUPS_RUN_QUEUE && job.id !== BACKUPS_RETENTION_SCHEDULE_ID,
+    (job) => !job.deletedAt && job.sourceType === 'module' && job.scopeType === 'system' &&
+      !job.tenantId && !job.organizationId && job.targetType === 'queue' &&
+      job.targetQueue === BACKUPS_RUN_QUEUE && job.id !== BACKUPS_RETENTION_SCHEDULE_ID,
   )
 
   if (backupJobs.length === 0) {
@@ -170,6 +194,7 @@ export async function listBackupSchedules(
           timezone: 'UTC',
           verifyAfter: false,
           nextRunAt: null,
+          updatedAt: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
         },
       ],
     }
@@ -181,14 +206,43 @@ export async function listBackupSchedules(
   }
 }
 
+function normalizeScheduleVersion(value?: Date | string): string {
+  return value ? new Date(value).toISOString() : OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+}
+
+function compareScheduleVersions(
+  current: Map<string, ScheduledJob>,
+  expectedVersions: BackupPutSchedulesInput['expectedVersions'],
+): OptimisticLockConflictBody | null {
+  if (
+    !expectedVersions ||
+    !isResourceLockEnabled(
+      parseOptimisticLockEnv(process.env[OPTIMISTIC_LOCK_ENV_VAR]),
+      BACKUPS_SCHEDULE_RESOURCE_KIND,
+    )
+  ) return null
+
+  const expected = new Map(expectedVersions.map(({ id, updatedAt }) => [id, normalizeScheduleVersion(updatedAt)]))
+  for (const id of new Set([...current.keys(), ...expected.keys()])) {
+    const currentVersion = normalizeScheduleVersion(current.get(id)?.updatedAt)
+    const expectedVersion = expected.get(id) ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+    if (currentVersion !== expectedVersion) {
+      return buildOptimisticLockConflictBody(currentVersion, expectedVersion)
+    }
+  }
+  return null
+}
+
+type SaveBackupSchedulesResult =
+  | { ok: true; schedules: BackupScheduleDto[] }
+  | { ok: false; status: number; code: string; error: string; missing?: string[]; conflict?: OptimisticLockConflictBody }
+
 export async function saveBackupSchedules(
   container: AppContainer,
   inputs: BackupScheduleItemInput[],
   config: ResolvedBackupConfig,
-): Promise<
-  | { ok: true; schedules: BackupScheduleDto[] }
-  | { ok: false; status: number; code: string; error: string; missing?: string[] }
-> {
+  expectedVersions?: BackupPutSchedulesInput['expectedVersions'],
+): Promise<SaveBackupSchedulesResult> {
   const scheduler = resolveSchedulerService(container)
   if (!scheduler) {
     return {
@@ -220,81 +274,108 @@ export async function saveBackupSchedules(
     }
   }
 
-  const existingJobs = await scheduler.findByModule('backups', 100)
-  const existingBackupIds = new Set(
-    existingJobs
-      .filter((job) => !job.deletedAt && job.targetQueue === BACKUPS_RUN_QUEUE && job.id !== BACKUPS_RETENTION_SCHEDULE_ID)
-      .map((job) => job.id),
-  )
+  const em = container.resolve<EntityManager>('em')
+  const afterCommitCallbacks: Array<() => Promise<void>> = []
+  const result = await em.fork().transactional<SaveBackupSchedulesResult>(async (tx) => {
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', ['backups:schedules'])
+    const existingJobs = await findWithDecryption(tx, ScheduledJob, {
+      sourceModule: 'backups',
+      sourceType: 'module',
+      scopeType: 'system',
+      tenantId: null,
+      organizationId: null,
+      deletedAt: null,
+      targetType: 'queue',
+      targetQueue: BACKUPS_RUN_QUEUE,
+      id: { $ne: BACKUPS_RETENTION_SCHEDULE_ID },
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    const existingById = new Map(existingJobs.map((job) => [job.id, job]))
+    const conflict = compareScheduleVersions(existingById, expectedVersions)
+    if (conflict) return { ok: false, status: 409, ...conflict, conflict }
 
-  const keptIds = new Set<string>()
-  const resolvedItems: Array<{ id: string; item: BackupScheduleItemInput; index: number }> = []
-  for (let i = 0; i < inputs.length; i++) {
-    const item = inputs[i]
-    const id = item.id ?? (i === 0 ? BACKUPS_DEFAULT_SCHEDULE_ID : randomUUID())
-    if (id === BACKUPS_RETENTION_SCHEDULE_ID) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'validation_failed',
-        error: 'Reserved retention schedule ID cannot be overwritten.',
-      }
-    }
-    if (keptIds.has(id)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'duplicate_schedule_id',
-        error: 'Duplicate schedule identifier in request.',
-      }
-    }
-    if (item.id && !existingBackupIds.has(item.id)) {
-      const canClaimDefault =
-        item.id === BACKUPS_DEFAULT_SCHEDULE_ID && !(await scheduler.exists(item.id))
-      if (!canClaimDefault) {
+    const keptIds = new Set<string>()
+    const resolvedItems: Array<{ id: string; item: BackupScheduleItemInput; index: number }> = []
+    for (let i = 0; i < inputs.length; i++) {
+      const item = inputs[i]
+      const id = item.id ?? (i === 0 ? BACKUPS_DEFAULT_SCHEDULE_ID : randomUUID())
+      if (id === BACKUPS_RETENTION_SCHEDULE_ID) {
         return {
           ok: false,
           status: 400,
-          code: 'invalid_schedule_id',
-          error: 'Schedule identifier does not belong to the backups module.',
+          code: 'validation_failed',
+          error: 'Reserved retention schedule ID cannot be overwritten.',
         }
       }
+      if (keptIds.has(id)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'duplicate_schedule_id',
+          error: 'Duplicate schedule identifier in request.',
+        }
+      }
+      if (!existingById.has(id)) {
+        const existingIdCount = await tx.count(ScheduledJob, { id })
+        if (existingIdCount > 0 || (item.id && id !== BACKUPS_DEFAULT_SCHEDULE_ID)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'invalid_schedule_id',
+            error: 'Schedule identifier does not belong to the backups module.',
+          }
+        }
+      }
+      keptIds.add(id)
+      resolvedItems.push({ id, item, index: i })
     }
-    keptIds.add(id)
-    resolvedItems.push({ id, item, index: i })
-  }
 
-  for (const { id, item, index: i } of resolvedItems) {
-    await scheduler.register({
-      id,
-      name: i === 0 ? 'Instance database backup' : `Instance database backup #${i + 1}`,
-      description: 'Scheduled whole-database encrypted backup via the Enterprise backups engine.',
-      scopeType: 'system',
-      scheduleType: 'cron',
-      scheduleValue: item.cron.trim(),
-      timezone: 'UTC',
-      targetType: 'queue',
-      targetQueue: BACKUPS_RUN_QUEUE,
-      targetPayload: {
-        trigger: 'schedule',
-        scheduleId: id,
-        preset: item.preset,
-        verifyAfter: Boolean(item.verifyAfter),
-      },
-      sourceType: 'module',
+    for (const { id, item, index: i } of resolvedItems) {
+      await scheduler.register({
+        id,
+        name: i === 0 ? 'Instance database backup' : `Instance database backup #${i + 1}`,
+        description: 'Scheduled whole-database encrypted backup via the Enterprise backups engine.',
+        scopeType: 'system',
+        scheduleType: 'cron',
+        scheduleValue: item.cron.trim(),
+        timezone: 'UTC',
+        targetType: 'queue',
+        targetQueue: BACKUPS_RUN_QUEUE,
+        targetPayload: {
+          trigger: 'schedule',
+          scheduleId: id,
+          preset: item.preset,
+          verifyAfter: Boolean(item.verifyAfter),
+        },
+        sourceType: 'module',
+        sourceModule: 'backups',
+        isEnabled: item.enabled,
+      }, {
+        em: tx,
+        afterCommit: (callback) => afterCommitCallbacks.push(callback),
+      })
+    }
+
+    for (const existingJob of existingJobs) {
+      if (!keptIds.has(existingJob.id)) tx.remove(existingJob)
+    }
+    await tx.flush()
+    const schedules = await findWithDecryption(tx, ScheduledJob, {
       sourceModule: 'backups',
-      isEnabled: item.enabled,
+      scopeType: 'system',
+      tenantId: null,
+      organizationId: null,
+      id: { $in: [...keptIds] },
+    })
+    const updatedById = new Map(schedules.map((job) => [job.id, toScheduleDto(job)]))
+    const ordered = resolvedItems.flatMap(({ id }) => updatedById.get(id) ?? [])
+    return { ok: true, schedules: ordered }
+  })
+  for (const callback of afterCommitCallbacks) {
+    await callback().catch((error: unknown) => {
+      reportTelemetryError(error, { module: 'backups', code: 'backups.schedule_sync_failed' })
     })
   }
-
-  for (const oldId of existingBackupIds) {
-    if (!keptIds.has(oldId)) {
-      await scheduler.unregister(oldId)
-    }
-  }
-
-  const updated = await listBackupSchedules(container, config)
-  return { ok: true, schedules: updated.schedules }
+  return result
 }
 
 export async function seedDefaultBackupSchedules(

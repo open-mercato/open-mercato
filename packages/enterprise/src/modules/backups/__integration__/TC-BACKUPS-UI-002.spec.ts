@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
@@ -23,6 +24,18 @@ test.describe('TC-BACKUPS-UI-002: backups is superadmin-only by default', () => 
       data: {},
     })
     expect(createRes.status()).toBe(403)
+
+    const runPath = `/api/backups/runs/${randomUUID()}`
+    for (const [method, path] of [
+      ['GET', runPath],
+      ['GET', `${runPath}/manifest`],
+      ['POST', `${runPath}/verify`],
+      ['POST', `${runPath}/resume`],
+      ['DELETE', runPath],
+    ]) {
+      const response = await apiRequest(request, method, path, { token: adminToken })
+      expect(response.status()).toBe(403)
+    }
 
     const schedulesRes = await apiRequest(request, 'GET', '/api/backups/schedules', { token: adminToken })
     expect(schedulesRes.status()).toBe(403)

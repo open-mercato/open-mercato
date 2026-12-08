@@ -237,6 +237,28 @@ describe('backups status & runs API', () => {
     expect(body.code).toBe('cannot_delete_newest_completed')
   })
 
+  it('preserves a stored archive in history if its target is unavailable during deletion', async () => {
+    delete process.env.OM_BACKUP_OUTPUT_DIR
+    delete process.env.OM_BACKUP_S3_BUCKET
+    const archived = Object.assign(new BackupRun(), {
+      id: '22222222-2222-4222-8222-222222222222',
+      status: 'failed',
+      trigger: 'schedule',
+      storagePrefix: 'archive/partial',
+      resumable: true,
+    })
+    wireContainer(buildMockEm([archived]))
+
+    const response = await deleteRun(
+      new Request(`http://localhost/api/backups/runs/${archived.id}`, { method: 'DELETE' }),
+      { params: Promise.resolve({ id: archived.id }) },
+    )
+
+    expect(response.status).toBe(412)
+    expect(await response.json()).toMatchObject({ code: 'backup_not_configured' })
+    expect(archived).toMatchObject({ status: 'failed', storagePrefix: 'archive/partial', resumable: true })
+  })
+
   it('returns 403 on GET /api/backups/status when caller lacks backups.view', async () => {
     const em = buildMockEm([])
     wireContainer(em, false)

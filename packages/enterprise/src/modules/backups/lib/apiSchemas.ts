@@ -12,6 +12,8 @@ export const backupsErrorSchema = z.object({
   code: z.string().optional(),
   missing: z.array(z.string()).optional(),
   activeRunId: z.string().uuid().optional(),
+  currentUpdatedAt: z.string().datetime().optional(),
+  expectedUpdatedAt: z.string().datetime().optional(),
   fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
 })
 
@@ -115,6 +117,7 @@ export const backupScheduleDtoSchema = z.object({
   timezone: z.literal('UTC'),
   verifyAfter: z.boolean(),
   nextRunAt: z.string().nullable(),
+  updatedAt: z.string().datetime(),
 })
 
 export const backupSchedulesResponseSchema = z.object({

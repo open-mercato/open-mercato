@@ -2,11 +2,15 @@
 
 import * as React from 'react'
 import { z } from 'zod'
+import {
+  isNotYetSavedVersion,
+  OPTIMISTIC_LOCK_CONFLICT_CODE,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { createCrudFormError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import type { BackupSchedulePreset } from '../data/validators'
 import { buildCronFromPresetAndTime, extractTimeFromCron, formatUtcTimestamp } from './format'
@@ -27,6 +31,7 @@ type ScheduleFormValues = {
   timeUtc: string
   customCron: string
   verifyAfter: boolean
+  updatedAt?: string
 }
 
 const TIME_UTC_RE = /^([01]?\d|2[0-3]):[0-5]\d$/
@@ -44,14 +49,14 @@ const scheduleFormSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['timeUtc'],
-        message: 'Enter time in HH:MM (24-hour UTC) format.',
+        message: 'backups.ui.schedule.invalidTime',
       })
     }
     if (values.preset === 'custom' && values.customCron.trim().length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['customCron'],
-        message: 'Enter a valid 5-field cron expression.',
+        message: 'backups.errors.invalid_cron',
       })
     }
   })
@@ -59,12 +64,22 @@ const scheduleFormSchema = z
 export function BackupScheduleCard({
   configured,
   schedulerAvailable,
-  schedule,
-  extraSchedules = [],
+  schedule: loadedSchedule,
+  extraSchedules: loadedExtraSchedules,
   canEdit,
   onSaved,
 }: BackupScheduleCardProps) {
   const t = useT()
+  const incomingSchedules = React.useMemo(
+    () => ({ schedule: loadedSchedule, extraSchedules: loadedExtraSchedules ?? [] }),
+    [loadedSchedule, loadedExtraSchedules],
+  )
+  const [{ schedule, extraSchedules }, setFormSchedules] = React.useState(incomingSchedules)
+  const [dirty, setDirty] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!dirty) setFormSchedules(incomingSchedules)
+  }, [dirty, incomingSchedules])
 
   const initialValues = React.useMemo<ScheduleFormValues>(() => {
     const cron = schedule?.cron ?? '0 2 * * *'
@@ -75,6 +90,7 @@ export function BackupScheduleCard({
       timeUtc: extractTimeFromCron(cron),
       customCron: cron,
       verifyAfter: Boolean(schedule?.verifyAfter),
+      updatedAt: schedule?.updatedAt,
     }
   }, [schedule])
 
@@ -157,6 +173,12 @@ export function BackupScheduleCard({
     [canEdit, configured, initialValues.customCron, initialValues.preset, initialValues.timeUtc, schedule, t],
   )
 
+  const expectedVersions = React.useMemo(
+    () => (schedule ? [schedule, ...extraSchedules] : extraSchedules).map(({ id, updatedAt }) => ({ id, updatedAt })),
+    [schedule, extraSchedules],
+  )
+  const scheduleVersionKey = JSON.stringify(expectedVersions)
+
   const handleSubmit = React.useCallback(
     async (values: ScheduleFormValues) => {
       const cron = buildCronFromPresetAndTime(values.preset, values.timeUtc, values.customCron)
@@ -174,6 +196,7 @@ export function BackupScheduleCard({
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
+          expectedVersions,
           schedules: [
             {
               ...(schedule?.id ? { id: schedule.id } : {}),
@@ -189,7 +212,8 @@ export function BackupScheduleCard({
       })
 
       if (!res.ok || !res.result) {
-        const body = res.result as { error?: string; code?: string } | null
+        const body = res.result
+        if (body?.code === OPTIMISTIC_LOCK_CONFLICT_CODE) await raiseCrudError(res.response)
         const message =
           body?.error ?? t('backups.ui.schedule.saveFailed', 'Failed to save backup schedule.')
         const fieldErrors: Record<string, string> = {}
@@ -201,8 +225,9 @@ export function BackupScheduleCard({
 
       flash(t('backups.ui.schedule.saved', 'Backup schedule saved.'), 'success')
       onSaved(res.result)
+      setDirty(false)
     },
-    [extraSchedules, onSaved, schedule?.id, t],
+    [expectedVersions, extraSchedules, onSaved, schedule?.id, t],
   )
 
   return (
@@ -227,15 +252,17 @@ export function BackupScheduleCard({
         </Alert>
       ) : (
         <CrudForm<ScheduleFormValues>
-          key={`${schedule?.id ?? 'default'}-${schedule?.cron ?? ''}-${schedule?.enabled ?? false}-${schedule?.verifyAfter ?? false}`}
+          key={scheduleVersionKey}
           schema={scheduleFormSchema}
           fields={fields}
           initialValues={initialValues}
+          resourceId={isNotYetSavedVersion(schedule?.updatedAt) ? undefined : schedule?.id}
           onSubmit={handleSubmit}
           submitLabel={t('backups.ui.schedule.save', 'Save schedule')}
           embedded
+          trackDirtyWhenEmbedded
+          onDirtyChange={setDirty}
           disableInitialFocus
-          disableOptimisticLock
           hideFooterActions={!canEdit}
         />
       )}

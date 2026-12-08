@@ -44,13 +44,24 @@ export async function PUT(req: Request) {
     resourceKind: BACKUPS_SCHEDULE_RESOURCE_KIND,
     resourceId: parsed.data.schedules[0]?.id ?? 'default',
     operation: 'update',
-    payload: { schedules: parsed.data.schedules } as Record<string, unknown>,
+    payload: { schedules: parsed.data.schedules },
   })
   if (!guarded.ok) return guarded.response
 
+  const effective = backupPutSchedulesSchema.safeParse({
+    schedules: guarded.payload.schedules,
+    expectedVersions: parsed.data.expectedVersions,
+  })
+  if (!effective.success) {
+    return backupsApiError('validation_failed', 400, {
+      fieldErrors: effective.error.flatten().fieldErrors,
+    })
+  }
+
   const config = await resolveBackupConfig()
-  const saved = await saveBackupSchedules(ctx.container, parsed.data.schedules, config)
+  const saved = await saveBackupSchedules(ctx.container, effective.data.schedules, config, effective.data.expectedVersions)
   if (!saved.ok) {
+    if (saved.conflict) return backupsJsonResponse(saved.conflict, { status: 409 })
     return backupsApiError(saved.code, saved.status, {
       ...(saved.missing ? { missing: saved.missing } : {}),
     })
@@ -82,6 +93,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Updated backup schedules', schema: backupSchedulesResponseSchema },
         { status: 400, description: 'Invalid cron or minimum interval violation', schema: backupsErrorSchema },
+        { status: 409, description: 'The schedule set changed since it was loaded', schema: backupsErrorSchema },
         { status: 412, description: 'Cannot enable schedule when backups are unconfigured', schema: backupsErrorSchema },
         { status: 503, description: 'Scheduler module unavailable', schema: backupsErrorSchema },
       ],

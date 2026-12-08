@@ -77,6 +77,7 @@ export interface BackupScheduleDto {
   timezone: 'UTC'
   verifyAfter: boolean
   nextRunAt: string | null
+  updatedAt: string
 }
 
 export interface BackupSchedulesResponseDto {

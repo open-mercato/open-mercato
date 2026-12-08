@@ -17,7 +17,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 const logger = createLogger('backups').child({ component: 'authorization' })
 
 export const BACKUPS_RESOURCE_KIND = 'backups.run'
-export const BACKUPS_SCHEDULE_RESOURCE_KIND = 'backups.schedule'
+export { BACKUPS_SCHEDULE_RESOURCE_KIND } from '../data/validators'
 
 export const BACKUPS_PRIVATE_NO_STORE_HEADERS = {
   'Cache-Control': 'private, no-store',

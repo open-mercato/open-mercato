@@ -2,11 +2,13 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupCurrentRunCard } from './BackupCurrentRunCard'
@@ -21,6 +23,12 @@ import type {
   BackupSchedulesResponseDto,
   BackupStatusDto,
 } from './types'
+
+const BACKUPS_MUTATION_CONTEXT_ID = 'backups:runs'
+const LIVE_REFRESH_INTERVAL_MS = 2000
+const IDLE_REFRESH_INTERVAL_MS = 15000
+
+type BackupAction = 'create' | 'verify' | 'resume' | 'delete'
 
 const MISSING_ENV_HINTS: Record<string, string> = {
   OM_BACKUP_RECIPIENTS_FILE: 'path to owner-only age X25519 public recipients file',
@@ -42,6 +50,9 @@ export interface BackupsPageClientProps {
 export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps) {
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId: BACKUPS_MUTATION_CONTEXT_ID,
+  })
 
   const [status, setStatus] = React.useState<BackupStatusDto | null>(null)
   const [runs, setRuns] = React.useState<BackupRunDto[]>([])
@@ -117,21 +128,45 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
     void loadAll()
   })
 
-  // Poll active run or running verification every 2s for live per-entity progress
   const activeRunId = activeRun?.id ?? status?.activeRunId ?? null
-  const hasRunningVerify = runs.some((r) => r.verifyStatus === 'running')
+  const hasRunningVerify = runs.some((run) => run.verifyStatus === 'running')
+  const latestRunId = runs[0]?.id
+  const latestRunUpdatedAt = runs[0]?.updatedAt
 
   React.useEffect(() => {
-    if (!activeRunId && !hasRunningVerify) return
-    const timer = setInterval(() => {
-      if (activeRunId) {
-        void pollActiveRun(activeRunId)
-      } else {
-        void loadAll()
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    const interval = activeRunId || hasRunningVerify
+      ? LIVE_REFRESH_INTERVAL_MS
+      : IDLE_REFRESH_INTERVAL_MS
+
+    const refresh = async () => {
+      try {
+        if (activeRunId) {
+          await pollActiveRun(activeRunId)
+        } else if (hasRunningVerify) {
+          await loadAll()
+        } else if (document.visibilityState === 'visible') {
+          const result = await apiCall<BackupRunsListDto>('/api/backups/runs?pageSize=1')
+          if (cancelled || !result.ok || !result.result) return
+          const latest = result.result.items[0]
+          if (latest?.id !== latestRunId || latest?.updatedAt !== latestRunUpdatedAt) {
+            await loadAll()
+          }
+        }
+      } catch (error) {
+        if (!cancelled) reportTelemetryError(error, { module: 'backups', code: 'backups.refresh_failed' })
+      } finally {
+        if (!cancelled) timer = setTimeout(() => void refresh(), interval)
       }
-    }, 2000)
-    return () => clearInterval(timer)
-  }, [activeRunId, hasRunningVerify, loadAll, pollActiveRun])
+    }
+
+    timer = setTimeout(() => void refresh(), interval)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [activeRunId, hasRunningVerify, latestRunId, latestRunUpdatedAt, loadAll, pollActiveRun])
 
   const handleLoadMore = React.useCallback(async () => {
     if (!nextCursor || loadingMore) return
@@ -150,121 +185,102 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
     }
   }, [loadingMore, nextCursor])
 
-  const handleConfirmRunNow = React.useCallback(
-    async (label?: string) => {
-      setSubmittingRunNow(true)
-      try {
-        const res = await apiCall<{ runId?: string; progressJobId?: string | null; error?: string }>(
-          '/api/backups/runs',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(label ? { label } : {}),
-          },
-        )
-        if (!res.ok) {
-          flash(
-            res.result?.error ?? t('backups.ui.errors.runStartFailed', 'Could not start backup.'),
-            'error',
-          )
-          return
-        }
-        setRunNowOpen(false)
-        flash(t('backups.ui.flash.runQueued', 'Encrypted backup queued.'), 'success')
-        await loadAll()
-      } finally {
-        setSubmittingRunNow(false)
-      }
-    },
-    [loadAll, t],
-  )
-
-  const handleVerify = React.useCallback(
-    async (run: BackupRunDto) => {
-      setBusyRunId(run.id)
-      try {
-        const res = await apiCall<{ runId?: string; error?: string }>(
-          `/api/backups/runs/${run.id}/verify`,
-          { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-        )
-        if (!res.ok) {
-          flash(
-            res.result?.error ?? t('backups.ui.errors.verifyFailed', 'Could not queue verification.'),
-            'error',
-          )
-          return
-        }
-        flash(t('backups.ui.flash.verifyQueued', 'Offline verification queued.'), 'success')
-        await loadAll()
-      } finally {
-        setBusyRunId(null)
-      }
-    },
-    [loadAll, t],
-  )
-
-  const handleResume = React.useCallback(
-    async (run: BackupRunDto) => {
-      setBusyRunId(run.id)
-      try {
-        const res = await apiCall<{ runId?: string; error?: string }>(
-          `/api/backups/runs/${run.id}/resume`,
-          { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' },
-        )
-        if (!res.ok) {
-          flash(
-            res.result?.error ?? t('backups.ui.errors.resumeFailed', 'Could not resume backup.'),
-            'error',
-          )
-          return
-        }
-        flash(t('backups.ui.flash.resumeQueued', 'Backup resume queued.'), 'success')
-        await loadAll()
-      } finally {
-        setBusyRunId(null)
-      }
-    },
-    [loadAll, t],
-  )
-
-  const handleDownloadManifest = React.useCallback((run: BackupRunDto) => {
-    window.open(`/api/backups/runs/${run.id}/manifest?download=1`, '_blank', 'noopener,noreferrer')
-  }, [])
-
-  const handleDelete = React.useCallback(
-    async (run: BackupRunDto) => {
-      const ok = await confirm({
-        title: t('backups.ui.deleteDialog.title', 'Delete backup archive?'),
-        text: t(
-          'backups.ui.deleteDialog.text',
-          'This removes the encrypted archive from target storage and marks the history entry as deleted. The newest completed backup is always protected.',
-        ),
-        confirmText: t('backups.ui.deleteDialog.confirm', 'Delete archive'),
-        variant: 'destructive',
+  const mutateBackup = React.useCallback(async ({
+    action,
+    runId,
+    payload,
+    failureMessage,
+    successMessage,
+  }: {
+    action: BackupAction
+    runId?: string
+    payload?: { label: string }
+    failureMessage: string
+    successMessage: string
+  }) => {
+    const method = action === 'delete' ? 'DELETE' : 'POST'
+    const runPath = runId ? `/api/backups/runs/${runId}` : '/api/backups/runs'
+    const path = action === 'verify' || action === 'resume' ? `${runPath}/${action}` : runPath
+    try {
+      await runMutation({
+        operation: async () => {
+          setBusyRunId(runId ?? null)
+          setSubmittingRunNow(action === 'create')
+          try {
+            await apiCallOrThrow(path, {
+              method,
+              ...(method === 'POST'
+                ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload ?? {}) }
+                : {}),
+            }, { errorMessage: failureMessage })
+          } finally {
+            setSubmittingRunNow(false)
+            setBusyRunId(null)
+          }
+        },
+        context: {
+          formId: BACKUPS_MUTATION_CONTEXT_ID,
+          resourceKind: 'backups.run',
+          resourceId: runId,
+          operation: action === 'create' || action === 'delete' ? action : 'update',
+          retryLastMutation,
+        },
+        mutationPayload: { ...payload, action },
+        onSuccess: async () => {
+          if (action === 'create') setRunNowOpen(false)
+          flash(successMessage, 'success')
+          await loadAll()
+        },
       })
-      if (!ok) return
+    } catch (error) {
+      flash(error instanceof Error ? error.message : failureMessage, 'error')
+    }
+  }, [loadAll, retryLastMutation, runMutation])
 
-      setBusyRunId(run.id)
-      try {
-        const res = await apiCall<{ id?: string; error?: string }>(
-          `/api/backups/runs/${run.id}`,
-          { method: 'DELETE' },
-        )
-        if (!res.ok) {
-          flash(
-            res.result?.error ?? t('backups.ui.errors.deleteFailed', 'Could not delete backup archive.'),
-            'error',
-          )
-          return
-        }
-        flash(t('backups.ui.flash.deleted', 'Backup archive deleted.'), 'success')
-        await loadAll()
-      } finally {
-        setBusyRunId(null)
-      }
-    },
-    [confirm, loadAll, t],
-  )
+  const handleConfirmRunNow = (label?: string) => mutateBackup({
+    action: 'create',
+    payload: label ? { label } : undefined,
+    failureMessage: t('backups.ui.errors.runStartFailed', 'Could not start backup.'),
+    successMessage: t('backups.ui.flash.runQueued', 'Encrypted backup queued.'),
+  })
+
+  const handleVerify = (run: BackupRunDto) => mutateBackup({
+    action: 'verify',
+    runId: run.id,
+    failureMessage: t('backups.ui.errors.verifyFailed', 'Could not queue verification.'),
+    successMessage: t('backups.ui.flash.verifyQueued', 'Offline verification queued.'),
+  })
+
+  const handleResume = (run: BackupRunDto) => mutateBackup({
+    action: 'resume',
+    runId: run.id,
+    failureMessage: t('backups.ui.errors.resumeFailed', 'Could not resume backup.'),
+    successMessage: t('backups.ui.flash.resumeQueued', 'Backup resume queued.'),
+  })
+
+  const handleDownloadManifest = (run: BackupRunDto) => {
+    window.open(`/api/backups/runs/${run.id}/manifest?download=1`, '_blank', 'noopener,noreferrer')
+  }
+
+  const handleDelete = async (run: BackupRunDto) => {
+    const ok = await confirm({
+      title: t('backups.ui.deleteDialog.title', 'Delete backup archive?'),
+      text: t(
+        'backups.ui.deleteDialog.text',
+        'This removes the encrypted archive from target storage and marks the history entry as deleted. The newest completed backup is always protected.',
+      ),
+      confirmText: t('backups.ui.deleteDialog.confirm', 'Delete archive'),
+      variant: 'destructive',
+    })
+    if (!ok) return
+
+    await mutateBackup({
+      action: 'delete',
+      runId: run.id,
+      failureMessage: t('backups.ui.errors.deleteFailed', 'Could not delete backup archive.'),
+      successMessage: t('backups.ui.flash.deleted', 'Backup archive deleted.'),
+    })
+  }
 
   if (loading) {
     return <LoadingMessage label={t('backups.ui.loading', 'Loading backup status…')} />
