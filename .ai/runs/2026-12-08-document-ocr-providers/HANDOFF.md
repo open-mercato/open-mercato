@@ -1,6 +1,6 @@
 # Handoff: Document OCR Providers
 
-- **Branch**: `feat/document-ocr-providers`
-- **Next step**: `1.1` — Characterize existing OCR call sites and agent consumers
-- **Specs**: `.ai/specs/2026-12-07-document-ocr-providers.md` (PR #11894), `.ai/specs/2026-12-08-additional-document-ocr-providers.md` (PR #11962)
-- **Status**: Run initialized in isolated worktree `/tmp/om-impl-document-ocr-providers`.
+- **Branch**: `feat/document-ocr-providers` (PR #11963)
+- **Completed**: Phases 1 & 2 (Steps 1.1–2.2)
+- **Next step**: `3.1` — Create `@open-mercato/ocr-provider-ollama` multi-driver package (default Qwen)
+- **Status**: Checkpoint 1 green; proceeding to Phase 3 additional provider packages.
