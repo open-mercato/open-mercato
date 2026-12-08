@@ -15,6 +15,8 @@ import {
   SearchTokenKeyConfigurationError,
 } from '../tokenKey'
 import {
+  createDerivedKeyKmsService,
+  createKmsService,
   deriveTenantDekWithSecret,
   NoopKmsService,
   notifyDekInvalidated,
@@ -655,5 +657,355 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
     expect(derived.keyVersion).not.toBe(rawHmacVersion)
     expect(derived.keyVersion).toBeGreaterThanOrEqual(1)
     expect(derived.keyVersion).toBeLessThanOrEqual(32767)
+  })
+
+  it('H1a: never poisons write warm cache from resolveSearchTokenReadKeys and clears both caches on invalidation', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const tenantId = 'tenant-h1a-isolation'
+    const fallbackDek = makeDek(tenantId, 0x21)
+    const vaultDek = makeDek(tenantId, 0x42)
+    let vaultDown = false
+
+    // Simulate a read returning a fallback DEK at index 0 while writes must never use it.
+    const kms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault+env-fallback',
+      isConfigured: () => true,
+      getTenantReadDeks: async () => [fallbackDek],
+      resolveTenantWriteDek: async () => {
+        if (vaultDown) throw new Error('vault outage')
+        return vaultDek
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    // Read populates readByScope (never writeByScope).
+    const readKeys = await resolveSearchTokenReadKeys({ tenantId }, { kmsService: kms })
+    expect(readKeys).toHaveLength(2) // primary vaultDek + fallbackDek merged in strictPrimary path
+
+    // Now simulate a read where healthy Vault legitimately has no key (returns null) -> only fallbackDek in readByScope.
+    clearSearchTokenKeyCache()
+    const noVaultKeyTenant = 'tenant-h1a-no-vault-key'
+    const noVaultFallbackDek = makeDek(noVaultKeyTenant, 0x31)
+    const noVaultKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault+env-fallback',
+      isConfigured: () => true,
+      getTenantReadDeks: async () => [noVaultFallbackDek],
+      resolveTenantWriteDek: async () => {
+        if (vaultDown) throw new Error('vault outage')
+        return null
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    const fallbackOnlyRead = await resolveSearchTokenReadKeys({ tenantId: noVaultKeyTenant }, { kmsService: noVaultKms })
+    expect(fallbackOnlyRead).toHaveLength(1)
+
+    // Subsequent Vault outage on write MUST fail closed (503) — never serve the fallback key cached by the read!
+    vaultDown = true
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: noVaultKeyTenant }, { kmsService: noVaultKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Warm read cache STILL serves reads during transient outage until invalidated.
+    const readDuringOutage = await resolveSearchTokenReadKeys({ tenantId: noVaultKeyTenant }, { kmsService: noVaultKms })
+    expect(readDuringOutage[0].key.equals(fallbackOnlyRead[0].key)).toBe(true)
+
+    // Invalidation clears BOTH writeByScope and readByScope.
+    notifyDekInvalidated(noVaultKeyTenant)
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: noVaultKeyTenant }, { kmsService: noVaultKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+  })
+
+  it('H1b: vault+env-fallback fails closed (503) on Vault outage for cold tenants while preserving healthy-Vault fallback reads and non-search getTenantReadDeks', async () => {
+    const savedFetch = globalThis.fetch
+    const fallbackSecret = 'h1b-fallback-secret'
+    const vaultKey = Buffer.alloc(32, 0x51).toString('base64')
+    const coldTenant = 'tenant-h1b-cold'
+    const noVaultTenant = 'tenant-h1b-no-vault'
+    let vaultDown = true
+
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.VAULT_ADDR = 'http://vault.h1b.test'
+    process.env.VAULT_TOKEN = 'h1b-test-token'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = fallbackSecret
+
+    const vaultKeys: Record<string, string> = {
+      [coldTenant]: vaultKey,
+    }
+    ;(globalThis as { fetch?: typeof fetch }).fetch = jest.fn(async (input: unknown) => {
+      if (vaultDown) {
+        return { ok: false, status: 503, json: async () => ({ errors: ['sealed'] }) }
+      }
+      const url = String(input)
+      const id = url.slice(url.indexOf('tenant_key_') + 'tenant_key_'.length)
+      const key = vaultKeys[id]
+      if (!key) return { ok: false, status: 404, json: async () => ({ errors: [] }) }
+      return { ok: true, status: 200, json: async () => ({ data: { data: { key } } }) }
+    }) as unknown as typeof fetch
+
+    try {
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      const kms = createKmsService()
+      const service = new TenantDataEncryptionService({} as EntityManager, { kms, isolatedKeyCache: true })
+      const derivedCold = await createDerivedKeyKmsService(fallbackSecret).getTenantDek(coldTenant)
+      const derivedNoVault = await createDerivedKeyKmsService(fallbackSecret).getTenantDek(noVaultTenant)
+      expect(derivedCold?.key).toBeTruthy()
+      expect(derivedNoVault?.key).toBeTruthy()
+
+      // 1. Vault outage for cold tenant: search token reads MUST fail closed (503) via both kmsService and encryptionService.
+      await expect(
+        resolveSearchTokenReadKeys({ tenantId: coldTenant }, { kmsService: kms }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+      await expect(
+        resolveSearchTokenReadKeys({ tenantId: coldTenant }, { encryptionService: service }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+      // Null-tenant cold scope also fails closed on Vault outage.
+      await expect(
+        resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: kms }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+      // 2. Existing non-search FallbackKmsService.getTenantReadDeks behavior is preserved (returns [fallbackDek]).
+      const nonSearchDeks = await kms.getTenantReadDeks?.(coldTenant)
+      expect(nonSearchDeks?.map((dek) => dek.key)).toEqual([derivedCold!.key])
+
+      // 3. Even after non-search decrypt populated FallbackKmsService / breaker open, search reads & writes STILL fail closed!
+      await expect(
+        resolveSearchTokenReadKeys({ tenantId: coldTenant }, { kmsService: kms }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+      await expect(
+        resolveSearchTokenWriteKey({ tenantId: coldTenant }, { kmsService: kms }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+      // 4. Healthy Vault returning 404 absent (tenant has no Vault key yet) -> fallback read succeeds!
+      vaultDown = false
+      resetKmsServiceForTests()
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      clearSearchTokenKeyCache()
+      const healthyKms = createKmsService()
+      const healthyService = new TenantDataEncryptionService({} as EntityManager, {
+        kms: healthyKms,
+        isolatedKeyCache: true,
+      })
+      const expectedNoVaultFallback = deriveSearchTokenKey(Buffer.from(derivedNoVault!.key, 'base64'), {
+        tenantId: noVaultTenant,
+      })
+
+      const healthyNoVaultFromKms = await resolveSearchTokenReadKeys(
+        { tenantId: noVaultTenant },
+        { kmsService: healthyKms },
+      )
+      expect(healthyNoVaultFromKms).toHaveLength(1)
+      expect(healthyNoVaultFromKms[0].key.equals(expectedNoVaultFallback.key)).toBe(true)
+
+      const healthyNoVaultFromService = await resolveSearchTokenReadKeys(
+        { tenantId: noVaultTenant },
+        { encryptionService: healthyService },
+      )
+      expect(healthyNoVaultFromService).toHaveLength(1)
+      expect(healthyNoVaultFromService[0].key.equals(expectedNoVaultFallback.key)).toBe(true)
+
+      // 5. Healthy Vault + fallback read for noVaultTenant did NOT poison writeByScope when Vault later goes down.
+      vaultDown = true
+      await expect(
+        resolveSearchTokenWriteKey({ tenantId: noVaultTenant }, { kmsService: healthyKms }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+      await expect(
+        resolveSearchTokenWriteKey({ tenantId: noVaultTenant }, { encryptionService: healthyService }),
+      ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+      // 6. Healthy Vault with a tenant Vault key returns [vaultKey, fallbackKey] in order.
+      vaultDown = false
+      resetKmsServiceForTests()
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      clearSearchTokenKeyCache()
+      const recoveredKms = createKmsService()
+      const recoveredKeys = await resolveSearchTokenReadKeys({ tenantId: coldTenant }, { kmsService: recoveredKms })
+      const expectedVaultKey = deriveSearchTokenKey(Buffer.from(vaultKey, 'base64'), { tenantId: coldTenant })
+      const expectedColdFallback = deriveSearchTokenKey(Buffer.from(derivedCold!.key, 'base64'), { tenantId: coldTenant })
+      expect(recoveredKeys).toHaveLength(2)
+      expect(recoveredKeys[0].key.equals(expectedVaultKey.key)).toBe(true)
+      expect(recoveredKeys[1].key.equals(expectedColdFallback.key)).toBe(true)
+    } finally {
+      ;(globalThis as { fetch?: typeof fetch }).fetch = savedFetch
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+    }
+  })
+
+  it('M7a: guards unconfigured custom KMS in null-tenant scope, honors updateScopeWarmCache: false, and checks encryptionService before kmsService', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+
+    // 1. Null-tenant custom KMS with isConfigured() === false MUST fail closed (never consult KMS or warm cache).
+    let customConfigured = true
+    let customFail = false
+    const customSystemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x66)
+    const customKms: KmsService = {
+      isHealthy: () => !customFail,
+      isConfigured: () => customConfigured,
+      getTenantDek: async () => {
+        if (customFail) throw new Error('custom kms down')
+        return customSystemDek
+      },
+      createTenantDek: async () => {
+        if (customFail) throw new Error('custom kms down')
+        return customSystemDek
+      },
+    }
+
+    const warmCustom = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: customKms })
+    expect(warmCustom.scope).toBe('instance')
+
+    customConfigured = false
+    customFail = true
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: customKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // 2. Null-tenant updateScopeWarmCache: false MUST NOT populate warm cache across all 4 derivation sites.
+    // Site A: explicitInstanceKey
+    clearSearchTokenKeyCache()
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'explicit-no-warm'
+    const explicitKeys = await resolveSearchTokenReadKeys(
+      { tenantId: null },
+      { kmsService: customKms },
+      { updateScopeWarmCache: false },
+    )
+    expect(explicitKeys).toHaveLength(1)
+    delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    customConfigured = true
+    customFail = true
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Site B: vaultOrDriver
+    clearSearchTokenKeyCache()
+    let vaultFail = false
+    const vaultSystemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x71)
+    const vaultKms: KmsService = {
+      isHealthy: () => !vaultFail,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      getTenantReadDeks: async () => {
+        if (vaultFail) throw new Error('vault down')
+        return [vaultSystemDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const vaultRead = await resolveSearchTokenReadKeys(
+      { tenantId: null },
+      { kmsService: vaultKms },
+      { updateScopeWarmCache: false },
+    )
+    expect(vaultRead).toHaveLength(1)
+    vaultFail = true
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: vaultKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Site C: envSecret (non-vault mode)
+    clearSearchTokenKeyCache()
+    process.env.LOOKUP_HASH_PEPPER = 'pepper-no-warm'
+    const envKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'env-key',
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+    const envRead = await resolveSearchTokenReadKeys(
+      { tenantId: null },
+      { kmsService: envKms },
+      { updateScopeWarmCache: false },
+    )
+    expect(envRead).toHaveLength(1)
+    delete process.env.LOOKUP_HASH_PEPPER
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // Site D: custom mode
+    clearSearchTokenKeyCache()
+    customConfigured = true
+    customFail = false
+    const customRead = await resolveSearchTokenReadKeys(
+      { tenantId: null },
+      { kmsService: customKms },
+      { updateScopeWarmCache: false },
+    )
+    expect(customRead).toHaveLength(1)
+    customFail = true
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: customKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // 3. resolveTenantKmsConfigured precedence: deps.encryptionService takes precedence over deps.kmsService.
+    clearSearchTokenKeyCache()
+    const tenantId = 'tenant-m7a-precedence'
+    const tenantDek = makeDek(tenantId, 0x82)
+    let serviceConfigured = true
+    let serviceFail = false
+    const encService = {
+      isKmsConfigured: () => serviceConfigured,
+      requireWriteDek: async () => {
+        if (serviceFail) throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+        return tenantDek
+      },
+      getReadDeks: async () => {
+        if (serviceFail) throw new EncryptionUnavailableError({ retryAfterSeconds: 30 })
+        return [tenantDek]
+      },
+    }
+    const configuredKms: KmsService = {
+      isHealthy: () => true,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      getTenantDek: async () => tenantDek,
+      createTenantDek: async () => tenantDek,
+    }
+    const unconfiguredKms: KmsService = {
+      isHealthy: () => false,
+      describeMode: () => 'vault',
+      isConfigured: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    // Warm via encryptionService while configured
+    const warmed = await resolveSearchTokenWriteKey(
+      { tenantId },
+      { encryptionService: encService, kmsService: configuredKms },
+    )
+    expect(warmed.key.length).toBe(32)
+
+    // encryptionService says unconfigured while kmsService says configured -> MUST fail closed (encryptionService wins).
+    serviceConfigured = false
+    serviceFail = true
+    await expect(
+      resolveSearchTokenWriteKey({ tenantId }, { encryptionService: encService, kmsService: configuredKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+    await expect(
+      resolveSearchTokenReadKeys({ tenantId }, { encryptionService: encService, kmsService: configuredKms }),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    // encryptionService says configured while kmsService says unconfigured -> MUST serve warm cache (encryptionService wins).
+    serviceConfigured = true
+    const servedWrite = await resolveSearchTokenWriteKey(
+      { tenantId },
+      { encryptionService: encService, kmsService: unconfiguredKms },
+    )
+    expect(servedWrite.key.equals(warmed.key)).toBe(true)
+    const servedRead = await resolveSearchTokenReadKeys(
+      { tenantId },
+      { encryptionService: encService, kmsService: unconfiguredKms },
+    )
+    expect(servedRead[0].key.equals(warmed.key)).toBe(true)
   })
 })

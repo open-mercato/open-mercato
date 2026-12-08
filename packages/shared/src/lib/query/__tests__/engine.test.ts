@@ -2754,4 +2754,200 @@ describe('BasicQueryEngine search-token schema mismatch retry', () => {
     expect(getUserExecCount()).toBe(2)
     expect(getModeProbeCount()).toBe(2)
   })
+
+  test('M5: retries once when mid-query live swap produces mixed observed modes (legacy_v1_with_shadow + compact_v2) across search sites', async () => {
+    let modeProbeCount = 0
+    let userExecCount = 0
+    let searchTokensSelectCount = 0
+    let clock = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => clock)
+
+    const probeKysely = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(probeKysely.getExecutor(), 'executeQuery').mockImplementation(async () => {
+      modeProbeCount += 1
+      if (modeProbeCount === 1) {
+        return { rows: [{ token_hash_type: 'text', has_shadow: true }] }
+      }
+      // Second probe (joined ilike site after TTL expiry) and catch forceRefresh observe compact_v2
+      return { rows: [{ token_hash_type: 'bigint', has_shadow: false }] }
+    })
+
+    const fakeDb = createFakeKysely({
+      users: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }],
+      user_profiles: [{ id: '00000000-0000-4000-8000-000000000002', user_id: '00000000-0000-4000-8000-000000000001', bio: 'engineer' }],
+      search_tokens: [{ one: 1 }],
+      search_token_entity_types: [
+        { id: 1, name: 'auth:user' },
+        { id: 2, name: 'my_module:user_profile' },
+      ],
+      search_token_fields: [
+        { id: 2, name: 'name' },
+        { id: 3, name: 'bio' },
+      ],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'name', data_type: 'text' },
+        { table_name: 'user_profiles', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'user_profiles', column_name: 'user_id', data_type: 'uuid' },
+        { table_name: 'user_profiles', column_name: 'bio', data_type: 'text' },
+      ],
+    }) as any
+    fakeDb.getExecutor = () => probeKysely.getExecutor()
+
+    const origSelectFrom = fakeDb.selectFrom.bind(fakeDb)
+    fakeDb.selectFrom = (tableArg: any) => {
+      const builder = origSelectFrom(tableArg)
+      if (builder._ops.table === 'search_tokens') {
+        searchTokensSelectCount += 1
+        // After base site observed legacy_v1_with_shadow, advance clock past 5s TTL before joined site probes storage mode
+        if (searchTokensSelectCount === 2) {
+          clock += 10_000
+        }
+      }
+      if (builder._ops.table === 'users') {
+        const origExecute = builder.execute.bind(builder)
+        builder.execute = async () => {
+          userExecCount += 1
+          if (userExecCount === 1) {
+            throw Object.assign(new Error('invalid input syntax for type bigint'), { code: '22P02' })
+          }
+          return origExecute()
+        }
+      }
+      return builder
+    }
+
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+
+    const result = await engine.query('auth:user', {
+      tenantId: '00000000-0000-4000-8000-0000000000aa',
+      fields: ['id', 'name'],
+      joins: [
+        {
+          alias: 'profile',
+          table: 'user_profiles',
+          entityId: 'my_module:user_profile',
+          from: { field: 'id' },
+          to: { field: 'user_id' },
+        },
+      ],
+      filters: [
+        { field: 'name', op: 'ilike', value: '%Alice%' },
+        { field: 'profile.bio', op: 'ilike', value: '%engineer%' },
+      ],
+    })
+
+    expect(result.items).toEqual([{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }])
+    expect(userExecCount).toBe(2)
+    expect(modeProbeCount).toBe(3)
+  })
+
+  test('M5: retries 42P01 when mixed observed modes include legacy_v1_with_shadow and compact_v2', async () => {
+    let modeProbeCount = 0
+    let userExecCount = 0
+    let searchTokensSelectCount = 0
+    let clock = 2_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => clock)
+
+    const probeKysely = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(probeKysely.getExecutor(), 'executeQuery').mockImplementation(async () => {
+      modeProbeCount += 1
+      if (modeProbeCount === 1) {
+        return { rows: [{ token_hash_type: 'text', has_shadow: true }] }
+      }
+      return { rows: [{ token_hash_type: 'bigint', has_shadow: false }] }
+    })
+
+    const fakeDb = createFakeKysely({
+      users: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }],
+      user_profiles: [{ id: '00000000-0000-4000-8000-000000000002', user_id: '00000000-0000-4000-8000-000000000001', bio: 'engineer' }],
+      search_tokens: [{ one: 1 }],
+      search_token_entity_types: [
+        { id: 1, name: 'auth:user' },
+        { id: 2, name: 'my_module:user_profile' },
+      ],
+      search_token_fields: [
+        { id: 2, name: 'name' },
+        { id: 3, name: 'bio' },
+      ],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'name', data_type: 'text' },
+        { table_name: 'user_profiles', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'user_profiles', column_name: 'user_id', data_type: 'uuid' },
+        { table_name: 'user_profiles', column_name: 'bio', data_type: 'text' },
+      ],
+    }) as any
+    fakeDb.getExecutor = () => probeKysely.getExecutor()
+
+    const origSelectFrom = fakeDb.selectFrom.bind(fakeDb)
+    fakeDb.selectFrom = (tableArg: any) => {
+      const builder = origSelectFrom(tableArg)
+      if (builder._ops.table === 'search_tokens') {
+        searchTokensSelectCount += 1
+        if (searchTokensSelectCount === 2) {
+          clock += 10_000
+        }
+      }
+      if (builder._ops.table === 'users') {
+        const origExecute = builder.execute.bind(builder)
+        builder.execute = async () => {
+          userExecCount += 1
+          if (userExecCount === 1) {
+            throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+          }
+          return origExecute()
+        }
+      }
+      return builder
+    }
+
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+
+    const result = await engine.query('auth:user', {
+      tenantId: '00000000-0000-4000-8000-0000000000aa',
+      fields: ['id', 'name'],
+      joins: [
+        {
+          alias: 'profile',
+          table: 'user_profiles',
+          entityId: 'my_module:user_profile',
+          from: { field: 'id' },
+          to: { field: 'user_id' },
+        },
+      ],
+      filters: [
+        { field: 'name', op: 'ilike', value: '%Alice%' },
+        { field: 'profile.bio', op: 'ilike', value: '%engineer%' },
+      ],
+    })
+
+    expect(result.items).toEqual([{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }])
+    expect(userExecCount).toBe(2)
+    expect(modeProbeCount).toBe(3)
+  })
 })
