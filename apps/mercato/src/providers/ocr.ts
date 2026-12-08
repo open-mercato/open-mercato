@@ -1,5 +1,6 @@
 import openaiMetadata from '@open-mercato/ocr-provider-openai/package.json'
 // <template-strip:optional-ocr-imports>
+import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import tesseractMetadata from '@open-mercato/enterprise-ocr-provider-tesseract/package.json'
 import ollamaMetadata from '@open-mercato/enterprise-ocr-provider-ollama/package.json'
 import openrouterMetadata from '@open-mercato/enterprise-ocr-provider-openrouter/package.json'
@@ -17,11 +18,7 @@ function optionalEnv(name: string): string | undefined {
 }
 
 function optionalBoolEnv(name: string): boolean | undefined {
-  const value = process.env[name]?.trim().toLowerCase()
-  if (!value) return undefined
-  if (value === 'true' || value === '1' || value === 'yes') return true
-  if (value === 'false' || value === '0' || value === 'no') return false
-  return undefined
+  return parseBooleanFlag(process.env[name])
 }
 
 function optionalCsvEnv(name: string): string[] | undefined {
