@@ -405,4 +405,5 @@ export const kmsDriver = defineEnterpriseEnvelopeKmsDriver<AzureKeyVaultKmsDrive
   id: AZURE_KV_KMS_DRIVER_ID,
   settingsSchema: azureKeyVaultKmsDriverSettingsSchema,
   createAdapter: (settings) => createAzureKeyVaultEnvelopeAdapter(settings),
+  allowAutoRegisterScope: (settings) => settings.allowAutoRegisterScope,
 })

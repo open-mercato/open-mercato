@@ -242,14 +242,23 @@ export function createGcpKmsEnvelopeAdapter(
     kekIdentity: settings.encryptResourceName,
     allowedKekRefs: [...new Set(allowedKekRefs)],
 
+    isKekRefAllowed(kekRef: string): boolean {
+      const parsed = parseGcpCryptoKeyVersionName(kekRef)
+      return Boolean(parsed && isParentAllowed(parsed.parentCryptoKey, kekRef, settings))
+    },
+
     async wrap({ dekBytes, context, deadlineMs }) {
       assertValidDekBytes(dekBytes)
       const plaintextCrc = crc32c(dekBytes)
       const aadCrc = crc32c(context.aadBytes)
+      const contextVersion = parseGcpCryptoKeyVersionName(context.kekIdentity)
+      const encryptName = contextVersion && contextVersion.parentCryptoKey === settings.cryptoKeyName
+        ? context.kekIdentity
+        : settings.encryptResourceName
       try {
         const [response] = await client.encrypt(
           {
-            name: settings.encryptResourceName,
+            name: encryptName,
             plaintext: dekBytes,
             additionalAuthenticatedData: context.aadBytes,
             plaintextCrc32c: { value: plaintextCrc },
@@ -404,4 +413,5 @@ export const kmsDriver = defineEnterpriseEnvelopeKmsDriver<GcpKmsDriverSettings>
   id: GCP_KMS_DRIVER_ID,
   settingsSchema: gcpKmsDriverSettingsSchema,
   createAdapter: (settings) => createGcpKmsEnvelopeAdapter(settings),
+  allowAutoRegisterScope: (settings) => settings.allowAutoRegisterScope,
 })

@@ -87,7 +87,7 @@ const rawAwsSettingsSchema = z
     }
     for (let i = 0; i < (data.allowedHistoricalKeyArns?.length ?? 0); i += 1) {
       const candidate = parseCanonicalAwsKeyArn(data.allowedHistoricalKeyArns![i])
-      if (!candidate || candidate.partition !== primary.partition) {
+      if (!candidate || candidate.partition !== primary.partition || candidate.region !== primary.region) {
         ctx.addIssue({
           code: 'custom',
           path: ['allowedHistoricalKeyArns', i],
@@ -277,4 +277,5 @@ export const kmsDriver = defineEnterpriseEnvelopeKmsDriver<AwsKmsDriverSettings>
   id: AWS_KMS_DRIVER_ID,
   settingsSchema: awsKmsDriverSettingsSchema,
   createAdapter: (settings) => createAwsKmsEnvelopeAdapter(settings),
+  allowAutoRegisterScope: (settings) => settings.allowAutoRegisterScope,
 })

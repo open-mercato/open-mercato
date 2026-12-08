@@ -244,4 +244,32 @@ describe('@open-mercato/kms-driver-gcp', () => {
 
     await adapter.close()
   })
+
+  it('pins a context-bound rewrap to the resolved version and accepts every version under the configured CryptoKey', async () => {
+    const { client, state } = createFakeGcpKmsClient()
+    const parsed = gcpKmsDriverSettingsSchema.safeParse({ cryptoKeyName: CRYPTO_KEY, deploymentNamespace: 'prod-eu' })
+    if (!parsed.success) throw new Error('settings should parse')
+    const adapter = createGcpKmsEnvelopeAdapter(parsed.data, { client })
+    expect(adapter.isKekRefAllowed?.(CRYPTO_KEY_V2)).toBe(true)
+    expect(adapter.isKekRefAllowed?.(FOREIGN_KEY_V1)).toBe(false)
+    expect(adapter.isKekRefAllowed?.(CRYPTO_KEY)).toBe(false)
+
+    const context = buildCanonicalEnvelopeContext({
+      deploymentNamespace: 'prod-eu',
+      scopeKind: 'tenant',
+      logicalKeyId: crypto.randomUUID(),
+      generation: 1,
+      driverId: GCP_KMS_DRIVER_ID,
+      kekIdentity: CRYPTO_KEY_V1,
+    })
+    state.primaryVersion = '2'
+    const wrapped = await adapter.wrap({
+      dekBytes: crypto.randomBytes(32),
+      context,
+      signal: new AbortController().signal,
+      deadlineMs: 1_000,
+    })
+    expect(wrapped.kekRef).toBe(CRYPTO_KEY_V1)
+    await adapter.close()
+  })
 })
