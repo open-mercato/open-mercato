@@ -59,8 +59,8 @@ Read and validate the standard OpenTelemetry `OTEL_METRIC_EXPORT_INTERVAL` and `
 
 ### Phase 2: Add unit tests
 
-- [ ] 2.1 Add env parsing and clamping tests in packages/telemetry/src/__tests__/env.test.ts
-- [ ] 2.2 Add OtlpProvider default PeriodicExportingMetricReader tests in packages/telemetry/src/__tests__/otlp-metric-reader.test.ts
+- [x] 2.1 Add env parsing and clamping tests in packages/telemetry/src/__tests__/env.test.ts — eee1b59021
+- [x] 2.2 Add OtlpProvider default PeriodicExportingMetricReader tests in packages/telemetry/src/__tests__/otlp-metric-reader.test.ts — eee1b59021
 
 ### Phase 3: Document configuration and sync create-app template
 
