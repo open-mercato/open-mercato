@@ -6,6 +6,8 @@ import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearSearchTokenDictionaryCache } from '../../search/dictionary'
 import { clearSearchTokenKeyCache } from '../../search/tokenKey'
+import { clearSearchFieldPolicyCache } from '../../search/fieldPolicy'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '../../../modules/search'
 import { invalidateAllSearchTokenSchemaCaches, setSearchTokenStorageModeForTests } from '../../search/storageMode'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
 import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
@@ -2949,5 +2951,217 @@ describe('BasicQueryEngine search-token schema mismatch retry', () => {
     expect(result.items).toEqual([{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }])
     expect(userExecCount).toBe(2)
     expect(modeProbeCount).toBe(3)
+  })
+
+  test('M6a: invalidates search-token schema caches before rethrowing schema mismatch inside active tx', async () => {
+    let inTx = true
+    let modeProbeCount = 0
+    let userExecCount = 0
+    let currentModeRow = { token_hash_type: 'text', has_shadow: true }
+
+    const probeKysely = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(probeKysely.getExecutor(), 'executeQuery').mockImplementation(async () => {
+      modeProbeCount += 1
+      return { rows: [currentModeRow] }
+    })
+
+    const fakeDb = createFakeKysely({
+      users: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }],
+      search_tokens: [{ one: 1 }],
+      search_token_entity_types: [{ id: 1, name: 'auth:user' }],
+      search_token_fields: [{ id: 2, name: 'name' }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'name', data_type: 'text' },
+      ],
+    }) as any
+    fakeDb.getExecutor = () => probeKysely.getExecutor()
+    Object.defineProperty(fakeDb, 'isTransaction', { get: () => inTx })
+
+    const origSelectFrom = fakeDb.selectFrom.bind(fakeDb)
+    fakeDb.selectFrom = (tableArg: any) => {
+      const builder = origSelectFrom(tableArg)
+      if (builder._ops.table === 'users') {
+        const origExecute = builder.execute.bind(builder)
+        builder.execute = async () => {
+          userExecCount += 1
+          if (userExecCount === 1) {
+            currentModeRow = { token_hash_type: 'bigint', has_shadow: false }
+            throw Object.assign(new Error('invalid input syntax for type bigint'), { code: '22P02' })
+          }
+          return origExecute()
+        }
+      }
+      return builder
+    }
+
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+
+    // Inside active tx: must NOT retry, must rethrow, and must invalidate storage-mode caches.
+    await expect(
+      engine.query('auth:user', {
+        tenantId: '00000000-0000-4000-8000-0000000000aa',
+        fields: ['id', 'name'],
+        filters: { name: { $ilike: '%Alice%' } },
+      }),
+    ).rejects.toThrow('invalid input syntax for type bigint')
+    expect(userExecCount).toBe(1)
+    expect(modeProbeCount).toBe(1)
+
+    // Next query outside the aborted tx MUST re-probe storage mode (cache was invalidated, not stale).
+    inTx = false
+    const recovered = await engine.query('auth:user', {
+      tenantId: '00000000-0000-4000-8000-0000000000aa',
+      fields: ['id', 'name'],
+      filters: { name: { $ilike: '%Alice%' } },
+    })
+    expect(recovered.items).toEqual([{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }])
+    expect(userExecCount).toBe(2)
+    expect(modeProbeCount).toBe(2)
+  })
+})
+
+describe('BasicQueryEngine plaintext CF bypass (M3) and CRM parent fallback (Low-6)', () => {
+  const prevUseIlike = process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+  const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+  const prevInstanceKey = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+  let prevSearchConfigs: ReturnType<typeof getSearchModuleConfigs>
+
+  beforeEach(() => {
+    prevSearchConfigs = getSearchModuleConfigs()
+    clearSearchFieldPolicyCache()
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    clearEncryptedLikeFieldsCache()
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-m3-low6-instance-key'
+  })
+
+  afterEach(() => {
+    registerSearchModuleConfigs(prevSearchConfigs)
+    clearSearchFieldPolicyCache()
+    if (prevUseIlike === undefined) delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+    else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = prevUseIlike
+    if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+    if (prevInstanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = prevInstanceKey
+    clearEncryptedLikeFieldsCache()
+    jest.restoreAllMocks()
+  })
+
+  test('M3: bypasses search_tokens for plaintext enum/literal cf:* filters even when OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS=true', async () => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'auth:user',
+            fieldPolicy: {
+              enumFields: ['cf:tier', 'cf:secret_tier'],
+            },
+          },
+        ],
+      },
+    ])
+    clearSearchFieldPolicyCache()
+
+    const fakeDb = createFakeKysely({
+      users: [{ id: 'u1', tenant_id: 't1' }],
+      search_tokens: [{ one: 1 }],
+      custom_field_defs: [
+        { key: 'tier', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', tenant_id: 't1' },
+        {
+          key: 'secret_tier',
+          entity_id: 'auth:user',
+          is_active: true,
+          config_json: JSON.stringify({ encrypted: true }),
+          kind: 'text',
+          tenant_id: 't1',
+        },
+      ],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+      ],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+    const applyTokensSpy = jest.spyOn(engine as unknown as { applySearchTokens: (...args: unknown[]) => unknown }, 'applySearchTokens')
+
+    // Plaintext enum cf:tier MUST bypass search_tokens even with useIlikeForNonEncryptedFields=true
+    await engine.query('auth:user', {
+      tenantId: 't1',
+      fields: ['id', 'cf:tier'],
+      filters: { 'cf:tier': { $ilike: '%enterprise%' } },
+    })
+    expect(applyTokensSpy).not.toHaveBeenCalled()
+
+    // Encrypted cf:secret_tier MUST still route through search_tokens
+    await engine.query('auth:user', {
+      tenantId: 't1',
+      fields: ['id', 'cf:secret_tier'],
+      filters: { 'cf:secret_tier': { $ilike: '%enterprise%' } },
+    })
+    expect(applyTokensSpy).toHaveBeenCalled()
+  })
+
+  test('Low-6: falls back to customers:customer_entity encrypted fields when search configs are unregistered', async () => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerSearchModuleConfigs([])
+    clearSearchFieldPolicyCache()
+
+    const getEncryptedFieldNames = jest.fn(async (entityId: string) => {
+      if (entityId === 'customers:customer_entity') return ['display_name']
+      return []
+    })
+
+    const fakeDb = createFakeKysely({
+      customer_person_profiles: [{ id: 'p1', tenant_id: 't1', display_name: 'enc:abc' }],
+      search_tokens: [{ one: 1 }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'customer_person_profiles', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'customer_person_profiles', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'customer_person_profiles', column_name: 'display_name', data_type: 'text' },
+      ],
+    })
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+      () => ({ getEncryptedFieldNames }),
+    )
+    const applyTokensSpy = jest.spyOn(engine as unknown as { applySearchTokens: (...args: unknown[]) => unknown }, 'applySearchTokens')
+
+    await engine.query('customers:customer_person_profile', {
+      tenantId: 't1',
+      fields: ['id', 'display_name'],
+      filters: { display_name: { $ilike: '%Alice%' } },
+    })
+
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_person_profile', 't1', null, {
+      ignoreRuntimeHealth: true,
+    })
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith('customers:customer_entity', 't1', null, {
+      ignoreRuntimeHealth: true,
+    })
+    expect(applyTokensSpy).toHaveBeenCalled()
   })
 })

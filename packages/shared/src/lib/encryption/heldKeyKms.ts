@@ -29,6 +29,14 @@ export function withHeldCurrentDek(kms: KmsService, source: HeldCurrentDekSource
     invalidateDek: (tenantId) => kms.invalidateDek?.(tenantId),
     getCachedTenantDek: (tenantId) => held(tenantId) ?? kms.getCachedTenantDek?.(tenantId) ?? null,
   }
+  const isConfigured = kms.isConfigured?.bind(kms)
+  if (isConfigured) {
+    wrapped.isConfigured = isConfigured
+  }
+  const describeMode = kms.describeMode?.bind(kms)
+  if (describeMode) {
+    wrapped.describeMode = describeMode
+  }
   const listReadDeks = kms.getTenantReadDeks?.bind(kms)
   if (listReadDeks) {
     wrapped.getTenantReadDeks = async (tenantId) => {
