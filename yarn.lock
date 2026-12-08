@@ -10793,6 +10793,19 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    tsx: "npm:^4.23.0"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/kms-driver-vault@workspace:*, @open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault":
   version: 0.0.0-use.local
   resolution: "@open-mercato/kms-driver-vault@workspace:packages/kms-driver-vault"
