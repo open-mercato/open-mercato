@@ -558,7 +558,12 @@ RUN mkdir -p /app/apps/mercato/storage
 
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
+# The server writes its start lock into .mercato and optimized images into
+# .mercato/next/cache. Keep these chowns non-recursive: a recursive one would
+# copy the whole build cache into a new layer.
 RUN adduser -D -u 1001 omuser \
+ && mkdir -p /app/apps/mercato/.mercato/next/cache \
+ && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
