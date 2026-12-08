@@ -16,7 +16,7 @@ import {
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
 } from '../lib/runService'
-import { BackupStorageError, type BackupArtifactStorage } from '../lib/storage'
+import { BackupStorageError, S3BackupArtifactStorage, type BackupArtifactStorage } from '../lib/storage'
 
 jest.mock('../events', () => ({
   emitBackupEvent: jest.fn().mockResolvedValue(undefined),
@@ -47,13 +47,13 @@ function createInMemoryEm(initialRows: BackupRun[] = []) {
     flush: async () => undefined,
     nativeUpdate: async (_entity: unknown, where: Partial<BackupRun>, changes: Partial<BackupRun>) => {
       const row = where.id && rows.get(where.id)
-      if (!row || row.status !== where.status || row.verifyStatus !== where.verifyStatus || row.updatedAt !== where.updatedAt) return 0
+      if (!row || !Object.entries(where).every(([key, value]) => Object.is(row[key as keyof BackupRun] ?? null, value))) return 0
       Object.assign(row, changes)
       return 1
     },
-    findOne: async (_entity: unknown, where: { id?: string }) => {
+    findOne: async (_entity: unknown, where: { id?: string; scheduleDeliveryKey?: string }) => {
       if (where.id) return rows.get(where.id) ?? null
-      return null
+      return [...rows.values()].find((row) => row.scheduleDeliveryKey === where.scheduleDeliveryKey) ?? null
     },
     findOneOrFail: async (_entity: unknown, where: { id: string }) => {
       const found = rows.get(where.id)
@@ -243,6 +243,31 @@ describe('backups run worker', () => {
     expect(sourceFactory).toHaveBeenCalledTimes(1)
   })
 
+  it('deduplicates a scheduled delivery after completion even if the queue job ID changes', async () => {
+    const em = createInMemoryEm()
+    const container = {
+      resolve: (name: string) => name === 'em' ? em : undefined,
+      hasRegistration: (name: string) => name === 'em',
+    } as unknown as AppContainer
+    const sourceFactory = jest.fn(() => createFakeBackupSource())
+    const overrides = {
+      env: {
+        OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+        OM_BACKUP_OUTPUT_DIR: outputDir,
+        OM_BACKUP_WORKSPACE: workspaceDir,
+        OM_BACKUP_SOURCE_SERVICE: 'mercato',
+        OM_BACKUP_RESERVE_BYTES: '0',
+      },
+      sourceFactory,
+    }
+    const payload = { trigger: 'schedule' as const, _idempotencyKey: 'scheduler-default-delivery' }
+    const initial = await executeBackupRun(container, payload, { ...overrides, deliveryJobId: 'original-queue-job' })
+    expect(initial.status).toBe('completed')
+    await expect(executeBackupRun(container, payload, { ...overrides, deliveryJobId: 'new-queue-job' })).resolves.toEqual(initial)
+    expect(sourceFactory).toHaveBeenCalledTimes(1)
+    expect(em.rows.size).toBe(1)
+  })
+
   it('resumes an interrupted run only on a worker with its original recovery volume', async () => {
     const em = createInMemoryEm()
     const run = em.create(BackupRun, {
@@ -352,6 +377,51 @@ describe('backups run worker', () => {
     expect(wrongWorker).not.toHaveBeenCalled()
     expect(missingFiles.errorCode).toBe('workspace_unavailable')
     expect(missingFiles.resumable).toBe(false)
+  })
+
+  it('marks a stalled S3 upload resumable and clears the worker heartbeat', async () => {
+    const em = createInMemoryEm()
+    const run = em.create(BackupRun, { status: 'pending', trigger: 'manual' })
+    em.persist(run)
+    const container = {
+      resolve: (key: string) => key === 'em' ? em : undefined,
+      hasRegistration: (key: string) => key === 'em',
+    } as unknown as AppContainer
+    const heartbeatIntervalMs = 271
+    const env = {
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_S3_BUCKET: 'test-bucket',
+      OM_BACKUP_S3_REGION: 'eu-central-1',
+      OM_BACKUP_S3_ACCESS_KEY_ID: 'key',
+      OM_BACKUP_S3_SECRET_ACCESS_KEY: 'secret',
+      OM_BACKUP_S3_TIMEOUT_MS: '80',
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+      OM_BACKUP_RESERVE_BYTES: '0',
+      OM_BACKUP_HEARTBEAT_INTERVAL_MS: String(heartbeatIntervalMs),
+    }
+    const { target } = await resolveBackupConfig(env)
+    if (target?.kind !== 's3') throw new Error('Expected S3 fixture configuration')
+    const neverRespond = jest.fn(() => new Promise<Response>(() => undefined))
+    const storage = new S3BackupArtifactStorage(target, neverRespond)
+    const scheduleTimer = jest.spyOn(global, 'setInterval')
+    const clearTimer = jest.spyOn(global, 'clearInterval')
+    try {
+      const result = await executeBackupRun(
+        container,
+        { runId: run.id, trigger: 'manual' },
+        { env, storage, sourceFactory: () => createFakeBackupSource() },
+      )
+      expect(neverRespond).toHaveBeenCalledTimes(1)
+      expect(result.status).toBe('failed')
+      expect(run).toMatchObject({ errorCode: 'upload_failed', resumable: true })
+      const heartbeatIndex = scheduleTimer.mock.calls.findIndex(([, delay]) => delay === heartbeatIntervalMs)
+      expect(heartbeatIndex).toBeGreaterThanOrEqual(0)
+      expect(clearTimer).toHaveBeenCalledWith(scheduleTimer.mock.results[heartbeatIndex].value)
+    } finally {
+      scheduleTimer.mockRestore()
+      clearTimer.mockRestore()
+    }
   })
 
   it('keeps local sealed artifact when S3 upload fails after engine success, and retries upload only on resume', async () => {

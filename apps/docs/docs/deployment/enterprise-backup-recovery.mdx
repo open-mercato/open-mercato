@@ -351,6 +351,7 @@ When `OM_ENABLE_ENTERPRISE_MODULES=true` and `OM_ENABLE_ENTERPRISE_MODULES_BACKU
 | `OM_BACKUP_S3_REGION` | `us-east-1` | Target S3 region |
 | `OM_BACKUP_S3_ENDPOINT` | — | Optional S3-compatible endpoint (MinIO, R2, etc.) |
 | `OM_BACKUP_S3_PREFIX` | `backups` | Object key prefix inside the bucket |
+| `OM_BACKUP_S3_TIMEOUT_MS` | `3600000` | Deadline per S3 storage operation, including response streaming and pagination |
 | `OM_BACKUP_S3_ACCESS_KEY_ID` / `OM_BACKUP_S3_SECRET_ACCESS_KEY` | — | Credentials for the backup S3 target |
 | `OM_BACKUP_OUTPUT_DIR` | — | Alternative local private (`0700`) directory target when S3 is not used |
 | `OM_BACKUP_WORKSPACE` | `OM_RECOVERY_ROOT/workspace` | Persistent private (`0700`) worker workspace volume for chunk staging and resume |

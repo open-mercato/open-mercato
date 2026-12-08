@@ -141,6 +141,7 @@
   "backups.ui.errors.runStartFailed": "Backup konnte nicht gestartet werden.",
   "backups.ui.errors.verifyFailed": "Verifizierung konnte nicht gestartet werden.",
   "backups.ui.flash.deleted": "Backup-Archiv gelöscht.",
+  "backups.ui.flash.deletionQueued": "Löschen des Backup-Archivs wurde eingeplant.",
   "backups.ui.flash.resumeQueued": "Backup-Fortsetzung eingereiht.",
   "backups.ui.flash.runQueued": "Verschlüsseltes Backup eingereiht.",
   "backups.ui.flash.verifyQueued": "Offline-Verifizierung eingereiht.",

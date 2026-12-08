@@ -141,6 +141,7 @@
   "backups.ui.errors.runStartFailed": "No se pudo iniciar la copia.",
   "backups.ui.errors.verifyFailed": "No se pudo encolar la verificación.",
   "backups.ui.flash.deleted": "Archivo de copia eliminado.",
+  "backups.ui.flash.deletionQueued": "Eliminación del archivo de copia de seguridad en cola.",
   "backups.ui.flash.resumeQueued": "Reanudación de copia encolada.",
   "backups.ui.flash.runQueued": "Copia cifrada encolada.",
   "backups.ui.flash.verifyQueued": "Verificación sin conexión encolada.",

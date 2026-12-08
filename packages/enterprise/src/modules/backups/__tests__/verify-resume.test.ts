@@ -4,11 +4,14 @@ import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { BackupRun } from '../data/entities'
+import { emitBackupEvent } from '../events'
 import { generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 import { bytes } from '../lib/engine/streams'
 import type { BackupSource, Snapshot } from '../lib/engine/types'
 import { executeBackupRun } from '../lib/runService'
 import { executeBackupVerify } from '../lib/verifyService'
+import { reserveBackupVerification } from '../lib/verifyAttempt'
+import { createBackupArtifactStorage } from '../lib/storage'
 
 const mockAuth = {
   sub: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -71,6 +74,12 @@ function buildEm(initial: BackupRun[]) {
     fork: () => em,
     persist: (row: BackupRun) => map.set(row.id, row),
     flush: async () => undefined,
+    nativeUpdate: async (_entity: unknown, where: Partial<BackupRun>, changes: Partial<BackupRun>) => {
+      const row = where.id && map.get(where.id)
+      if (!row || !Object.entries(where).every(([key, value]) => Object.is(row[key as keyof BackupRun] ?? null, value))) return 0
+      Object.assign(row, changes)
+      return 1
+    },
     findOne: async (_entity: unknown, where: { id?: string }) => (where.id ? map.get(where.id) ?? null : null),
     findOneOrFail: async (_entity: unknown, where: { id: string }) => {
       const row = map.get(where.id)
@@ -223,9 +232,12 @@ describe('backups verify worker and resume/verify endpoints', () => {
 
     const passed = await executeBackupVerify(
       container,
-      { runId: run.id },
+      { runId: run.id, tenantId: mockAuth.tenantId },
       { env, schemaInspector: noopSchemaInspector },
     )
+    expect(emitBackupEvent).toHaveBeenCalledWith('backups.verify.completed', expect.not.objectContaining({
+      tenantId: expect.anything(),
+    }))
     expect(passed.status).toBe('passed')
     expect(run.verifyStatus).toBe('passed')
     expect(run.verifiedAt).toBeInstanceOf(Date)
@@ -237,12 +249,81 @@ describe('backups verify worker and resume/verify endpoints', () => {
 
     const failed = await executeBackupVerify(
       container,
-      { runId: run.id },
+      { runId: run.id, attemptId: reserveBackupVerification(run, new Date()) },
       { env, schemaInspector: noopSchemaInspector },
     )
     expect(failed.status).toBe('failed')
     expect(run.status).toBe('completed')
     expect(run.verifyStatus).toBe('failed')
+  })
+
+  it('heartbeats live verification and fences duplicate and superseded attempts', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] })
+    const run = Object.assign(new BackupRun(), {
+      id: '55555555-5555-4555-8555-555555555555',
+      status: 'completed' as const,
+      trigger: 'manual' as const,
+      manifestSha256: 'e'.repeat(64),
+      storagePrefix: 'fixture',
+    })
+    const env = {
+      ...process.env,
+      OM_BACKUP_RECIPIENTS_FILE: recipientsFile,
+      OM_BACKUP_IDENTITY_FILE: identityFile,
+      OM_BACKUP_OUTPUT_DIR: outputDir,
+      OM_BACKUP_WORKSPACE: workspaceDir,
+      OM_BACKUP_SOURCE_SERVICE: 'mercato',
+      OM_BACKUP_HEARTBEAT_STALE_MS: '1000',
+      OM_BACKUP_HEARTBEAT_INTERVAL_MS: '250',
+    }
+    process.env = env
+    const em = buildEm([run])
+    mockContainer = {
+      resolve: (key: string) => key === 'em' ? em
+        : key === 'rbacService' ? { userHasAllFeatures: async () => true }
+        : undefined,
+      hasRegistration: (key: string) => key === 'em' || key === 'rbacService',
+    }
+    const container = mockContainer as unknown as AppContainer
+    const entered = Promise.withResolvers<void>()
+    const lateDownload = Promise.withResolvers<string>()
+    const storage = createBackupArtifactStorage({ kind: 'directory', outputDir, label: 'Directory' })
+    const download = jest.spyOn(storage, 'downloadArtifact').mockImplementation(async () => {
+      entered.resolve()
+      return lateDownload.promise
+    })
+    const request = () => postVerify(
+      new Request(`http://localhost/api/backups/runs/${run.id}/verify`, { method: 'POST' }),
+      { params: Promise.resolve({ id: run.id }) },
+    )
+    const oldAttempt = reserveBackupVerification(run, new Date())
+    const originalHeartbeat = run.verifyHeartbeatAt
+    const execution = executeBackupVerify(container, { runId: run.id, attemptId: oldAttempt }, { env, storage })
+    try {
+      await entered.promise
+      await jest.advanceTimersByTimeAsync(1500)
+      expect(run.verifyHeartbeatAt!.getTime()).toBeGreaterThan(originalHeartbeat!.getTime() + 1000)
+      const liveResponse = await request()
+      expect(liveResponse.status).toBe(409)
+      expect((await liveResponse.json()).code).toBe('verify_already_running')
+      await expect(executeBackupVerify(container, { runId: run.id, attemptId: oldAttempt }, { env, storage }))
+        .resolves.toEqual({ status: 'skipped', runId: run.id })
+      expect(download).toHaveBeenCalledTimes(1)
+
+      run.verifyHeartbeatAt = new Date(Date.now() - 1500)
+      const replacement = await request()
+      expect(replacement.status).toBe(202)
+      expect(run.verifyAttemptId).not.toBe(oldAttempt)
+      expect(enqueueBackupVerify).toHaveBeenCalledWith(expect.objectContaining({ attemptId: run.verifyAttemptId }))
+      lateDownload.reject(new Error('previous download failed after takeover'))
+      await expect(execution).resolves.toEqual({ status: 'skipped', runId: run.id })
+      expect(run.verifyStatus).toBe('running')
+      expect(run.verifiedAt).toBeUndefined()
+    } finally {
+      lateDownload.resolve(outputDir)
+      await execution
+      jest.useRealTimers()
+    }
   })
 
   it('guards POST /resume by local workspace presence and queues POST /verify for completed runs', async () => {

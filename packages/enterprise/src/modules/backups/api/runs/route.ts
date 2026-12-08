@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -20,7 +19,6 @@ import {
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
   withBackupSingleFlightLock,
-  type ProgressServiceLike,
 } from '../../lib/runService'
 
 const logger = createLogger('backups').child({ component: 'api.runs' })
@@ -182,46 +180,10 @@ export async function POST(req: Request) {
     return backupsApiError('backup_running', 409, { activeRunId: claim.activeRunId })
   }
 
-  let progressJobId: string | null = null
-  const progressService = tryResolve<ProgressServiceLike>(ctx.container, 'progressService')
-  if (progressService && ctx.tenantId) {
-    try {
-      const createdJob = await progressService.createJob(
-        {
-          jobType: 'backups.run.create',
-          name: label || 'Database backup',
-          description: 'Whole-database encrypted backup',
-          cancellable: false,
-          meta: { trigger: 'manual', runId: claim.runId },
-        },
-        {
-          tenantId: ctx.tenantId,
-          organizationId: null,
-          userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
-        },
-      )
-      progressJobId = createdJob.id
-      const jobFork = ctx.em.fork()
-      const row = await jobFork.findOne(BackupRun, { id: claim.runId })
-      if (row) {
-        row.progressJobId = progressJobId
-        await jobFork.flush()
-      }
-    } catch (error) {
-      reportTelemetryError(error, {
-        module: 'backups',
-        code: 'backups.progress_create_failed',
-        attributes: { runId: claim.runId },
-      })
-      progressJobId = null
-    }
-  }
-
   try {
     await enqueueBackupRun({
       runId: claim.runId,
       trigger: 'manual',
-      progressJobId,
       tenantId: ctx.tenantId,
       userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
       verifyAfter: false,
@@ -233,27 +195,15 @@ export async function POST(req: Request) {
       code: 'backups.enqueue_failed',
       attributes: { runId: claim.runId },
     })
-    const rollbackFork = ctx.em.fork()
-    const failedRow = await rollbackFork.findOne(BackupRun, { id: claim.runId })
-    if (failedRow && failedRow.status === 'pending') {
-      failedRow.status = 'failed'
-      failedRow.finishedAt = new Date()
-      failedRow.errorCode = 'enqueue_failed'
-      await rollbackFork.flush()
-    }
-    if (progressJobId && progressService?.failJob && ctx.tenantId) {
-      await progressService
-        .failJob(
-          progressJobId,
-          { errorMessage: 'enqueue_failed' },
-          { tenantId: ctx.tenantId, organizationId: null, userId: ctx.auth.isApiKey ? null : ctx.auth.sub },
-        )
-        .catch((error: unknown) => reportTelemetryError(error, {
-          module: 'backups',
-          code: 'backups.progress_enqueue_rollback_failed',
-          attributes: { runId: claim.runId },
-        }))
-    }
+    await withBackupSingleFlightLock(ctx.em, async (tx) => {
+      const row = await tx.findOne(BackupRun, { id: claim.runId })
+      if (row?.status === 'pending') {
+        row.status = 'failed'
+        row.finishedAt = new Date()
+        row.errorCode = 'enqueue_failed'
+        await tx.flush()
+      }
+    })
     return backupsApiError('enqueue_failed', 503)
   }
 
@@ -262,7 +212,7 @@ export async function POST(req: Request) {
   return backupsJsonResponse(
     {
       runId: claim.runId,
-      progressJobId,
+      progressJobId: null,
     },
     { status: 202 },
   )

@@ -12,7 +12,8 @@ import { privateDirectory } from './engine/artifacts'
 import { BackupError } from './engine/errors'
 import type { ByteStream } from './engine/types'
 import { verifyBackup } from './engine/verify'
-import type { BackupVerifyJobPayload } from './runService'
+import { withBackupSingleFlightLock, type BackupVerifyJobPayload } from './runService'
+import { reserveBackupVerification } from './verifyAttempt'
 import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
 const logger = createLogger('backups').child({ component: 'verifyService' })
@@ -32,22 +33,54 @@ export async function executeBackupVerify(
   overrides: ExecuteBackupVerifyOverrides = {},
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; runId: string; errorCode?: string }> {
   const em = container.resolve<EntityManager>('em')
-  const fork = em.fork()
-  const run = await fork.findOne(BackupRun, { id: payload.runId })
-  if (!run || run.status !== 'completed' || !run.manifestSha256 || !run.storagePrefix) {
-    logger.warn('Skipping verification because backup run is not verifiable', {
-      runId: payload.runId,
-      status: run?.status ?? 'missing',
-    })
-    return { status: 'skipped', runId: payload.runId }
-  }
-
   const config = await resolveBackupConfig(overrides.env ?? process.env)
-  run.verifyStatus = 'running'
-  await fork.flush()
+  const claim = await withBackupSingleFlightLock(em, async (tx) => {
+    const run = await tx.findOne(BackupRun, { id: payload.runId })
+    if (!run || run.status !== 'completed' || run.deletionClaim || !run.manifestSha256 || !run.storagePrefix) return null
+
+    const now = new Date()
+    let attemptId = run.verifyAttemptId
+    if (payload.attemptId) {
+      if (run.verifyStatus !== 'running' || attemptId !== payload.attemptId || run.verifyStartedAt) return null
+    } else {
+      if (attemptId) return null
+      attemptId = reserveBackupVerification(run, now)
+    }
+    run.verifyStartedAt = now
+    run.verifyHeartbeatAt = now
+    await tx.flush()
+    return { run, attemptId, manifestSha256: run.manifestSha256, storagePrefix: run.storagePrefix }
+  })
+  if (!claim) return { status: 'skipped', runId: payload.runId }
+  const { run, attemptId, manifestSha256, storagePrefix } = claim
+  const fence = {
+    id: run.id,
+    status: 'completed' as const,
+    deletionClaim: null,
+    verifyStatus: 'running' as const,
+    verifyAttemptId: attemptId,
+  }
+  const abort = new AbortController()
+  const signal = overrides.signal ? AbortSignal.any([overrides.signal, abort.signal]) : abort.signal
 
   const reportSideEffect = (code: string) => (error: unknown) =>
     reportTelemetryError(error, { module: 'backups', code, attributes: { runId: run.id } })
+
+  let heartbeatInFlight: Promise<void> | null = null
+  const heartbeat = setInterval(() => {
+    if (heartbeatInFlight) return
+    heartbeatInFlight = em.fork().nativeUpdate(BackupRun, fence, { verifyHeartbeatAt: new Date() })
+      .then((updated) => {
+        if (updated === 0) abort.abort(new Error('[internal] Backup verification lease lost'))
+      })
+      .catch(reportSideEffect('backups.verify_heartbeat_failed'))
+      .finally(() => { heartbeatInFlight = null })
+  }, Math.min(config.heartbeatIntervalMs, Math.max(100, config.heartbeatStaleMs / 3)))
+  heartbeat.unref()
+
+  const audience = payload.tenantId && payload.userId
+    ? { tenantId: payload.tenantId, recipientUserId: payload.userId }
+    : {}
 
   let tempStagingDir: string | null = null
   let tempVerifyWorkspace: string | null = null
@@ -74,9 +107,9 @@ export async function executeBackupVerify(
       }
       tempStagingDir = await mkdtemp(join(workspaceRoot, `verify-artifact-${run.id.slice(0, 8)}-`))
       await privateDirectory(tempStagingDir, true)
-      artifactPath = await storage.downloadArtifact(run.storagePrefix, tempStagingDir, overrides.signal)
+      artifactPath = await storage.downloadArtifact(storagePrefix, tempStagingDir, signal)
     } else {
-      artifactPath = await storage.downloadArtifact(run.storagePrefix, '', overrides.signal)
+      artifactPath = await storage.downloadArtifact(storagePrefix, '', signal)
     }
 
     if (workspaceRoot) {
@@ -90,24 +123,22 @@ export async function executeBackupVerify(
 
     await verifyBackup({
       artifact: artifactPath,
-      trustedManifestSha256: run.manifestSha256,
+      trustedManifestSha256: manifestSha256,
       identities,
       workspace: tempVerifyWorkspace ?? undefined,
       binariesDir: config.binariesDir,
       schemaInspector,
-      signal: overrides.signal,
+      signal,
     })
 
     const verifiedAt = new Date()
-    const passFork = em.fork()
-    const passedRow = await passFork.findOneOrFail(BackupRun, { id: run.id })
-    passedRow.verifyStatus = 'passed'
-    passedRow.verifiedAt = verifiedAt
-    await passFork.flush()
-
-    const audience: Record<string, string> = {}
-    if (payload.tenantId) audience.tenantId = payload.tenantId
-    if (payload.userId) audience.recipientUserId = payload.userId
+    const updated = await em.fork().nativeUpdate(BackupRun, fence, {
+      verifyStatus: 'passed',
+      verifiedAt,
+      verifyHeartbeatAt: null,
+      updatedAt: verifiedAt,
+    })
+    if (updated === 0) return { status: 'skipped', runId: run.id }
 
     await emitBackupEvent('backups.verify.completed', {
       ...audience,
@@ -121,18 +152,13 @@ export async function executeBackupVerify(
     const errorCode =
       error instanceof BackupError ? error.code.toLowerCase() : 'verify_failed'
     const verifiedAt = new Date()
-    const failFork = em.fork()
-    const failedRow = await failFork.findOne(BackupRun, { id: run.id })
-    if (failedRow) {
-      // Spec: run keeps status = 'completed', verify_status = 'failed'
-      failedRow.verifyStatus = 'failed'
-      failedRow.verifiedAt = verifiedAt
-      await failFork.flush()
-    }
-
-    const audience: Record<string, string> = {}
-    if (payload.tenantId) audience.tenantId = payload.tenantId
-    if (payload.userId) audience.recipientUserId = payload.userId
+    const updated = await em.fork().nativeUpdate(BackupRun, fence, {
+      verifyStatus: 'failed',
+      verifiedAt,
+      verifyHeartbeatAt: null,
+      updatedAt: verifiedAt,
+    })
+    if (updated === 0) return { status: 'skipped', runId: run.id }
 
     await emitBackupEvent('backups.verify.failed', {
       ...audience,
@@ -149,6 +175,7 @@ export async function executeBackupVerify(
     })
     return { status: 'failed', runId: run.id, errorCode }
   } finally {
+    clearInterval(heartbeat)
     if (tempStagingDir) {
       await rm(tempStagingDir, { recursive: true, force: true }).catch(reportSideEffect('backups.verify_artifact_cleanup_failed'))
     }

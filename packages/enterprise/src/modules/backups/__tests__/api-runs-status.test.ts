@@ -60,6 +60,8 @@ import { GET as getManifest } from '../api/runs/[id]/manifest/route'
 import { GET as getStatus } from '../api/status/route'
 import { enqueueBackupRun } from '../lib/runService'
 
+const mockCreateProgressJob = jest.fn(async () => ({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }))
+
 function buildMockEm(rows: BackupRun[]) {
   const list = [...rows]
   let seq = 1
@@ -135,7 +137,7 @@ describe('backups status & runs API', () => {
         }
         if (name === 'progressService') {
           return {
-            createJob: async () => ({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }),
+            createJob: mockCreateProgressJob,
             failJob: async () => undefined,
           }
         }
@@ -160,6 +162,37 @@ describe('backups status & runs API', () => {
     })
     expect(response.status).toBe(404)
     expect(await response.json()).toMatchObject({ code: 'manifest_not_found' })
+  })
+
+  it('queues S3 deletion for the recovery worker and retains the reservation when enqueue fails', async () => {
+    process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
+    process.env.OM_BACKUP_WORKSPACE = workspaceDir
+    process.env.OM_BACKUP_SOURCE_SERVICE = 'mercato'
+    process.env.OM_BACKUP_S3_BUCKET = 'fixture-backups'
+    process.env.OM_BACKUP_S3_ACCESS_KEY_ID = 'fixture-key'
+    process.env.OM_BACKUP_S3_SECRET_ACCESS_KEY = 'fixture-secret'
+    const id = '11111111-1111-4111-8111-111111111111'
+    const run = Object.assign(new BackupRun(), {
+      id,
+      engineBackupId: id,
+      status: 'failed',
+      resumable: true,
+      storagePrefix: id,
+    })
+    wireContainer(buildMockEm([run]))
+    jest.mocked(enqueueBackupRun).mockRejectedValueOnce(new Error('queue unavailable'))
+    const request = () => deleteRun(new Request(`http://localhost/api/backups/runs/${id}`, { method: 'DELETE' }), {
+      params: { id },
+    })
+
+    expect((await request()).status).toBe(503)
+    const deletionId = run.deletionClaim?.id
+    expect(typeof deletionId).toBe('string')
+    const accepted = await request()
+    expect(accepted.status).toBe(202)
+    expect(await accepted.json()).toMatchObject({ id, status: 'deletion_queued' })
+    expect(enqueueBackupRun).toHaveBeenLastCalledWith(expect.objectContaining({ runId: id, deletionId }))
+    expect(run).toMatchObject({ status: 'failed', deletionClaim: { id: deletionId, workerOwned: true } })
   })
 
   it('returns 412 when unconfigured on POST /api/backups/runs', async () => {
@@ -204,7 +237,7 @@ describe('backups status & runs API', () => {
     expect(body.activeRunId).toBe(running.id)
   })
 
-  it('queues a manual backup and returns 202 with runId and progressJobId', async () => {
+  it('queues a manual backup without publishing shared progress metadata', async () => {
     process.env.OM_BACKUP_RECIPIENTS_FILE = recipientsFile
     process.env.OM_BACKUP_OUTPUT_DIR = outputDir
     process.env.OM_BACKUP_WORKSPACE = workspaceDir
@@ -223,7 +256,9 @@ describe('backups status & runs API', () => {
     expect(res.status).toBe(202)
     const body = await res.json()
     expect(body.runId).toMatch(/^[a-f0-9-]{36}$/)
-    expect(body.progressJobId).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc')
+    expect(body.progressJobId).toBeNull()
+    expect(mockCreateProgressJob).not.toHaveBeenCalled()
+    expect(enqueueBackupRun).toHaveBeenCalledWith(expect.not.objectContaining({ progressJobId: expect.any(String) }))
     expect(enqueueBackupRun).toHaveBeenCalledTimes(1)
   })
 

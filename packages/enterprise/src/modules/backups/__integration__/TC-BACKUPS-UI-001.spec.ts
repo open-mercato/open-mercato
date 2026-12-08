@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
+import { getCapturedOmEvents, installOmEventCollector } from '@open-mercato/core/helpers/integration/sseEventCollector'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
@@ -11,6 +12,11 @@ import { resolveBackupConfig } from '../lib/config'
 import { createBackupArtifactStorage } from '../lib/storage'
 
 type StatusBody = { configured: boolean }
+
+function tokenTenantId(token: string): string | null {
+  const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as { tenantId?: string }
+  return payload.tenantId ?? null
+}
 
 async function cleanupRun(storage: ReturnType<typeof createBackupArtifactStorage>, id: string) {
   const result = await withClient((client) =>
@@ -22,9 +28,12 @@ async function cleanupRun(storage: ReturnType<typeof createBackupArtifactStorage
 }
 
 test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion', () => {
-  test('completes and verifies an encrypted backup through the UI and queue', async ({ page, request }) => {
+  test('completes and verifies an encrypted backup through the UI and queue', async ({ browser, page, request }) => {
     test.skip(process.env.OM_BACKUPS_INTEGRATION_FIXTURE !== '1', 'Requires an isolated app, source database, directory target, and test age identity')
     const token = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    expect(tokenTenantId(token)).toEqual(expect.any(String))
+    expect(tokenTenantId(adminToken)).toBe(tokenTenantId(token))
     const statusRes = await apiRequest(request, 'GET', '/api/backups/status', { token })
     expect(statusRes.status()).toBe(200)
     const status = await readJsonSafe<StatusBody>(statusRes)
@@ -36,6 +45,8 @@ test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion
     }
     const storage = createBackupArtifactStorage(config.target)
     const runIds: string[] = []
+    const adminContext = await browser.newContext()
+    const adminPage = await adminContext.newPage()
     const waitForCompletedRun = async (runId: string) => {
       await drainIntegrationQueue('backups-run')
       await expect.poll(async () => {
@@ -54,17 +65,34 @@ test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion
       await page.getByTestId('backups-run-now-confirm').click()
       const response = await pendingResponse
       expect(response.status()).toBe(202)
-      const { runId } = (await response.json()) as { runId: string }
+      const { runId, progressJobId } = (await response.json()) as { runId: string; progressJobId: string | null }
       runIds.push(runId)
+      expect(progressJobId).toBeNull()
       await waitForCompletedRun(runId)
       return runId
     }
 
     try {
+      await login(adminPage, 'admin')
+      await adminPage.goto('/backend', { waitUntil: 'domcontentloaded' })
       await login(page, 'superadmin')
       await page.goto('/backend/config/backups', { waitUntil: 'domcontentloaded' })
+      for (const staffPage of [page, adminPage]) {
+        await installOmEventCollector(staffPage)
+        await staffPage.waitForFunction(
+          () => (window as Window & { __omEventBridgeReady?: boolean }).__omEventBridgeReady === true,
+        )
+      }
       const label = `QA UI Backup ${randomUUID().slice(0, 8)}`
       const runId = await enqueue(label)
+      await expect.poll(async () => (await getCapturedOmEvents(page)).some((event) =>
+        event.id === 'backups.run.completed' && event.payload?.runId === runId,
+      )).toBe(true)
+      const adminEvents = await getCapturedOmEvents(adminPage)
+      expect(adminEvents.some((event) => {
+        if (event.id.startsWith('backups.')) return event.payload?.runId === runId
+        return event.id.startsWith('progress.') && JSON.stringify(event.payload ?? {}).includes(runId)
+      })).toBe(false)
       const runPath = `/api/backups/runs/${runId}`
       const manifestResponse = await apiRequest(request, 'GET', `${runPath}/manifest?download=1`, { token })
       expect(manifestResponse.status()).toBe(200)
@@ -98,6 +126,7 @@ test.describe('TC-BACKUPS-UI-001: superadmin encrypted backup run and completion
       const missing = await apiRequest(request, 'GET', `${runPath}/manifest`, { token })
       expect(missing.status()).toBe(404)
     } finally {
+      await adminContext.close()
       for (const id of runIds) await cleanupRun(storage, id)
     }
   })

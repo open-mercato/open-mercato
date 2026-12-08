@@ -1,58 +1,59 @@
 import type { BackupSchedulePreset } from '../data/validators'
 
-export function formatBytes(value: number | string | null | undefined): string {
+function formatUnit(value: number, unit: string, locale?: string, maximumFractionDigits = 0): string {
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits }).format(value)
+}
+
+export function formatBytes(value: number | string | null | undefined, locale?: string): string {
   if (value === null || value === undefined || value === '') return '—'
   const num = typeof value === 'string' ? Number(value) : value
   if (!Number.isFinite(num) || num < 0) return '—'
-  if (num === 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte']
   let size = num
   let unitIndex = 0
   while (size >= 1024 && unitIndex < units.length - 1) {
     size /= 1024
     unitIndex += 1
   }
-  const precision = unitIndex === 0 ? 0 : size >= 100 ? 0 : 1
-  return `${size.toFixed(precision)} ${units[unitIndex]}`
+  return formatUnit(size, units[unitIndex], locale, unitIndex === 0 || size >= 100 ? 0 : 1)
 }
 
-export function formatDuration(ms: number | null | undefined): string {
+export function formatDuration(ms: number | null | undefined, locale?: string): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—'
   const totalSeconds = Math.max(1, Math.round(ms / 1000))
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
-  if (hours > 0) return `${hours}h ${minutes}m`
-  if (minutes > 0) return `${minutes}m ${seconds}s`
-  return `${seconds}s`
+  if (hours > 0) return `${formatUnit(hours, 'hour', locale)} ${formatUnit(minutes, 'minute', locale)}`
+  if (minutes > 0) return `${formatUnit(minutes, 'minute', locale)} ${formatUnit(seconds, 'second', locale)}`
+  return formatUnit(seconds, 'second', locale)
 }
 
-export function formatHoursAgo(iso: string | null | undefined): string | null {
+export function formatHoursAgo(iso: string | null | undefined, locale?: string): string | null {
   if (!iso) return null
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return null
   const diffMs = Math.max(0, Date.now() - date.getTime())
-  const hours = Math.floor(diffMs / (60 * 60 * 1000))
-  if (hours < 1) {
-    const minutes = Math.max(1, Math.floor(diffMs / (60 * 1000)))
-    return `${minutes} m`
-  }
-  return `${hours} h`
+  const minutes = Math.max(1, Math.floor(diffMs / 60000))
+  return minutes < 60
+    ? formatUnit(minutes, 'minute', locale)
+    : formatUnit(Math.floor(minutes / 60), 'hour', locale)
 }
 
-export function formatUtcTimestamp(iso: string | null | undefined): string {
+export function formatUtcTimestamp(iso: string | null | undefined, locale?: string): string {
   if (!iso) return '—'
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleString('en-GB', {
+  return new Intl.DateTimeFormat(locale, {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
     timeZone: 'UTC',
-    hour12: false,
-  }) + ' UTC'
+    timeZoneName: 'short',
+    hourCycle: 'h23',
+  }).format(date)
 }
 
 export function shortFingerprint(fingerprint: string | null | undefined): string {

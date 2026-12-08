@@ -147,8 +147,13 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         } else if (hasRunningVerify) {
           await loadAll()
         } else if (document.visibilityState === 'visible') {
-          const result = await apiCall<BackupRunsListDto>('/api/backups/runs?pageSize=1')
-          if (cancelled || !result.ok || !result.result) return
+          const [result, statusResult] = await Promise.all([
+            apiCall<BackupRunsListDto>('/api/backups/runs?pageSize=1'),
+            apiCall<BackupStatusDto>('/api/backups/status'),
+          ])
+          if (cancelled) return
+          if (statusResult.ok && statusResult.result) setStatus(statusResult.result)
+          if (!result.ok || !result.result) return
           const latest = result.result.items[0]
           if (latest?.id !== latestRunId || latest?.updatedAt !== latestRunUpdatedAt) {
             await loadAll()
@@ -201,18 +206,22 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
     const method = action === 'delete' ? 'DELETE' : 'POST'
     const runPath = runId ? `/api/backups/runs/${runId}` : '/api/backups/runs'
     const path = action === 'verify' || action === 'resume' ? `${runPath}/${action}` : runPath
+    let responseMessage = successMessage
     try {
       await runMutation({
         operation: async () => {
           setBusyRunId(runId ?? null)
           setSubmittingRunNow(action === 'create')
           try {
-            await apiCallOrThrow(path, {
+            const result = await apiCallOrThrow(path, {
               method,
               ...(method === 'POST'
                 ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload ?? {}) }
                 : {}),
             }, { errorMessage: failureMessage })
+            responseMessage = action === 'delete' && result.result?.status === 'deletion_queued'
+              ? t('backups.ui.flash.deletionQueued', 'Backup archive deletion queued.')
+              : successMessage
           } finally {
             setSubmittingRunNow(false)
             setBusyRunId(null)
@@ -228,14 +237,14 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         mutationPayload: { ...payload, action },
         onSuccess: async () => {
           if (action === 'create') setRunNowOpen(false)
-          flash(successMessage, 'success')
+          flash(responseMessage, 'success')
           await loadAll()
         },
       })
     } catch (error) {
       flash(error instanceof Error ? error.message : failureMessage, 'error')
     }
-  }, [loadAll, retryLastMutation, runMutation])
+  }, [loadAll, retryLastMutation, runMutation, t])
 
   const handleConfirmRunNow = (label?: string) => mutateBackup({
     action: 'create',

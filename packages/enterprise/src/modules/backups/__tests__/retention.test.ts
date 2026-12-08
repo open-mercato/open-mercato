@@ -5,15 +5,27 @@ import { executeBackupRetention } from '../lib/retentionService'
 import type { BackupArtifactStorage } from '../lib/storage'
 
 function createRetentionEm(rows: BackupRun[]) {
+  const find = jest.fn(async (
+    _entity: unknown,
+    where: { status: string; retentionExpiresAt: { $lt: Date }; id: { $ne: string; $gt?: string } },
+    options: { limit: number },
+  ) => rows.filter((row) =>
+    row.status === where.status &&
+    !!row.retentionExpiresAt && row.retentionExpiresAt < where.retentionExpiresAt.$lt &&
+    row.id !== where.id.$ne && (!where.id.$gt || row.id > where.id.$gt),
+  ).sort((left, right) => left.id.localeCompare(right.id)).slice(0, options.limit))
   const em = {
     fork: () => em,
-    find: async (_entity: unknown, where: { status?: string }) =>
-      rows
-        .filter((r) => !where.status || r.status === where.status)
-        .sort((a, b) => (b.finishedAt?.getTime() ?? b.createdAt.getTime()) - (a.finishedAt?.getTime() ?? a.createdAt.getTime())),
-    flush: async () => undefined,
+    find,
+    findOne: async () => rows
+      .filter((row) => row.status === 'completed')
+      .sort((left, right) => (right.finishedAt ?? right.createdAt).getTime() - (left.finishedAt ?? left.createdAt).getTime())[0],
+    nativeUpdate: async (_entity: unknown, where: { id: string }, data: Partial<BackupRun>) => {
+      Object.assign(rows.find((row) => row.id === where.id)!, data)
+      return 1
+    },
   }
-  return em as unknown as EntityManager
+  return { em: em as unknown as EntityManager, find }
 }
 
 describe('backups retention worker', () => {
@@ -63,16 +75,31 @@ describe('backups retention worker', () => {
       },
     }
 
-    const em = createRetentionEm([newestExpired, olderExpired, olderNotExpired])
+    const additionalExpired = Array.from({ length: 205 }, (_, index) => Object.assign(new BackupRun(), {
+      id: `40000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      status: 'completed',
+      trigger: 'schedule',
+      storagePrefix: `backups/expired-${index}`,
+      createdAt: new Date('2026-09-10T02:00:00.000Z'),
+      retentionExpiresAt: new Date('2026-11-05T02:00:00.000Z'),
+    }))
+    const { em, find } = createRetentionEm([newestExpired, olderExpired, olderNotExpired, ...additionalExpired])
     const container = {
       resolve: (key: string) => (key === 'em' ? em : undefined),
     } as unknown as AppContainer
 
     const result = await executeBackupRetention(container, { storage: mockStorage, now })
-    expect(result.inspected).toBe(3)
-    expect(result.expired).toBe(1)
+    expect(result.inspected).toBe(206)
+    expect(result.expired).toBe(206)
+    expect(find).toHaveBeenCalledTimes(3)
+    expect(find.mock.calls.every(([, where, options]) =>
+      where.id.$ne === newestExpired.id && options.limit === 100,
+    )).toBe(true)
     expect(result.protectedRunId).toBe(newestExpired.id)
-    expect(deletedPrefixes).toEqual(['backups/older-expired'])
+    expect(deletedPrefixes).toHaveLength(206)
+    expect(deletedPrefixes).toContain('backups/older-expired')
+    expect(deletedPrefixes).not.toContain('backups/not-expired')
+    expect(deletedPrefixes).not.toContain('backups/newest')
     expect(newestExpired.status).toBe('completed')
     expect(olderExpired.status).toBe('expired')
     expect(olderNotExpired.status).toBe('completed')

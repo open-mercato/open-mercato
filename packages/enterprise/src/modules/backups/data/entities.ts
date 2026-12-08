@@ -1,5 +1,5 @@
 import { OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
+import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 export type BackupRunStatus =
   | 'pending'
@@ -15,6 +15,12 @@ export type BackupRunTrigger = 'schedule' | 'manual' | 'cli'
 export type BackupConsistencyMode = 'single-snapshot' | 'quiesced' | 'multi-snapshot'
 
 export type BackupVerifyStatus = 'none' | 'running' | 'passed' | 'failed'
+
+export type BackupDeletionClaim = {
+  id: string
+  targetFingerprint: string | null
+  workerOwned: boolean
+}
 
 export interface BackupEntityProgressState {
   entityKey: string
@@ -60,6 +66,7 @@ export interface BackupRunProgress {
  */
 @Entity({ tableName: 'backup_runs' })
 @Index({ name: 'backup_runs_status_created_idx', properties: ['status', 'createdAt'] })
+@Unique({ name: 'backup_runs_schedule_delivery_key_unique', properties: ['scheduleDeliveryKey'] })
 @Index({
   name: 'backup_runs_retention_completed_idx',
   expression:
@@ -68,6 +75,7 @@ export interface BackupRunProgress {
 export class BackupRun {
   [OptionalProps]?:
     | 'scheduleId'
+    | 'scheduleDeliveryKey'
     | 'triggeredByUserId'
     | 'label'
     | 'progressJobId'
@@ -85,7 +93,11 @@ export class BackupRun {
     | 'lastHeartbeatAt'
     | 'resumable'
     | 'recoveryWorkspace'
+    | 'deletionClaim'
     | 'verifyStatus'
+    | 'verifyAttemptId'
+    | 'verifyStartedAt'
+    | 'verifyHeartbeatAt'
     | 'verifiedAt'
     | 'retentionExpiresAt'
     | 'errorCode'
@@ -103,6 +115,9 @@ export class BackupRun {
 
   @Property({ name: 'schedule_id', type: 'uuid', nullable: true })
   scheduleId?: string | null
+
+  @Property({ name: 'schedule_delivery_key', type: 'text', nullable: true })
+  scheduleDeliveryKey?: string | null
 
   @Property({ name: 'triggered_by_user_id', type: 'uuid', nullable: true })
   triggeredByUserId?: string | null
@@ -155,8 +170,20 @@ export class BackupRun {
   @Property({ name: 'recovery_workspace', type: 'jsonb', nullable: true })
   recoveryWorkspace?: { id: string; mode: 'partial' | 'upload-only' } | null
 
+  @Property({ name: 'deletion_claim', type: 'jsonb', nullable: true })
+  deletionClaim?: BackupDeletionClaim | null
+
   @Property({ name: 'verify_status', type: 'text', default: 'none' })
   verifyStatus: BackupVerifyStatus = 'none'
+
+  @Property({ name: 'verify_attempt_id', type: 'uuid', nullable: true })
+  verifyAttemptId?: string | null
+
+  @Property({ name: 'verify_started_at', type: Date, nullable: true })
+  verifyStartedAt?: Date | null
+
+  @Property({ name: 'verify_heartbeat_at', type: Date, nullable: true })
+  verifyHeartbeatAt?: Date | null
 
   @Property({ name: 'verified_at', type: Date, nullable: true })
   verifiedAt?: Date | null

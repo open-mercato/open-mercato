@@ -70,6 +70,7 @@ export const backupRunDtoSchema = z.object({
   lastHeartbeatAt: z.string().nullable(),
   resumable: z.boolean(),
   canResume: z.boolean(),
+  deletionPending: z.boolean().optional(),
   resumeUnavailableReason: z.string().nullable(),
   verifyStatus: backupVerifyStatusSchema,
   verifiedAt: z.string().nullable(),

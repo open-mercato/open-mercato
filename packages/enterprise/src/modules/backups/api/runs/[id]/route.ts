@@ -1,7 +1,5 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../../../data/entities'
 import { backupRunIdParamSchema } from '../../../data/validators'
 import { backupRunDtoSchema, backupsErrorSchema } from '../../../lib/apiSchemas'
@@ -12,14 +10,13 @@ import {
   runBackupsMutationGuards,
 } from '../../../lib/authorization'
 import { resolveBackupConfig } from '../../../lib/config'
+import { claimBackupDeletion, executeBackupDeletion, reportBackupDeletionError } from '../../../lib/deletionService'
 import {
+  enqueueBackupRun,
   getResumeWorkspaceHint,
   reconcileStaleAndFindActiveRun,
   serializeBackupRun,
 } from '../../../lib/runService'
-import { createBackupArtifactStorage } from '../../../lib/storage'
-
-const logger = createLogger('backups').child({ component: 'api.runs.detail' })
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['backups.view'] },
@@ -91,56 +88,49 @@ export async function DELETE(
   if (!guarded.ok) return guarded.response
 
   const config = await resolveBackupConfig()
-  await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
-
-  const fork = ctx.em.fork()
-  const run = await fork.findOne(BackupRun, { id: parsedId.data.id })
-  if (!run) {
+  const runId = parsedId.data.id
+  const deletion = await claimBackupDeletion(ctx.em, runId, config)
+  if (deletion.kind === 'not_found') {
     return backupsApiError('not_found', 404)
   }
-
-  if (run.status === 'pending' || run.status === 'running') {
-    return backupsApiError('backup_running', 409, { activeRunId: run.id })
+  if (deletion.kind === 'running') {
+    return backupsApiError('backup_running', 409, { activeRunId: runId })
   }
-
-  if (run.status === 'completed') {
-    const newestCompleted = await ctx.em.fork().findOne(
-      BackupRun,
-      { status: 'completed' },
-      { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
-    )
-    if (newestCompleted?.id === run.id) {
-      return backupsApiError('cannot_delete_newest_completed', 409)
-    }
+  if (deletion.kind === 'newest') {
+    return backupsApiError('cannot_delete_newest_completed', 409)
   }
-
-  if (run.storagePrefix) {
-    if (!config.target) {
-      return backupsApiError('backup_not_configured', 412)
-    }
+  if (deletion.kind === 'verifying') {
+    return backupsApiError('verify_already_running', 409)
+  }
+  if (deletion.kind === 'target_unavailable') {
+    return backupsApiError('backup_not_configured', 412)
+  }
+  if (deletion.kind !== 'claimed') {
+    return backupsJsonResponse({ id: runId, status: 'deleted' })
+  }
+  const job = {
+    runId,
+    deletionId: deletion.claim.id,
+    tenantId: ctx.tenantId,
+    userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+  }
+  if (deletion.claim.workerOwned) {
     try {
-      const storage = createBackupArtifactStorage(config.target)
-      await storage.deleteArtifact(run.storagePrefix)
+      await enqueueBackupRun(job)
     } catch (error) {
-      logger.error('Failed to delete backup artifact from target storage', {
-        runId: run.id,
-        err: error,
-      })
-      reportTelemetryError(error, {
-        module: 'backups',
-        code: 'backups.delete_artifact_failed',
-        attributes: { runId: run.id },
-      })
-      return backupsApiError('artifact_delete_failed', 502)
+      reportBackupDeletionError(error, runId, 'backups.delete_enqueue_failed')
+      return backupsApiError('enqueue_failed', 503)
     }
+    await guarded.afterSuccess()
+    return backupsJsonResponse({ id: runId, status: 'deletion_queued' }, { status: 202 })
   }
-
-  run.status = 'deleted'
-  run.resumable = false
-  await fork.flush()
+  try {
+    await executeBackupDeletion(ctx.em, job, config, { workerOwned: false })
+  } catch {
+    return backupsApiError('artifact_delete_failed', 502)
+  }
   await guarded.afterSuccess()
-
-  return backupsJsonResponse({ id: run.id, status: run.status })
+  return backupsJsonResponse({ id: runId, status: 'deleted' })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -165,6 +155,11 @@ export const openApi: OpenApiRouteDoc = {
           status: 200,
           description: 'Backup deleted',
           schema: z.object({ id: z.string().uuid(), status: z.literal('deleted') }),
+        },
+        {
+          status: 202,
+          description: 'Deletion queued on the backup worker volume',
+          schema: z.object({ id: z.string().uuid(), status: z.literal('deletion_queued') }),
         },
         { status: 404, description: 'Run not found', schema: backupsErrorSchema },
         { status: 409, description: 'Refused for running or newest completed backup', schema: backupsErrorSchema },

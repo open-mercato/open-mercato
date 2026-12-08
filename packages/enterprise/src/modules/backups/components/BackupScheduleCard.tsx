@@ -6,7 +6,7 @@ import {
   isNotYetSavedVersion,
   OPTIMISTIC_LOCK_CONFLICT_CODE,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -70,6 +70,7 @@ export function BackupScheduleCard({
   onSaved,
 }: BackupScheduleCardProps) {
   const t = useT()
+  const locale = useLocale()
   const incomingSchedules = React.useMemo(
     () => ({ schedule: loadedSchedule, extraSchedules: loadedExtraSchedules ?? [] }),
     [loadedSchedule, loadedExtraSchedules],
@@ -153,7 +154,7 @@ export function BackupScheduleCard({
           const effectiveCron = buildCronFromPresetAndTime(formPreset, formTime, formCustom)
           const nextRunText =
             schedule?.nextRunAt && effectiveCron === schedule.cron
-              ? formatUtcTimestamp(schedule.nextRunAt)
+              ? formatUtcTimestamp(schedule.nextRunAt, locale)
               : t('backups.ui.schedule.previewOnSave', 'Calculated on save')
 
           return (
@@ -170,7 +171,7 @@ export function BackupScheduleCard({
         },
       },
     ],
-    [canEdit, configured, initialValues.customCron, initialValues.preset, initialValues.timeUtc, schedule, t],
+    [canEdit, configured, initialValues.customCron, initialValues.preset, initialValues.timeUtc, locale, schedule, t],
   )
 
   const expectedVersions = React.useMemo(

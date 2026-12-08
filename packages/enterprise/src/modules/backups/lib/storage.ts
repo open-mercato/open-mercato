@@ -5,12 +5,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { atomicStream, contained, privateDirectory } from './engine/artifacts'
 import { manifestSchema, type Manifest } from './engine/schemas'
-import { bytes } from './engine/streams'
-import type { BackupDirectoryTargetConfig, BackupS3TargetConfig, BackupTargetConfig } from './config'
+import { DEFAULT_BACKUP_S3_TIMEOUT_MS, type BackupDirectoryTargetConfig, type BackupS3TargetConfig, type BackupTargetConfig } from './config'
 
 const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024
 const MULTIPART_PART_SIZE_BYTES = 8 * 1024 * 1024
 const MAX_MANIFEST_BYTES = 1024 * 1024
+const MAX_S3_XML_BYTES = 16 * 1024 * 1024
 
 export interface BackupArtifactStorage {
   readonly kind: 's3' | 'directory'
@@ -131,13 +131,15 @@ export function signAwsV4Headers(params: {
   }
 
   const sortedHeaderKeys = Object.keys(headerMap).sort()
-  const canonicalHeaders = sortedHeaderKeys.map((k) => `${k}:${headerMap[k].trim()}\n`).join('')
+  const canonicalHeaders = sortedHeaderKeys.map((key) => `${key}:${headerMap[key].trim()}\n`).join('')
   const signedHeaders = sortedHeaderKeys.join(';')
 
   const queryPairs = Array.from(params.url.searchParams.entries())
-    .map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)] as const)
-    .sort(([ak, av], [bk, bv]) => (ak === bk ? av.localeCompare(bv) : ak.localeCompare(bk)))
-  const canonicalQuery = queryPairs.map(([k, v]) => `${k}=${v}`).join('&')
+    .map(([key, value]) => [encodeRfc3986(key), encodeRfc3986(value)] as const)
+    .sort(([leftKey, leftValue], [rightKey, rightValue]) =>
+      leftKey === rightKey ? leftValue.localeCompare(rightValue) : leftKey.localeCompare(rightKey),
+    )
+  const canonicalQuery = queryPairs.map(([key, value]) => `${key}=${value}`).join('&')
 
   const canonicalRequest = [
     params.method.toUpperCase(),
@@ -220,20 +222,70 @@ async function ensureContainedFilePath(rootDir: string, relPath: string): Promis
   return contained(resolvedRoot, cleanRel)
 }
 
+function withAbort<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve().then(start).then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
+function discardBody(body: ReadableStream | null): void {
+  if (!body) return
+  void body.cancel().catch((error) => {
+    reportTelemetryError(error, { module: 'backups', code: 'backups.s3_body_cancel_failed' })
+  })
+}
+
 async function* webReadableToByteStream(
   body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
 ): AsyncIterable<Uint8Array> {
   const reader = body.getReader()
+  let finished = false
   try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value && value.byteLength > 0) {
-        yield value
+    for (;;) {
+      const { done, value } = await withAbort(signal, () => reader.read())
+      if (done) {
+        finished = true
+        break
       }
+      if (value.byteLength > 0) yield value
     }
   } finally {
+    if (!finished) {
+      void reader.cancel().catch((error) => {
+        reportTelemetryError(error, { module: 'backups', code: 'backups.s3_body_cancel_failed' })
+      })
+    }
     reader.releaseLock()
+  }
+}
+
+async function readS3Text(
+  response: Response,
+  signal: AbortSignal,
+  maxBytes = MAX_S3_XML_BYTES,
+  overflowCode = 'invalid_s3_response',
+): Promise<string> {
+  if (!response.body) return ''
+  const chunks: Buffer[] = []
+  let length = 0
+  for await (const chunk of webReadableToByteStream(response.body, signal)) {
+    length += chunk.byteLength
+    if (length > maxBytes) throw new BackupStorageError(overflowCode, 'S3 response exceeded size limit')
+    chunks.push(Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+function ignoreMissingPath<T>(fallback: T, code: string): (error: unknown) => T {
+  return (error) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return fallback
+    reportTelemetryError(error, { module: 'backups', code })
+    throw error
   }
 }
 
@@ -252,13 +304,18 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     return `${this.config.prefix}/${engineBackupId}`
   }
 
+  private operationSignal(signal?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(this.config.timeoutMs ?? DEFAULT_BACKUP_S3_TIMEOUT_MS)
+    return signal ? AbortSignal.any([signal, timeout]) : timeout
+  }
+
   private async request(params: {
     method: string
     key: string
     queryParams?: Record<string, string>
     body?: Buffer | Uint8Array | string
     contentType?: string
-    signal?: AbortSignal
+    signal: AbortSignal
   }): Promise<Response> {
     const url = buildS3ObjectUrl(this.config, params.key, params.queryParams)
     const bodyBuffer =
@@ -279,12 +336,12 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
       contentType: params.contentType,
     })
 
-    const response = await this.fetchImpl(url.toString(), {
+    const response = await withAbort(params.signal, () => this.fetchImpl(url.toString(), {
       method: params.method,
       headers,
       body: bodyBuffer ? new Uint8Array(bodyBuffer) : undefined,
       signal: params.signal,
-    })
+    }))
     return response
   }
 
@@ -294,6 +351,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     localPath: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    signal = this.operationSignal(signal)
     const cleanRel = normalizeRelativePath(relativePath)
     const key = `${storagePrefix.replace(/\/+$/, '')}/${cleanRel}`
     const fileInfo = await stat(localPath)
@@ -308,6 +366,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         signal,
       })
       if (!res.ok) {
+        discardBody(res.body)
         throw new BackupStorageError('upload_failed', `S3 PutObject failed with status ${res.status}`)
       }
       return
@@ -322,9 +381,10 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
       signal,
     })
     if (!initRes.ok) {
+      discardBody(initRes.body)
       throw new BackupStorageError('upload_failed', `S3 CreateMultipartUpload failed with status ${initRes.status}`)
     }
-    const initXml = await initRes.text()
+    const initXml = await readS3Text(initRes, signal)
     const uploadId = extractXmlTag(initXml, 'UploadId')
     if (!uploadId) {
       throw new BackupStorageError('upload_failed', 'S3 CreateMultipartUpload did not return UploadId')
@@ -347,6 +407,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
           signal,
         })
         if (!partRes.ok) {
+          discardBody(partRes.body)
           throw new BackupStorageError('upload_failed', `S3 UploadPart ${currentPart} failed with status ${partRes.status}`)
         }
         const etag = partRes.headers.get('etag')
@@ -384,24 +445,17 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         signal,
       })
       if (!completeRes.ok) {
+        discardBody(completeRes.body)
         throw new BackupStorageError('upload_failed', `S3 CompleteMultipartUpload failed with status ${completeRes.status}`)
       }
-      const completionBody = await completeRes.text()
+      const completionBody = await readS3Text(completeRes, signal)
       const completionResult = /^\s*(?:<\?xml[^?]*\?>\s*)?<CompleteMultipartUploadResult(?:\s[^>]*)?>([\s\S]*)<\/CompleteMultipartUploadResult>\s*$/.exec(completionBody)
       if (!completionResult || !extractXmlTag(completionResult[1], 'ETag')) {
         throw new BackupStorageError('upload_failed', 'S3 did not confirm multipart upload completion')
       }
     } catch (error) {
       try {
-        const aborted = await this.request({
-          method: 'DELETE',
-          key,
-          queryParams: { uploadId },
-          signal: AbortSignal.timeout(5_000),
-        })
-        if (!aborted.ok && aborted.status !== 404) {
-          throw new BackupStorageError('upload_failed', `S3 AbortMultipartUpload failed with status ${aborted.status}`)
-        }
+        await this.abortMultipartUpload(key, uploadId, AbortSignal.timeout(5_000))
       } catch (abortError) {
         reportTelemetryError(abortError, { module: 'backups', code: 'backups.multipart_abort_failed' })
       }
@@ -415,37 +469,32 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     expected: { sha256: string; cipherBytes: string },
     signal?: AbortSignal,
   ): Promise<boolean> {
+    signal = this.operationSignal(signal)
     const key = `${storagePrefix.replace(/\/+$/, '')}/${normalizeRelativePath(relativePath)}`
     const response = await this.request({ method: 'GET', key, signal })
     if (!response.ok) {
-      await response.body?.cancel()
+      discardBody(response.body)
       if (response.status === 404) return false
       throw new BackupStorageError('download_failed', `S3 GetObject failed with status ${response.status}`)
     }
     if (!response.body) return false
-    const reader = response.body.getReader()
     const expectedBytes = BigInt(expected.cipherBytes)
     const digest = createHash('sha256')
     let receivedBytes = 0n
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        receivedBytes += BigInt(value.byteLength)
-        if (receivedBytes > expectedBytes) return false
-        digest.update(value)
-      }
-      return receivedBytes === expectedBytes && digest.digest('hex') === expected.sha256
-    } finally {
-      await reader.cancel().catch(() => undefined)
-      reader.releaseLock()
+    for await (const value of webReadableToByteStream(response.body, signal)) {
+      receivedBytes += BigInt(value.byteLength)
+      if (receivedBytes > expectedBytes) return false
+      digest.update(value)
     }
+    return receivedBytes === expectedBytes && digest.digest('hex') === expected.sha256
   }
 
   async listUploadedPaths(storagePrefix: string, signal?: AbortSignal): Promise<Set<string>> {
+    signal = this.operationSignal(signal)
     const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
     const result = new Set<string>()
     let continuationToken: string | null = null
+    const seenTokens = new Set<string>()
 
     for (;;) {
       const queryParams: Record<string, string> = {
@@ -462,9 +511,10 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         signal,
       })
       if (!res.ok) {
+        discardBody(res.body)
         throw new BackupStorageError('list_failed', `S3 ListObjectsV2 failed with status ${res.status}`)
       }
-      const xml = await res.text()
+      const xml = await readS3Text(res, signal)
       for (const rawKey of extractAllXmlTags(xml, 'Key')) {
         const fullKey = decodeXmlEntities(rawKey)
         if (fullKey.startsWith(normalizedPrefix)) {
@@ -472,28 +522,33 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
           if (rel) result.add(rel)
         }
       }
-      const isTruncated = extractXmlTag(xml, 'IsTruncated') === 'true'
-      continuationToken = isTruncated ? extractXmlTag(xml, 'NextContinuationToken') : null
-      if (!isTruncated || !continuationToken) break
+      const truncated = extractXmlTag(xml, 'IsTruncated')
+      if (truncated === 'false') break
+      const nextToken = extractXmlTag(xml, 'NextContinuationToken')
+      if (truncated !== 'true' || !nextToken || seenTokens.has(nextToken)) {
+        throw new BackupStorageError('list_failed', 'S3 ListObjectsV2 returned invalid pagination markers')
+      }
+      seenTokens.add(nextToken)
+      continuationToken = nextToken
     }
     return result
   }
 
   async readManifest(storagePrefix: string, signal?: AbortSignal): Promise<Manifest | null> {
+    signal = this.operationSignal(signal)
     const key = `${storagePrefix.replace(/\/+$/, '')}/manifest.json`
     const res = await this.request({ method: 'GET', key, signal })
-    if (res.status === 404) return null
     if (!res.ok) {
+      discardBody(res.body)
+      if (res.status === 404) return null
       throw new BackupStorageError('read_manifest_failed', `S3 GetObject manifest failed with status ${res.status}`)
     }
-    const text = await res.text()
-    if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-      throw new BackupStorageError('manifest_too_large', 'Backup manifest exceeds size limit')
-    }
+    const text = await readS3Text(res, signal, MAX_MANIFEST_BYTES, 'manifest_too_large')
     return manifestSchema.parse(JSON.parse(text))
   }
 
   async downloadArtifact(storagePrefix: string, stagingDir: string, signal?: AbortSignal): Promise<string> {
+    signal = this.operationSignal(signal)
     await privateDirectory(stagingDir, true)
     const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
     const paths = await this.listUploadedPaths(storagePrefix, signal)
@@ -509,11 +564,11 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         signal,
       })
       if (!res.ok) {
+        discardBody(res.body)
         throw new BackupStorageError('download_failed', `S3 GetObject failed for ${cleanRel} with status ${res.status}`)
       }
-      const stream = res.body
-        ? webReadableToByteStream(res.body)
-        : bytes(Buffer.from(await res.arrayBuffer()))
+      if (!res.body) throw new BackupStorageError('download_failed', 'S3 GetObject returned no body')
+      const stream = webReadableToByteStream(res.body, signal)
       await atomicStream(destPath, stream, { signal, reserveBytes: 0n })
       await chmod(destPath, 0o600)
     }
@@ -521,6 +576,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
   }
 
   async deleteArtifact(storagePrefix: string, signal?: AbortSignal): Promise<void> {
+    signal = this.operationSignal(signal)
     const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
     const paths = await this.listUploadedPaths(storagePrefix, signal)
     for (const relPath of paths) {
@@ -529,6 +585,7 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
         key: `${normalizedPrefix}${relPath}`,
         signal,
       })
+      discardBody(res.body)
       if (!res.ok && res.status !== 404) {
         throw new BackupStorageError('delete_failed', `S3 DeleteObject failed with status ${res.status}`)
       }
@@ -537,32 +594,60 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
   }
 
   async cleanupOrphanedUploads(storagePrefix: string, signal?: AbortSignal): Promise<void> {
+    signal = this.operationSignal(signal)
     const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
-    const res = await this.request({
-      method: 'GET',
-      key: '',
-      queryParams: { uploads: '', prefix: normalizedPrefix },
-      signal,
-    })
-    if (!res.ok) return
-    const xml = await res.text()
-    const uploadBlocks = extractAllXmlTags(xml, 'Upload')
-    for (const block of uploadBlocks) {
-      const key = extractXmlTag(block, 'Key')
-      const uploadId = extractXmlTag(block, 'UploadId')
-      if (!key || !uploadId || !key.startsWith(normalizedPrefix)) continue
-      await this.request({
-        method: 'DELETE',
-        key,
-        queryParams: { uploadId },
-        signal,
-      }).catch(() => undefined)
+    const seenMarkers = new Set<string>()
+    let keyMarker: string | null = null
+    let uploadIdMarker: string | null = null
+    for (;;) {
+      const queryParams: Record<string, string> = { uploads: '', prefix: normalizedPrefix }
+      if (keyMarker) queryParams['key-marker'] = keyMarker
+      if (uploadIdMarker) queryParams['upload-id-marker'] = uploadIdMarker
+      const response = await this.request({ method: 'GET', key: '', queryParams, signal })
+      if (!response.ok) {
+        discardBody(response.body)
+        throw new BackupStorageError('delete_failed', `S3 ListMultipartUploads failed with status ${response.status}`)
+      }
+      const xml = await readS3Text(response, signal)
+      const truncated = extractXmlTag(xml, 'IsTruncated')
+      if (!/^\s*(?:<\?xml[^?]*\?>\s*)?<ListMultipartUploadsResult(?:\s[^>]*)?>[\s\S]*<\/ListMultipartUploadsResult>\s*$/.test(xml) ||
+        (truncated !== 'false' && truncated !== 'true')) {
+        throw new BackupStorageError('delete_failed', 'S3 ListMultipartUploads returned an invalid response')
+      }
+      for (const upload of extractAllXmlTags(xml, 'Upload')) {
+        const key = extractXmlTag(upload, 'Key')
+        const uploadId = extractXmlTag(upload, 'UploadId')
+        if (!key?.startsWith(normalizedPrefix) || !uploadId) {
+          throw new BackupStorageError('delete_failed', 'S3 ListMultipartUploads returned an invalid upload')
+        }
+        await this.abortMultipartUpload(key, uploadId, signal)
+      }
+      if (truncated === 'false') return
+      keyMarker = extractXmlTag(xml, 'NextKeyMarker')
+      uploadIdMarker = extractXmlTag(xml, 'NextUploadIdMarker')
+      const markers = JSON.stringify([keyMarker, uploadIdMarker])
+      if (!keyMarker || seenMarkers.has(markers)) {
+        throw new BackupStorageError('delete_failed', 'S3 ListMultipartUploads returned invalid pagination markers')
+      }
+      seenMarkers.add(markers)
     }
   }
+
+  private async abortMultipartUpload(key: string, uploadId: string, signal: AbortSignal): Promise<void> {
+    const response = await this.request({ method: 'DELETE', key, queryParams: { uploadId }, signal })
+    if (response.ok) {
+      discardBody(response.body)
+      return
+    }
+    if (response.status === 404 && extractXmlTag(await readS3Text(response, signal), 'Code') === 'NoSuchUpload') return
+    discardBody(response.body)
+    throw new BackupStorageError('delete_failed', `S3 AbortMultipartUpload failed with status ${response.status}`)
+  }
+
 }
 
 async function listFilesRecursive(rootDir: string, currentDir = rootDir): Promise<string[]> {
-  const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
+  const entries = await readdir(currentDir, { withFileTypes: true }).catch(ignoreMissingPath([], 'backups.storage_list_failed'))
   const files: string[] = []
   for (const entry of entries) {
     const full = join(currentDir, entry.name)
@@ -608,7 +693,7 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
 
   async listUploadedPaths(storagePrefix: string): Promise<Set<string>> {
     const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
-    const exists = await lstat(artifactRoot).catch(() => null)
+    const exists = await lstat(artifactRoot).catch(ignoreMissingPath(null, 'backups.storage_probe_failed'))
     if (!exists || !exists.isDirectory()) return new Set()
     const files = await listFilesRecursive(artifactRoot)
     return new Set(files)
@@ -633,7 +718,7 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
 
   async downloadArtifact(storagePrefix: string): Promise<string> {
     const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
-    const info = await lstat(artifactRoot).catch(() => null)
+    const info = await lstat(artifactRoot).catch(ignoreMissingPath(null, 'backups.storage_probe_failed'))
     if (!info || !info.isDirectory()) {
       throw new BackupStorageError('artifact_not_found', 'Backup artifact directory not found')
     }
@@ -646,7 +731,7 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
     // Also clean up any partial directory if present
     const cleanPrefix = normalizeRelativePath(storagePrefix)
     if (/^[a-f0-9-]{36}$/.test(cleanPrefix)) {
-      const partialPath = await contained(this.config.outputDir, `.${cleanPrefix}.partial`).catch(() => null)
+      const partialPath = await contained(this.config.outputDir, `.${cleanPrefix}.partial`).catch(ignoreMissingPath(null, 'backups.storage_partial_path_failed'))
       if (partialPath) {
         await rm(partialPath, { recursive: true, force: true })
       }

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
@@ -39,6 +39,7 @@ export function BackupHistoryTable({
   onDelete,
 }: BackupHistoryTableProps) {
   const t = useT()
+  const locale = useLocale()
 
   const columns = React.useMemo<ColumnDef<BackupRunDto>[]>(
     () => [
@@ -48,7 +49,7 @@ export function BackupHistoryTable({
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="whitespace-nowrap text-sm font-medium text-foreground">
-              {formatUtcTimestamp(row.original.startedAt ?? row.original.createdAt)}
+              {formatUtcTimestamp(row.original.startedAt ?? row.original.createdAt, locale)}
             </span>
             {row.original.label ? (
               <span className="text-xs text-muted-foreground">{row.original.label}</span>
@@ -102,7 +103,7 @@ export function BackupHistoryTable({
         id: 'size',
         header: t('backups.ui.history.columns.size', 'Size'),
         cell: ({ row }) => (
-          <span className="whitespace-nowrap text-sm text-foreground">{formatBytes(row.original.sizeBytes)}</span>
+          <span className="whitespace-nowrap text-sm text-foreground">{formatBytes(row.original.sizeBytes, locale)}</span>
         ),
       },
       {
@@ -111,7 +112,7 @@ export function BackupHistoryTable({
         cell: ({ row }) => <BackupVerifyStatusBadge status={row.original.verifyStatus} />,
       },
     ],
-    [t],
+    [locale, t],
   )
 
   const renderRowActions = React.useCallback(
@@ -120,7 +121,7 @@ export function BackupHistoryTable({
       const isBusy = busyRunId === run.id
       if (isBusy) return null
 
-      if (canManage && run.status === 'completed' && run.verifyStatus !== 'running') {
+      if (canManage && !run.deletionPending && run.status === 'completed' && run.verifyStatus !== 'running') {
         items.push({
           id: 'verify',
           label:
@@ -139,7 +140,7 @@ export function BackupHistoryTable({
         })
       }
 
-      if (run.manifestSha256 && run.status === 'completed') {
+      if (!run.deletionPending && run.manifestSha256 && run.status === 'completed') {
         items.push({
           id: 'manifest',
           label: t('backups.ui.history.actions.downloadManifest', 'Download manifest'),

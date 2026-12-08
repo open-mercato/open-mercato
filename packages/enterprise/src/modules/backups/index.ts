@@ -9,7 +9,7 @@ export const metadata: ModuleInfo & { id: string; enterprise: boolean } = {
   description: 'Commercial encrypted resumable PostgreSQL backup and isolated recovery.',
   author: 'Open Mercato Team',
   license: 'Proprietary',
-  optionalRequires: ['scheduler', 'progress', 'notifications'],
+  optionalRequires: ['scheduler', 'notifications'],
 }
 
 export { features } from './acl'

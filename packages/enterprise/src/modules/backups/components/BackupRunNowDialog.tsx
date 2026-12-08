@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -31,6 +31,7 @@ export function BackupRunNowDialog({
   onConfirm,
 }: BackupRunNowDialogProps) {
   const t = useT()
+  const locale = useLocale()
   const [label, setLabel] = React.useState('')
 
   React.useEffect(() => {
@@ -65,7 +66,7 @@ export function BackupRunNowDialog({
               ? t(
                   'backups.ui.runNowDialog.descriptionWithDuration',
                   'This queues a whole-database age-encrypted backup on the worker. Last completed backup took {duration}.',
-                  { duration: formatDuration(expectedDurationMs) },
+                  { duration: formatDuration(expectedDurationMs, locale) },
                 )
               : t(
                   'backups.ui.runNowDialog.description',

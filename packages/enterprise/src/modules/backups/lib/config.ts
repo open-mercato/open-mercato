@@ -20,6 +20,8 @@ export type BackupTargetSummary = {
   label: string
 }
 
+export const DEFAULT_BACKUP_S3_TIMEOUT_MS = 60 * 60 * 1000
+
 export type BackupS3TargetConfig = {
   kind: 's3'
   bucket: string
@@ -30,6 +32,7 @@ export type BackupS3TargetConfig = {
   secretAccessKey: string
   sessionToken: string | null
   forcePathStyle: boolean
+  timeoutMs?: number
   label: string
 }
 
@@ -176,6 +179,7 @@ export async function resolveBackupConfig(
         secretAccessKey,
         sessionToken,
         forcePathStyle,
+        timeoutMs: readPositiveInt(env, 'OM_BACKUP_S3_TIMEOUT_MS', DEFAULT_BACKUP_S3_TIMEOUT_MS, 1, 24 * 60 * 60 * 1000),
         label: `S3 · ${region}`,
       }
     }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { KpiCard } from '@open-mercato/ui/backend/charts'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { formatBytes, formatHoursAgo, shortFingerprint } from './format'
@@ -13,6 +13,7 @@ interface BackupKpiRowProps {
 
 export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
   const t = useT()
+  const locale = useLocale()
 
   const freshnessLabel = status
     ? status.freshnessState === 'ok'
@@ -29,7 +30,7 @@ export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
         ? 'warning'
         : 'neutral'
 
-  const ageText = formatHoursAgo(status?.lastCompletedAt)
+  const ageText = formatHoursAgo(status?.lastCompletedAt, locale)
   const freshnessFooter = status
     ? ageText
       ? t('backups.ui.kpi.freshness.lastAgo', 'Last backup {age} ago (threshold {hours} h)', {
@@ -62,7 +63,7 @@ export function BackupKpiRow({ status, loading }: BackupKpiRowProps) {
   const retentionFooter = status
     ? t('backups.ui.kpi.retention.summary', 'Retention · {count} archives · {size}', {
         count: status.archiveCount,
-        size: formatBytes(status.totalSizeBytes),
+        size: formatBytes(status.totalSizeBytes, locale),
       })
     : undefined
 

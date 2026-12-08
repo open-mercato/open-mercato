@@ -53,6 +53,7 @@ export interface BackupRunDto {
   lastHeartbeatAt: string | null
   resumable: boolean
   canResume: boolean
+  deletionPending?: boolean
   resumeUnavailableReason: string | null
   verifyStatus: BackupVerifyStatus
   verifiedAt: string | null

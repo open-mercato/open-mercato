@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -99,7 +99,7 @@ describe('backups artifact storage', () => {
         return new Response(xml, { status: 200 })
       }
       if (method === 'GET' && reqUrl.searchParams.has('uploads')) {
-        return new Response('<ListMultipartUploadsResult></ListMultipartUploadsResult>', { status: 200 })
+        return new Response('<ListMultipartUploadsResult><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>', { status: 200 })
       }
       if (method === 'GET') {
         const body = objects.get(key)
@@ -156,9 +156,9 @@ describe('backups artifact storage', () => {
       if (init?.method === 'DELETE') return new Response(null, { status: 204 })
       const requestUrl = new URL(String(input))
       if (requestUrl.searchParams.has('uploads')) {
-        return new Response('<ListMultipartUploadsResult><Upload><Key>prod/id/item&amp;lt;.chunk</Key><UploadId>upload&amp;gt;</UploadId></Upload></ListMultipartUploadsResult>')
+        return new Response('<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>prod/id/item&amp;lt;.chunk</Key><UploadId>upload&amp;gt;</UploadId></Upload></ListMultipartUploadsResult>')
       }
-      return new Response('<ListBucketResult><Contents><Key>prod/id/item&amp;lt;.chunk</Key></Contents></ListBucketResult>')
+      return new Response('<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>prod/id/item&amp;lt;.chunk</Key></Contents></ListBucketResult>')
     })
     const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
     await expect(storage.listUploadedPaths('prod/id')).resolves.toEqual(new Set(['item&lt;.chunk']))
@@ -209,6 +209,86 @@ describe('backups artifact storage', () => {
       await expect(result).rejects.toMatchObject({ code: 'upload_failed' })
       expect(fetchS3.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
     }
+  })
+
+  it('propagates multipart listing denial and failed aborts through deleteArtifact', async () => {
+    const listObjects = () => new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>')
+    const listUploads = () => new Response('<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>prod/id/data.chunk</Key><UploadId>upload</UploadId></Upload></ListMultipartUploadsResult>')
+    const fetchS3 = jest.fn()
+      .mockResolvedValueOnce(listObjects())
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(listObjects())
+      .mockResolvedValueOnce(listUploads())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(listObjects())
+      .mockResolvedValueOnce(listUploads())
+      .mockResolvedValueOnce(new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404 }))
+    const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
+
+    await expect(storage.deleteArtifact('prod/id')).rejects.toMatchObject({ code: 'delete_failed' })
+    await expect(storage.deleteArtifact('prod/id')).rejects.toMatchObject({ code: 'delete_failed' })
+    await expect(storage.deleteArtifact('prod/id')).resolves.toBeUndefined()
+  })
+
+  it('aborts uploads from every page and sends both multipart markers', async () => {
+    const firstUpload = 'upload&gt;'
+    const firstKey = 'prod/id/data&amp;lt;.chunk'
+    const fetchS3 = jest.fn()
+      .mockResolvedValueOnce(new Response(
+        `<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>${firstKey}</NextKeyMarker><NextUploadIdMarker>${firstUpload}</NextUploadIdMarker><Upload><Key>${firstKey}</Key><UploadId>${firstUpload}</UploadId></Upload></ListMultipartUploadsResult>`,
+      ))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(
+        `<ListMultipartUploadsResult><IsTruncated>false</IsTruncated><Upload><Key>${firstKey}</Key><UploadId>second</UploadId></Upload></ListMultipartUploadsResult>`,
+      ))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const storage = new S3BackupArtifactStorage(s3Config, fetchS3)
+    await storage.cleanupOrphanedUploads('prod/id')
+    const secondPage = new URL(String(fetchS3.mock.calls[2][0]))
+    expect(secondPage.searchParams.get('key-marker')).toBe('prod/id/data&lt;.chunk')
+    expect(secondPage.searchParams.get('upload-id-marker')).toBe('upload>')
+    expect(new URL(String(fetchS3.mock.calls[3][0])).searchParams.get('uploadId')).toBe('second')
+  })
+
+  function endlessResponse(onCancel: () => void): Response {
+    let timer: ReturnType<typeof setInterval>
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        timer = setInterval(() => controller.enqueue(new Uint8Array([32])), 5)
+      },
+      cancel() {
+        clearInterval(timer)
+        onCancel()
+      },
+    }))
+  }
+
+  it('bounds a slowly progressing multipart completion and aborts its upload', async () => {
+    const localChunk = join(tempDir, 'large.chunk')
+    await writeFile(localChunk, Buffer.alloc(8 * 1024 * 1024 + 1))
+    const cancelled = jest.fn()
+    const fetchS3 = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input))
+      if (init?.method === 'PUT') return new Response(null, { headers: { etag: '"part"' } })
+      if (url.searchParams.has('uploads')) return new Response('<UploadId>upload</UploadId>')
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 })
+      return endlessResponse(cancelled)
+    })
+    const storage = new S3BackupArtifactStorage({ ...s3Config, timeoutMs: 350 }, fetchS3)
+    await expect(storage.uploadFile('prod/id', 'large.chunk', localChunk)).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(cancelled).toHaveBeenCalledTimes(1)
+    expect(fetchS3.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+  })
+
+  it('bounds a slowly progressing download, cancelling and removing the partial file', async () => {
+    const cancelled = jest.fn()
+    const fetchS3 = jest.fn()
+      .mockResolvedValueOnce(new Response('<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>prod/id/slow.chunk</Key></Contents></ListBucketResult>'))
+      .mockImplementationOnce(async () => endlessResponse(cancelled))
+    const storage = new S3BackupArtifactStorage({ ...s3Config, timeoutMs: 100 }, fetchS3)
+    await expect(storage.downloadArtifact('prod/id', tempDir)).rejects.toThrow()
+    expect(cancelled).toHaveBeenCalledTimes(1)
+    expect(await readdir(tempDir)).toEqual([])
   })
 
 })

@@ -13,6 +13,7 @@ import {
 } from '../../../../lib/authorization'
 import { resolveBackupConfig } from '../../../../lib/config'
 import { enqueueBackupVerify, withBackupSingleFlightLock } from '../../../../lib/runService'
+import { hasLiveBackupVerification, reserveBackupVerification } from '../../../../lib/verifyAttempt'
 
 const logger = createLogger('backups').child({ component: 'api.runs.verify' })
 
@@ -51,21 +52,17 @@ export async function POST(
     if (!run) {
       return { kind: 'not_found' as const }
     }
-    if (run.status !== 'completed' || !run.manifestSha256 || !run.storagePrefix) {
+    if (run.status !== 'completed' || run.deletionClaim || !run.manifestSha256 || !run.storagePrefix) {
       return { kind: 'cannot_verify' as const }
     }
-    if (run.verifyStatus === 'running') {
-      const updatedMs = run.updatedAt?.getTime?.() ?? 0
-      const isStale = updatedMs > 0 && Date.now() - updatedMs > config.heartbeatStaleMs
-      if (!isStale) {
-        return { kind: 'already_running' as const }
-      }
+    const now = new Date()
+    if (hasLiveBackupVerification(run, config.heartbeatStaleMs, now)) {
+      return { kind: 'already_running' as const }
     }
-    const previousVerifyStatus = run.verifyStatus
-    run.verifyStatus = 'running'
-    run.updatedAt = new Date()
+    const previousVerifyStatus = run.verifyStatus === 'running' ? 'failed' : run.verifyStatus
+    const attemptId = reserveBackupVerification(run, now)
     await tx.flush()
-    return { kind: 'claimed' as const, runId: run.id, previousVerifyStatus }
+    return { kind: 'claimed' as const, runId: run.id, attemptId, previousVerifyStatus }
   })
 
   if (claim.kind === 'not_found') {
@@ -81,6 +78,7 @@ export async function POST(
   try {
     await enqueueBackupVerify({
       runId: claim.runId,
+      attemptId: claim.attemptId,
       tenantId: ctx.tenantId,
       userId: ctx.auth.isApiKey ? null : ctx.auth.sub,
     })
@@ -91,12 +89,18 @@ export async function POST(
       code: 'backups.enqueue_failed',
       attributes: { runId: claim.runId, verify: true },
     })
-    const rollbackFork = ctx.em.fork()
-    const row = await rollbackFork.findOne(BackupRun, { id: claim.runId })
-    if (row && row.verifyStatus === 'running') {
-      row.verifyStatus = claim.previousVerifyStatus
-      await rollbackFork.flush()
-    }
+    await ctx.em.fork().nativeUpdate(
+      BackupRun,
+      {
+        id: claim.runId,
+        status: 'completed',
+        deletionClaim: null,
+        verifyStatus: 'running',
+        verifyAttemptId: claim.attemptId,
+        verifyStartedAt: null,
+      },
+      { verifyStatus: claim.previousVerifyStatus, verifyHeartbeatAt: null, updatedAt: new Date() },
+    )
     return backupsApiError('enqueue_failed', 503)
   }
 

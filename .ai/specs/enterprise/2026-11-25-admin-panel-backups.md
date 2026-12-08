@@ -50,7 +50,7 @@ flowchart LR
   SCH[scheduler · system schedule]:::existing --> Q
   Q --> W[backups:run worker]
   W --> E[#9333 engine facade createBackup]:::existing
-  E -->|NDJSON progress| PS[progress sink → backup_runs.progress + ProgressJob]
+  E -->|NDJSON progress| PS[progress sink → backup_runs.progress]
   E --> WS[(worker workspace)]
   WS --> UP[artifact uploader → OM_BACKUP target]
   API -->|verify| QV[(backups-verify)] --> V[verifyBackup offline]
@@ -59,7 +59,7 @@ flowchart LR
 
 Takeaway: the UI only enqueues and observes; every backup byte goes through the reviewed engine, and restore never leaves the CLI.
 
-Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s. A delivery for an existing ledger row claims it by moving it from pending to running within the single-flight transaction. Deliveries for rows outside pending status are skipped.
+Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s. A delivery for an existing ledger row claims it by moving it from pending to running within the single-flight transaction. Deliveries for rows outside pending status are skipped. Scheduled firings use a unique delivery key to return the recorded outcome on replay. Verification attempts carry an owner ID and heartbeat. Only the current owner can publish a result.
 
 Workspace and upload use a persistent private worker volume (`OM_BACKUP_WORKSPACE`). For S3, the engine journals the digest and size of each encrypted chunk before uploading it. After S3 acknowledges a successful upload, the engine can remove the local chunk. The encrypted journal and recovery keys stay on the private volume. Resuming verifies evicted chunks by streaming them from S3 and comparing their ciphertext digests and sizes to the authenticated checkpoint. Chunk staging grows with in-flight chunks. The encrypted index and manifest stay local through sealing, and the worker uploads the manifest last. Any worker that mounts the original recovery volume can resume. The database stores the random volume marker ID and the last known recovery mode.
 
@@ -78,14 +78,14 @@ Schedules use system-scoped scheduler rows owned by the backups module. The sche
 | `GET /api/backups/status` | view | `{ freshnessState: 'ok'\|'stale'\|'never', lastCompletedAt, lastStatus, archiveCount, totalSizeBytes, recipientSetFingerprint, recipientCount, target: { kind: 's3'\|'directory', label }, configured: boolean, missing: string[] }` (unchanged shape + additive fields; uptime-monitor target) |
 | `GET /api/backups/runs` | view | keyset list, `pageSize ≤ 100`, `status?` |
 | `GET /api/backups/runs/:id` | view | run + `progress` (per-entity) |
-| `POST /api/backups/runs` | manage | `{ label?: string }` → `202 { runId, progressJobId }`; 409 `backup_running`; 412 `backup_not_configured` |
+| `POST /api/backups/runs` | manage | `{ label?: string }` → `202 { runId, progressJobId: null }`; 409 `backup_running`; 412 `backup_not_configured` |
 | `POST /api/backups/runs/:id/resume` | manage | only when `resumable` with recovery state recorded or a legacy local workspace present. The worker validates the workspace before execution. |
 | `POST /api/backups/runs/:id/verify` | manage | → `202 { runId }` |
 | `GET /api/backups/runs/:id/manifest` | view | the artifact's non-secret `manifest.json` (no recipients' private parts, no keys) |
-| `DELETE /api/backups/runs/:id` | manage | deletes the artifact and marks the row `deleted`; refused for the newest completed backup |
+| `DELETE /api/backups/runs/:id` | manage | reserves deletion against resume, then deletes the artifact. Directory deletion returns 200. S3 deletion with local recovery state returns 202 while the worker cleans both locations. The newest completed backup is protected. |
 | `GET/PUT /api/backups/schedules` | view / schedule | `{ schedules: [{ id, enabled, preset: 'daily'\|'twice_daily'\|'weekly'\|'custom', cron, timezone: 'UTC', verifyAfter: boolean, nextRunAt }] }` — validated cron (min interval 1 h), stored via `schedulerService` |
 
-Events: `backups.run.started|completed|failed|interrupted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user. The authorized Backups page polls history while idle so it can observe scheduled runs and refresh freshness without broadcasting installation backup events to tenant users.
+Events: `backups.run.started|completed|failed|interrupted|deleted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user. The authorized Backups page polls history while idle so it can observe scheduled runs and refresh freshness without broadcasting installation backup events to tenant users.
 
 ## 📝 UI/UX
 
@@ -137,7 +137,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 
 ## 📋 Phasing
 
-1. Entities/migration, status + runs API, run-now worker using the engine, upload, ProgressJob.
+1. Entities/migration, status + runs API, run-now worker using the engine, upload, and authorized progress polling.
 2. Schedules API on scheduler + seeded default; retention worker.
 3. Verify and resume.
 4. Backups page + i18n + integration tests; docs update (`apps/docs/docs/deployment/enterprise-backup-recovery.mdx`).
@@ -159,6 +159,16 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 ### Phase 4 — UI
 1. Page with KPI, run-now dialog, schedule form, live progress, history.
 2. Integration tests: TC-BACKUPS-UI-001 superadmin runs a backup now and sees it complete (small fixture DB, test recipients); TC-BACKUPS-UI-002 admin without features gets 403/no menu; TC-BACKUPS-UI-003 schedule save + next-run preview; TC-BACKUPS-UI-004 unconfigured state.
+
+## Migration & Backward Compatibility
+
+- The additive Enterprise migrations create the instance-wide `backup_runs` ledger and add nullable recovery, verification, delivery, and deletion metadata. Existing ledger rows remain readable with those fields unset. Tenant exports classify `backup_runs` as global and exclude it.
+- Stop workers and drain their queues before rolling back ledger migrations. The recovery and operation-state migrations remove only their additive columns and indexes. Rolling back initial table creation removes the ledger and its history. Retain the encrypted archives and protected recovery material separately before rolling back the initial migration.
+- Backup schedules still accept the original PUT body. The Backups editor sends `expectedVersions` and receives the standard 409 conflict when the schedule collection changed.
+- Backup run and resume responses retain the nullable `progressJobId` field. Progress is read from the authorized Backups API. Backup events with a staff recipient carry both tenant and recipient IDs. The shared tenant-wide progress feed receives no backup job.
+- Directory deletion keeps its existing 200 response. S3 deletion can return 202 when queued. The run is marked deleted only after target and recovery-volume cleanup succeed. Retry deletion if either cleanup fails.
+- The CLI and standalone engine retain their local archive behavior. The optional `chunkStorage` adapter enables S3 checkpointing for managed backups without changing the existing CLI arguments or archive schema.
+- Worker consumers need the original private recovery volume and configured S3 target to resume evicted chunks or remove local staging. Use one consumer or mount the same recovery volume on every backup worker. Completed archives retain the existing manifest and verification format.
 
 ## Final Compliance Report — 2026-11-25
 

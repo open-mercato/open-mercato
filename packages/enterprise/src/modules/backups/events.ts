@@ -30,6 +30,13 @@ export const events = [
     clientBroadcast: true,
   },
   {
+    id: 'backups.run.deleted',
+    label: 'Backup Run Deleted',
+    entity: 'run',
+    category: 'lifecycle',
+    clientBroadcast: true,
+  },
+  {
     id: 'backups.verify.completed',
     label: 'Backup Verification Completed',
     entity: 'verify',

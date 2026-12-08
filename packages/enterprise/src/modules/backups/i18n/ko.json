@@ -141,6 +141,7 @@
   "backups.ui.errors.runStartFailed": "백업을 시작할 수 없습니다.",
   "backups.ui.errors.verifyFailed": "검증을 대기열에 추가할 수 없습니다.",
   "backups.ui.flash.deleted": "백업 아카이브가 삭제되었습니다.",
+  "backups.ui.flash.deletionQueued": "백업 보관 파일 삭제가 대기열에 추가되었습니다.",
   "backups.ui.flash.resumeQueued": "백업 재개가 대기열에 추가되었습니다.",
   "backups.ui.flash.runQueued": "암호화 백업이 대기열에 추가되었습니다.",
   "backups.ui.flash.verifyQueued": "오프라인 검증이 대기열에 추가되었습니다.",

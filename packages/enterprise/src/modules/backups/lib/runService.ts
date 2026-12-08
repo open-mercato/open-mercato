@@ -29,6 +29,7 @@ import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
 import { resolveBackupWorkspaceId } from './workspace'
+import { reserveBackupVerification } from './verifyAttempt'
 import {
   BackupStorageError,
   createBackupArtifactStorage,
@@ -44,8 +45,10 @@ export const BACKUPS_RETENTION_QUEUE = 'backups-retention'
 
 export interface BackupRunJobPayload {
   runId?: string
+  deletionId?: string
   trigger?: 'manual' | 'schedule'
   scheduleId?: string | null
+  _idempotencyKey?: string
   resume?: boolean
   resumeRequestedAt?: string
   verifyAfter?: boolean
@@ -56,6 +59,7 @@ export interface BackupRunJobPayload {
 
 export interface BackupVerifyJobPayload {
   runId: string
+  attemptId?: string
   tenantId?: string | null
   userId?: string | null
 }
@@ -119,6 +123,7 @@ export interface NotificationServiceLike {
 export type BackupSourceFactory = (options: NativeOptions) => BackupSource
 
 export interface ExecuteBackupRunOverrides {
+  deliveryJobId?: string
   env?: NodeJS.ProcessEnv
   sourceFactory?: BackupSourceFactory
   storage?: BackupArtifactStorage
@@ -146,7 +151,7 @@ export function getBackupsRetentionQueue(): Queue<BackupRetentionJobPayload> {
 }
 
 export async function enqueueBackupRun(payload: BackupRunJobPayload): Promise<void> {
-  await getBackupsRunQueue().enqueue(payload, { jobType: 'backups.run' })
+  await getBackupsRunQueue().enqueue(payload, { jobType: payload.deletionId ? 'backups.run.delete' : 'backups.run' })
 }
 
 export async function enqueueBackupVerify(payload: BackupVerifyJobPayload): Promise<void> {
@@ -188,14 +193,9 @@ function buildEventAudience(payload: {
   tenantId?: string | null
   userId?: string | null
 }): Record<string, string> {
-  const audience: Record<string, string> = {}
-  if (payload.tenantId) {
-    audience.tenantId = payload.tenantId
-  }
-  if (payload.userId) {
-    audience.recipientUserId = payload.userId
-  }
-  return audience
+  return payload.tenantId && payload.userId
+    ? { tenantId: payload.tenantId, recipientUserId: payload.userId }
+    : {}
 }
 
 function ignoreMissingWorkspacePath(error: NodeJS.ErrnoException): null {
@@ -232,10 +232,51 @@ export async function hasLocalWorkspaceForRun(
 }
 
 export function getResumeWorkspaceHint(config: ResolvedBackupConfig, run: BackupRun) {
+  if (run.deletionClaim) return Promise.resolve({ available: false, mode: 'none' as const })
   if (run.recoveryWorkspace && run.resumable && run.engineBackupId && config.configured) {
     return Promise.resolve({ available: true, mode: run.recoveryWorkspace.mode })
   }
   return hasLocalWorkspaceForRun(config, run)
+}
+
+export async function claimBackupResume(em: EntityManager, runId: string, config: ResolvedBackupConfig) {
+  return withBackupSingleFlightLock(em, async (tx) => {
+    const activeRun = await reconcileStaleAndFindActiveRun(
+      tx,
+      config.heartbeatStaleMs,
+      new Date(),
+      undefined,
+      { useExistingManager: true },
+    )
+    if (activeRun) {
+      return { kind: 'running' as const, activeRunId: activeRun.id }
+    }
+    const run = await tx.findOne(BackupRun, { id: runId })
+    if (!run) {
+      return { kind: 'not_found' as const }
+    }
+    if (run.deletionClaim || !run.resumable || (run.status !== 'failed' && run.status !== 'interrupted')) {
+      return { kind: 'not_resumable' as const }
+    }
+    const workspace = await getResumeWorkspaceHint(config, run)
+    if (!workspace.available) {
+      return { kind: 'workspace_unavailable' as const }
+    }
+    const previousStatus = run.status
+    const previousErrorCode = run.errorCode
+    run.status = 'pending'
+    run.errorCode = null
+    run.lastHeartbeatAt = new Date()
+    await tx.flush()
+    return {
+      kind: 'claimed' as const,
+      runId: run.id,
+      mode: workspace.mode,
+      previousStatus,
+      previousErrorCode,
+      resumeRequestedAt: run.lastHeartbeatAt.toISOString(),
+    }
+  })
 }
 
 function reportBackupSideEffect(code: string, runId: string) {
@@ -567,24 +608,38 @@ export async function executeBackupRun(
 ): Promise<{ status: 'completed' | 'failed' | 'interrupted' | 'skipped'; runId: string | null }> {
   const em = container.resolve<EntityManager>('em')
   const config = await resolveBackupConfig(overrides.env ?? process.env)
-  const progressService = tryResolve<ProgressServiceLike>(container, 'progressService')
-  const progressCtx =
-    payload.tenantId
-      ? { tenantId: payload.tenantId, organizationId: null, userId: payload.userId ?? null }
-      : null
 
   const eventAudience = buildEventAudience({
     tenantId: payload.tenantId,
     userId: payload.userId,
   })
 
+  const scheduled = !payload.runId && (payload.trigger ?? 'schedule') === 'schedule'
+  const schedulerKey = typeof payload._idempotencyKey === 'string' && payload._idempotencyKey.length > 0
+    ? payload._idempotencyKey
+    : null
+  const deliveryIdentity = schedulerKey
+    ? `scheduler:${schedulerKey}`
+    : overrides.deliveryJobId ? `queue:${overrides.deliveryJobId}` : null
+  const scheduleDeliveryKey = scheduled && deliveryIdentity
+    ? createHash('sha256').update(deliveryIdentity).digest('hex')
+    : null
   const claimResult = await withBackupSingleFlightLock(em, async (tx) => {
     const now = new Date()
+    if (scheduleDeliveryKey) {
+      const previous = await tx.findOne(BackupRun, { scheduleDeliveryKey })
+      if (previous) {
+        const status = previous.status === 'completed' || previous.status === 'failed' || previous.status === 'interrupted'
+          ? previous.status
+          : 'skipped' as const
+        return { kind: 'schedule_replay' as const, runId: previous.id, status }
+      }
+    }
     const existing = payload.runId ? await tx.findOne(BackupRun, { id: payload.runId }) : null
     if (payload.runId && !existing) {
       return { kind: 'missing' as const }
     }
-    if (existing && existing.status !== 'pending') {
+    if (existing && (existing.status !== 'pending' || existing.deletionClaim)) {
       return { kind: 'already_claimed' as const, runId: existing.id }
     }
     if (existing) {
@@ -612,6 +667,7 @@ export async function executeBackupRun(
       status: 'running',
       trigger: payload.trigger ?? 'schedule',
       scheduleId: payload.scheduleId ?? null,
+      scheduleDeliveryKey,
       triggeredByUserId: payload.userId ?? null,
       resumable: false,
       verifyStatus: 'none',
@@ -627,6 +683,10 @@ export async function executeBackupRun(
     await tx.flush()
     return { kind: 'claimed' as const, runId: claimed.id }
   })
+
+  if (claimResult.kind === 'schedule_replay') {
+    return { status: claimResult.status, runId: claimResult.runId }
+  }
 
   if (claimResult.kind === 'already_claimed') {
     return { status: 'skipped', runId: claimResult.runId }
@@ -666,11 +726,6 @@ export async function executeBackupRun(
     run.errorCode = 'backup_not_configured'
     run.resumable = Boolean(payload.resume && run.resumable)
     await fork.flush()
-    if (run.progressJobId && progressService && progressCtx) {
-      await progressService
-        .failJob(run.progressJobId, { errorMessage: 'Backup configuration incomplete' }, progressCtx)
-        .catch(reportBackupSideEffect('progress_fail_failed', runId))
-    }
     await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
       ...eventAudience,
       runId,
@@ -698,10 +753,6 @@ export async function executeBackupRun(
     run.errorCode = 'workspace_unavailable'
     if (matchesWorkspace) run.resumable = false
     await fork.flush()
-    if (run.progressJobId && progressService && progressCtx) {
-      await progressService.failJob(run.progressJobId, { errorMessage: 'workspace_unavailable' }, progressCtx)
-        .catch(reportBackupSideEffect('progress_fail_failed', runId))
-    }
     await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
       ...eventAudience,
       runId,
@@ -718,9 +769,6 @@ export async function executeBackupRun(
 
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
   const engineOutputDir = resolveEngineOutputDir(config)
-  if (run.progressJobId && progressService && progressCtx) {
-    await progressService.startJob(run.progressJobId, progressCtx).catch(reportBackupSideEffect('progress_start_failed', runId))
-  }
 
   await emitBackupEvent('backups.run.started', {
     ...eventAudience,
@@ -755,19 +803,6 @@ export async function executeBackupRun(
           row.storagePrefix = storagePrefix
         }
         await updateFork.flush()
-        if (row.progressJobId && progressService && progressCtx) {
-          await progressService
-            .updateProgress(
-              row.progressJobId,
-              {
-                processedCount: snapshot.entitiesDone,
-                totalCount: Math.max(snapshot.entitiesTotal, 1),
-                progressPercent: snapshot.percent,
-              },
-              progressCtx,
-            )
-            .catch(reportBackupSideEffect('progress_update_failed', runId))
-        }
       })
       .catch(reportBackupSideEffect('progress_persist_failed', runId))
   }
@@ -781,9 +816,6 @@ export async function executeBackupRun(
         if (row && row.status === 'running') {
           row.lastHeartbeatAt = new Date()
           await hbFork.flush()
-        }
-        if (run?.progressJobId && progressService?.touchJobHeartbeat && progressCtx) {
-          await progressService.touchJobHeartbeat(run.progressJobId, progressCtx)
         }
       } catch (err) {
         reportBackupSideEffect('heartbeat_failed', runId)(err)
@@ -926,9 +958,7 @@ export async function executeBackupRun(
     completedRow.resumable = false
     completedRow.errorCode = null
     completedRow.progress = finalProgress
-    if (payload.verifyAfter) {
-      completedRow.verifyStatus = 'running'
-    }
+    const verificationAttempt = payload.verifyAfter ? reserveBackupVerification(completedRow, finishedAt) : null
     await completeFork.flush()
 
     if (storage.kind === 's3' && artifactPath) {
@@ -940,22 +970,6 @@ export async function executeBackupRun(
       }
     }
 
-    if (completedRow.progressJobId && progressService && progressCtx) {
-      await progressService
-        .completeJob(
-          completedRow.progressJobId,
-          {
-            resultSummary: {
-              runId,
-              engineBackupId,
-              sizeBytes: manifest.totalCipherBytes,
-              chunkCount: manifest.chunkCount,
-            },
-          },
-          progressCtx,
-        )
-        .catch(reportBackupSideEffect('progress_complete_failed', runId))
-    }
 
     await emitBackupEvent('backups.run.completed', {
       ...eventAudience,
@@ -976,11 +990,12 @@ export async function executeBackupRun(
       })
     }
 
-    if (payload.verifyAfter) {
+    if (verificationAttempt) {
       const enqueueVerifyFn = overrides.enqueueVerify ?? enqueueBackupVerify
       try {
         await enqueueVerifyFn({
           runId,
+          attemptId: verificationAttempt,
           tenantId: payload.tenantId ?? null,
           userId: payload.userId ?? null,
         })
@@ -989,8 +1004,15 @@ export async function executeBackupRun(
         try {
           await completeFork.nativeUpdate(
             BackupRun,
-            { id: runId, status: 'completed', verifyStatus: 'running', updatedAt: completedRow.updatedAt },
-            { verifyStatus: 'failed' },
+            {
+              id: runId,
+              status: 'completed',
+              deletionClaim: null,
+              verifyStatus: 'running',
+              verifyAttemptId: verificationAttempt,
+              verifyStartedAt: null,
+            },
+            { verifyStatus: 'failed', verifyHeartbeatAt: null, updatedAt: new Date() },
           )
         } catch (stateError) {
           reportBackupSideEffect('verify_enqueue_state_failed', runId)(stateError)
@@ -1035,11 +1057,6 @@ export async function executeBackupRun(
       await failFork.flush()
     }
 
-    if (failedRow?.progressJobId && progressService && progressCtx) {
-      await progressService
-        .failJob(failedRow.progressJobId, { errorMessage: mapped.code }, progressCtx)
-        .catch(reportBackupSideEffect('progress_fail_failed', runId))
-    }
 
     const eventId = finalStatus === 'interrupted' ? 'backups.run.interrupted' : 'backups.run.failed'
     await emitBackupEvent(eventId, {
@@ -1097,6 +1114,7 @@ export interface SerializedBackupRun {
   lastHeartbeatAt: string | null
   resumable: boolean
   canResume: boolean
+  deletionPending: boolean
   resumeUnavailableReason: string | null
   verifyStatus: string
   verifiedAt: string | null
@@ -1111,7 +1129,7 @@ export function serializeBackupRun(
   run: BackupRun,
   options: { canResume?: boolean; isNewestCompleted?: boolean } = {},
 ): SerializedBackupRun {
-  const canResume = Boolean(options.canResume && run.resumable)
+  const canResume = Boolean(options.canResume && run.resumable && !run.deletionClaim)
   const durationMs =
     run.startedAt && run.finishedAt ? Math.max(0, run.finishedAt.getTime() - run.startedAt.getTime()) : null
   return {
@@ -1136,7 +1154,8 @@ export function serializeBackupRun(
     lastHeartbeatAt: run.lastHeartbeatAt ? run.lastHeartbeatAt.toISOString() : null,
     resumable: run.resumable,
     canResume,
-    resumeUnavailableReason: run.resumable && !canResume ? 'workspace_unavailable' : null,
+    deletionPending: Boolean(run.deletionClaim),
+    resumeUnavailableReason: run.resumable && !canResume && !run.deletionClaim ? 'workspace_unavailable' : null,
     verifyStatus: run.verifyStatus,
     verifiedAt: run.verifiedAt ? run.verifiedAt.toISOString() : null,
     retentionExpiresAt: run.retentionExpiresAt ? run.retentionExpiresAt.toISOString() : null,

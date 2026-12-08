@@ -141,6 +141,7 @@
   "backups.ui.errors.runStartFailed": "Nie udało się uruchomić kopii zapasowej.",
   "backups.ui.errors.verifyFailed": "Nie udało się zlecić weryfikacji.",
   "backups.ui.flash.deleted": "Archiwum kopii zapasowej zostało usunięte.",
+  "backups.ui.flash.deletionQueued": "Usunięcie archiwum kopii zapasowej dodano do kolejki.",
   "backups.ui.flash.resumeQueued": "Wznowienie kopii zapasowej zostało zakolejkowane.",
   "backups.ui.flash.runQueued": "Zaszyfrowana kopia zapasowa została zakolejkowana.",
   "backups.ui.flash.verifyQueued": "Weryfikacja offline została zakolejkowana.",

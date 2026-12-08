@@ -4,7 +4,7 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackupsPageClient } from '../components/BackupsPageClient'
-import type { BackupRunDto } from '../components/types'
+import type { BackupRunDto, BackupStatusDto } from '../components/types'
 
 const apiCallMock = jest.fn()
 const writeMock = jest.fn()
@@ -67,17 +67,19 @@ jest.mock('../components/BackupHistoryTable', () => ({
   )),
 }))
 
-jest.mock('../components/BackupKpiRow', () => ({ BackupKpiRow: () => null }))
+jest.mock('../components/BackupKpiRow', () => ({
+  BackupKpiRow: ({ status }: { status: BackupStatusDto | null }) => <output>{status?.freshnessState}</output>,
+}))
 jest.mock('../components/BackupRunNowDialog', () => ({ BackupRunNowDialog: () => null }))
 jest.mock('../components/BackupScheduleCard', () => ({ BackupScheduleCard: () => null }))
 
 type TestRun = Pick<BackupRunDto, 'id' | 'status' | 'updatedAt' | 'verifyStatus'>
 
-function mockRunList(getItems: () => TestRun[]) {
+function mockRunList(getItems: () => TestRun[], getFreshness = (): BackupStatusDto['freshnessState'] => 'ok') {
   apiCallMock.mockImplementation(async (path: string) => {
     const items = getItems()
     if (path === '/api/backups/status') {
-      return { ok: true, result: { configured: true, activeRunId: items.find((run) => run.status === 'running')?.id } }
+      return { ok: true, result: { configured: true, freshnessState: getFreshness(), activeRunId: items.find((run) => run.status === 'running')?.id } }
     }
     if (path === '/api/backups/schedules') {
       return { ok: true, result: { schedulerAvailable: true, schedules: [] } }
@@ -144,4 +146,19 @@ it('discovers and follows a scheduled backup from an idle page without an SSE ev
   await act(async () => jest.advanceTimersByTimeAsync(2000))
   expect(screen.getByText('idle')).toBeVisible()
   expect(apiCallMock).toHaveBeenCalledWith('/api/backups/runs/scheduled')
+})
+
+it('refreshes freshness across the threshold without a history change', async () => {
+  jest.useFakeTimers()
+  const startedAt = Date.now()
+  const completedRun: TestRun = {
+    id: 'existing', status: 'completed', updatedAt: '2026-12-07', verifyStatus: 'none',
+  }
+  mockRunList(() => [completedRun], () => Date.now() >= startedAt + 15000 ? 'stale' : 'ok')
+  render(<BackupsPageClient />)
+  expect(await screen.findByText('ok')).toBeVisible()
+
+  await act(async () => jest.advanceTimersByTimeAsync(15000))
+  expect(screen.getByText('stale')).toBeVisible()
+  expect(apiCallMock.mock.calls.filter(([path]) => path === '/api/backups/runs?pageSize=25')).toHaveLength(1)
 })

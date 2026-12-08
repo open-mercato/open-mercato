@@ -7,6 +7,7 @@ import { resolveBackupConfig } from './config'
 import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
 const logger = createLogger('backups').child({ component: 'retentionService' })
+const RETENTION_BATCH_SIZE = 100
 
 export interface ExecuteBackupRetentionOverrides {
   env?: NodeJS.ProcessEnv
@@ -34,46 +35,56 @@ export async function executeBackupRetention(
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target!)
   const now = overrides.now ?? new Date()
   const em = container.resolve<EntityManager>('em')
-  const fork = em.fork()
-
-  // Load completed backups newest-first; index 0 is ALWAYS protected and never deleted.
-  const completedRuns = await fork.find(
+  const newestCompleted = await em.fork().findOne(
     BackupRun,
     { status: 'completed' },
-    { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] },
+    { fields: ['id'], orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] },
   )
 
-  if (completedRuns.length === 0) {
+  if (!newestCompleted) {
     return { inspected: 0, expired: 0, protectedRunId: null, skippedUnconfigured: false }
   }
 
-  const newestCompleted = completedRuns[0]
+  let afterId: string | undefined
+  let inspected = 0
   let expiredCount = 0
-
-  for (let i = 1; i < completedRuns.length; i++) {
-    const candidate = completedRuns[i]
-    if (!candidate.retentionExpiresAt) continue
-    if (candidate.retentionExpiresAt.getTime() >= now.getTime()) continue
-
-    try {
-      if (candidate.storagePrefix) {
-        await storage.deleteArtifact(candidate.storagePrefix)
+  for (;;) {
+    const fork = em.fork()
+    const candidates: BackupRun[] = await fork.find(
+      BackupRun,
+      {
+        status: 'completed',
+        deletionClaim: null,
+        retentionExpiresAt: { $lt: now },
+        id: { $ne: newestCompleted.id, ...(afterId ? { $gt: afterId } : {}) },
+      },
+      { orderBy: { id: 'asc' }, limit: RETENTION_BATCH_SIZE },
+    )
+    for (const candidate of candidates) {
+      inspected += 1
+      try {
+        if (candidate.storagePrefix) {
+          await storage.deleteArtifact(candidate.storagePrefix)
+        }
+        expiredCount += await fork.nativeUpdate(
+          BackupRun,
+          { id: candidate.id, status: 'completed', deletionClaim: null },
+          { status: 'expired', resumable: false, updatedAt: new Date() },
+        )
+      } catch (error) {
+        logger.error('Failed to expire backup archive during retention sweep', {
+          runId: candidate.id,
+          err: error,
+        })
+        getTelemetryRuntime()?.reportError(error, { module: 'backups', code: 'backups.retention_delete_failed' })
       }
-      candidate.status = 'expired'
-      candidate.resumable = false
-      await fork.flush()
-      expiredCount += 1
-    } catch (error) {
-      logger.error('Failed to expire backup archive during retention sweep', {
-        runId: candidate.id,
-        err: error,
-      })
-      getTelemetryRuntime()?.reportError(error, { module: 'backups', code: 'backups.retention_delete_failed' })
     }
+    if (candidates.length < RETENTION_BATCH_SIZE) break
+    afterId = candidates[candidates.length - 1].id
   }
 
   return {
-    inspected: completedRuns.length,
+    inspected,
     expired: expiredCount,
     protectedRunId: newestCompleted.id,
     skippedUnconfigured: false,

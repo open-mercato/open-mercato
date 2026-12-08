@@ -1,5 +1,8 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveBackupConfig } from '../lib/config'
+import { executeBackupDeletion } from '../lib/deletionService'
 import { BACKUPS_RUN_QUEUE, executeBackupRun, type BackupRunJobPayload } from '../lib/runService'
 
 export const metadata: WorkerMeta = {
@@ -11,8 +14,19 @@ export const metadata: WorkerMeta = {
 
 export default async function handle(
   job: QueuedJob<BackupRunJobPayload>,
-  _ctx: JobContext,
+  ctx: JobContext,
 ): Promise<void> {
   const container = await createRequestContainer()
-  await executeBackupRun(container, job.payload ?? {})
+  const payload = job.payload ?? {}
+  if (payload.deletionId) {
+    if (!payload.runId) return
+    await executeBackupDeletion(container.resolve<EntityManager>('em'), {
+      runId: payload.runId,
+      deletionId: payload.deletionId,
+      tenantId: payload.tenantId,
+      userId: payload.userId,
+    }, await resolveBackupConfig(), { workerOwned: true })
+    return
+  }
+  await executeBackupRun(container, payload, { deliveryJobId: ctx.jobId })
 }

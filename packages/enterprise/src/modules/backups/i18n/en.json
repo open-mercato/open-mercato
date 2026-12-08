@@ -141,6 +141,7 @@
   "backups.ui.errors.runStartFailed": "Could not start backup.",
   "backups.ui.errors.verifyFailed": "Could not queue verification.",
   "backups.ui.flash.deleted": "Backup archive deleted.",
+  "backups.ui.flash.deletionQueued": "Backup archive deletion queued.",
   "backups.ui.flash.resumeQueued": "Backup resume queued.",
   "backups.ui.flash.runQueued": "Encrypted backup queued.",
   "backups.ui.flash.verifyQueued": "Offline verification queued.",

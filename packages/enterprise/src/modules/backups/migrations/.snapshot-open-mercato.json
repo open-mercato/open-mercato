@@ -59,6 +59,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "deletion_claim": {
+          "name": "deletion_claim",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "engine_backup_id": {
           "name": "engine_backup_id",
           "type": "uuid",
@@ -297,6 +314,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "schedule_delivery_key": {
+          "name": "schedule_delivery_key",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "schedule_id": {
           "name": "schedule_id",
           "type": "uuid",
@@ -450,6 +484,57 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "verify_attempt_id": {
+          "name": "verify_attempt_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
+        "verify_heartbeat_at": {
+          "name": "verify_heartbeat_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
+        "verify_started_at": {
+          "name": "verify_started_at",
+          "type": "timestamptz(6)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 6,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "datetime"
+        },
         "verify_status": {
           "name": "verify_status",
           "type": "text",
@@ -500,6 +585,16 @@
           "primary": false,
           "unique": false,
           "expression": "create index \"backup_runs_retention_completed_idx\" on \"backup_runs\" (\"retention_expires_at\") where \"status\" = 'completed'"
+        },
+        {
+          "columnNames": [
+            "schedule_delivery_key"
+          ],
+          "composite": false,
+          "constraint": true,
+          "keyName": "backup_runs_schedule_delivery_key_unique",
+          "primary": false,
+          "unique": true
         }
       ],
       "checks": [],

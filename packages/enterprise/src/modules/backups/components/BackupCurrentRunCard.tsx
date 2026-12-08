@@ -1,6 +1,6 @@
 'use client'
 
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { TabEmptyState } from '@open-mercato/ui/backend/detail'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { BackupRunStatusBadge } from './BackupStatusBadge'
@@ -13,6 +13,7 @@ interface BackupCurrentRunCardProps {
 
 export function BackupCurrentRunCard({ activeRun }: BackupCurrentRunCardProps) {
   const t = useT()
+  const locale = useLocale()
   const progress = activeRun?.progress
 
   return (
@@ -50,7 +51,7 @@ export function BackupCurrentRunCard({ activeRun }: BackupCurrentRunCardProps) {
                 ? t('backups.ui.currentRun.summary', '{done} / {total} entities · {bytes}', {
                     done: progress.entitiesDone,
                     total: progress.entitiesTotal,
-                    bytes: formatBytes(progress.bytesDone),
+                    bytes: formatBytes(progress.bytesDone, locale),
                   })
                 : t('backups.ui.currentRun.starting', 'Preparing encrypted snapshot…')
             }
