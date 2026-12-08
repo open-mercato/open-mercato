@@ -298,6 +298,7 @@ class FallbackKmsService implements KmsService {
   invalidateDek(tenantId: string): void {
     this.primary.invalidateDek?.(tenantId)
     this.fallback?.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
@@ -346,6 +347,38 @@ export class NoopKmsService implements KmsService {
 const DERIVED_KEY_ITERATIONS = 310_000
 const DERIVED_KEY_LENGTH = 32
 
+export type DekInvalidationListener = (tenantId: string) => void
+
+const DEK_INVALIDATION_LISTENERS_KEY = Symbol.for('@open-mercato/shared/dek-invalidation-listeners')
+
+function getDekInvalidationListeners(): Set<DekInvalidationListener> {
+  const state = globalThis as Record<symbol, unknown>
+  let listeners = state[DEK_INVALIDATION_LISTENERS_KEY] as Set<DekInvalidationListener> | undefined
+  if (!listeners) {
+    listeners = new Set<DekInvalidationListener>()
+    state[DEK_INVALIDATION_LISTENERS_KEY] = listeners
+  }
+  return listeners
+}
+
+export function registerDekInvalidationListener(listener: DekInvalidationListener): () => void {
+  const listeners = getDekInvalidationListeners()
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function notifyDekInvalidated(tenantId: string): void {
+  for (const listener of getDekInvalidationListeners()) {
+    try {
+      listener(tenantId)
+    } catch (err) {
+      logger.warn('DEK invalidation listener failed', { err })
+    }
+  }
+}
+
 const derivedTenantKeys = createBoundedTtlMemo<string>({
   ttlEnv: 'OM_KMS_DERIVED_KEY_CACHE_TTL_MS',
   maxEntriesEnv: 'OM_KMS_DERIVED_KEY_CACHE_MAX_ENTRIES',
@@ -379,6 +412,27 @@ function deriveTenantKey(root: Buffer, rootFingerprint: string, tenantId: string
     if (pendingTenantKeyDerivations.get(memoKey) === derivation) pendingTenantKeyDerivations.delete(memoKey)
   })
   return derivation
+}
+
+/**
+ * Derive a deterministic tenant/system DEK from an explicit secret (such as
+ * `TENANT_DATA_ENCRYPTION_OLD_KEY` during rotation dual-read) using the shared
+ * bounded TTL memo (`derivedTenantKeys`, async `crypto.pbkdf2`, 15 min TTL,
+ * 1,000 cap) instead of constructing a per-call `DerivedKmsService` or unbounded map.
+ */
+export async function deriveTenantDekWithSecret(
+  secret: string,
+  keyId: string,
+): Promise<TenantDek | null> {
+  const normalized = normalizeEnv(secret)
+  if (!normalized || !keyId) return null
+  const root = crypto.createHash('sha256').update(normalized).digest()
+  const rootFingerprint = fingerprintDerivedRoot(root)
+  return {
+    tenantId: keyId,
+    key: await deriveTenantKey(root, rootFingerprint, keyId),
+    fetchedAt: Date.now(),
+  }
 }
 
 class DerivedKmsService implements KmsService {
@@ -431,6 +485,11 @@ export class HashicorpVaultKmsService extends VaultKmsClient implements KmsServi
 
   describeMode(): KmsMode {
     return 'vault'
+  }
+
+  override invalidateDek(tenantId: string): void {
+    super.invalidateDek(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 
