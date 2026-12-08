@@ -1,23 +1,35 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createProductFixture,
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 const PRODUCTS_PATH = '/api/catalog/products'
 const DEFINITIONS_PATH = '/api/entities/definitions'
 const PRODUCT_ENTITY_ID = 'catalog:catalog_product'
 
-async function readProduct(request: APIRequestContext, token: string, id: string) {
-  const response = await apiRequest(request, 'GET', `${PRODUCTS_PATH}?id=${id}`, { token })
-  expect(response.status()).toBe(200)
-  const body = await readJsonSafe<{ items: Array<Record<string, unknown>> }>(response)
-  const product = body?.items.find((item) => item.id === id)
-  expect(product?.updated_at).toEqual(expect.any(String))
-  return product
+async function readPersistedProduct(token: string, id: string, fieldKey: string) {
+  const { organizationId, tenantId } = getTokenContext(token)
+  return withClient(async (client) => {
+    const result = await client.query<{ title: string; updated_at: string; label: string }>(
+      `select product.title, product.updated_at::text, field.value_text as label
+       from catalog_products as product
+       join custom_field_values as field
+         on field.record_id = product.id::text
+         and field.tenant_id = product.tenant_id
+         and field.organization_id = product.organization_id
+         and field.entity_id = $4 and field.field_key = $5 and field.deleted_at is null
+       where product.id = $1 and product.tenant_id = $2 and product.organization_id = $3
+         and product.deleted_at is null`,
+      [id, tenantId, organizationId, PRODUCT_ENTITY_ID, fieldKey],
+    )
+    expect(result.rows).toHaveLength(1)
+    return result.rows[0]
+  })
 }
 
 test('TC-CAT-11762: product updates preserve both values on custom field rejection', async ({ request }) => {
@@ -48,8 +60,8 @@ test('TC-CAT-11762: product updates preserve both values on custom field rejecti
       data: { id: productId, [field]: 'Original label' },
     })
     expect(initialUpdate.status()).toBe(200)
-    const before = await readProduct(request, token, productId)
-    expect(before).toMatchObject({ title, [field]: 'Original label' })
+    const before = await readPersistedProduct(token, productId, key)
+    expect(before).toMatchObject({ title, label: 'Original label' })
 
     const rejected = await apiRequest(request, 'PUT', PRODUCTS_PATH, {
       token,
@@ -57,11 +69,7 @@ test('TC-CAT-11762: product updates preserve both values on custom field rejecti
     })
     expect(rejected.status()).toBe(400)
     expect(await readJsonSafe(rejected)).toMatchObject({ fields: { [field]: message } })
-    expect(await readProduct(request, token, productId)).toMatchObject({
-      title,
-      updated_at: before?.updated_at,
-      [field]: 'Original label',
-    })
+    expect(await readPersistedProduct(token, productId, key)).toEqual(before)
 
     const acceptedTitle = `${title} updated`
     const accepted = await apiRequest(request, 'PUT', PRODUCTS_PATH, {
@@ -69,9 +77,9 @@ test('TC-CAT-11762: product updates preserve both values on custom field rejecti
       data: { id: productId, title: acceptedTitle, [field]: 'Updated label' },
     })
     expect(accepted.status()).toBe(200)
-    const after = await readProduct(request, token, productId)
-    expect(after).toMatchObject({ title: acceptedTitle, [field]: 'Updated label' })
-    expect(after?.updated_at).not.toBe(before?.updated_at)
+    const after = await readPersistedProduct(token, productId, key)
+    expect(after).toMatchObject({ title: acceptedTitle, label: 'Updated label' })
+    expect(after.updated_at).not.toBe(before.updated_at)
   } finally {
     await deleteCatalogProductIfExists(request, token, productId)
     if (createdDefinition) {
