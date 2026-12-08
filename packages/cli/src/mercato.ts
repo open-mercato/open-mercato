@@ -26,6 +26,7 @@ import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
+import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
@@ -1628,6 +1629,17 @@ export async function run(argv = process.argv) {
       }
 
       await session.complete()
+
+      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
+        try {
+          const envPath = path.join(resolver.getAppDir(), '.env')
+          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
+            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
+          }
+        } catch (error: unknown) {
+          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
+        }
+      }
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
