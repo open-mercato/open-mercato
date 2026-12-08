@@ -1,6 +1,6 @@
 # Backward Compatibility Contract
 
-Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
+Each listed surface is a **public contract**. Changes outside the deprecation protocol block merge.
 
 [up]: UPGRADE_NOTES.md
 
@@ -8,9 +8,9 @@ Every listed surface is a **public contract**. Changes MUST follow the deprecati
 
 1. **Never remove or rename** a public contract surface in a single release.
 2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and the target removal version.
-3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
-4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
-5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
+3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside its replacement for ≥1 minor version.
+4. **Document in UPGRADE_NOTES.md**: list each deprecation and removal with migration instructions.
+5. **Spec requirement**: PRs changing a contract surface MUST cite a spec in `.ai/specs/` with a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
 
@@ -32,7 +32,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-The following file names, their expected export names, and their role in module auto-discovery MUST NOT change. New convention files may be added, but existing ones are immutable.
+Existing auto-discovery filenames, exports and roles MUST NOT change. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
