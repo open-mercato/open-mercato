@@ -904,7 +904,12 @@ async function readNodeBackupStorageProviderManifest(
       delete requireManifest.cache[outFile]
       return requireManifest(outFile)
     }
-    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as BackupStorageProviderManifest
   } catch (error) {
     throw new BackupStorageDriverError(
       'incompatible_driver',

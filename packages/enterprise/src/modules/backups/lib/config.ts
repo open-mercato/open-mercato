@@ -70,7 +70,7 @@ export type BackupDirectoryTargetConfig = {
 }
 
 export type BackupPluginTargetConfig = {
-  kind: BackupStorageKind
+  kind: Exclude<BackupStorageKind, 'directory' | 's3'>
   providerId: string
   mode: BackupStorageMode
   label: string
@@ -283,8 +283,12 @@ export async function resolveBackupConfig(
     } else {
       const plugin = await resolveRegisteredBackupStorageProvider(explicitProvider, env, options)
       if (plugin.ok && plugin.driver && plugin.descriptor) {
+        const pluginKind: BackupPluginTargetConfig['kind'] =
+          plugin.descriptor.kind === 'directory' || plugin.descriptor.kind === 's3'
+            ? 'custom'
+            : plugin.descriptor.kind
         target = {
-          kind: plugin.descriptor.kind,
+          kind: pluginKind,
           providerId: plugin.descriptor.providerId,
           mode: plugin.descriptor.mode,
           label: plugin.descriptor.label,

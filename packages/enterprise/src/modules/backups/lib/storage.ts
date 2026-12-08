@@ -632,10 +632,11 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     stagingDir: string,
     signalOrOptions?: AbortSignal | BackupStorageDownloadOptions,
   ): Promise<string> {
-    const opts: BackupStorageDownloadOptions =
-      signalOrOptions && typeof AbortSignal !== 'undefined' && signalOrOptions instanceof AbortSignal
+    const opts: BackupStorageDownloadOptions = !signalOrOptions
+      ? {}
+      : typeof AbortSignal !== 'undefined' && signalOrOptions instanceof AbortSignal
         ? { signal: signalOrOptions }
-        : (signalOrOptions ?? {})
+        : (signalOrOptions as BackupStorageDownloadOptions)
     const signal = this.operationSignal(opts.signal)
     await privateDirectory(stagingDir, true)
     const paths = await this.listUploadedPaths(storagePrefix, signal)
