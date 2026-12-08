@@ -60,9 +60,10 @@ import {
   type InventoryReservationCreateInput,
   type InventoryReservationReleaseInput,
 } from '../data/validators'
-import { evaluateLowStock } from '../lib/inventoryPolicy'
+import { evaluateLowStock, isBalanceLocationReservable } from '../lib/inventoryPolicy'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
+  balanceHasEligibleLot,
   extractReservationMetadata,
   findReservationBucketBalance,
   requireReservation,
