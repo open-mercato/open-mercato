@@ -41,8 +41,8 @@ Remove `clearTimingResources: true` from `FetchInstrumentation` in `packages/tel
 
 ### Phase 1: Remove `clearTimingResources: true` and add regression test
 
-- [ ] 1.1 Remove clearTimingResources: true from FetchInstrumentation with explanatory comment
-- [ ] 1.2 Add unit regression test ensuring clearTimingResources is not enabled
+- [x] 1.1 Remove clearTimingResources: true from FetchInstrumentation with explanatory comment — 0239bfeb22
+- [x] 1.2 Add unit regression test ensuring clearTimingResources is not enabled — 0239bfeb22
 
 ### Phase 2: Validation and verification
 
