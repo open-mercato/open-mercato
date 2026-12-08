@@ -249,7 +249,9 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
       partition,
       action: 'read',
       context: accessContext,
+      em,
       requireAuthForPublic: true,
+      requireParentEntityAccess: true,
     })
     if (access.ok) visibleAttachments.add(attachment.id)
   }

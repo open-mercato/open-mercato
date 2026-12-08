@@ -35,7 +35,7 @@ export async function assertAttachmentOwnerAccess(input: {
     await throwAttachmentAccessError(404)
   }
   if (input.persistProtection) await ensureAttachmentPartitionProtection(input.em, partition!)
-  const result = await evaluateAttachmentAccess({ ...input, partition: partition!, requireAuthForPublic: true })
+  const result = await evaluateAttachmentAccess({ ...input, partition: partition!, requireAuthForPublic: true, requireParentEntityAccess: true })
   if (!result.ok) await throwAttachmentAccessError(result.status)
 }
 
@@ -66,7 +66,7 @@ export async function scanAuthorizedAttachments(input: {
         if (!partition) continue
         const access = await evaluateAttachmentAccess({
           auth: input.auth, attachment, partition, action: 'metadata', context: input.context,
-          requireAuthForPublic: true,
+          requireAuthForPublic: true, requireParentEntityAccess: true,
         })
         if (Date.now() >= deadline || (!access.ok && access.status === 504)) await throwAttachmentAccessError(504)
         if (!access.ok) continue

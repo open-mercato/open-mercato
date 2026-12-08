@@ -84,6 +84,13 @@ export { registerAttachmentAccessResolvers } from './lib/access-registry'
 export { syncAttachmentAccessProtection } from './lib/access-protection'
 export { createAttachmentAccessContext, evaluateAttachmentAccess } from './lib/access-runner'
 export type { AttachmentAccessContext, AttachmentAccessResult } from './lib/access-runner'
+export {
+  authorizeAttachmentParentEntityRequest,
+  evaluateAttachmentParentEntityAccess,
+  mapAttachmentActionToParentAction,
+  type AttachmentParentEntityAccessResult,
+  type AttachmentParentEntityAction,
+} from './lib/parent-entity-access'
 export { buildAttachmentAccessAuth, evaluateAttachmentRowAccess } from './lib/access-rows'
 export { KNOWN_DIRECT_ATTACHMENT_READER_MODULES, listUnguardedAttachmentReaders } from './lib/access-readers'
 export type {
