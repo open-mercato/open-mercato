@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { BackupRun } from '../../data/entities'
@@ -87,6 +88,31 @@ export async function GET(req: Request) {
 
   const schedulerAvailable = Boolean(tryResolve(ctx.container, 'schedulerService'))
 
+  let endpointHost: string | null = null
+  if (config.target?.kind === 's3' && config.target.endpoint) {
+    try {
+      endpointHost = new URL(config.target.endpoint).host || null
+    } catch {
+      endpointHost = null
+    }
+  }
+
+  const destination = {
+    kind: config.target?.kind ?? null,
+    label: config.target?.label ?? null,
+    bucket: config.target?.kind === 's3' ? config.target.bucket : null,
+    region: config.target?.kind === 's3' ? config.target.region : null,
+    prefix: config.target?.kind === 's3' ? config.target.prefix : null,
+    endpointHost,
+    directoryName:
+      config.target?.kind === 'directory' ? basename(config.target.outputDir) || 'directory' : null,
+    encryptionAlgorithm: 'age-x25519' as const,
+    recipientCount: config.recipientCount,
+    recipientSetFingerprint: config.recipientSetFingerprint,
+    verifyIdentityConfigured: Boolean(config.identityFile),
+    sourceServiceConfigured: Boolean(config.sourceService),
+  }
+
   return backupsJsonResponse({
     freshnessState,
     freshnessThresholdHours: config.freshnessHours,
@@ -101,6 +127,7 @@ export async function GET(req: Request) {
     recipientSetFingerprint: config.recipientSetFingerprint,
     recipientCount: config.recipientCount,
     target: config.targetSummary,
+    destination,
     configured: config.configured,
     missing: config.missing,
     schedulerAvailable,

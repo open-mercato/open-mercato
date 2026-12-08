@@ -7,6 +7,21 @@ import type {
 } from '../data/entities'
 import type { BackupSchedulePreset } from '../data/validators'
 
+export interface BackupDestinationDto {
+  kind: 's3' | 'directory' | null
+  label: string | null
+  bucket: string | null
+  region: string | null
+  prefix: string | null
+  endpointHost: string | null
+  directoryName: string | null
+  encryptionAlgorithm: 'age-x25519'
+  recipientCount: number
+  recipientSetFingerprint: string | null
+  verifyIdentityConfigured: boolean
+  sourceServiceConfigured: boolean
+}
+
 export interface BackupStatusDto {
   freshnessState: 'ok' | 'stale' | 'never'
   freshnessThresholdHours: number
@@ -21,6 +36,7 @@ export interface BackupStatusDto {
   recipientSetFingerprint: string | null
   recipientCount: number
   target: { kind: 's3' | 'directory'; label: string } | null
+  destination?: BackupDestinationDto
   configured: boolean
   missing: string[]
   schedulerAvailable: boolean

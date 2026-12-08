@@ -100,6 +100,22 @@ export const backupStatusResponseSchema = z.object({
       label: z.string(),
     })
     .nullable(),
+  destination: z
+    .object({
+      kind: z.enum(['s3', 'directory']).nullable(),
+      label: z.string().nullable(),
+      bucket: z.string().nullable(),
+      region: z.string().nullable(),
+      prefix: z.string().nullable(),
+      endpointHost: z.string().nullable(),
+      directoryName: z.string().nullable(),
+      encryptionAlgorithm: z.literal('age-x25519'),
+      recipientCount: z.number().int(),
+      recipientSetFingerprint: z.string().nullable(),
+      verifyIdentityConfigured: z.boolean(),
+      sourceServiceConfigured: z.boolean(),
+    })
+    .optional(),
   configured: z.boolean(),
   missing: z.array(z.string()),
   schedulerAvailable: z.boolean(),

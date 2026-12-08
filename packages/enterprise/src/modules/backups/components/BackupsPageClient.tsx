@@ -12,6 +12,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { BackupCurrentRunCard } from './BackupCurrentRunCard'
+import { BackupDestinationCard } from './BackupDestinationCard'
 import { BackupHistoryTable } from './BackupHistoryTable'
 import { BackupKpiRow } from './BackupKpiRow'
 import { BackupRunNowDialog } from './BackupRunNowDialog'
@@ -381,6 +382,8 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
       ) : null}
 
       <BackupKpiRow status={status} loading={false} />
+
+      <BackupDestinationCard status={status} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <BackupScheduleCard
