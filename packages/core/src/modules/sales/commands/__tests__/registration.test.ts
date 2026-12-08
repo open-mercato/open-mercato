@@ -42,6 +42,7 @@ describe('sales command registration', () => {
       path: '../documentAddresses',
       expected: [
         'sales.settings.save',
+        'sales.settings.quote_customer.save',
         'sales.settings.quote_validity.save',
         'sales.document-addresses.create',
         'sales.document-addresses.update',
@@ -59,6 +60,7 @@ describe('sales command registration', () => {
         'sales.payments.update',
         'sales.payments.delete',
         'sales.settings.save',
+        'sales.settings.quote_customer.save',
         'sales.settings.quote_validity.save',
         'sales.quotes.update',
         'sales.quotes.create',
@@ -128,7 +130,7 @@ describe('sales command registration', () => {
     {
       label: '../settings',
       path: '../settings',
-      expected: ['sales.settings.save', 'sales.settings.quote_validity.save'],
+      expected: ['sales.settings.save', 'sales.settings.quote_customer.save', 'sales.settings.quote_validity.save'],
     },
     {
       label: '../tags',

@@ -167,15 +167,34 @@ async function loadExampleContacts(em: EntityManager, scope: Scope, customerIds:
   }))
 }
 
+async function resolvePersonProfileIdForEntity(
+  em: EntityManager,
+  { organizationId, tenantId }: Scope,
+  personEntityId: string | null | undefined,
+): Promise<string | null> {
+  if (!personEntityId) return null
+  const profile = await findOneWithDecryption(
+    em,
+    CustomerPersonProfile,
+    { entity: personEntityId, organizationId, tenantId },
+    { fields: ['id'] },
+    { organizationId, tenantId },
+  )
+  return profile?.id ?? null
+}
+
 export const customerReferenceReader = {
   resolveCustomerSnapshot,
   resolveAddressSnapshot,
   loadExampleCustomers,
   loadExampleAddresses,
   loadExampleContacts,
+  resolvePersonProfileIdForEntity,
 }
 
-export type CustomerReferenceReader = typeof customerReferenceReader
+export type CustomerReferenceReader = Omit<typeof customerReferenceReader, 'resolvePersonProfileIdForEntity'> & {
+  resolvePersonProfileIdForEntity?: typeof resolvePersonProfileIdForEntity
+}
 export type ExampleCustomer = Awaited<ReturnType<typeof loadExampleCustomers>>[number]
 export type ExampleCustomerAddress = Awaited<ReturnType<typeof loadExampleAddresses>>[number]
 export type ExampleCustomerContact = Awaited<ReturnType<typeof loadExampleContacts>>[number]

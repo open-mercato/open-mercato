@@ -1,0 +1,123 @@
+---
+title: Quote view tracking and Save as PDF
+description: See when and for how long customers read a sent quote, keep the recording privacy-friendly, and let customers save a branded PDF.
+sidebar_label: Quote view tracking
+---
+
+When you send a quote by email, the customer opens it through a public link. Open Mercato can record **when** and **for how long** that page is read, and the customer can **save the quote as a PDF** with your organization's name and logo.
+
+:::note Not legal advice
+Recording how an external person reads a document is personal data and can fall under the ePrivacy rules (Art. 5(3)) and the GDPR. Your organization is the controller and decides whether and how to record. This page describes what the software does; it is not legal advice.
+:::
+
+## Turn recording on
+
+Go to **Sales → Configuration** and open **Quote customer experience**. Changing the recording, retention and privacy policy settings requires `sales.settings.manage` and `sales.quote_views.manage` (by default only the **admin** role). Users without `sales.quote_views.manage` see those settings read-only but can still change the portal links switch.
+
+| Setting | What it does |
+|---|---|
+| **Record customer views of quotes** | **Off** (default): nothing is recorded. **Notice with objection**: visits are recorded while a notice is shown, and the customer can object. **Ask for consent first**: nothing is recorded until the customer clicks **Allow**. Choose consent mode when you serve visitors in the EU without a documented exemption. |
+| **Your privacy policy (https)** | Optional. Linked from the notice the customer sees. Only `https://` addresses are accepted. |
+| **Keep view data for (days)** | 30–1095 days, default 180. Older visits are deleted automatically. |
+
+| **Send portal links to customers with a portal account** | Off by default. When on, the quote email links to the customer portal instead of the public quote link, when the conditions under [Portal links in quote emails](#portal-links-in-quote-emails) hold. Changing only this switch needs `sales.settings.manage`. |
+
+Switching recording **off** stops new visits and updates immediately. Existing data stays until the retention period removes it.
+
+Settings are saved per organization. Choose a single organization in the organization switcher before editing them.
+
+## What is recorded
+
+A **visit** is one page load of the quote that reached at least 3 seconds of active reading. For each visit Open Mercato stores:
+
+- when the visit started and when it was last seen;
+- **active time**: time while the page was visible and someone interacted with it (scrolling, typing, pointer or touch) in the last 30 seconds; opening or returning to the page counts as interaction;
+- **tab time**: time while the page was visible, also without interaction;
+- how far down the quote was scrolled;
+- whether the print dialog was opened (shown as **Print opened**; the browser does not say whether the PDF was actually saved);
+- the mode the visit was recorded under (notice or consent).
+
+It does **not** store the IP address, the browser or device, the referring page, cookies or browser storage. The public link is anonymous: a visit means "someone with the link", never a named person. Link scanners, crawlers and automated browsers are not recorded.
+
+## What the customer sees
+
+When recording is on, the quote page shows a short bar at the bottom: "{Organization} collects view statistics for this quote to follow up on it." A **Details** link opens the full text with the retention period and your privacy policy.
+
+- **Notice with objection**: the bar has **OK** (hides the bar for this visit) and **Don't record visits of this quote**. The objection is stored on the server and stops recording of that quote on later opens too. The current visit is deleted.
+- **Ask for consent first**: the bar has **Allow** and **Don't allow**, with the same size and style. Nothing is sent before **Allow**. A refusal is not stored, so the question is asked again on the next open.
+
+After a choice the bar shrinks to a line such as **View statistics: on — Change**. From there the customer can stop recording at any time (**Stop recording** in consent mode), which deletes the current visit and stores an objection. The notice is never printed.
+
+## Customer views tab
+
+Open a sent quote and choose the **Customer views** tab (requires `sales.quote_views.view`; granted to the **employee** role by default). After the customer accepts the quote, the same history appears under the resulting order.
+
+- KPIs: visits, total active time (with total tab time), deepest scroll, print opened, first and last view.
+- **Viewing now** appears while someone is actively reading; the tab refreshes about every 20 seconds while it is shown.
+- One row per visit with start time, active and tab time, scroll depth, print and channel.
+
+An empty tab reads "No recorded views yet", never "not opened": many readers are not recorded (see the limits below).
+
+### Objections and erasure
+
+- If the customer objected, the tab says so. A user with `sales.quote_views.manage` and `sales.quotes.manage` can click **Allow recording again**, which removes the objection. Do this only when the customer asks for it.
+- To answer a data-subject request, a user with `sales.quote_views.manage` and `sales.quotes.manage` (or `sales.orders.manage` on an order) can click **Delete view data**. All visits of that document are deleted permanently and the action is written to the audit log. Deleting view data does not by itself stop recording: if the customer still has the quote open, or opens it again later, a new visit can be recorded. Recording stops only when the customer objected (**Don't record visits of this quote** or **Stop recording**). Erasure keeps stored objections, so a customer who objected stays excluded.
+- Deleting the customer (person or company) also deletes the visits of their quotes and orders. Restoring the customer with undo does not bring the visits back.
+
+## Accuracy limits
+
+Viewing times are estimates:
+
+- If the tab is closed abruptly (crash, the phone suspends the browser, lost connection), up to 10 seconds of active time, or up to 60 seconds of idle tab time, may be missing.
+- Reading for more than 30 seconds without any interaction counts as tab time, not active time.
+- Two open tabs produce two visits whose times overlap; the summary adds them up.
+- Depending on the browser and operating system, a window covered by another app, or open on a second monitor, can still count as visible, so tab time can be higher than real reading time.
+- Not recorded: visits shorter than 3 seconds, visitors without JavaScript, visitors who declined in consent mode, and visitors who objected.
+- **Your own previews**: opening the link in a browser where you are signed in to Open Mercato with access to the quote's organization is not recorded. Opening the link on **another device or browser** (for example your phone) counts as a customer visit.
+
+## Save as PDF
+
+The quote page has a **Save as PDF** button. It opens the browser's print dialog with a print layout: the buttons and the notice are hidden, every page keeps top and bottom margins, and the browser's own header and footer (which would print the page address) are switched off. Choose "Save as PDF" as the printer. Pressing Ctrl/Cmd+P gives the same result. If you change the page margins in the print dialog, some browsers print their header and footer again.
+
+### Logo on quotes
+
+The document header shows your organization's name and logo. The logo is shown only when it is set in **Directory → Branding** as a public `https://` address. A logo uploaded as a file stays private and is not shown to customers, and plain `http://` addresses are never used. The customer's browser loads an external logo directly from its host each time the quote is opened.
+
+## Quotes in the customer portal
+
+When the customer portal is enabled, customers find their quotes under **Quotes** in the portal navigation (`/{orgSlug}/portal/quotes`, requires the portal feature `portal.quotes.view`). The list shows the number, the sent date, the validity, the total and a status badge, newest first. Opening a quote shows the same document as the public link, with **Save as PDF** and, when the quote can still be accepted, **Accept quote**.
+
+### Who sees which quote
+
+A portal user sees only sent quotes addressed to them:
+
+- quotes of a person customer linked to that portal user;
+- quotes of their company where they are the quote's contact person;
+- quotes of their company that were sent to their email address.
+
+Colleagues at the same company do not see each other's quotes. A company quote without a contact that was sent before this feature existed stays hidden until it is sent again.
+
+### Accepting in the portal
+
+**Accept quote** opens a confirmation (Ctrl/Cmd+Enter confirms, Escape cancels) and requires the portal feature `portal.quotes.accept` (granted to the **buyer** customer role by default; existing tenants run `yarn mercato customer_accounts sync-customer-role-acls`). After acceptance the page says "Quote accepted. Your order number is …" and links back to the quote list. Accepting converts the quote into an order, so **accepted quotes leave the portal quote list**.
+
+### View statistics in the portal
+
+Portal visits follow the same recording mode as the public link. The bar adds "(linked to your customer account)" and the Details text adds "Your visits are linked to your customer account." A portal visit records the portal user's name and appears in the **Customer views** tab with the channel **Customer portal**. An objection made in the portal applies to that portal user only; an objection made through the public link also stops portal recording of that quote.
+
+Deleting a portal user deletes their portal visits and objections. Deleting the linked customer person or company deletes their visits as well.
+
+## Portal links in quote emails
+
+With **Send portal links to customers with a portal account** switched on, **Send to customer** emails a link to the quote in the portal ("Open in customer portal", with the line "Sign in as … to view and accept this quote.") instead of the public link. This happens only when all of these hold:
+
+- the tenant has the customer portal enabled and your organization has a portal address (a custom domain or an organization slug);
+- the recipient email belongs to an active portal user of your organization who can sign in with a password: verified email and no active lock;
+- the quote is addressed to that portal user (see [Who sees which quote](#who-sees-which-quote));
+- the portal user holds both `portal.quotes.view` and `portal.quotes.accept`.
+
+Otherwise the email carries the public link, as before. After sending, the confirmation reads "Quote sent via the customer portal." when the portal link was used. Copies (Cc) never carry a link. A portal email carries no public link, and sending still invalidates public links from earlier sends.
+
+### Signing in from the email
+
+A customer who opens the portal link while signed out is sent to the portal sign-in page. After signing in **with a password**, they land on the quote they opened. Only portal-internal paths are accepted as the return target; anything else lands on the portal dashboard. Signing in with a magic link always lands on the dashboard.

@@ -3,6 +3,7 @@ import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/s
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { SalesOrder, SalesQuote, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
@@ -30,6 +31,17 @@ const mockEm: Record<string, jest.Mock> = {
   transactional: jest.fn().mockImplementation(async (callback: (trx: any) => Promise<unknown>) => callback(mockEm)),
   getKysely: jest.fn(() => createSalesDocumentLockKyselyFixture('quote-lock')),
 }
+
+jest.mock('../../lib/quoteViewTracking', () => ({
+  ...jest.requireActual('../../lib/quoteViewTracking'),
+  loadPublicViewTracking: jest.fn(async ({ controllerName }: { controllerName: string }) => ({
+    mode: 'off',
+    controllerName,
+    privacyPolicyUrl: null,
+    retentionDays: 180,
+    objected: false,
+  })),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -250,7 +262,7 @@ describe('quote send + accept flow', () => {
       const res = await sendQuote(makeRequest(requestBody))
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ ok: true })
+      expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
       expect(quote.metadata).toEqual({
         customerEmail: 'buyer@example.com',
         note: 'keep me',
@@ -292,7 +304,7 @@ describe('quote send + accept flow', () => {
         const res = await sendQuote(makeRequest(requestBody))
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toEqual({ ok: true })
+        expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
         expect(quote.status).toBe('sent')
         expect((await sentMails()).map((mail) => mail.to)).toContain('accounting@example.com')
         expect(mockReportError).toHaveBeenCalledTimes(1)
@@ -330,7 +342,7 @@ describe('quote send + accept flow', () => {
         const res = await sendQuote(makeRequest(requestBody))
 
         expect(res.status).toBe(200)
-        expect(await res.json()).toEqual({ ok: true })
+        expect(await res.json()).toEqual({ ok: true, linkTarget: 'public' })
         expect(quote.status).toBe('sent')
         expect(mockReportError).toHaveBeenCalledTimes(1)
         expect((await sentMails()).map((mail) => mail.to)).toContain('accounting@example.com')
@@ -605,8 +617,16 @@ describe('quote send + accept flow', () => {
     expect(quote.status).toBe('confirmed')
     expect(mockCommandBus.execute).toHaveBeenCalledWith(
       'sales.quotes.convert_to_order',
-      expect.objectContaining({ input: { quoteId: quote.id } })
+      expect.objectContaining({ input: { quoteId: quote.id, acceptance: { via: 'public_link' } } })
     )
+  })
+
+  test('accept passes an encryption outage through as a retryable 503', async () => {
+    mockEm.findOne.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+    const res = await acceptQuote(makeAcceptRequest({ token: '00000000-0000-4000-8000-000000000000' }))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('30')
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
   test('accept rejects cross-site browser POSTs', async () => {
@@ -674,17 +694,15 @@ describe('public view - tenant isolation (fix: cross-tenant auth returns 404)', 
     return new Request(`http://localhost/api/sales/quotes/public/${TOKEN}`)
   }
 
-  function makePublicCtx() {
-    return { params: { token: TOKEN } } as any
+  function makePublicCtx(auth: { tenantId: string } | null = null) {
+    return { params: { token: TOKEN }, auth } as never
   }
 
-  beforeEach(async () => {
+  beforeEach(() => {
     jest.clearAllMocks()
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.findOne.mockResolvedValue({ ...baseQuote })
     mockEm.find.mockResolvedValue([])
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
   })
 
   test('unauthenticated request returns quote (200)', async () => {
@@ -695,21 +713,24 @@ describe('public view - tenant isolation (fix: cross-tenant auth returns 404)', 
   })
 
   test('authenticated same-tenant request returns quote (200)', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: TENANT_ID })
-
-    const res = await getPublicQuote(makePublicReq(), makePublicCtx())
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: TENANT_ID }))
     expect(res.status).toBe(200)
   })
 
   test('authenticated cross-tenant request returns 404', async () => {
-    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: OTHER_TENANT_ID })
-
-    const res = await getPublicQuote(makePublicReq(), makePublicCtx())
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: OTHER_TENANT_ID }))
     expect(res.status).toBe(404)
     const body = await res.json()
     expect(body.error).toBeTruthy()
+  })
+
+  test('the dispatcher-resolved ctx.auth governs the guard, not the request credentials', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: TENANT_ID })
+
+    const res = await getPublicQuote(makePublicReq(), makePublicCtx({ tenantId: OTHER_TENANT_ID }))
+    expect(res.status).toBe(404)
+    expect(getAuthFromRequest).not.toHaveBeenCalled()
   })
 })
 

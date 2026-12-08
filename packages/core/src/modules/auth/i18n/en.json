@@ -353,6 +353,8 @@
   "auth.acl.features.sales.orders.manage": "Manage sales orders",
   "auth.acl.features.sales.orders.view": "View sales orders",
   "auth.acl.features.sales.payments.manage": "Manage order payments",
+  "auth.acl.features.sales.quote_views.manage": "Manage quote view tracking and erase view data",
+  "auth.acl.features.sales.quote_views.view": "View customer views of quotes and orders",
   "auth.acl.features.sales.quotes.manage": "Manage sales quotes",
   "auth.acl.features.sales.quotes.view": "View sales quotes",
   "auth.acl.features.sales.reopen": "Reopen CRM deals",

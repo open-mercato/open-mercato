@@ -18,12 +18,13 @@ import crypto from 'node:crypto'
 import { withScopedPayload } from '../../utils'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SalesQuote } from '../../../data/entities'
 import { quoteSendSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveStatusEntryIdByValue } from '../../../lib/statusHelpers'
 import { QuoteSentEmail, type QuoteSentEmailCopy } from '../../../emails/QuoteSentEmail'
+import { hashQuoteRecipientEmail, normalizeQuoteRecord, resolveQuoteEmail } from '../../../lib/quoteRecipient'
+import { resolveQuotePortalLink } from '../../../lib/quotePortalLink'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -72,15 +73,6 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
   }
 
   return { ctx }
-}
-
-function normalizeRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
-  if (typeof value !== 'string') return null
-  const parsed = parseDecryptedFieldValue(value)
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? parsed as Record<string, unknown>
-    : null
 }
 
 /** Lower-cased, de-duplicated CC list without the primary recipient (#8460). */
@@ -199,24 +191,6 @@ async function flushQuoteListCache(
   }
 }
 
-function resolveQuoteEmail(quote: SalesQuote): string | null {
-  const snapshot = normalizeRecord(quote.customerSnapshot)
-  const metadata = normalizeRecord(quote.metadata)
-  const contact = snapshot?.contact as Record<string, unknown> | undefined
-  const customer = snapshot?.customer as Record<string, unknown> | undefined
-  // The document's own "Send to" address is the user's explicit choice (#8459); the
-  // snapshot contact and the customer's primary e-mail are fallbacks for documents
-  // saved without one.
-  const candidate =
-    (typeof metadata?.customerEmail === 'string' && metadata.customerEmail.trim()) ||
-    (typeof contact?.email === 'string' && contact.email.trim()) ||
-    (typeof customer?.primaryEmail === 'string' && customer.primaryEmail.trim()) ||
-    null
-  if (!candidate) return null
-  const parsed = z.string().email().safeParse(candidate)
-  return parsed.success ? parsed.data : null
-}
-
 export async function POST(req: Request) {
   try {
     const { ctx } = await resolveRequestContext(req)
@@ -290,13 +264,14 @@ export async function POST(req: Request) {
       quote.validUntil = validUntil
       quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
       quote.sentAt = now
+      quote.sentToEmailHash = hashQuoteRecipientEmail(email)
       quote.status = 'sent'
       quote.statusEntryId = await resolveStatusEntryIdByValue(tx, {
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
         value: 'sent',
       })
-      quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
+      quote.metadata = { ...(normalizeQuoteRecord(quote.metadata) ?? {}), recipients: { cc } }
       quote.updatedAt = now
       tx.persist(quote)
     })
@@ -305,8 +280,11 @@ export async function POST(req: Request) {
     // the cache backend, and a failed delivery still leaves the list flush under way.
     const listCacheFlush = flushQuoteListCache(ctx.container, quote)
 
+    const portalLink = await resolveQuotePortalLink({ container: ctx.container, quote, recipientEmail: email })
+    const linkTarget: 'portal' | 'public' = portalLink ? 'portal' : 'public'
     const appUrl = process.env.APP_URL || ''
-    const url = appUrl ? `${appUrl.replace(/\/$/, '')}/quote/${rawAcceptanceToken}` : `/quote/${rawAcceptanceToken}`
+    const publicUrl = appUrl ? `${appUrl.replace(/\/$/, '')}/quote/${rawAcceptanceToken}` : `/quote/${rawAcceptanceToken}`
+    const url = portalLink?.url ?? publicUrl
 
     const locale = await detectLocale()
     const validUntilFormatted = validUntil.toLocaleDateString(locale, {
@@ -328,13 +306,24 @@ export async function POST(req: Request) {
     }
 
     const subject = translate('sales.quotes.email.subject', 'Quote {quoteNumber}', { quoteNumber: quote.quoteNumber })
+    const recipientCopy: QuoteSentEmailCopy = portalLink
+      ? {
+          ...copy,
+          cta: translate('sales.quotes.email.ctaPortal', 'Open in customer portal'),
+          signInHint: translate(
+            'sales.quotes.email.signInHint',
+            'Sign in as {recipientEmail} to view and accept this quote.',
+            { recipientEmail: email },
+          ),
+        }
+      : copy
 
     // Side effect after commit: an email failure must not roll back the send state.
     try {
       await sendEmail({
         to: email,
         subject,
-        react: QuoteSentEmail({ url, copy }),
+        react: QuoteSentEmail({ url, copy: recipientCopy }),
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
         delivery: 'sync',
@@ -361,7 +350,7 @@ export async function POST(req: Request) {
 
     await guardResult.runAfterSuccess()
 
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, linkTarget })
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
@@ -387,7 +376,11 @@ export const openApi: OpenApiRouteDoc = {
         schema: quoteSendSchema,
       },
       responses: [
-        { status: 200, description: 'Email queued', schema: z.object({ ok: z.literal(true) }) },
+        {
+          status: 200,
+          description: 'Email queued. linkTarget tells whether the recipient got a customer portal link or the public token link.',
+          schema: z.object({ ok: z.literal(true), linkTarget: z.enum(['portal', 'public']) }),
+        },
         { status: 400, description: 'Invalid send request or email delivery failed after saving the quote', schema: z.object({ error: z.string(), quoteSent: z.literal(true).optional() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },

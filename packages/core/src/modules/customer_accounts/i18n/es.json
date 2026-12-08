@@ -137,6 +137,8 @@
   "customer_accounts.admin.portalFeatures.profile.edit.description": "Permite editar el nombre visible y otros ajustes del perfil",
   "customer_accounts.admin.portalFeatures.profile.view": "Ver perfil",
   "customer_accounts.admin.portalFeatures.profile.view.description": "Permite ver la información del propio perfil y los detalles de la cuenta",
+  "customer_accounts.admin.portalFeatures.quotes.accept": "Aceptar cotizaciones",
+  "customer_accounts.admin.portalFeatures.quotes.accept.description": "Permite aceptar las cotizaciones recibidas, lo que las convierte en pedidos",
   "customer_accounts.admin.portalFeatures.quotes.request": "Solicitar presupuestos",
   "customer_accounts.admin.portalFeatures.quotes.request.description": "Permite solicitar nuevos presupuestos a la empresa",
   "customer_accounts.admin.portalFeatures.quotes.view": "Ver presupuestos",

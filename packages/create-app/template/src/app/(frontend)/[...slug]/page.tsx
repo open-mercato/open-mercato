@@ -11,6 +11,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { buildPortalLoginHref, extractPortalReturnTo } from '@open-mercato/core/modules/portal/lib/returnTo'
 import type { Metadata } from 'next'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveLocalizedTitleMetadata } from '@/lib/metadata'
@@ -72,7 +73,7 @@ async function renderSiteCatchAll({ params }: FrontendParams) {
     const segments = pathname.split('/').filter(Boolean)
     const orgSlug = segments[0] ?? ''
     if (!customerAuth) {
-      redirect(`/${orgSlug}/portal/login`)
+      redirect(buildPortalLoginHref(orgSlug, extractPortalReturnTo(pathname, orgSlug)))
     }
     await ensureServerBootstrap()
     const portalContainer = await createRequestContainer()

@@ -1278,3 +1278,147 @@ export type DocumentAddressUpdateInput = z.infer<typeof documentAddressUpdateSch
 export type DocumentAddressDeleteInput = z.infer<typeof documentAddressDeleteSchema>
 export type QuoteSendInput = z.infer<typeof quoteSendSchema>
 export type QuoteAcceptInput = z.infer<typeof quoteAcceptSchema>
+
+export const QUOTE_VIEW_TRACKING_MODES = ['off', 'notice', 'consent'] as const
+export const QUOTE_VIEW_RETENTION_MIN_DAYS = 30
+export const QUOTE_VIEW_RETENTION_MAX_DAYS = 1095
+export const QUOTE_VIEW_RETENTION_DEFAULT_DAYS = 180
+export const QUOTE_VIEW_START_COUNTER_CAP_SECONDS = 3600
+export const QUOTE_VIEW_PULSE_COUNTER_MAX_SECONDS = 86400
+export const QUOTE_VIEW_SECRET_LENGTH = 43
+export const QUOTE_CUSTOMER_PRIVACY_URL_MAX_LENGTH = 2048
+export const QUOTE_CUSTOMER_PRIVACY_URL_INVALID_KEY = 'sales.settings.quoteCustomer.errors.privacyPolicyUrl'
+
+const quoteViewStartCounter = z
+  .number()
+  .int()
+  .min(0)
+  .transform((value) => Math.min(value, QUOTE_VIEW_START_COUNTER_CAP_SECONDS))
+
+const quoteViewPulseCounter = z.number().int().min(0).max(QUOTE_VIEW_PULSE_COUNTER_MAX_SECONDS)
+
+const quoteViewScrollPercent = z.number().int().min(0).max(100)
+
+export const quoteViewTrackingModeSchema = z.enum(QUOTE_VIEW_TRACKING_MODES)
+
+export const quoteViewStartSchema = z.object({
+  token: z.string().uuid(),
+  activeSeconds: quoteViewStartCounter,
+  tabSeconds: quoteViewStartCounter,
+  maxScrollPercent: quoteViewScrollPercent,
+  consent: z.literal(true).optional(),
+  printed: z.literal(true).optional(),
+  webdriver: z.boolean().optional(),
+})
+
+export const quoteViewPulseSchema = z.object({
+  secret: z.string().length(QUOTE_VIEW_SECRET_LENGTH),
+  activeSeconds: quoteViewPulseCounter,
+  tabSeconds: quoteViewPulseCounter,
+  maxScrollPercent: quoteViewScrollPercent,
+  printed: z.literal(true).optional(),
+})
+
+export const quoteViewDiscardSchema = z.object({
+  secret: z.string().length(QUOTE_VIEW_SECRET_LENGTH),
+})
+
+export const quoteViewObjectionSchema = z.object({
+  token: z.string().uuid(),
+})
+
+export const portalQuoteViewStartSchema = quoteViewStartSchema.omit({ token: true })
+
+export const portalQuoteViewObjectionSchema = z.object({})
+
+export const PORTAL_QUOTE_LIST_MAX_PAGE_SIZE = 50
+
+export const portalQuoteListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(PORTAL_QUOTE_LIST_MAX_PAGE_SIZE).default(20),
+})
+
+export const portalQuoteIdParamsSchema = z.object({
+  id: z.string().uuid(),
+})
+
+export const quoteAcceptanceSourceSchema = z.object({
+  via: z.enum(['public_link', 'portal']),
+  customerUserId: z.string().uuid().optional(),
+})
+
+export const quoteViewIdParamSchema = z.string().uuid()
+
+const quoteViewPageQuery = {
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+}
+
+export const quoteViewDocumentKindSchema = z.enum(['quote', 'order'])
+
+export const quoteViewDocumentQuerySchema = z.object({
+  documentKind: quoteViewDocumentKindSchema,
+  documentId: z.string().uuid(),
+  ...quoteViewPageQuery,
+})
+
+export const quoteViewAccessQuerySchema = z.object({
+  customerUserId: z.string().uuid(),
+  ...quoteViewPageQuery,
+})
+
+export const quoteViewListQuerySchema = z.union([quoteViewDocumentQuerySchema, quoteViewAccessQuerySchema])
+
+export const quoteViewEraseQuerySchema = z.object({
+  documentKind: quoteViewDocumentKindSchema,
+  documentId: z.string().uuid(),
+})
+
+export const quoteViewObjectionsDeleteQuerySchema = z.object({
+  documentKind: z.literal('quote'),
+  documentId: z.string().uuid(),
+})
+
+const privacyPolicyUrlSchema = z
+  .string()
+  .trim()
+  .max(QUOTE_CUSTOMER_PRIVACY_URL_MAX_LENGTH, QUOTE_CUSTOMER_PRIVACY_URL_INVALID_KEY)
+  .refine((value) => {
+    try {
+      const parsed = new URL(value)
+      return parsed.protocol === 'https:' && parsed.hostname.length > 0 && !parsed.username && !parsed.password
+    } catch {
+      return false
+    }
+  }, QUOTE_CUSTOMER_PRIVACY_URL_INVALID_KEY)
+
+const quoteCustomerSettingsFields = {
+  trackingMode: quoteViewTrackingModeSchema,
+  retentionDays: z.coerce.number().int().min(QUOTE_VIEW_RETENTION_MIN_DAYS).max(QUOTE_VIEW_RETENTION_MAX_DAYS),
+  privacyPolicyUrl: z
+    .preprocess(
+      (value) => (typeof value === 'string' && value.trim().length === 0 ? null : value),
+      privacyPolicyUrlSchema.nullable().optional(),
+    )
+    .transform((value) => value ?? null),
+}
+
+export const quoteCustomerSettingsUpdateSchema = z.object({
+  ...quoteCustomerSettingsFields,
+  portalLinksEnabled: z.boolean().optional(),
+})
+
+export const quoteCustomerSettingsSaveSchema = scoped.extend({
+  ...quoteCustomerSettingsFields,
+  portalLinksEnabled: z.boolean().optional(),
+})
+
+export type QuoteViewStartInput = z.infer<typeof quoteViewStartSchema>
+export type PortalQuoteViewStartInput = z.infer<typeof portalQuoteViewStartSchema>
+export type PortalQuoteListQuery = z.infer<typeof portalQuoteListQuerySchema>
+export type QuoteAcceptanceSource = z.infer<typeof quoteAcceptanceSourceSchema>
+export type QuoteViewPulseInput = z.infer<typeof quoteViewPulseSchema>
+export type QuoteViewDocumentQuery = z.infer<typeof quoteViewDocumentQuerySchema>
+export type QuoteViewAccessQuery = z.infer<typeof quoteViewAccessQuerySchema>
+export type QuoteCustomerSettingsUpdateInput = z.infer<typeof quoteCustomerSettingsUpdateSchema>
+export type QuoteCustomerSettingsSaveInput = z.infer<typeof quoteCustomerSettingsSaveSchema>

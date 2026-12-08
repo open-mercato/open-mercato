@@ -3827,7 +3827,7 @@ export default function SalesDocumentDetailPage({
     setSending(true)
     try {
       await runMutationWithContext(async () => {
-        const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
+        const call = await apiCall<{ quoteSent?: boolean; linkTarget?: 'portal' | 'public' }>('/api/sales/quotes/send', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -3839,7 +3839,12 @@ export default function SalesDocumentDetailPage({
           await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
         }
         if (call.ok) {
-          flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+          flash(
+            call.result?.linkTarget === 'portal'
+              ? t('sales.quotes.send.sentViaPortal', 'Quote sent via the customer portal.')
+              : t('sales.quotes.send.success', 'Quote sent.'),
+            'success',
+          )
         } else {
           flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
         }

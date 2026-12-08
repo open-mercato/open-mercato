@@ -1,49 +1,34 @@
 "use client"
 
 import * as React from 'react'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { SearchX } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { QuoteDocumentView, type QuoteDocumentData } from '../../../components/quote-document/QuoteDocumentView'
+import { QuoteViewTrackingNotice } from '../../../components/quote-view-tracking/QuoteViewTrackingNotice'
+import { useQuoteViewTracker } from '../../../components/quote-view-tracking/useQuoteViewTracker'
+import type {
+  QuoteViewTrackingBlock,
+  QuoteViewTrackingRefetchResult,
+} from '../../../components/quote-view-tracking/types'
 
 const logger = createLogger('sales')
 
-type PublicQuoteResponse = {
-  quote: {
-    quoteNumber: string
-    currencyCode: string
-    validFrom: string | null
-    validUntil: string | null
-    status: string | null
-    subtotalNetAmount: string
-    subtotalGrossAmount: string
-    discountTotalAmount: string
-    taxTotalAmount: string
-    grandTotalNetAmount: string
-    grandTotalGrossAmount: string
-  }
-  lines: Array<{
-    lineNumber: number | null
-    kind: string
-    name: string | null
-    description: string | null
-    quantity: string
-    quantityUnit: string | null
-    normalizedQuantity: string
-    normalizedUnit: string | null
-    unitPriceReference?: {
-      referenceUnitCode?: string | null
-      referenceUnit?: string | null
-      grossPerReference?: string | null
-      netPerReference?: string | null
-    } | null
-    currencyCode: string
-    totalGrossAmount: string
-  }>
-  isExpired: boolean
+const QUOTE_VIEWS_URL = '/api/sales/quote-views'
+const QUOTE_VIEW_OBJECTIONS_URL = '/api/sales/quote-views/objections'
+
+type PublicQuoteResponse = QuoteDocumentData & {
+  viewTracking?: QuoteViewTrackingBlock | null
+}
+
+function formatDate(value: string | null): string | null {
+  if (!value) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString()
 }
 
 export default function QuotePublicPage({ params }: { params: { token: string } }) {
@@ -53,6 +38,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
   const [accepting, setAccepting] = React.useState(false)
   const [data, setData] = React.useState<PublicQuoteResponse | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const [acceptError, setAcceptError] = React.useState<string | null>(null)
   const [acceptedOrder, setAcceptedOrder] = React.useState<{ orderId: string; orderNumber: string } | null>(null)
 
   React.useEffect(() => {
@@ -81,10 +67,32 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
     }
   }, [token, t])
 
+  const refetchViewTracking = React.useCallback(async (): Promise<QuoteViewTrackingRefetchResult> => {
+    if (!token) return { status: 'invalid' }
+    const call = await apiCall<PublicQuoteResponse>(`/api/sales/quotes/public/${token}`, {
+      method: 'GET',
+      referrerPolicy: 'no-referrer',
+    })
+    if (call.status === 404) return { status: 'invalid' }
+    if (!call.ok || !call.result?.viewTracking) return { status: 'error' }
+    return { status: 'ok', viewTracking: call.result.viewTracking }
+  }, [token])
+
+  const trackerBody = React.useMemo(() => ({ token }), [token])
+  const tracker = useQuoteViewTracker({
+    viewTracking: data?.viewTracking ?? null,
+    startUrl: QUOTE_VIEWS_URL,
+    startBody: trackerBody,
+    objectionUrl: QUOTE_VIEW_OBJECTIONS_URL,
+    objectionBody: trackerBody,
+    refetchViewTracking,
+    enabled: Boolean(token && data && !acceptedOrder),
+  })
+
   const handleAccept = React.useCallback(async () => {
     if (!token) return
     setAccepting(true)
-    setError(null)
+    setAcceptError(null)
     try {
       const call = await apiCallOrThrow<{ orderId: string; orderNumber: string }>(`/api/sales/quotes/accept`, {
         method: 'POST',
@@ -94,7 +102,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
       setAcceptedOrder(call.result ?? null)
     } catch (err) {
       logger.error('sales.quotes.accept', { err })
-      setError(t('sales.quotes.public.acceptFailed'))
+      setAcceptError(t('sales.quotes.public.acceptFailed'))
     } finally {
       setAccepting(false)
     }
@@ -104,7 +112,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
     return (
       <main className="mx-auto max-w-3xl p-6">
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Spinner className="h-4 w-4 animate-spin" />
+          <Spinner className="size-4 animate-spin" />
           {t('sales.quotes.public.loading')}
         </p>
       </main>
@@ -113,12 +121,12 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
 
   if (error || !data) {
     return (
-      <main className="mx-auto max-w-3xl p-6 space-y-2">
+      <main className="mx-auto max-w-3xl space-y-2 p-6">
         <h1 className="text-2xl font-semibold">{t('sales.quotes.public.pageTitle')}</h1>
         <EmptyState
           variant="subtle"
           size="lg"
-          icon={<SearchX className="h-6 w-6" aria-hidden />}
+          icon={<SearchX className="size-6" aria-hidden />}
           title={error ?? t('sales.quotes.public.notFound')}
         />
       </main>
@@ -127,107 +135,41 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
 
   if (acceptedOrder) {
     return (
-      <main className="mx-auto max-w-3xl p-6 space-y-2">
+      <main className="mx-auto max-w-3xl space-y-2 p-6">
         <h1 className="text-2xl font-semibold">{t('sales.quotes.public.acceptedTitle')}</h1>
         <p className="text-sm text-muted-foreground">{t('sales.quotes.public.acceptedMessage', { orderNumber: acceptedOrder.orderNumber })}</p>
       </main>
     )
   }
 
+  const validUntil = formatDate(data.quote.validUntil)
+  const acceptNote = validUntil
+    ? t('sales.quotes.public.tracking.printValidUntil', 'Valid until {{date}}. Accept online via the link in your email.', { date: validUntil })
+    : t('sales.quotes.public.printAcceptHint', 'Accept online via the link in your email.')
+  const expiredNote = validUntil
+    ? t('sales.quotes.public.printExpired', 'This quote expired on {{date}}.', { date: validUntil })
+    : t('sales.quotes.public.expired')
+  const printNote = data.isExpired ? expiredNote : acceptNote
+  const showsNotice = Boolean(tracker.viewTracking && tracker.viewTracking.mode !== 'off') || tracker.linkInvalid
+
   return (
-    <main className="mx-auto max-w-3xl p-6 space-y-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold">{t('sales.quotes.public.pageTitle')} {data.quote.quoteNumber}</h1>
-        <p className="text-sm text-muted-foreground">
-          {data.quote.validUntil ? t('sales.quotes.public.validUntil', { date: new Date(data.quote.validUntil).toLocaleDateString() }) : t('sales.quotes.public.noValidityDate')}
-        </p>
-      </header>
-
-      {data.isExpired ? (
-        <section className="rounded-lg border p-4">
-          <p className="font-medium">{t('sales.quotes.public.expired')}</p>
-          <p className="text-sm text-muted-foreground">{t('sales.quotes.public.expiredMessage')}</p>
-        </section>
-      ) : null}
-
-      <section className="rounded-lg border p-4 space-y-3">
-        <h2 className="font-medium">{t('sales.quotes.public.items')}</h2>
-        <div className="space-y-2">
-          {data.lines.map((line) => (
-            <div key={`${line.lineNumber ?? 'x'}-${line.name ?? ''}`} className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p className="font-medium truncate">{line.name ?? t('sales.quotes.public.item')}</p>
-                {line.description ? <p className="text-sm text-muted-foreground">{line.description}</p> : null}
-                <p className="text-sm text-muted-foreground">
-                  {t('sales.quotes.public.qty', { quantity: line.quantity })}
-                  {line.quantityUnit ? ` ${line.quantityUnit}` : ''}
-                </p>
-                {line.normalizedUnit && (line.normalizedUnit !== line.quantityUnit || line.normalizedQuantity !== line.quantity) ? (
-                  <p className="text-xs text-muted-foreground">
-                    {line.normalizedQuantity} {line.normalizedUnit}
-                  </p>
-                ) : null}
-                {(line.unitPriceReference?.grossPerReference || line.unitPriceReference?.netPerReference) ? (
-                  <p className="text-xs text-muted-foreground">
-                    {(line.unitPriceReference?.grossPerReference ?? line.unitPriceReference?.netPerReference) ?? ''}{' '}
-                    {line.currencyCode}{' '}
-                    {t('sales.quotes.public.perReferenceUnit', 'per 1 {{unit}}', {
-                      unit:
-                        line.unitPriceReference?.referenceUnitCode ??
-                        line.unitPriceReference?.referenceUnit ??
-                        t('sales.quotes.public.defaultUnit', 'unit'),
-                    })}
-                  </p>
-                ) : null}
-              </div>
-              <div className="text-right text-sm">
-                <p>
-                  {line.totalGrossAmount} {line.currencyCode}
-                </p>
-              </div>
+    <>
+      <main className={showsNotice ? 'mx-auto max-w-3xl space-y-6 p-6 pb-40' : 'mx-auto max-w-3xl space-y-6 p-6'}>
+        <QuoteDocumentView
+          data={data}
+          printNote={printNote}
+          actions={!data.isExpired ? (
+            <div className="space-y-2">
+              <Button type="button" onClick={() => void handleAccept()} disabled={accepting}>
+                {accepting ? <Spinner className="mr-2 size-4 animate-spin" /> : null}
+                {t('sales.quotes.public.acceptButton')}
+              </Button>
+              {acceptError ? <p className="text-sm text-status-error-text">{acceptError}</p> : null}
             </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="rounded-lg border p-4 space-y-2">
-        <h2 className="font-medium">{t('sales.quotes.public.totals')}</h2>
-        <div className="flex items-center justify-between text-sm">
-          <span>{t('sales.quotes.public.subtotalGross')}</span>
-          <span>
-            {data.quote.subtotalGrossAmount} {data.quote.currencyCode}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-sm">
-          <span>{t('sales.quotes.public.discount')}</span>
-          <span>
-            {data.quote.discountTotalAmount} {data.quote.currencyCode}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-sm">
-          <span>{t('sales.quotes.public.tax')}</span>
-          <span>
-            {data.quote.taxTotalAmount} {data.quote.currencyCode}
-          </span>
-        </div>
-        <div className="flex items-center justify-between font-medium">
-          <span>{t('sales.quotes.public.total')}</span>
-          <span>
-            {data.quote.grandTotalGrossAmount} {data.quote.currencyCode}
-          </span>
-        </div>
-      </section>
-
-      {!data.isExpired ? (
-        <div className="space-y-2">
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
-          <Button onClick={() => void handleAccept()} disabled={accepting}>
-            {accepting ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-            {t('sales.quotes.public.acceptButton')}
-          </Button>
-        </div>
-      ) : null}
-    </main>
+          ) : null}
+        />
+      </main>
+      <QuoteViewTrackingNotice tracker={tracker} channel="public_link" />
+    </>
   )
 }
-

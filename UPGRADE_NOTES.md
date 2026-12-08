@@ -1,5 +1,25 @@
 # Upgrade Notes
 
+## Sales quote view tracking and printable quotes
+
+Sales adds optional view tracking for the public quote link and a printable quote page. Tracking is off for every organization until an admin turns it on under Sales configuration, so behavior is unchanged after the upgrade. The release ships one `sales` migration that adds the `sales_quote_customer_settings`, `sales_quote_views` and `sales_quote_view_objections` tables and backfills the encryption map for `sales:sales_quote_view`.
+
+- **ACL features.** `sales.quote_views.view` (granted to `employee` by default) and `sales.quote_views.manage` (covered by `admin`'s `sales.*`; not granted to `employee`). Existing tenants run `yarn mercato auth sync-role-acls` to receive the new default grants.
+- **Retention schedule.** The daily retention job (queue `sales-quote-view-retention`) is registered as a system schedule when the sales defaults are seeded and every time an admin saves the quote customer settings. It needs the `scheduler` module; without it, retention still runs when the settings are saved and once a day on tracking traffic. Installs that enabled tracking before upgrading to a release that registers the schedule re-save the settings once.
+- **Organization logo on customer documents.** Quotes show the organization logo only when it is set in Branding as an absolute public `https:` URL outside `/api/attachments/...`. A logo uploaded as a file stays private and is not shown to customers.
+- **Rate limits.** The public tracking routes use the optional `RATE_LIMIT_SALES_QUOTE_VIEW_*` variables documented in `apps/mercato/.env.example`. Per-IP limits apply only when `RATE_LIMIT_TRUST_PROXY_DEPTH` is at least 1.
+
+### Portal quote pages and portal links in quote emails
+
+The same release adds customer portal quote pages and, as an opt-in, portal links in quote emails. It ships a second `sales` migration that adds the nullable `sales_quotes.sent_to_email_hash` column and its index.
+
+- **Portal "Quotes" entry.** Portal users whose role holds `portal.quotes.view` (the default `buyer` role) see a new "Quotes" entry in the customer portal. Revoke `portal.quotes.view` from a customer role to hide it.
+- **Which quotes a portal user sees.** A quote is listed only when it is addressed to the user: the user is the person customer, the contact of a company quote, or the company quote was sent to the user's email address. Colleagues at the same company do not see each other's quotes. Company quotes without a contact become visible to their recipient from the first send after the upgrade, because the send now stores a keyed hash of the recipient address; re-send older open quotes to make them visible.
+- **Accepting in the portal.** Accepting needs the new portal feature `portal.quotes.accept`, granted to the default `buyer` role (`portal_admin` already holds `portal.*`). Existing tenants run `yarn mercato customer_accounts sync-customer-role-acls` to receive it.
+- **Portal links in quote emails (opt-in).** "Send portal links to customers with a portal account" in the quote customer settings is off by default, so every quote email keeps its public token link. With it on, a recipient who can sign in to the portal with a password, holds `portal.quotes.view` and `portal.quotes.accept`, and to whom the quote is addressed receives a portal link instead of the token link. Every other recipient keeps the public link. Production installs need `PLATFORM_PORTAL_BASE_URL` for portal links. `POST /api/sales/quotes/send` now also returns `linkTarget: 'portal' | 'public'`.
+- **Deleting a portal user** deletes that user's portal quote visits and objections.
+- **Rate limit.** Portal acceptance uses the optional `RATE_LIMIT_SALES_QUOTES_PORTAL_ACCEPT_*` variables documented in `apps/mercato/.env.example`.
+
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 
 No database migration.

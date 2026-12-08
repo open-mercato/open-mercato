@@ -12,8 +12,11 @@ import {
   SalesQuoteLine,
   SalesQuoteAdjustment,
 } from "../../../../data/entities";
-import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
-import { getAuthFromRequest } from "@open-mercato/shared/lib/auth/server";
+import { Organization } from "@open-mercato/core/modules/directory/data/entities";
+import { resolveDocumentLogoUrl } from "@open-mercato/core/modules/directory/lib/documentLogo";
+import { serializePublicQuote } from "../../../../lib/publicQuoteSerializer";
+import { loadPublicViewTracking } from "../../../../lib/quoteViewTracking";
+import { quoteViewCrudErrorJson, quoteViewEncryptionUnavailableResponse, quoteViewRouteAuth, type QuoteViewRouteContext } from "../../../../lib/quoteViewRoutes";
 import { isForeignTenantActor } from "../../../../lib/publicQuoteTenantScope";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -23,11 +26,13 @@ const paramsSchema = z.object({
   token: z.string().uuid(),
 });
 
+const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
+
 export const metadata = {
   GET: { requireAuth: false },
 };
 
-export async function GET(req: Request, ctx: { params: { token: string } }) {
+export async function GET(req: Request, ctx: QuoteViewRouteContext & { params: { token: string } }) {
   try {
     const { token } = paramsSchema.parse(ctx.params ?? {});
     const container = await createRequestContainer();
@@ -42,16 +47,12 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }
 
-    const auth = await getAuthFromRequest(req);
+    const auth = quoteViewRouteAuth(ctx);
     if (isForeignTenantActor(auth, quote.tenantId)) {
       throw notFound(translate("sales.quotes.public.notFound", "Quote not found."));
     }
 
-    const now = new Date();
-    const isExpired =
-      !!quote.validUntil && quote.validUntil.getTime() < now.getTime();
-
-    const [lines, adjustments] = await Promise.all([
+    const [lines, adjustments, organization] = await Promise.all([
       findWithDecryption(
         em,
         SalesQuoteLine,
@@ -64,85 +65,54 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
         { quote: quote.id, organizationId: quote.organizationId, tenantId: quote.tenantId },
         { orderBy: { position: "asc" } },
       ),
+      findOneWithDecryption(
+        em,
+        Organization,
+        { id: quote.organizationId, tenant: quote.tenantId, deletedAt: null },
+        {},
+        { tenantId: quote.tenantId, organizationId: quote.organizationId },
+      ),
     ]);
 
-    return NextResponse.json({
-      quote: {
-        quoteNumber: quote.quoteNumber,
-        currencyCode: quote.currencyCode,
-        validFrom: quote.validFrom?.toISOString() ?? null,
-        validUntil: quote.validUntil?.toISOString() ?? null,
-        status: quote.status ?? null,
-        subtotalNetAmount: quote.subtotalNetAmount,
-        subtotalGrossAmount: quote.subtotalGrossAmount,
-        discountTotalAmount: quote.discountTotalAmount,
-        taxTotalAmount: quote.taxTotalAmount,
-        grandTotalNetAmount: quote.grandTotalNetAmount,
-        grandTotalGrossAmount: quote.grandTotalGrossAmount,
+    const sellerName = organization?.name?.trim() ?? "";
+    const [loadedViewTracking, logoUrl] = await Promise.all([
+      loadPublicViewTracking({
+        em,
+        request: req,
+        auth,
+        quote: { id: quote.id, tenantId: quote.tenantId, organizationId: quote.organizationId },
+        controllerName: sellerName,
+        container,
+      }),
+      organization
+        ? resolveDocumentLogoUrl(em, quote.organizationId, { tenantId: quote.tenantId, organization })
+        : Promise.resolve(null),
+    ]);
+    const viewTracking = sellerName ? loadedViewTracking : { ...loadedViewTracking, mode: "off" as const };
+
+    return NextResponse.json(
+      {
+        ...serializePublicQuote({ quote, lines, adjustments }),
+        viewTracking,
+        seller: {
+          name: sellerName,
+          logoUrl,
+          logoPreserveAspectRatio: organization?.logoPreserveAspectRatio ?? false,
+        },
       },
-      lines: lines.map((line) => ({
-        lineNumber: line.lineNumber ?? null,
-        kind: line.kind,
-        name: line.name ?? null,
-        description: line.description ?? null,
-        quantity: line.quantity,
-        quantityUnit: canonicalizeUnitCode(line.quantityUnit) ?? null,
-        normalizedQuantity: line.normalizedQuantity ?? line.quantity,
-        normalizedUnit:
-          canonicalizeUnitCode(line.normalizedUnit ?? line.quantityUnit) ??
-          null,
-        uomSnapshot: line.uomSnapshot
-          ? {
-              baseUnitCode: line.uomSnapshot.baseUnitCode ?? null,
-              enteredUnitCode: line.uomSnapshot.enteredUnitCode ?? null,
-            }
-          : null,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        discountAmount: line.discountAmount,
-        discountPercent: line.discountPercent,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: line.totalNetAmount,
-        totalGrossAmount: line.totalGrossAmount,
-        unitPriceReference: (() => {
-          if (!line.uomSnapshot) return null;
-          const ref = line.uomSnapshot.unitPriceReference;
-          if (!ref) return null;
-          return {
-            enabled: ref.enabled ?? null,
-            referenceUnitCode: ref.referenceUnitCode ?? null,
-            baseQuantity: ref.baseQuantity ?? null,
-            grossPerReference: ref.grossPerReference ?? null,
-            netPerReference: ref.netPerReference ?? null,
-          };
-        })(),
-      })),
-      adjustments: adjustments.map((adj) => ({
-        scope: adj.scope,
-        kind: adj.kind,
-        label: adj.label ?? adj.code ?? null,
-        rate: adj.rate,
-        amountNet: adj.amountNet,
-        amountGross: adj.amountGross,
-        currencyCode: adj.currencyCode ?? null,
-        position: adj.position ?? null,
-        quoteLineId: adj.quoteLine?.id ?? null,
-      })),
-      isExpired,
-    });
+      { headers: NO_STORE_HEADERS },
+    );
   } catch (err) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status });
-    }
     const { translate } = await resolveTranslations();
+    const unavailable = quoteViewEncryptionUnavailableResponse(err, translate, "sales.quotes_public_encryption_unavailable");
+    if (unavailable) return unavailable;
+    if (isCrudHttpError(err)) return quoteViewCrudErrorJson(err, translate);
     logger.error('sales.quotes.public failed', { err });
     return NextResponse.json(
       {
         error: translate("sales.quotes.public.failed", "Failed to load quote."),
       },
-      { status: 400 },
+      { status: 400, headers: NO_STORE_HEADERS },
     );
   }
 }
@@ -213,6 +183,18 @@ const publicQuoteResponseSchema = z.object({
     }),
   ),
   isExpired: z.boolean(),
+  viewTracking: z.object({
+    mode: z.enum(["off", "notice", "consent"]),
+    controllerName: z.string(),
+    privacyPolicyUrl: z.string().nullable(),
+    retentionDays: z.number().int(),
+    objected: z.boolean(),
+  }),
+  seller: z.object({
+    name: z.string(),
+    logoUrl: z.string().nullable(),
+    logoPreserveAspectRatio: z.boolean(),
+  }),
 });
 
 export const openApi: OpenApiRouteDoc = {

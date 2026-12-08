@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
+import { eraseQuoteViewsForCustomer } from '@open-mercato/core/modules/sales/lib/quoteViewErasure'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -22,19 +24,24 @@ export default async function handle(
   const em = ctx.resolve<EntityManager>('em')
 
   try {
-    await Promise.all([
-      em.nativeUpdate(
-        SalesOrder,
-        { customerEntityId: entityId, tenantId },
-        { customerEntityId: null },
-      ),
-      em.nativeUpdate(
-        SalesQuote,
-        { customerEntityId: entityId, tenantId },
-        { customerEntityId: null },
-      ),
-    ])
+    await em.transactional(async (tx) => {
+      await eraseQuoteViewsForCustomer(tx, { tenantId, customerEntityId: entityId })
+      await Promise.all([
+        tx.nativeUpdate(
+          SalesOrder,
+          { customerEntityId: entityId, tenantId },
+          { customerEntityId: null },
+        ),
+        tx.nativeUpdate(
+          SalesQuote,
+          { customerEntityId: entityId, tenantId },
+          { customerEntityId: null },
+        ),
+      ])
+    })
   } catch (err) {
-    logger.error('sales.reconcile-on-company-delete Failed to null customerEntityId on sales documents', { err })
+    logger.error('sales.reconcile-on-company-delete Failed to erase quote views and null customerEntityId on sales documents', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.reconcile_company_delete_failed' })
+    throw err
   }
 }

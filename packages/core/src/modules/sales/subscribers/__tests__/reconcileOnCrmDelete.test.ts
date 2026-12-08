@@ -10,7 +10,17 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
   return { createLogger: jest.fn(() => mocked) }
 })
 
+const eraseOrder: string[] = []
+
+jest.mock('@open-mercato/core/modules/sales/lib/quoteViewErasure', () => ({
+  eraseQuoteViewsForCustomer: jest.fn(async () => {
+    eraseOrder.push('erase')
+    return 0
+  }),
+}))
+
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { eraseQuoteViewsForCustomer } from '@open-mercato/core/modules/sales/lib/quoteViewErasure'
 import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
 import reconcileOnCustomerDelete, { metadata as personMeta } from '@open-mercato/core/modules/sales/subscribers/reconcileOnCustomerDelete'
 import reconcileOnCompanyDelete, { metadata as companyMeta } from '@open-mercato/core/modules/sales/subscribers/reconcileOnCompanyDelete'
@@ -20,12 +30,14 @@ type NativeUpdateCall = { entity: unknown; where: Record<string, unknown>; data:
 
 function makeEm() {
   const calls: NativeUpdateCall[] = []
-  const em = {
+  const em: Record<string, unknown> = {
     nativeUpdate: async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      eraseOrder.push('update')
       calls.push({ entity, where, data })
       return 1
     },
   }
+  em.transactional = async (callback: (tx: unknown) => Promise<unknown>) => callback(em)
   return { em, calls }
 }
 
@@ -34,6 +46,11 @@ function makeCtx(em: unknown) {
 }
 
 describe('sales reconcile subscribers on CRM delete', () => {
+  beforeEach(() => {
+    eraseOrder.length = 0
+    ;(eraseQuoteViewsForCustomer as jest.Mock).mockClear()
+  })
+
   test('person subscriber is persistent and wires to customers.person.deleted', () => {
     expect(personMeta.event).toBe('customers.person.deleted')
     expect(personMeta.persistent).toBe(true)
@@ -118,6 +135,50 @@ describe('sales reconcile subscribers on CRM delete', () => {
     expect(billingQuote?.data).toEqual({ billingAddressId: null })
     expect(shippingQuote?.where).toEqual({ shippingAddressId: addressId, tenantId })
     expect(shippingQuote?.data).toEqual({ shippingAddressId: null })
+  })
+
+  test('person delete erases quote views before nulling references, in one transaction', async () => {
+    const { em } = makeEm()
+    const entityId = '00000000-0000-0000-0000-000000000001'
+    const profileId = '00000000-0000-0000-0000-000000000009'
+    const tenantId = '00000000-0000-0000-0000-000000000002'
+    await reconcileOnCustomerDelete({ entityId, id: profileId, tenantId }, makeCtx(em))
+    expect(eraseOrder).toEqual(['erase', 'update', 'update'])
+    expect(eraseQuoteViewsForCustomer).toHaveBeenCalledWith(em, {
+      tenantId,
+      customerEntityId: entityId,
+      personProfileId: profileId,
+    })
+  })
+
+  test('person delete without a distinct profile id erases by entity only', async () => {
+    const { em } = makeEm()
+    const legacyId = '00000000-0000-0000-0000-000000000003'
+    await reconcileOnCustomerDelete({ id: legacyId, tenantId: 'tenant-1' }, makeCtx(em))
+    expect(eraseQuoteViewsForCustomer).toHaveBeenCalledWith(em, {
+      tenantId: 'tenant-1',
+      customerEntityId: legacyId,
+      personProfileId: null,
+    })
+  })
+
+  test('company delete erases quote views before nulling references', async () => {
+    const { em } = makeEm()
+    await reconcileOnCompanyDelete({ entityId: 'company-1', tenantId: 'tenant-1' }, makeCtx(em))
+    expect(eraseOrder).toEqual(['erase', 'update', 'update'])
+    expect(eraseQuoteViewsForCustomer).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', customerEntityId: 'company-1' })
+  })
+
+  test('person and company deletes rethrow so the persistent subscriber is retried', async () => {
+    const { em } = makeEm()
+    ;(eraseQuoteViewsForCustomer as jest.Mock).mockRejectedValueOnce(new Error('db down'))
+    await expect(
+      reconcileOnCustomerDelete({ entityId: 'person-1', tenantId: 'tenant-1' }, makeCtx(em)),
+    ).rejects.toThrow('db down')
+    ;(eraseQuoteViewsForCustomer as jest.Mock).mockRejectedValueOnce(new Error('db down'))
+    await expect(
+      reconcileOnCompanyDelete({ entityId: 'company-1', tenantId: 'tenant-1' }, makeCtx(em)),
+    ).rejects.toThrow('db down')
   })
 
   test('address delete is a no-op when id or tenantId missing', async () => {

@@ -353,6 +353,8 @@
   "auth.acl.features.sales.orders.manage": "Manage sales orders",
   "auth.acl.features.sales.orders.view": "View sales orders",
   "auth.acl.features.sales.payments.manage": "Manage order payments",
+  "auth.acl.features.sales.quote_views.manage": "견적 조회 기록 관리 및 조회 데이터 삭제",
+  "auth.acl.features.sales.quote_views.view": "고객의 견적 및 주문 조회 내역 보기",
   "auth.acl.features.sales.quotes.manage": "Manage sales quotes",
   "auth.acl.features.sales.quotes.view": "View sales quotes",
   "auth.acl.features.sales.reopen": "CRM 거래 재개",

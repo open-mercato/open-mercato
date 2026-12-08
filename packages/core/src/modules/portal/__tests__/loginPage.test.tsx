@@ -16,6 +16,18 @@ jest.mock('@open-mercato/ui/portal/PortalContext', () => ({
   usePortalContext: () => portalContextState,
 }))
 
+const navigateWithPageReloadMock = jest.fn()
+const searchParamsState: { value: URLSearchParams } = { value: new URLSearchParams() }
+
+jest.mock('next/navigation', () => ({
+  useSearchParams: () => searchParamsState.value,
+}))
+
+jest.mock('@open-mercato/core/modules/portal/lib/navigation', () => ({
+  navigateWithPageReload: (...args: unknown[]) => navigateWithPageReloadMock(...args),
+  replaceWithPageReload: jest.fn(),
+}))
+
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({
   InjectionSpot: () => null,
 }))
@@ -29,6 +41,7 @@ import PortalLoginPage from '../frontend/[orgSlug]/portal/login/page'
 describe('PortalLoginPage', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    searchParamsState.value = new URLSearchParams()
     portalContextState.tenant = { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null }
   })
 
@@ -100,4 +113,33 @@ describe('PortalLoginPage', () => {
 
     await findByText(/login failed/i)
   })
+
+  async function signIn(orgSlug = 'acme') {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    const { getByLabelText, getByRole } = renderWithProviders(<PortalLoginPage params={{ orgSlug }} />)
+    fireEvent.change(getByLabelText(/email/i), { target: { value: 'u@example.com' } })
+    fireEvent.change(getByLabelText(/^password$/i), { target: { value: 'pw12345' } })
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: /sign in/i }))
+    })
+    await waitFor(() => expect(navigateWithPageReloadMock).toHaveBeenCalledTimes(1))
+    return navigateWithPageReloadMock.mock.calls[0][0]
+  }
+
+  it('lands on the dashboard after a password login without returnTo', async () => {
+    await expect(signIn()).resolves.toBe('/acme/portal/dashboard')
+  })
+
+  it('lands on the portal page named by a safe returnTo after a password login', async () => {
+    searchParamsState.value = new URLSearchParams({ returnTo: '/quotes/q-1' })
+    await expect(signIn()).resolves.toBe('/acme/portal/quotes/q-1')
+  })
+
+  it.each(['//evil.example', '/\\evil.example', 'https://evil.example', '/../evil', '/%2F%2Fevil.example', '/login'])(
+    'lands on the dashboard for the malicious returnTo %s',
+    async (returnTo) => {
+      searchParamsState.value = new URLSearchParams({ returnTo })
+      await expect(signIn()).resolves.toBe('/acme/portal/dashboard')
+    },
+  )
 })
