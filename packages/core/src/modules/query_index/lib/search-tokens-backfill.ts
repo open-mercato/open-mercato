@@ -985,7 +985,11 @@ export async function getSearchTokensStatus(
       ${tenantFilter}
       group by tenant_id, key_version
       order by tenant_id nulls first, key_version asc
-    `.execute(db).catch(() => ({ rows: [] }))
+    `.execute(db).catch((err) => {
+      logger.warn('Failed to read search_tokens key version counts', { err, table: keyVersionTable, tenantId: options?.tenantId })
+      reportTelemetryError(err, { module: 'query_index', code: 'query_index.status_key_versions_failed' })
+      return { rows: [] }
+    })
 
     for (const row of versionResult.rows) {
       keyVersions.push({

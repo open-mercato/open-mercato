@@ -1239,6 +1239,10 @@ const searchTokensStatus: ModuleCli = {
     const args = parseArgs(rest)
     const tenantArg = stringOption(args, 'tenant', 'tenantId')
     const jsonOutput = flagEnabled(args, 'json')
+    if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
+      console.error(`Invalid --tenant UUID: ${tenantArg}`)
+      return
+    }
     const tenantId = tenantArg === 'null' ? null : tenantArg
 
     const container = await createRequestContainer()

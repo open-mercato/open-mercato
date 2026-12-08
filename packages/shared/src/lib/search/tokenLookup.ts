@@ -97,8 +97,8 @@ export type FindEntityIdsBySearchTokensAcrossSourcesInput = {
 }
 
 function assertValidSqlIdentifier(identifier: string, label: string): string {
-  if (!SQL_IDENTIFIER_RE.test(identifier)) {
-    throw new Error(`[internal] Invalid SQL identifier for ${label}: ${identifier}`)
+  if (typeof identifier !== 'string' || !SQL_IDENTIFIER_RE.test(identifier)) {
+    throw new Error(`[internal] Invalid SQL identifier for ${label}: ${String(identifier)}`)
   }
   return identifier
 }

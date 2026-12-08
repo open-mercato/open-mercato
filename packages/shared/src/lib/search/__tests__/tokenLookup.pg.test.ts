@@ -378,6 +378,9 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
   const USER_A = randomUUID()
   const USER_B = randomUUID()
   const USER_GLOBAL = randomUUID()
+  const USER_C_MAPPED = randomUUID()
+  const ALIAS_A = randomUUID()
+  const ALIAS_C = randomUUID()
 
   beforeAll(async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
@@ -424,11 +427,28 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
         on search_tokens (tenant_id, token_hash, entity_type, field, organization_id)
         include (entity_id)
     `.execute(db)
+    await sql`
+      create table user_aliases (
+        id uuid primary key,
+        user_id uuid not null,
+        tenant_id uuid,
+        organization_id uuid,
+        deleted_at timestamptz(6)
+      )
+    `.execute(db)
 
     const userTypeId = await ensureSearchTokenEntityTypeId(db, 'auth:user')
-    const fieldIds = await ensureSearchTokenFieldIds(db, ['email', 'name'])
+    const aliasTypeId = await ensureSearchTokenEntityTypeId(db, 'auth:user_alias')
+    const fieldIds = await ensureSearchTokenFieldIds(db, ['email', 'name', 'alias'])
 
-    async function seedCompact(entityId: string, tenantId: string | null, orgId: string | null, field: string, text: string) {
+    async function seedCompact(
+      entityTypeId: number,
+      entityId: string,
+      tenantId: string | null,
+      orgId: string | null,
+      field: string,
+      text: string,
+    ) {
       const key = await resolveSearchTokenWriteKey({ tenantId })
       const { tokens } = tokenizeIndexField(text, config, { enablePartials: true })
       const fieldId = fieldIds.get(field)!
@@ -439,7 +459,7 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
           tenant_id: tenantId,
           organization_id: orgId,
           entity_id: entityId,
-          entity_type: userTypeId,
+          entity_type: entityTypeId,
           field: fieldId,
           key_version: keyVersion,
         }
@@ -447,9 +467,18 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
       await db.insertInto('search_tokens').values(rows).execute()
     }
 
-    await seedCompact(USER_A, TENANT_A, ORG_A, 'name', 'Əli Alpha')
-    await seedCompact(USER_B, TENANT_B, null, 'name', 'Əli Beta')
-    await seedCompact(USER_GLOBAL, null, null, 'name', 'Əli Global')
+    await seedCompact(userTypeId, USER_A, TENANT_A, ORG_A, 'name', 'Əli Alpha')
+    await seedCompact(userTypeId, USER_B, TENANT_B, null, 'name', 'Əli Beta')
+    await seedCompact(userTypeId, USER_GLOBAL, null, null, 'name', 'Əli Global')
+    await db
+      .insertInto('user_aliases')
+      .values([
+        { id: ALIAS_A, user_id: USER_A, tenant_id: TENANT_A, organization_id: ORG_A, deleted_at: null },
+        { id: ALIAS_C, user_id: USER_C_MAPPED, tenant_id: TENANT_B, organization_id: null, deleted_at: null },
+      ])
+      .execute()
+    await seedCompact(aliasTypeId, ALIAS_A, TENANT_A, ORG_A, 'alias', 'ShadowTag')
+    await seedCompact(aliasTypeId, ALIAS_C, TENANT_B, null, 'alias', 'Əli Mapped')
   })
 
   afterAll(async () => {
@@ -496,17 +525,53 @@ describePostgres('compact_v2 tokenLookup cross-source, superadmin VALUES+IS NULL
     })
     expect(nullTenant).toEqual({ matched: true, ids: [USER_GLOBAL] })
 
-    // Multi-source cross-tenant superadmin lookup (`scope: {}`) must also find all tenants + null tenant
+    // Multi-source cross-tenant superadmin lookup (`scope: {}`) must execute the UNION ALL + unnest + mapToEntityIds branch
     const acrossSources = await findEntityIdsBySearchTokensAcrossSources({
       db,
-      sources: [{ entityType: 'auth:user', fields: ['name'] }],
+      sources: [
+        { entityType: 'auth:user', fields: ['name'] },
+        {
+          entityType: 'auth:user_alias',
+          fields: ['alias'],
+          mapToEntityIds: {
+            table: 'user_aliases',
+            sourceColumn: 'id',
+            targetColumn: 'user_id',
+            tenantColumn: 'tenant_id',
+            organizationColumn: 'organization_id',
+          },
+        },
+      ],
       query: 'Eli',
       scope: {},
       config,
     })
     expect(acrossSources.matched).toBe(true)
     if (acrossSources.matched) {
-      expect([...acrossSources.ids].sort()).toEqual([USER_A, USER_B, USER_GLOBAL].sort())
+      expect([...acrossSources.ids].sort()).toEqual([USER_A, USER_B, USER_GLOBAL, USER_C_MAPPED].sort())
     }
+
+    // Cross-source multi-word match where word 1 is on auth:user and word 2 is on mapped auth:user_alias
+    const crossSourceWords = await findEntityIdsBySearchTokensAcrossSources({
+      db,
+      sources: [
+        { entityType: 'auth:user', fields: ['name'] },
+        {
+          entityType: 'auth:user_alias',
+          fields: ['alias'],
+          mapToEntityIds: {
+            table: 'user_aliases',
+            sourceColumn: 'id',
+            targetColumn: 'user_id',
+            tenantColumn: 'tenant_id',
+            organizationColumn: 'organization_id',
+          },
+        },
+      ],
+      query: 'Eli ShadowTag',
+      scope: {},
+      config,
+    })
+    expect(crossSourceWords).toEqual({ matched: true, ids: [USER_A] })
   })
 })
