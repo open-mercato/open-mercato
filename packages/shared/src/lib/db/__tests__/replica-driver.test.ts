@@ -1,0 +1,398 @@
+import { EventEmitter } from 'node:events'
+import { Configuration } from '@mikro-orm/core'
+import { PostgreSqlConnection } from '@mikro-orm/postgresql'
+import {
+  createReplicaAwareDriver,
+  instrumentReplicaPool,
+  ReplicaHealth,
+  ReplicaPostgreSqlConnection,
+  type ReplicaAwarePostgreSqlDriver,
+} from '../replica-driver'
+import {
+  hasRoutedReadsInScope,
+  registerReadReplicaRouter,
+  replicaFallbackReason,
+  resolveReadRoute,
+  tagReplicaFailure,
+  withReadReplica,
+} from '../read-routing'
+
+type Clock = { now: number }
+
+function createDriver(replicaCount: number, clock: Clock, overrides: { maxLagMs?: number } = {}): ReplicaAwarePostgreSqlDriver {
+  const Driver = createReplicaAwareDriver({
+    sources: new Set(['api']),
+    failureCooldownMs: 1_000,
+    now: () => clock.now,
+    ...overrides,
+  })
+  const config = new Configuration({
+    driver: Driver,
+    clientUrl: 'postgresql://app@primary.internal:5432/mercato',
+    replicas: Array.from({ length: replicaCount }, (_, index) => ({
+      name: `replica:${index}`,
+      clientUrl: `postgresql://app@replica-${index}.internal:5432/mercato`,
+      driverOptions: { max: 2 },
+    })),
+    preferReadReplicas: true,
+  }, false)
+  return config.getDriver() as ReplicaAwarePostgreSqlDriver
+}
+
+function connectionError(code = 'ECONNREFUSED'): Error {
+  const error = Object.assign(new Error(`connect ${code}`), { code })
+  tagReplicaFailure(error, 'replica:0')
+  return error
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 5; index += 1) await Promise.resolve()
+}
+
+function inScope<T>(callback: () => Promise<T>): Promise<T> {
+  return withReadReplica(callback, { source: 'api' })
+}
+
+afterEach(() => {
+  jest.restoreAllMocks()
+  registerReadReplicaRouter(undefined)
+})
+
+describe('ReplicaAwarePostgreSqlDriver', () => {
+  test('builds one replica connection per configured URL, with its own pool options', () => {
+    const driver = createDriver(2, { now: 0 })
+    const replicas = driver.readReplicas()
+    expect(replicas).toHaveLength(2)
+    expect(replicas.every((replica) => replica instanceof ReplicaPostgreSqlConnection)).toBe(true)
+    expect(replicas.map((replica) => replica.health.id)).toEqual(['replica:0', 'replica:1'])
+    expect(replicas[1].primary).toBe(driver.getConnection('write'))
+  })
+
+  test('writes and reads outside a scope use the primary', async () => {
+    const driver = createDriver(2, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    await driver.connect()
+    const primary = driver.getConnection('write')
+    expect(driver.getConnection('read')).toBe(primary)
+    await inScope(async () => {
+      expect(driver.getConnection('write')).toBe(primary)
+      expect(driver.getConnection('read')).toBe(primary)
+    })
+  })
+
+  test('eligible reads rotate round-robin over healthy replicas', async () => {
+    const driver = createDriver(3, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    await driver.connect()
+    const [first, second, third] = driver.readReplicas()
+    await inScope(async () => {
+      expect([1, 2, 3, 4].map(() => driver.getConnection('read'))).toEqual([first, second, third, first])
+      expect(hasRoutedReadsInScope()).toBe(true)
+    })
+  })
+
+  test('a single replica is used directly and falls back while cooling down', async () => {
+    const clock = { now: 0 }
+    const driver = createDriver(1, clock)
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    await driver.connect()
+    const [replica] = driver.readReplicas()
+    const primary = driver.getConnection('write')
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(replica)
+      replica.health.reportFailure('connection', connectionError())
+      expect(driver.getConnection('read')).toBe(primary)
+    })
+  })
+
+  test('a sticky scope stays on the primary after the first write-connection request', async () => {
+    const driver = createDriver(2, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    await driver.connect()
+    const primary = driver.getConnection('write')
+    await inScope(async () => {
+      expect(driver.getConnection('read')).not.toBe(primary)
+      driver.getConnection('write')
+      expect(driver.getConnection('read')).toBe(primary)
+    })
+  })
+
+  test('driver.execute (native writes, em.execute) pins the scope to the primary', async () => {
+    const driver = createDriver(2, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    jest.spyOn(PostgreSqlConnection.prototype, 'execute').mockResolvedValue({ affectedRows: 1 } as never)
+    await driver.connect()
+    await inScope(async () => {
+      await driver.execute('insert into t values (1)', [], 'run')
+      expect(resolveReadRoute().reason).toBe('sticky')
+    })
+  })
+
+  test('with every replica out of rotation reads use the primary', async () => {
+    const driver = createDriver(2, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    await driver.connect()
+    for (const replica of driver.readReplicas()) replica.health.reportFailure('connection', connectionError())
+    await inScope(async () => {
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'unhealthy' })
+      expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
+    })
+  })
+
+  test('a replica that fails to connect at boot does not fail connect and starts out of rotation', async () => {
+    const driver = createDriver(2, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockImplementation(async function (this: PostgreSqlConnection) {
+      if (this instanceof ReplicaPostgreSqlConnection && this.health.id === 'replica:0') throw connectionError()
+    })
+    await expect(driver.connect()).resolves.toBe(driver.getConnection('write'))
+    const [down, up] = driver.readReplicas()
+    expect(down.health.status).toBe('cooling')
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(up)
+      expect(driver.getConnection('read')).toBe(up)
+    })
+  })
+
+  test('a replica statement that fails for a connection reason is retried on the primary', async () => {
+    const driver = createDriver(1, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    const execute = jest.spyOn(PostgreSqlConnection.prototype, 'execute').mockImplementation(async function (this: PostgreSqlConnection) {
+      if (this instanceof ReplicaPostgreSqlConnection) {
+        const error = connectionError()
+        this.health.reportFailure('connection', error)
+        throw error
+      }
+      return [{ id: 'from-primary' }] as never
+    })
+    await driver.connect()
+    await inScope(async () => {
+      const connection = driver.getConnection('read')
+      expect(connection).toBeInstanceOf(ReplicaPostgreSqlConnection)
+      await expect(connection.execute('select 1')).resolves.toEqual([{ id: 'from-primary' }])
+      expect(driver.getConnection('read')).toBe(driver.getConnection('write'))
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  test('a read-only rejection on a replica retries on the primary and pins the scope', async () => {
+    const driver = createDriver(1, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    jest.spyOn(PostgreSqlConnection.prototype, 'execute').mockImplementation(async function (this: PostgreSqlConnection) {
+      if (this instanceof ReplicaPostgreSqlConnection) {
+        const error = Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' })
+        tagReplicaFailure(error, 'replica:0')
+        throw error
+      }
+      return { affectedRows: 1 } as never
+    })
+    await driver.connect()
+    await inScope(async () => {
+      await expect(driver.getConnection('read').execute('update t set a = 1', [], 'run')).resolves.toEqual({ affectedRows: 1 })
+      expect(resolveReadRoute().reason).toBe('sticky')
+      expect(driver.readReplicas()[0].health.status).toBe('healthy')
+    })
+  })
+
+  test('SQL errors on a replica are not retried and do not affect health', async () => {
+    const driver = createDriver(1, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    const execute = jest.spyOn(PostgreSqlConnection.prototype, 'execute').mockImplementation(async () => {
+      const error = Object.assign(new Error('relation "nope" does not exist'), { code: '42P01' })
+      tagReplicaFailure(error, 'replica:0')
+      throw error
+    })
+    await driver.connect()
+    await inScope(async () => {
+      await expect(driver.getConnection('read').execute('select * from nope')).rejects.toThrow('does not exist')
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(driver.readReplicas()[0].health.status).toBe('healthy')
+  })
+
+  test('close unregisters the router', async () => {
+    const driver = createDriver(1, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+    await driver.connect()
+    await driver.close(true)
+    await inScope(async () => {
+      expect(resolveReadRoute()).toEqual({ target: 'primary', reason: 'ineligible' })
+    })
+  })
+})
+
+describe('ReplicaHealth', () => {
+  test('half-open recovery needs one successful probe and a failed probe restarts the cooldown', async () => {
+    const clock = { now: 0 }
+    const ping = jest.fn<Promise<void>, []>()
+    const health = new ReplicaHealth('replica:0', 1_000, () => clock.now, ping)
+    health.reportFailure('connection', connectionError())
+    expect(health.isAvailable()).toBe(false)
+    expect(ping).not.toHaveBeenCalled()
+
+    clock.now = 1_000
+    ping.mockRejectedValueOnce(connectionError())
+    expect(health.isAvailable()).toBe(false)
+    await flush()
+    expect(ping).toHaveBeenCalledTimes(1)
+    expect(health.status).toBe('cooling')
+
+    clock.now = 1_500
+    expect(health.isAvailable()).toBe(false)
+    expect(ping).toHaveBeenCalledTimes(1)
+
+    clock.now = 2_000
+    ping.mockResolvedValueOnce(undefined)
+    expect(health.isAvailable()).toBe(false)
+    await flush()
+    expect(health.status).toBe('healthy')
+    expect(health.isAvailable()).toBe(true)
+  })
+
+  test('concurrent availability checks start one probe', async () => {
+    const clock = { now: 0 }
+    let release!: () => void
+    const ping = jest.fn(() => new Promise<void>((resolve) => { release = resolve }))
+    const health = new ReplicaHealth('replica:0', 100, () => clock.now, ping)
+    health.reportFailure('connection', connectionError())
+    clock.now = 100
+    health.isAvailable()
+    health.isAvailable()
+    health.isAvailable()
+    expect(ping).toHaveBeenCalledTimes(1)
+    release()
+    await flush()
+    expect(health.isAvailable()).toBe(true)
+  })
+
+  test('a recovery conflict opens the breaker only when it repeats within the cooldown', () => {
+    const clock = { now: 0 }
+    const health = new ReplicaHealth('replica:0', 1_000, () => clock.now, async () => undefined)
+    health.reportFailure('recovery-conflict', new Error('conflict with recovery'))
+    expect(health.isAvailable()).toBe(true)
+    clock.now = 2_000
+    health.reportFailure('recovery-conflict', new Error('conflict with recovery'))
+    expect(health.isAvailable()).toBe(true)
+    clock.now = 2_500
+    health.reportFailure('recovery-conflict', new Error('conflict with recovery'))
+    expect(health.isAvailable()).toBe(false)
+  })
+
+  test('a pending verification runs before the ping, and a non-connection failure disables the replica', async () => {
+    const clock = { now: 0 }
+    const ping = jest.fn(async () => undefined)
+    const health = new ReplicaHealth('replica:0', 100, () => clock.now, ping)
+    health.reportFailure('connection', connectionError())
+    health.requireVerification(async () => { throw new Error('[internal] tenant boundary role check failed') })
+    clock.now = 100
+    health.isAvailable()
+    await flush()
+    expect(ping).not.toHaveBeenCalled()
+    expect(health.status).toBe('disabled')
+    clock.now = 10_000
+    expect(health.isAvailable()).toBe(false)
+  })
+
+  test('lag above the limit takes the replica out until it recovers', () => {
+    const health = new ReplicaHealth('replica:0', 100, () => 0, async () => undefined)
+    health.setLag(50, 100)
+    expect(health.isAvailable()).toBe(true)
+    health.setLag(250, 100)
+    expect(health.isAvailable()).toBe(false)
+    health.setLag(0, 100)
+    expect(health.isAvailable()).toBe(true)
+  })
+})
+
+describe('replica lag probe', () => {
+  test('marks a lagging replica out of rotation', async () => {
+    const driver = createDriver(2, { now: 0 }, { maxLagMs: 100 })
+    const [lagging, fresh] = driver.readReplicas()
+    jest.spyOn(lagging, 'readLagMs').mockResolvedValue(5_000)
+    jest.spyOn(fresh, 'readLagMs').mockResolvedValue(10)
+    await driver.probeLag(100)
+    expect(lagging.health.isAvailable()).toBe(false)
+    expect(lagging.health.currentLagMs).toBe(5_000)
+    expect(fresh.health.isAvailable()).toBe(true)
+  })
+
+  test('disables itself when the lag functions are unavailable (Aurora)', async () => {
+    const driver = createDriver(1, { now: 0 }, { maxLagMs: 100 })
+    const [replica] = driver.readReplicas()
+    const readLag = jest.spyOn(replica, 'readLagMs')
+      .mockRejectedValueOnce(Object.assign(new Error('function pg_last_wal_receive_lsn() does not exist'), { code: '42883' }))
+    await driver.probeLag(100)
+    await driver.probeLag(100)
+    expect(readLag).toHaveBeenCalledTimes(1)
+    expect(replica.health.isAvailable()).toBe(true)
+  })
+
+  test('a connection failure during the lag probe keeps the probe enabled', async () => {
+    const driver = createDriver(1, { now: 0 }, { maxLagMs: 100 })
+    const [replica] = driver.readReplicas()
+    const readLag = jest.spyOn(replica, 'readLagMs')
+      .mockRejectedValueOnce(connectionError())
+      .mockResolvedValueOnce(500)
+    await driver.probeLag(100)
+    await driver.probeLag(100)
+    expect(readLag).toHaveBeenCalledTimes(2)
+    expect(replica.health.isAvailable()).toBe(false)
+  })
+})
+
+describe('instrumentReplicaPool', () => {
+  function createPool() {
+    const pool = Object.assign(new EventEmitter(), {
+      connect: jest.fn<Promise<unknown>, unknown[]>(),
+    })
+    return pool
+  }
+
+  test('tags and counts connection failures on acquire', async () => {
+    const pool = createPool()
+    const health = new ReplicaHealth('replica:3', 1_000, () => 0, async () => undefined)
+    pool.connect.mockRejectedValueOnce(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+    instrumentReplicaPool(pool as never, health)
+    const failure = await (pool.connect as () => Promise<unknown>)().catch((error: unknown) => error)
+    expect(replicaFallbackReason(failure)).toBe('connection')
+    expect(health.status).toBe('cooling')
+  })
+
+  test('tags statement errors on clients, in promise and callback form, without affecting health for SQL errors', async () => {
+    const pool = createPool()
+    const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
+    instrumentReplicaPool(pool as never, health)
+    const sqlError = Object.assign(new Error('syntax error'), { code: '42601' })
+    const client = Object.assign(new EventEmitter(), {
+      query: jest.fn((...args: unknown[]) => {
+        const callback = args[args.length - 1]
+        if (typeof callback === 'function') {
+          callback(Object.assign(new Error('Connection terminated unexpectedly'), {}))
+          return undefined
+        }
+        return Promise.reject(sqlError)
+      }),
+    })
+    pool.emit('connect', client)
+    const rejected = await (client.query as (sql: string) => Promise<unknown>)('select').catch((error: unknown) => error)
+    expect(rejected).toBe(sqlError)
+    expect(replicaFallbackReason(rejected)).toBeNull()
+    expect(health.status).toBe('healthy')
+
+    const callbackError = await new Promise<unknown>((resolve) => {
+      (client.query as (sql: string, cb: (error: unknown) => void) => void)('select', resolve)
+    })
+    expect(replicaFallbackReason(callbackError)).toBe('connection')
+    expect(health.status).toBe('cooling')
+  })
+
+  test('passes submittables (cursors) through untouched', () => {
+    const pool = createPool()
+    const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
+    instrumentReplicaPool(pool as never, health)
+    const cursor = { submit: () => undefined }
+    const client = Object.assign(new EventEmitter(), { query: jest.fn((value: unknown) => value) })
+    pool.emit('connect', client)
+    expect((client.query as (value: unknown) => unknown)(cursor)).toBe(cursor)
+  })
+})
