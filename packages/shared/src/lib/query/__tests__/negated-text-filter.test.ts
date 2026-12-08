@@ -66,9 +66,12 @@ describe('BasicQueryEngine text negation', () => {
     const grouped = base().where((eb) => engine.buildColumnOpExpression(eb, 'base.display_name', 'not_ilike', value)).compile()
     expect(grouped.sql).toBe(compiled.sql)
     expect(compiled.sql).toContain('"base"."display_name" is not null')
+    expect(compiled.sql).toContain('"base"."id" is not null')
     expect(compiled.sql).toMatch(/and exists \(select 1 from search_tokens/)
-    expect(compiled.sql).toMatch(/and not exists \(/)
-    expect(compiled.sql.match(/organization_id is not distinct from "base"\."organization_id"/g)).toHaveLength(2)
+    expect(compiled.sql).toMatch(/and not \(\("base"\."id"::text \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(/)
+    expect(compiled.sql.match(/organization_id is not distinct from "base"\."organization_id"/g)).toHaveLength(1)
+    expect(compiled.sql).toContain('entity_id is not null')
+    expect(compiled.sql).toContain('group by entity_id, organization_id')
     expect(compiled.sql).toContain('having count(distinct token_hash) >=')
     expect(compiled.sql).not.toContain('not ilike')
     expect(compiled.parameters).toEqual(expect.arrayContaining([
@@ -154,7 +157,7 @@ test('custom-field plaintext remains literal while ciphertext uses scoped tokens
   const value = await valueFor('%Daniel%', [], true, 'cf:secret')
   const compiled = engine.applyColumnOp(base(), 'base.value_text', 'not_ilike', value).compile()
   expect(compiled.sql).toContain('then')
-  expect(compiled.sql).toContain('and not exists (')
+  expect(compiled.sql).toMatch(/and not \(\("base"\."id"::text \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(/)
   expect(compiled.sql).toContain('else "base"."value_text" not ilike')
   expect(compiled.parameters).toContain('cf:secret')
   const short = await valueFor('%x%', [], false, 'cf:secret')
@@ -173,4 +176,18 @@ test('custom-field negation checks every value row and requires a present value'
   expect(compiled.sql).toContain('and not exists (')
   expect(compiled.sql).toContain('not case when')
   expect(compiled.sql).toContain('and not exists (')
+})
+
+test('single-org encrypted negation uses uncorrelated entity_id IN subquery without composite key', async () => {
+  const filters = normalizeFilters({ display_name: { $not: { $ilike: '%Daniel%' } } })
+  await prepareNotIlikeFilters(filters, async (field) => ({
+    field, entity: 'customers:customer_entity', recordIdColumn: 'base.id', organizationIdColumn: 'base.organization_id', tenantId: 'tenant-1',
+    organizationScope: { ids: ['org-1'], includeNull: false }, searchEnabled: true, searchConfig: config, encryptedFields: ['displayName'],
+  }))
+  const compiled = engine.applyColumnOp(base(), 'base.display_name', 'not_ilike', filters[0].value).compile()
+  expect(compiled.sql).toContain('"base"."id" is not null')
+  expect(compiled.sql).toMatch(/and not \("base"\."id"::text in \(/)
+  expect(compiled.sql).toContain('select entity_id from search_tokens')
+  expect(compiled.sql).toContain('group by entity_id')
+  expect(compiled.sql).not.toContain("|| '|'")
 })
