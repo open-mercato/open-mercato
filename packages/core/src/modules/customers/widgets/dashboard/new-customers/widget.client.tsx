@@ -4,6 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Input } from '@open-mercato/ui/primitives/input'
 import {
   Select,
@@ -30,14 +31,14 @@ type NewCustomerItem = {
   createdAt: string
 }
 
-async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise<NewCustomerItem[]> {
+async function loadNewCustomers(settings: CustomerNewCustomersSettings) {
   const params = new URLSearchParams({
     limit: String(settings.pageSize),
   })
   if (settings.kind !== 'all') {
     params.set('kind', settings.kind)
   }
-  const call = await apiCall<{ items?: unknown[]; error?: string }>(
+  const call = await apiCall<{ items?: unknown[]; error?: string; meta?: { degraded: boolean } }>(
     `/api/customers/dashboard/widgets/new-customers?${params.toString()}`,
   )
   if (!call.ok) {
@@ -51,7 +52,7 @@ async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise
   const rawItems = Array.isArray((payload as { items?: unknown[] }).items)
     ? (payload as { items: unknown[] }).items
     : []
-  return rawItems
+  const items = rawItems
     .map((item: unknown): NewCustomerItem | null => {
       if (!item || typeof item !== 'object') return null
       const data = item as any
@@ -63,6 +64,7 @@ async function loadNewCustomers(settings: CustomerNewCustomersSettings): Promise
       }
     })
     .filter((item: NewCustomerItem | null): item is NewCustomerItem => !!item && !!item.id && !!item.createdAt)
+  return { items, degraded: payload.meta?.degraded === true }
 }
 
 function resolveDetailHref(item: NewCustomerItem): string | null {
@@ -94,7 +96,10 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
 }) => {
   const t = useT()
   const hydrated = React.useMemo(() => hydrateNewCustomersSettings(settings), [settings])
-  const [items, setItems] = React.useState<NewCustomerItem[]>([])
+  const [{ items, degraded }, setData] = React.useState<{ items: NewCustomerItem[]; degraded: boolean }>({
+    items: [],
+    degraded: false,
+  })
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [locale, setLocale] = React.useState<string | undefined>(undefined)
@@ -110,8 +115,7 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
     setLoading(true)
     setError(null)
     try {
-      const data = await loadNewCustomers(hydrated)
-      setItems(data)
+      setData(await loadNewCustomers(hydrated))
     } catch (err) {
       logger.error('Failed to load new customers widget data', { err })
       setError(t('customers.widgets.newCustomers.error'))
@@ -173,6 +177,11 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
 
   return (
     <div className="space-y-4">
+      {!loading && !error && degraded && (
+        <Alert status="warning">
+          <AlertDescription>{t('api.errors.serviceUnavailable')}</AlertDescription>
+        </Alert>
+      )}
       {error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : loading ? (

@@ -3,11 +3,13 @@
 Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
 
 [up]: UPGRADE_NOTES.md
+[p2]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04
+[p3]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-3-2026-12-06
 
 ## Deprecation Protocol
 
 1. **Never remove or rename** a public contract surface in a single release.
-2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and the target removal version.
+2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
 3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
 4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
 5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
@@ -116,6 +118,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `CommandHandler.atomicReplay` is opt-in: handlers that omit it keep the prior replay flow. An opting-in handler MUST do all replay database work through `ctx.transactionalEm`.
 - Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
 - `integration_logs` errors reported to telemetry never include `payload`.
+- `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -172,6 +175,8 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 |`parseBooleanToken` / `parseBooleanWithDefault`|`@open-mercato/shared/lib/boolean`|MUST NOT change|
 
 Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` keep their four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0.
+
+`createKmsService()`: a non-empty `VAULT_ADDR` is Vault mode, token or not; writes then never use the env-derived key ([p3]).
 
 `isEncryptedPayloadShape` is a structural check, not an "is this encrypted" oracle: when the encrypt path runs with a DEK, a forged envelope in a mapped field is encrypted or rejected, never stored verbatim.
 
@@ -239,7 +244,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
-- `tenantEncryptionService` ([record](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)): with encryption on and no usable key, encrypt and decrypt paths throw `EncryptionUnavailableError` (503 `ENCRYPTION_UNAVAILABLE`) instead of writing plaintext or returning ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A replacement registration that implements only `getDek`/`createDek` or `getWriteDek` stays supported through the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST go through that bridge rather than require the Phase 2 methods.
+- `tenantEncryptionService` ([record][p2]): with encryption on and no usable key, encrypt/decrypt throw `EncryptionUnavailableError` (503), never write plaintext or return ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A `getDek`/`createDek`- or `getWriteDek`-only replacement, or a `getDek` override, keeps legacy key selection via the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST use it, not require Phase 2 methods.
 
 **OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
@@ -306,7 +311,7 @@ To retire an AI agent or tool: deprecate it, keep the old ID available or bridge
 
 - MUST NOT rename or remove existing CLI commands or their required flags
 - MAY add new commands or optional flags freely
-- `mercato init` exits 78 before any write when no encryption key is usable, and on a fresh non-production install with an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` line it fills a generated key into the app `.env` (Phase 2 of `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`; record in `UPGRADE_NOTES.md`)
+- `mercato init` exits 78 before any write when no encryption key is usable, and on a fresh non-production install with an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` line it fills a generated key into the app `.env` ([record][p2])
 
 ### 14. Generated File Contracts (STABLE)
 
@@ -372,7 +377,8 @@ These records remain part of this contract: their surfaces, classifications and 
 - [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
-- [KMS-Unavailable Policy Phase 2 (2026-12-04)](UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04)
+- [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
+- [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
 
 ---
 
@@ -603,8 +609,20 @@ STABLE: message attachments require participant access. A bridge leaks private f
 
 ## 2026-12-03 — #11582
 
-STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not covered by the waiver: a replacement `tenantEncryptionService` with only `getDek` keeps working through a bridge. [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
+STABLE credentials service throws for a blob no key opens, not `{}`; a bridge would keep callers overwriting unreadable secrets. Steps 1–3 [waived by @kmrosiek (PR author)](https://github.com/open-mercato/open-mercato/pull/11582#issuecomment-7384840166). Not waived: a `getDek`-only `tenantEncryptionService` stays bridged (§9). [Guide](UPGRADE_NOTES.md#kms-unavailable-phase1-dual-key-read).
 
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## Workflow milestone browser event (2026-12-07, #11886)
+
+FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
+
+Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.
+
+## Search reindex conflict progress (2026-12-07, #11886)
+
+STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
+
+Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.

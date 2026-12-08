@@ -15,6 +15,8 @@ import { FULLTEXT_INDEXING_QUEUE_NAME, type FulltextIndexJobPayload } from '../.
 import { createSearchWorkerHandler } from './lib/worker-database'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type CliProgressBar = {
   update(completed: number): void
@@ -24,6 +26,17 @@ type CliProgressBar = {
 type ParsedArgs = Record<string, string | boolean>
 
 type PartitionProgressInfo = { processed: number; total: number }
+
+const logger = createLogger('search:cli')
+
+async function disposeCliContainer(container: Awaited<ReturnType<typeof createRequestContainer>>): Promise<void> {
+  try {
+    await container.dispose()
+  } catch (error) {
+    logger.warn('Failed to dispose the CLI request container', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'search', code: 'search.cli_container_dispose_failed' })
+  }
+}
 
 function isIndexerVerbose(): boolean {
   const parsed = parseBooleanToken(process.env.OM_INDEXER_VERBOSE ?? '')
@@ -194,10 +207,7 @@ async function searchCommand(rest: string[]): Promise<void> {
       console.log('')
     }
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -248,10 +258,7 @@ async function statusCommand(): Promise<void> {
     console.log(`  OM_SEARCH_ENABLED: ${process.env.OM_SEARCH_ENABLED ?? 'true (default)'}`)
     console.log('')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 
@@ -326,10 +333,7 @@ async function indexCommand(rest: string[]): Promise<void> {
 
     console.log('Record indexed successfully!')
   } finally {
-    try {
-      const em = container.resolve('em') as any
-      await em?.getConnection?.()?.close?.()
-    } catch {}
+    await disposeCliContainer(container)
   }
 }
 

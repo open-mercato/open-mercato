@@ -1,5 +1,5 @@
 import { decryptWithAesGcm } from '../aes'
-import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '../kms'
 import { requireServiceWriteDek } from '../serviceKeys'
 import {
   TenantDataEncryptionService,
@@ -79,6 +79,7 @@ function buildService(kms: KmsService) {
 }
 
 beforeEach(() => {
+  resetKmsServiceForTests()
   process.env = { ...originalEnv }
   process.env.TENANT_DATA_ENCRYPTION = 'yes'
   delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
@@ -147,28 +148,31 @@ describe('requireWriteDek with provisionFirst (a brand-new tenant)', () => {
       expect(vault.keyFor(tenantId)).toBe(existing)
     })
 
-    it('without the option keeps answering the derived key for a tenant Vault has no key for (ordinary writes)', async () => {
+    it('without the option also stores a Vault key for a tenant Vault has none for, never the derived key (Phase 3)', async () => {
       configureVault({ fallback: true })
       const vault = installFakeVault()
       const tenantId = 'tenant-ordinary'
       const dek = await buildService(createKmsService()).requireWriteDek(tenantId)
-      expect(dek?.key).toBe(await derivedKeyFor(fallbackSecret, tenantId))
-      expect(vault.keyFor(tenantId)).toBeNull()
-      expect(vault.fetchMock.mock.calls.some(([, init]) => (init?.method ?? 'GET') !== 'GET')).toBe(false)
+      expect(vault.keyFor(tenantId)).toEqual(expect.any(String))
+      expect(dek?.key).toBe(vault.keyFor(tenantId))
+      expect(dek?.key).not.toBe(await derivedKeyFor(fallbackSecret, tenantId))
     })
   })
 
   describe('Vault with the env fallback key, Vault down', () => {
-    it('answers the derived key, as without the option', async () => {
+    it('rejects under reject with or without the option and never caches the derived key (D65)', async () => {
       configureVault({ fallback: true })
+      process.env.VAULT_RECOVERY_COOLDOWN_MS = '20'
       const vault = installFakeVault()
       vault.setMode('5xx')
       const tenantId = 'tenant-new-outage'
-      const withOption = await buildService(createKmsService()).requireWriteDek(tenantId, { provisionFirst: true })
-      const without = await buildService(createKmsService()).requireWriteDek(tenantId)
-      expect(withOption?.key).toBe(await derivedKeyFor(fallbackSecret, tenantId))
-      expect(without?.key).toBe(withOption?.key)
+      const service = buildService(createKmsService())
+      await expect(service.requireWriteDek(tenantId, { provisionFirst: true })).rejects.toMatchObject({ status: 503 })
+      await expect(buildService(createKmsService()).requireWriteDek(tenantId)).rejects.toMatchObject({ status: 503 })
       expect(vault.keyFor(tenantId)).toBeNull()
+      vault.setMode('up')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect((await buildService(createKmsService()).requireWriteDek(tenantId))?.key).toBe(vault.keyFor(tenantId))
     })
   })
 

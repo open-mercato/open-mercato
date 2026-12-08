@@ -39,7 +39,7 @@
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
     "ai": ["ai_assistant", "agent_orchestrator"],
-    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance", "tenant_boundaries", "database_usage"]
+    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance", "tenant_boundaries", "database_usage", "data_exit"]
   },
   "ignoredLabels": ["ci-monitoring"],
   "fullSuitePatterns": [
@@ -95,7 +95,7 @@
         "@open-mercato/queue"
       ],
       "modules": {
-        "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "directory", "ecommerce", "entities", "eudr", "integrations", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
+        "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "directory", "ecommerce", "entities", "eudr", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]
       },
       "paths": [
         "package.json",
