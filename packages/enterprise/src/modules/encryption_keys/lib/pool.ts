@@ -1,4 +1,4 @@
-import { Pool, type PoolConfig, type QueryResultRow } from 'pg'
+import { Pool } from 'pg'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   probeOptionalKmsDatabaseBinding,
@@ -6,6 +6,31 @@ import {
   type KmsDatabaseBindingChecker,
   type KmsDatabaseBindingQueryRow,
 } from '@open-mercato/shared/lib/encryption/kms-driver'
+
+export type PgQueryRow = Record<string, unknown>
+
+type PgPoolConfig = {
+  connectionString?: string
+  max?: number
+  idleTimeoutMillis?: number
+  connectionTimeoutMillis?: number
+  statement_timeout?: number
+  application_name?: string
+}
+
+type PgPoolClientLike = {
+  query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>
+  release(err?: Error | boolean): void
+  on(event: 'error', listener: (err: unknown) => void): unknown
+}
+
+export type PgPoolLike = {
+  query(sql: string, params?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>
+  connect(): Promise<PgPoolClientLike>
+  end(): Promise<void>
+  on(event: 'error', listener: (err: unknown) => void): unknown
+  on(event: 'connect', listener: (client: PgPoolClientLike) => void): unknown
+}
 
 export const KMS_KEYSTORE_POOL_MAX_ENV = 'OM_KMS_KEYSTORE_POOL_MAX'
 export const KMS_KEYSTORE_QUERY_TIMEOUT_ENV = 'OM_KMS_KEYSTORE_QUERY_TIMEOUT_MS'
@@ -15,11 +40,11 @@ export const DEFAULT_KMS_KEYSTORE_QUERY_TIMEOUT_MS = 5_000
 
 const logger = createLogger('enterprise').child({ component: 'encryption_keys.pool' })
 
-function attachKeyStorePoolErrorSinks(pool: Pool): void {
+function attachKeyStorePoolErrorSinks(pool: PgPoolLike): void {
   pool.on('error', (err: unknown) => {
     logger.warn('Idle KMS key-store pg client error (connection reaped/terminated)', { err })
   })
-  pool.on('connect', (client) => {
+  pool.on('connect', (client: PgPoolClientLike) => {
     client.on('error', (err: unknown) => {
       logger.warn('KMS key-store pg client error (connection reaped/terminated)', { err })
     })
@@ -27,7 +52,7 @@ function attachKeyStorePoolErrorSinks(pool: Pool): void {
 }
 
 export type KeyStoreSqlClient = {
-  query<Row extends QueryResultRow = QueryResultRow>(
+  query<Row extends PgQueryRow = PgQueryRow>(
     sql: string,
     params?: readonly unknown[],
   ): Promise<{ rows: Row[]; rowCount: number | null }>
@@ -36,7 +61,7 @@ export type KeyStoreSqlClient = {
 export type KeyStoreTransactionClient = KeyStoreSqlClient
 
 export type KeyStorePoolHandle = {
-  query<Row extends QueryResultRow = QueryResultRow>(
+  query<Row extends PgQueryRow = PgQueryRow>(
     sql: string,
     params?: readonly unknown[],
   ): Promise<{ rows: Row[]; rowCount: number | null }>
@@ -66,7 +91,7 @@ function readQueryTimeoutMs(env: Record<string, string | undefined>): number {
  */
 export function createEnterpriseKeyStorePool(options: {
   connectionString?: string
-  pool?: Pool
+  pool?: PgPoolLike
   max?: number
   queryTimeoutMs?: number
   env?: Record<string, string | undefined>
@@ -76,7 +101,7 @@ export function createEnterpriseKeyStorePool(options: {
   const max = options.max ?? readBoundedPoolMax(env)
   const queryTimeoutMs = options.queryTimeoutMs ?? readQueryTimeoutMs(env)
   const connectionString = options.connectionString ?? env.DATABASE_URL
-  const poolConfig: PoolConfig = {
+  const poolConfig: PgPoolConfig = {
     connectionString,
     max: Math.max(1, Math.min(max, MAX_KMS_KEYSTORE_POOL_MAX)),
     idleTimeoutMillis: 15_000,
@@ -84,16 +109,17 @@ export function createEnterpriseKeyStorePool(options: {
     statement_timeout: queryTimeoutMs,
     application_name: 'open-mercato-enterprise-kms-store',
   }
-  const pool = options.pool ?? new Pool(poolConfig)
+  const PoolCtor = Pool as unknown as new (config: PgPoolConfig) => PgPoolLike
+  const pool: PgPoolLike = options.pool ?? new PoolCtor(poolConfig)
   if (ownsPool) attachKeyStorePoolErrorSinks(pool)
 
   return {
-    async query<Row extends QueryResultRow = QueryResultRow>(
+    async query<Row extends PgQueryRow = PgQueryRow>(
       sql: string,
       params?: readonly unknown[],
     ): Promise<{ rows: Row[]; rowCount: number | null }> {
-      const result = await pool.query<Row>(sql, params ? [...params] : undefined)
-      return { rows: result.rows, rowCount: result.rowCount }
+      const result = await pool.query(sql, params ? [...params] : undefined)
+      return { rows: result.rows as Row[], rowCount: result.rowCount }
     },
     async withTransaction<T>(fn: (client: KeyStoreTransactionClient) => Promise<T>): Promise<T> {
       const client = await pool.connect()
@@ -101,12 +127,12 @@ export function createEnterpriseKeyStorePool(options: {
       try {
         await client.query('BEGIN')
         const value = await fn({
-          async query<Row extends QueryResultRow = QueryResultRow>(
+          async query<Row extends PgQueryRow = PgQueryRow>(
             sql: string,
             params?: readonly unknown[],
           ): Promise<{ rows: Row[]; rowCount: number | null }> {
-            const result = await client.query<Row>(sql, params ? [...params] : undefined)
-            return { rows: result.rows, rowCount: result.rowCount }
+            const result = await client.query(sql, params ? [...params] : undefined)
+            return { rows: result.rows as Row[], rowCount: result.rowCount }
           },
         })
         await client.query('COMMIT')
