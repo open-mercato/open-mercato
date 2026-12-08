@@ -3,7 +3,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 
 /**
  * TC-UX-009: the people list shows its load error instead of the empty state
- * Source: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md (UI/UX — a failed list read)
+ * Source: .ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md (UI/UX — a failed list read)
  *
  * Verifies:
  * - When `GET /api/customers/people` answers 503 `ENCRYPTION_UNAVAILABLE`, the table area shows
