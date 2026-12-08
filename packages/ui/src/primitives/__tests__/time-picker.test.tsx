@@ -747,4 +747,58 @@ describe('TimePicker typed entry', () => {
     typeAndEnter('14:45')
     expect(onApply).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+  ])('commits and applies the typed time on %s+Enter', (_label, modifier) => {
+    const onApply = jest.fn()
+    const onOpenChange = jest.fn()
+    renderWithI18n(
+      <Harness
+        initial="10:30"
+        onApply={onApply}
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">open</button>}
+        defaultOpen
+      />,
+    )
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: '1445' } })
+    fireEvent.keyDown(input, { key: 'Enter', ...modifier })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply).toHaveBeenCalledWith('14:45')
+    expect(screen.getByTestId('value')).toHaveTextContent('14:45')
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('applies the current value on Ctrl+Enter when nothing was typed', () => {
+    const onApply = jest.fn()
+    renderWithI18n(<Harness initial="10:30" onApply={onApply} />)
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Type a time' }), { key: 'Enter', ctrlKey: true })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply).toHaveBeenCalledWith('10:30')
+  })
+
+  it('keeps the picker open and flags the field on Ctrl+Enter with an invalid time', () => {
+    const onApply = jest.fn()
+    const onOpenChange = jest.fn()
+    renderWithI18n(
+      <Harness
+        initial="10:30"
+        onApply={onApply}
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">open</button>}
+        defaultOpen
+      />,
+    )
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: '25:00' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onApply).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId('value')).toHaveTextContent('10:30')
+    expect(screen.getByRole('textbox', { name: 'Type a time' })).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a time such as 14:45 or 2:45 PM')
+  })
 })

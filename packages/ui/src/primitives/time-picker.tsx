@@ -644,6 +644,7 @@ function TimePickerTypedEntry({
   invalidMessage,
   placeholder,
   onCommit,
+  onApply,
 }: {
   value: TimePickerValue
   format: TimeFormat
@@ -652,6 +653,7 @@ function TimePickerTypedEntry({
   invalidMessage: string
   placeholder: string
   onCommit: (next: string) => void
+  onApply: (applied: TimePickerValue) => void
 }) {
   const [draft, setDraft] = React.useState<string | null>(null)
   const [invalid, setInvalid] = React.useState(false)
@@ -662,17 +664,17 @@ function TimePickerTypedEntry({
     return display.suffix ? `${display.main} ${display.suffix}` : display.main
   }, [value, format])
 
-  const commit = (): boolean => {
-    if (draft === null) return true
+  const commit = (): { valid: true; committed: TimePickerValue } | { valid: false } => {
+    if (draft === null) return { valid: true, committed: value }
     const parsed = parseTypedTime(draft)
     if (!parsed) {
       setInvalid(true)
-      return false
+      return { valid: false }
     }
     onCommit(parsed)
     setDraft(null)
     setInvalid(false)
-    return true
+    return { valid: true, committed: parsed }
   }
 
   return (
@@ -692,12 +694,15 @@ function TimePickerTypedEntry({
           setInvalid(false)
         }}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.metaKey || event.ctrlKey) return
+          if (event.key !== 'Enter') return
           event.preventDefault()
-          commit()
+          const isApplyShortcut = event.metaKey || event.ctrlKey
+          if (isApplyShortcut) event.stopPropagation()
+          const result = commit()
+          if (isApplyShortcut && result.valid) onApply(result.committed)
         }}
         onBlur={() => {
-          if (!commit()) {
+          if (!commit().valid) {
             setDraft(null)
             setInvalid(false)
           }
@@ -752,6 +757,7 @@ function TimePickerCard({
   applyLabel,
   handleCancel,
   handleApply,
+  applyValue,
   legacyFooterActions,
   pinnedTopActions,
   disabled,
@@ -792,6 +798,7 @@ function TimePickerCard({
   applyLabel: string
   handleCancel: () => void
   handleApply: () => void
+  applyValue: (applied: TimePickerValue) => void
   legacyFooterActions: LegacyFooterAction[] | undefined
   pinnedTopActions: PinnedTopAction[] | undefined
   disabled: boolean
@@ -899,6 +906,7 @@ function TimePickerCard({
           invalidMessage={typedEntryInvalidMessage}
           placeholder={headerPlaceholder}
           onCommit={setValue}
+          onApply={applyValue}
         />
       ) : null}
 
@@ -1142,10 +1150,15 @@ export function TimePicker({
     [open, setOpen, value],
   )
 
-  const handleApply = React.useCallback(() => {
-    onApply?.(value)
-    if (trigger) setOpenWithSnapshot(false)
-  }, [onApply, setOpenWithSnapshot, trigger, value])
+  const applyValue = React.useCallback(
+    (applied: TimePickerValue) => {
+      onApply?.(applied)
+      if (trigger) setOpenWithSnapshot(false)
+    },
+    [onApply, setOpenWithSnapshot, trigger],
+  )
+
+  const handleApply = React.useCallback(() => applyValue(value), [applyValue, value])
 
   const handleCancel = React.useCallback(() => {
     onCancel?.()
@@ -1203,6 +1216,7 @@ export function TimePicker({
         applyLabel={resolvedApplyLabel}
         handleCancel={handleCancel}
         handleApply={handleApply}
+        applyValue={applyValue}
         legacyFooterActions={legacyFooterActions}
         pinnedTopActions={pinnedTopActions}
         disabled={disabled}
