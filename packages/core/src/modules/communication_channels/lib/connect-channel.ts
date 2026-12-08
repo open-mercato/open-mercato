@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -40,6 +41,13 @@ export interface CreateConnectedChannelRowArgs {
   displayName: string
   externalIdentifier: string | null
   credentialsRefId: string | null
+  /**
+   * Stores the credentials of the row this connect resolved to and returns the
+   * `credentialsRef` for it (`null` on failure). Called after the target row is
+   * known, so one channel never writes another's credentials. Overrides
+   * `credentialsRefId`.
+   */
+  persistCredentials?: (target: { channelId: string; organizationId: string | null; em: EntityManager }) => Promise<string | null>
   /** Connecting user, or `null` for a tenant-wide channel (push: FCM/APNs/Expo). */
   userId: string | null
   scope: { tenantId: string; organizationId: string | null }
@@ -95,9 +103,9 @@ export async function createConnectedChannelRow(
 }
 
 async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<CommunicationChannel> {
-  const { em, adapter, providerKey, displayName, externalIdentifier, credentialsRefId, userId, scope } = args
-  const credentialsAvailable = credentialsRefId !== null
-  const initialChannelState = credentialsAvailable ? args.initialChannelState : undefined
+  const { em, adapter, providerKey, displayName, externalIdentifier, userId, scope } = args
+  const resolveCredentialsRef = async (channelId: string, organizationId: string | null) =>
+    args.persistCredentials ? args.persistCredentials({ channelId, organizationId, em }) : args.credentialsRefId
 
   // A tenant-wide push channel (FCM/APNs/Expo, `user_id = NULL`) is a mailbox-less channel keyed on
   // (tenant, provider, channel_type='push', user_id NULL), enforced by
@@ -179,7 +187,8 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
   // subscription. Backed by the partial unique indexes
   // `communication_channels_user_provider_external_uq` (mailbox) and
   // `communication_channels_tenant_push_provider_uq` (tenant push).
-  const applyConnectionState = (target: CommunicationChannel): void => {
+  const applyConnectionState = (target: CommunicationChannel, credentialsRefId: string | null): void => {
+    const credentialsAvailable = credentialsRefId !== null
     target.channelType = adapter.channelType
     target.displayName = displayName
     target.externalIdentifier = effectiveExternalIdentifier ?? null
@@ -190,15 +199,15 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
     target.connectedAt = new Date()
-    if (initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
-      target.channelState = { ...target.channelState, ...initialChannelState }
+    if (credentialsAvailable && args.initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
+      target.channelState = { ...target.channelState, ...args.initialChannelState }
     }
   }
 
   if (dedupeFilter) {
     const existing = await findOneWithDecryption(em, CommunicationChannel, dedupeFilter, undefined, dscope)
     if (existing) {
-      applyConnectionState(existing)
+      applyConnectionState(existing, await resolveCredentialsRef(existing.id, existing.organizationId ?? null))
       await em.flush()
       return existing
     }
@@ -214,10 +223,11 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     )) as CommunicationChannel[]
     const [adopted, ...superseded] = unidentified
     if (adopted) {
-      if (!credentialsAvailable) return adopted
+      const adoptedRef = await resolveCredentialsRef(adopted.id, adopted.organizationId ?? null)
+      if (adoptedRef === null) return adopted
 
-      // Per-user credentials are stored once per provider, so every older
-      // identifier-less row is a duplicate of the adopted one. Left active, a
+      // An identifier-less row cannot be told apart from the adopted one, so
+      // every older one is treated as its duplicate. Left active, a
       // stuck `requires_reauth` duplicate would keep its reauth banner forever.
       const inheritsPrimary = superseded.some((duplicate) => duplicate.isPrimary)
       // Postgres checks the partial `communication_channels_one_primary_per_user_uq`
@@ -236,7 +246,7 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
             }
           },
           () => {
-            applyConnectionState(adopted)
+            applyConnectionState(adopted, adoptedRef)
             if (inheritsPrimary) adopted.isPrimary = true
           },
         ],
@@ -246,9 +256,9 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     }
   }
 
-  // Identifier-less reconnect: credentials are stored once per (provider, owner,
-  // organization), so a live identifier-less row of this provider in this
-  // organization already holds this connection. Heal the newest one instead of
+  // Identifier-less reconnect: without an identifier there is one connection per
+  // (provider, owner, organization), so a live identifier-less row of this
+  // provider in this organization already holds it. Heal the newest one instead of
   // inserting a second live row next to it — this is also what makes a reconnect
   // that waited behind a delete undo heal the restored row.
   if (!effectiveExternalIdentifier && !isTenantWidePush) {
@@ -267,13 +277,17 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
       dscope,
     )) as CommunicationChannel[]
     if (current) {
-      applyConnectionState(current)
+      applyConnectionState(current, await resolveCredentialsRef(current.id, current.organizationId ?? null))
       await em.flush()
       return current
     }
   }
 
+  const channelId = randomUUID()
+  const credentialsRefId = await resolveCredentialsRef(channelId, scope.organizationId ?? null)
+  const credentialsAvailable = credentialsRefId !== null
   const channel = em.create(CommunicationChannel, {
+    id: channelId,
     providerKey,
     channelType: adapter.channelType,
     displayName,
@@ -289,7 +303,7 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
     connectedAt: new Date(),
-    ...(initialChannelState ? { channelState: initialChannelState } : {}),
+    ...(credentialsAvailable && args.initialChannelState ? { channelState: args.initialChannelState } : {}),
   })
   em.persist(channel)
   await em.flush()
