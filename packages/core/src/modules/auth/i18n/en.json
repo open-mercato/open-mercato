@@ -144,6 +144,7 @@
   "auth.acl.features.communication_channels.admin": "Administer all communication channels (tenant-wide)",
   "auth.acl.features.communication_channels.assign": "Assign channel conversations",
   "auth.acl.features.communication_channels.channel.import_history": "Import channel history",
+  "auth.acl.features.communication_channels.channel.inbound_sources.manage": "Manage channel inbound sources",
   "auth.acl.features.communication_channels.channel.push.manage": "Manage push delivery",
   "auth.acl.features.communication_channels.connect_tenant_channel": "Connect tenant-wide communication channel",
   "auth.acl.features.communication_channels.connect_user_channel": "Connect own communication channel",

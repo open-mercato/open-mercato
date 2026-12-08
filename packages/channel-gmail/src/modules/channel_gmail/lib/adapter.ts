@@ -1,5 +1,9 @@
 import type {
+  ApplyInboundSourcesChangeInput,
   ApplyPushNotificationInput,
+  InboundSourceIssue,
+  InboundSourceOption,
+  ListInboundSourcesInput,
   ChannelAdapter,
   ChannelNativeContent,
   ConvertOutboundInput,
@@ -43,6 +47,7 @@ import {
   getGmailApiClient,
   GmailApiError,
   type GmailApiClient,
+  type GmailHistoryRecord,
   type GmailGetMessageHeadersResponse,
   type GmailGetMessageRawResponse,
 } from './gmail-client'
@@ -56,6 +61,14 @@ import {
   type GmailEmailNativeMetadata,
 } from './convert-outbound'
 import { GMAIL_THREAD_REF_PREFIX, normalizeInboundGmailMessage } from './normalize-inbound'
+import {
+  GMAIL_INBOX,
+  acceptsGmailMessage,
+  buildGmailInboundSourceOptions,
+  configuredGmailSources,
+  intersectsSources,
+  rebaseGmailStateForSources,
+} from './inbound-sources'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
 import { decodeCursor, encodeCursor, stripBrackets } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import {
@@ -392,12 +405,46 @@ class GmailChannelAdapter implements ChannelAdapter {
     }
   }
 
+  async listInboundSources(input: ListInboundSourcesInput): Promise<InboundSourceOption[]> {
+    const userCredentials = parseUserCredentialsOrThrow(input.credentials)
+    const api = getGmailApiClient()
+    if (typeof api.listLabels !== 'function') {
+      throw new Error('[internal] Gmail client cannot list labels')
+    }
+    const response = await api.listLabels({ accessToken: userCredentials.accessToken })
+    return buildGmailInboundSourceOptions(response.labels ?? [])
+  }
+
+  applyInboundSourcesChange(input: ApplyInboundSourcesChangeInput): Record<string, unknown> {
+    return rebaseGmailStateForSources(input)
+  }
+
   async fetchHistory(input: FetchHistoryInput): Promise<HistoryPage> {
     const userCredentials = parseUserCredentialsOrThrow(input.credentials)
     const channelState = gmailChannelStateSchema.parse(input.channelState ?? {})
     const auth = { accessToken: userCredentials.accessToken }
     const api = getGmailApiClient()
     const limit = input.limit ?? 50
+    const configured = configuredGmailSources(input.inboundSources)
+    if (!configured) return this.fetchHistoryPage(api, auth, userCredentials, channelState, limit, null)
+    const { sources, issues } = await resolveExistingLabels(api, auth, configured)
+    const page = await this.fetchHistoryPage(api, auth, userCredentials, channelState, limit, sources, configured)
+    return issues.length > 0 ? { ...page, sourceIssues: issues } : page
+  }
+
+  /**
+   * One `fetchHistory` page. `sources` is `null` for the default INBOX scope
+   * (the calls this adapter always made) or the selected label ids.
+   */
+  private async fetchHistoryPage(
+    api: GmailApiClient,
+    auth: { accessToken: string },
+    userCredentials: GmailUserCredentials,
+    channelState: GmailChannelState,
+    limit: number,
+    sources: string[] | null,
+    labelOrder: string[] | null = sources,
+  ): Promise<HistoryPage> {
 
     // L3 first-page retry: a prior fallback scan hard-failed on its FIRST page and
     // pinned only the history snapshot (no page token). Re-enter the fallback scan
@@ -410,6 +457,9 @@ class GmailChannelAdapter implements ChannelAdapter {
         userCredentials.email ?? 'me',
         channelState.pendingMessagesHistoryIdSnapshot,
         limit,
+        sources,
+        sources ? channelState.pendingMessagesLabelIndex ?? 0 : 0,
+        labelOrder,
       )
     }
 
@@ -437,6 +487,8 @@ class GmailChannelAdapter implements ChannelAdapter {
         userCredentials.email ?? 'me',
         channelState,
         limit,
+        sources,
+        labelOrder,
       )
     }
 
@@ -455,6 +507,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         channelState,
         String(channelState.historyId),
         limit,
+        sources,
       )
     } catch (error) {
       if (error instanceof GmailApiError && error.status === 404) {
@@ -468,6 +521,9 @@ class GmailChannelAdapter implements ChannelAdapter {
           userCredentials.email ?? 'me',
           profile.historyId,
           limit,
+          sources,
+          0,
+          labelOrder,
         )
       }
       throw error
@@ -507,7 +563,22 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
     }
     try {
-      const result = await api.watchInbox(auth, { topicName, labelIds: ['INBOX'] })
+      const configured = configuredGmailSources(input.inboundSources)
+      const sources = configured ? (await resolveExistingLabels(api, auth, configured)).sources : null
+      if (sources && sources.length === 0) {
+        return {
+          providerKey: this.providerKey,
+          status: 'failed',
+          channelStatePatch: {
+            pushStatus: 'failed',
+            lastPushError: { code: 'no_inbound_labels', message: 'None of the selected labels exists', at: new Date().toISOString() },
+          },
+          error: { code: 'no_inbound_labels', message: 'None of the selected labels exists' },
+        }
+      }
+      const result = sources
+        ? await api.watchInbox(auth, { topicName, labelIds: sources, labelFilterBehavior: 'include' })
+        : await api.watchInbox(auth, { topicName, labelIds: ['INBOX'] })
       const expirationMs = Number(result.expiration)
       return {
         providerKey: this.providerKey,
@@ -582,6 +653,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       // smaller per-call limit so the worker drains quickly between
       // notifications without holding the API quota.
       limit: 50,
+      ...(input.inboundSources ? { inboundSources: input.inboundSources } : {}),
     } as FetchHistoryInput)
   }
 
@@ -592,24 +664,29 @@ class GmailChannelAdapter implements ChannelAdapter {
     channelState: GmailChannelState,
     startHistoryId: string,
     limit: number,
+    sources: string[] | null,
   ): Promise<HistoryPage> {
     const collected: Array<{ id: string; threadId: string; labelIds?: string[] }> = []
     const seen = new Set<string>()
     let pageToken: string | undefined = channelState.pendingHistoryPageToken
     let lastResponseHistoryId: string | undefined
     let drained = false
+    let pagesRead = 0
 
     // Fully consume each page before deciding to stop: `pageToken` must only ever
     // advance past refs we have actually collected, otherwise a page carrying more
     // than `limit` new refs would silently drop the overflow. `collected` may
     // therefore exceed `limit` by up to one page — bounded and intentional.
     while (true) {
-      const history = await api.listHistory(auth, {
-        startHistoryId,
-        pageToken,
-      })
+      const history = await api.listHistory(
+        auth,
+        sources
+          ? { startHistoryId, pageToken, labelId: null, historyTypes: ['messageAdded', 'labelAdded'] }
+          : { startHistoryId, pageToken },
+      )
       lastResponseHistoryId = history.historyId ?? lastResponseHistoryId
-      for (const ref of collectMessageRefs(history.history ?? [])) {
+      const refs = sources ? collectSourceMessageRefs(history.history ?? [], sources) : collectMessageRefs(history.history ?? [])
+      for (const ref of refs) {
         if (seen.has(ref.id)) continue
         seen.add(ref.id)
         collected.push(ref)
@@ -620,9 +697,14 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
       pageToken = history.nextPageToken
       if (collected.length >= limit) break
+      // Without `labelId` most history records belong to other labels and never
+      // count toward `limit`; bound the pages read per tick so a busy mailbox
+      // keeps its place (pendingHistoryPageToken) instead of walking it all.
+      pagesRead += 1
+      if (sources && pagesRead >= SOURCES_HISTORY_PAGES_PER_TICK) break
     }
 
-    const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, collected, accountIdentifier)
+    const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, collected, accountIdentifier, sources)
     const nextState: GmailChannelState = {
       lastSyncedAt: new Date().toISOString(),
     }
@@ -656,7 +738,13 @@ class GmailChannelAdapter implements ChannelAdapter {
     accountIdentifier: string,
     historyIdSnapshot: string,
     limit: number,
+    sources: string[] | null = null,
+    labelIndex = 0,
+    labelOrder: string[] | null = sources,
   ): Promise<HistoryPage> {
+    if (sources) {
+      return this.walkSourceLabelsFallback(api, auth, accountIdentifier, historyIdSnapshot, limit, sources, labelIndex, undefined, labelOrder ?? sources)
+    }
     const list = await api.listMessages(auth, {
       labelIds: ['INBOX'],
       maxResults: limit,
@@ -696,7 +784,22 @@ class GmailChannelAdapter implements ChannelAdapter {
     accountIdentifier: string,
     channelState: GmailChannelState,
     limit: number,
+    sources: string[] | null = null,
+    labelOrder: string[] | null = sources,
   ): Promise<HistoryPage> {
+    if (sources) {
+      return this.walkSourceLabelsFallback(
+        api,
+        auth,
+        accountIdentifier,
+        channelState.pendingMessagesHistoryIdSnapshot ?? String(channelState.historyId ?? ''),
+        limit,
+        sources,
+        channelState.pendingMessagesLabelIndex ?? 0,
+        channelState.pendingMessagesPageToken,
+        labelOrder ?? sources,
+      )
+    }
     const list = await api.listMessages(auth, {
       labelIds: ['INBOX'],
       maxResults: limit,
@@ -731,6 +834,65 @@ class GmailChannelAdapter implements ChannelAdapter {
   }
 
   /**
+   * `messages.list` fallback over the selected labels. `labelIds` is AND-ed, so
+   * labels are walked one by one; the drain state keeps the label index next to
+   * the page token, and the history snapshot becomes `historyId` once the last
+   * label is drained. A transient failure re-reads the same label page.
+   */
+  private async walkSourceLabelsFallback(
+    api: ReturnType<typeof getGmailApiClient>,
+    auth: { accessToken: string },
+    accountIdentifier: string,
+    historyIdSnapshot: string,
+    limit: number,
+    sources: string[],
+    labelIndex: number,
+    pageToken: string | undefined,
+    labelOrder: string[],
+  ): Promise<HistoryPage> {
+    const nextState: GmailChannelState = { lastSyncedAt: new Date().toISOString() }
+    // The index points into the configured order, which is stable between ticks;
+    // a label deleted since the last tick is skipped together with its page token.
+    let index = labelIndex
+    let token = pageToken
+    while (index < labelOrder.length && !sources.includes(labelOrder[index])) {
+      index += 1
+      token = undefined
+    }
+    if (index >= labelOrder.length) {
+      nextState.historyId = historyIdSnapshot
+      return { messages: [], nextCursor: encodeCursor(nextState), hasMore: false }
+    }
+    const label = labelOrder[index]
+    const list = await api.listMessages(auth, {
+      labelIds: [label],
+      maxResults: limit,
+      ...(token ? { pageToken: token } : {}),
+    })
+    const refs = (list.messages ?? []).map((m) => ({ id: m.id, threadId: m.threadId, labelIds: [label] }))
+    const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, refs, accountIdentifier, sources)
+    if (hardFailed) {
+      nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
+      nextState.pendingMessagesLabelIndex = index
+      if (token) nextState.pendingMessagesPageToken = token
+      return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
+    }
+    if (list.nextPageToken) {
+      nextState.pendingMessagesPageToken = list.nextPageToken
+      nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
+      nextState.pendingMessagesLabelIndex = index
+      return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
+    }
+    if (index + 1 < labelOrder.length) {
+      nextState.pendingMessagesHistoryIdSnapshot = historyIdSnapshot
+      nextState.pendingMessagesLabelIndex = index + 1
+      return { messages, nextCursor: encodeCursor(nextState), hasMore: true }
+    }
+    nextState.historyId = historyIdSnapshot
+    return { messages, nextCursor: encodeCursor(nextState), hasMore: false }
+  }
+
+  /**
    * Operator-triggered backlog import (Spec B § Phase B6).
    *
    * Reaches BACKWARD in time over `gmail.users.messages.list?q=…`, independent
@@ -755,8 +917,14 @@ class GmailChannelAdapter implements ChannelAdapter {
     const cursor = decodeGmailImportCursor(input.cursor)
     const afterTerm = cursor?.after ?? buildAfterTerm(clampImportSinceDays(input.sinceDays))
     const queries = buildImportQueries(afterTerm, input.contactEmails)
+    const configured = configuredGmailSources(input.inboundSources)
+    const labels = configured
+      ? cursor?.labels ?? (await resolveExistingLabels(api, auth, configured)).sources
+      : null
+    if (labels && labels.length === 0) return { messages: [], hasMore: false }
 
     let queryIndex = cursor ? cursor.queryIndex : 0
+    let labelIndex = labels ? Math.min(cursor?.labelIndex ?? 0, labels.length - 1) : 0
     let pageToken = cursor?.pageToken
     const collectedSoFar = cursor?.collected ?? 0
     let activeQuery: string | undefined = cursor?.query ?? queries[queryIndex]
@@ -769,39 +937,69 @@ class GmailChannelAdapter implements ChannelAdapter {
     const perPage = Math.min(pageSize, budget)
     const refs: Array<{ id: string; threadId: string }> = []
     let listCalls = 0
+    const advanceLabel = () => {
+      pageToken = undefined
+      if (labels && labelIndex + 1 < labels.length) {
+        labelIndex += 1
+        return
+      }
+      labelIndex = 0
+      queryIndex += 1
+      activeQuery = queries[queryIndex]
+    }
     while (refs.length < perPage && queryIndex < queries.length && listCalls < IMPORT_MAX_LIST_CALLS_PER_PAGE) {
       listCalls += 1
-      const list = await api.listMessages(auth, {
-        query: activeQuery,
-        labelIds: ['INBOX'],
-        pageToken,
-        maxResults: perPage - refs.length,
-      })
+      let list: Awaited<ReturnType<GmailApiClient['listMessages']>>
+      try {
+        list = await api.listMessages(auth, {
+          query: activeQuery,
+          labelIds: labels ? [labels[labelIndex]] : ['INBOX'],
+          pageToken,
+          maxResults: perPage - refs.length,
+        })
+      } catch (error) {
+        if (!labels || !(await labelDeletedSince(api, auth, error, labels[labelIndex]))) throw error
+        // The label list is frozen in the cursor, so the page token always
+        // belongs to this label; a label deleted mid-import is skipped with it.
+        logger.warn('skipping a Gmail label deleted during history import', { label: labels[labelIndex] })
+        labels.splice(labelIndex, 1)
+        pageToken = undefined
+        if (labels.length === 0) {
+          queryIndex = queries.length
+          break
+        }
+        if (labelIndex >= labels.length) {
+          labelIndex = 0
+          queryIndex += 1
+          activeQuery = queries[queryIndex]
+        }
+        continue
+      }
       for (const message of list.messages ?? []) {
+        if (labels && refs.some((ref) => ref.id === message.id)) continue
         refs.push({ id: message.id, threadId: message.threadId })
       }
       if (list.nextPageToken) {
         pageToken = list.nextPageToken
         continue
       }
-      queryIndex += 1
-      pageToken = undefined
-      activeQuery = queries[queryIndex]
+      advanceLabel()
     }
 
-    const messages = await this.fetchAndNormalizeForImport(api, auth, refs, accountIdentifier, concurrency)
+    const messages = await this.fetchAndNormalizeForImport(api, auth, refs, accountIdentifier, concurrency, labels)
 
     const collected = collectedSoFar + messages.length
     const exhausted = pageToken === undefined && queryIndex >= queries.length
     const hasMore = !exhausted && collected < maxMessages
     const nextCursor = hasMore
       ? encodeCursor({
-          v: GMAIL_IMPORT_CURSOR_VERSION,
+          v: labels ? GMAIL_IMPORT_LABELS_CURSOR_VERSION : GMAIL_IMPORT_CURSOR_VERSION,
           after: afterTerm,
           query: queries[queryIndex] ?? activeQuery ?? queries[queries.length - 1],
           queryIndex,
           pageToken,
           collected,
+          ...(labels ? { labels, labelIndex } : {}),
         } satisfies GmailImportCursor)
       : undefined
 
@@ -822,6 +1020,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     refs: Array<{ id: string; threadId: string }>,
     accountIdentifier: string,
     concurrency: number,
+    sources: string[] | null = null,
   ): Promise<NormalizedInboundMessage[]> {
     const results = new Array<NormalizedInboundMessage | null>(refs.length).fill(null)
     let nextIndex = 0
@@ -835,6 +1034,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         const ref = refs[index]
         try {
           const raw = await api.getMessageRaw(auth, ref.id)
+          if (sources && !acceptsGmailMessage(raw.labelIds, sources)) continue
           const receivedAt = raw.internalDate ? new Date(Number(raw.internalDate)) : undefined
           results[index] = await normalizeInboundGmailMessage({
             rawMessage: decodeBase64Url(raw.raw),
@@ -890,6 +1090,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     auth: { accessToken: string },
     refs: Array<{ id: string; threadId: string; labelIds?: string[] }>,
     accountIdentifier: string,
+    sources: string[] | null = null,
   ): Promise<{ messages: NormalizedInboundMessage[]; hardFailed: boolean }> {
     const out: NormalizedInboundMessage[] = []
     for (const ref of refs) {
@@ -903,6 +1104,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         // advancing past the unprocessed messages so the next tick retries them.
         return { messages: out, hardFailed: true }
       }
+      if (sources && !acceptsGmailMessage(raw.labelIds, sources)) continue
       const rawBuffer = decodeBase64Url(raw.raw)
       // `internalDate` is when Gmail received the message; the MIME Date header
       // is the sender's and must not date the platform message (#6095).
@@ -924,6 +1126,9 @@ class GmailChannelAdapter implements ChannelAdapter {
 // ── Backlog import (importHistory) helpers ───────────────────
 
 const GMAIL_IMPORT_CURSOR_VERSION = 1
+/** History pages read per `fetchHistory` call when selected labels are configured. */
+const SOURCES_HISTORY_PAGES_PER_TICK = 10
+const GMAIL_IMPORT_LABELS_CURSOR_VERSION = 2
 const IMPORT_SINCE_DAYS_MIN = 1
 const IMPORT_SINCE_DAYS_DEFAULT = IMPORT_HISTORY_DEFAULT_SINCE_DAYS
 const IMPORT_MAX_MESSAGES_MIN = 1
@@ -949,6 +1154,9 @@ interface GmailImportCursor {
   queryIndex: number
   pageToken?: string
   collected: number
+  /** Selected label ids frozen at the first page (version 2 cursors only). */
+  labels?: string[]
+  labelIndex?: number
 }
 
 function clampImportSinceDays(value: number): number {
@@ -1026,18 +1234,25 @@ function decodeGmailImportCursor(value: string | undefined): GmailImportCursor |
   const parsed = decodeCursor(value)
   if (!parsed || typeof parsed !== 'object') return null
   const candidate = parsed as Partial<Record<keyof GmailImportCursor, unknown>>
-  if (candidate.v !== GMAIL_IMPORT_CURSOR_VERSION) return null
+  if (candidate.v !== GMAIL_IMPORT_CURSOR_VERSION && candidate.v !== GMAIL_IMPORT_LABELS_CURSOR_VERSION) return null
   if (typeof candidate.after !== 'string' || typeof candidate.query !== 'string') return null
   const queryIndex = typeof candidate.queryIndex === 'number' && candidate.queryIndex >= 0 ? Math.trunc(candidate.queryIndex) : 0
   const collected = typeof candidate.collected === 'number' && candidate.collected >= 0 ? Math.trunc(candidate.collected) : 0
   const pageToken = typeof candidate.pageToken === 'string' && candidate.pageToken.length > 0 ? candidate.pageToken : undefined
+  const labels =
+    candidate.v === GMAIL_IMPORT_LABELS_CURSOR_VERSION && Array.isArray(candidate.labels)
+      ? candidate.labels.filter((label): label is string => typeof label === 'string' && label.length > 0)
+      : undefined
+  const labelIndex =
+    labels && typeof candidate.labelIndex === 'number' && candidate.labelIndex >= 0 ? Math.trunc(candidate.labelIndex) : 0
   return {
-    v: GMAIL_IMPORT_CURSOR_VERSION,
+    v: candidate.v,
     after: candidate.after,
     query: candidate.query,
     queryIndex,
     pageToken,
     collected,
+    ...(labels ? { labels, labelIndex } : {}),
   }
 }
 
@@ -1066,6 +1281,88 @@ function collectMessageRefs(
     }
   }
   return refs
+}
+
+/**
+ * History candidates for selected labels. History entries usually carry only
+ * `id` / `threadId` (and `labelsAdded` only the added labels), so this is a
+ * pre-filter; the labels returned by `messages.get` decide what is ingested.
+ */
+function collectSourceMessageRefs(
+  history: GmailHistoryRecord[],
+  sources: string[],
+): Array<{ id: string; threadId: string; labelIds?: string[] }> {
+  const seen = new Set<string>()
+  const refs: Array<{ id: string; threadId: string; labelIds?: string[] }> = []
+  const add = (message: { id: string; threadId: string; labelIds?: string[] }) => {
+    if (seen.has(message.id)) return
+    seen.add(message.id)
+    refs.push({ id: message.id, threadId: message.threadId, labelIds: message.labelIds })
+  }
+  for (const entry of history) {
+    for (const added of entry.messagesAdded ?? []) {
+      const labelIds = added.message.labelIds
+      if (Array.isArray(labelIds) && !intersectsSources(labelIds, sources)) continue
+      add(added.message)
+    }
+    for (const labelled of entry.labelsAdded ?? []) {
+      if (!intersectsSources(labelled.labelIds, sources)) continue
+      add({ id: labelled.message.id, threadId: labelled.message.threadId })
+    }
+  }
+  return refs
+}
+
+/**
+ * `true` when `messages.list` rejected `label` and `labels.list` confirms it is
+ * gone; any other failure (or a failing `labels.list`) is left to the caller.
+ */
+async function labelDeletedSince(
+  api: GmailApiClient,
+  auth: { accessToken: string },
+  error: unknown,
+  label: string,
+): Promise<boolean> {
+  if (label === GMAIL_INBOX || !(error instanceof GmailApiError) || (error.status !== 400 && error.status !== 404)) return false
+  if (typeof api.listLabels !== 'function') return false
+  try {
+    const response = await api.listLabels(auth)
+    return !(response.labels ?? []).some((candidate) => candidate.id === label)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Drops configured labels that no longer exist (reported as source issues) so
+ * the other labels keep syncing. A failing `labels.list` keeps the whole set.
+ */
+async function resolveExistingLabels(
+  api: GmailApiClient,
+  auth: { accessToken: string },
+  configured: string[],
+): Promise<{ sources: string[]; issues: InboundSourceIssue[] }> {
+  if (typeof api.listLabels !== 'function') return { sources: configured, issues: [] }
+  let ids: Set<string>
+  try {
+    const response = await api.listLabels(auth)
+    ids = new Set((response.labels ?? []).map((label) => label.id))
+  } catch (error) {
+    logger.warn('could not list Gmail labels; reading the configured labels as they are', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'channel_gmail', code: 'channel_gmail.labels_list_failed' })
+    } catch {
+      logger.warn('could not report a Gmail labels listing failure')
+    }
+    return { sources: configured, issues: [] }
+  }
+  const sources: string[] = []
+  const issues: InboundSourceIssue[] = []
+  for (const label of configured) {
+    if (label === GMAIL_INBOX || ids.has(label)) sources.push(label)
+    else issues.push({ source: label, code: 'not_found' })
+  }
+  return { sources, issues }
 }
 
 function parseUserCredentialsOrThrow(value: unknown): GmailUserCredentials {
