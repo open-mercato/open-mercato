@@ -633,6 +633,11 @@ export class TokenSearchStrategy implements SearchStrategy {
           sql<boolean>`not (combined.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`,
         )
       }
+      if (!requestedEntityTypes?.length && excludedEntityTypes.length > 0) {
+        outerPredicates.push(
+          sql<boolean>`not (combined.entity_type = any(${sql.val(excludedEntityTypes)}::text[]))`,
+        )
+      }
       if (options.indexDocFilter) {
         outerPredicates.push(
           buildIndexDocFilterExists(options.indexDocFilter, {
@@ -948,7 +953,11 @@ export class TokenSearchStrategy implements SearchStrategy {
     ): Promise<void> => {
       let query = executor
         .deleteFrom(tableName)
-        .where('entity_type', '=', entityTypeValue)
+        .where(
+          typeof entityTypeValue === 'number'
+            ? sql<boolean>`entity_type = ${entityTypeValue}::smallint`
+            : (eb) => eb('entity_type', '=', entityTypeValue),
+        )
         .where('tenant_id', '=', tenantId)
       if (normalizedOrganizationId !== null) {
         query = query.where('organization_id', '=', normalizedOrganizationId)
@@ -976,7 +985,7 @@ export class TokenSearchStrategy implements SearchStrategy {
           .selectFrom(tableName)
           .select('entity_id')
           .distinct()
-          .where('entity_type', '=', entityTypeId)
+          .where(sql<boolean>`entity_type = ${entityTypeId}::smallint`)
           .where('tenant_id', '=', tenantId)
         if (normalizedOrganizationId !== null) {
           idQuery = idQuery.where('organization_id', '=', normalizedOrganizationId)
