@@ -154,7 +154,7 @@ async function listTodoLinks(
 ) {
   if (!Number.isInteger(input.limit) || input.limit <= 0) return []
   const db = resolveKyselyClient<TodoLinksDb>(em)
-  if (!db) return []
+  if (!db) throw new Error('[internal] customerInteractionReader.listTodoLinks requires an entity manager with a Kysely client')
   let query = db
     .selectFrom('customer_todo_links')
     .select([

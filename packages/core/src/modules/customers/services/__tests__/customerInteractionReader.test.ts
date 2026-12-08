@@ -293,18 +293,21 @@ describe('customer interaction reader', () => {
       expect(typeof whereCalls[3].args[0]).toBe('function')
     })
 
-    it('returns no rows for a non-positive limit or an entity manager without Kysely', async () => {
+    it('returns no rows for a non-positive limit', async () => {
       const { em: kyselyEm, calls } = makeKyselyEm([])
 
       await expect(customerInteractionReader.listTodoLinks(kyselyEm, scope, {
         todoSource: 'example:todo',
         limit: 0,
       })).resolves.toEqual([])
+      expect(calls).toHaveLength(0)
+    })
+
+    it('rejects an entity manager without Kysely instead of reporting an empty page', async () => {
       await expect(customerInteractionReader.listTodoLinks(em, scope, {
         todoSource: 'example:todo',
         limit: 10,
-      })).resolves.toEqual([])
-      expect(calls).toHaveLength(0)
+      })).rejects.toThrow('[internal] customerInteractionReader.listTodoLinks requires an entity manager with a Kysely client')
     })
   })
 })
