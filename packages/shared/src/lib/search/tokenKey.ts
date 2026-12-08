@@ -31,7 +31,8 @@ export const SEARCH_TOKEN_SYSTEM_KEY_ID = 'system:query_index:search_token'
 
 const SEARCH_TOKEN_KEY_VERSION_LABEL = 'om-search-token-key-version-v1'
 const SEARCH_TOKEN_KEY_VERSION_MODULUS = 32767
-const SEARCH_TOKEN_INSTANCE_SCOPE_KEY = '__instance__'
+const SEARCH_TOKEN_INSTANCE_SCOPE_KEY = 'instance:global'
+const DEK_BYTE_LENGTH = 32
 const DEV_DEFAULT_DERIVED_SECRET = 'om-dev-tenant-encryption'
 const DEFAULT_KEY_CACHE_MAX_ENTRIES = 1_000
 
@@ -138,7 +139,8 @@ function normalizeScopeTenantId(tenantId: string | null): string | null {
 }
 
 function scopeCacheKey(tenantId: string | null): string {
-  return normalizeScopeTenantId(tenantId) ?? SEARCH_TOKEN_INSTANCE_SCOPE_KEY
+  const normalized = normalizeScopeTenantId(tenantId)
+  return normalized ? `tenant:${normalized}` : SEARCH_TOKEN_INSTANCE_SCOPE_KEY
 }
 
 function fingerprintBuffer(key: Buffer, value: Buffer): string {
@@ -257,7 +259,7 @@ function decodeDekBytes(dek: TenantDek): Buffer {
     throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
   const bytes = Buffer.from(raw, 'base64')
-  if (!bytes.length) {
+  if (bytes.byteLength !== DEK_BYTE_LENGTH) {
     throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
   return bytes
@@ -317,11 +319,12 @@ function dedupeKeyMaterials(materials: readonly SearchTokenKeyMaterial[]): Searc
 }
 
 function isVaultOrExplicitDriverMode(mode: string): boolean {
+  if (mode === 'disabled') return false
   return (
     mode === 'vault'
     || mode === 'vault+env-fallback'
     || mode.startsWith('driver:')
-    || isVaultAddressConfigured()
+    || (mode === 'none' && isVaultAddressConfigured())
   )
 }
 
@@ -724,6 +727,17 @@ export async function resolveSearchTokenReadKeys(
       : new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
 
+  if (mode === 'vault+env-fallback') {
+    const envSecret = resolveEnvInstanceSecret({ includeExplicitInstanceKey: false })
+    if (envSecret) {
+      materials.push(
+        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(envSecret), normalizedScope, {
+          updateScopeWarmCache: false,
+        }),
+      )
+    }
+  }
+
   const oldInstanceSecrets = [
     normalizeEnv(process.env.OM_SEARCH_TOKEN_OLD_INSTANCE_KEY),
     normalizeEnv(process.env.LOOKUP_HASH_OLD_PEPPER),
@@ -738,13 +752,11 @@ export async function resolveSearchTokenReadKeys(
 
   const oldEncryptionKey = normalizeEnv(process.env.TENANT_DATA_ENCRYPTION_OLD_KEY)
   if (oldEncryptionKey) {
-    if (!vaultOrDriver) {
-      materials.push(
-        deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldEncryptionKey), normalizedScope, {
-          updateScopeWarmCache: false,
-        }),
-      )
-    }
+    materials.push(
+      deriveAndCacheSearchTokenKey(normalizeSecretToIkm(oldEncryptionKey), normalizedScope, {
+        updateScopeWarmCache: false,
+      }),
+    )
     const derivedOldSystemDek = await deriveTenantDekWithSecret(oldEncryptionKey, SEARCH_TOKEN_SYSTEM_KEY_ID)
     if (derivedOldSystemDek?.key) {
       materials.push(

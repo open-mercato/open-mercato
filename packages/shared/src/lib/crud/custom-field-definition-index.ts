@@ -137,16 +137,20 @@ export function selectDefinitionForRecord(
 ): CustomFieldDefinitionSummary | null {
   if (!defs.length) return null
   const prioritizedForOrg = defs.filter(
-    (def) => def.organizationId && organizationId && def.organizationId === organizationId,
+    (def) =>
+      def.organizationId
+      && organizationId
+      && def.organizationId === organizationId
+      && (tenantId ? (!def.tenantId || def.tenantId === tenantId) : !def.tenantId),
   )
   if (prioritizedForOrg.length) return sortDefinitionSummaries(prioritizedForOrg)[0]
   const prioritizedForTenant = defs.filter(
     (def) => def.tenantId && tenantId && def.tenantId === tenantId && !def.organizationId,
   )
   if (prioritizedForTenant.length) return sortDefinitionSummaries(prioritizedForTenant)[0]
-  const global = defs.filter((def) => !def.organizationId)
+  const global = defs.filter((def) => !def.organizationId && !def.tenantId)
   if (global.length) return sortDefinitionSummaries(global)[0]
-  return sortDefinitionSummaries(defs)[0] ?? null
+  return null
 }
 
 // Resolve the effective list of organization candidates for a definition index

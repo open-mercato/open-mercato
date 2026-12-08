@@ -345,7 +345,7 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
     },
   ]
 
-  it('merges multiple sources in a single UNION ALL SQL query with strict tenant/org scoping and no IS NOT DISTINCT FROM', async () => {
+  it('merges multiple sources in a single UNION ALL SQL query with strict tenant/org scoping and mapped join org consistency', async () => {
     const { db, executed } = createCapturingKysely([{ entity_id: 'ent-1' }])
     const res = await findEntityIdsBySearchTokensAcrossSources({
       db,
@@ -363,8 +363,8 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
     expect(sqlText).toContain('"m"."tenant_id" =')
     expect(sqlText).toContain('"st"."organization_id" = any(')
     expect(sqlText).toContain('"m"."organization_id" = any(')
+    expect(sqlText).toContain('"m"."organization_id" is not distinct from st.organization_id')
     expect(sqlText).toContain('group by combined.resolved_entity_id having count(distinct combined.token_hash) >=')
-    expect(sqlText).not.toContain('is not distinct from')
   })
 
   it('uses SELECT DISTINCT without GROUP BY for a single-word cross-source query', async () => {
@@ -380,7 +380,35 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
     const sqlText = executed[0].sql.toLowerCase()
     expect(sqlText).toContain('select distinct combined.resolved_entity_id as entity_id')
     expect(sqlText).not.toContain('group by')
-    expect(sqlText).not.toContain('organization_id')
+    expect(sqlText).not.toContain('"st"."organization_id" =')
+    expect(sqlText).toContain('"m"."organization_id" is not distinct from st.organization_id')
+  })
+
+  it('Low-7a: binds m.<tenantCol> = st.tenant_id and m.<orgCol> IS NOT DISTINCT FROM st.organization_id on legacy cross-tenant mapToEntityIds', async () => {
+    const { db, executed } = createCapturingKysely([{ entity_id: 'ent-1' }])
+    await findEntityIdsBySearchTokensAcrossSources({
+      db,
+      sources: [
+        { entityType: 'customers:customer_entity', fields: ['display_name'] },
+        {
+          entityType: 'customers:customer_person_profile',
+          fields: ['first_name'],
+          mapToEntityIds: {
+            table: 'customer_people',
+            targetColumn: 'entity_id',
+            tenantColumn: 'custom_tenant_id',
+            organizationColumn: 'custom_org_id',
+          },
+        },
+      ],
+      query: 'Discuss',
+      scope: { tenantId: undefined },
+    })
+
+    expect(executed).toHaveLength(1)
+    const sqlText = executed[0].sql.toLowerCase()
+    expect(sqlText).toContain('"m"."custom_tenant_id" = st.tenant_id')
+    expect(sqlText).toContain('"m"."custom_org_id" is not distinct from st.organization_id')
   })
 
   it('fails closed with zero SQL on empty organizationIds and rejects unsafe SQL identifiers', async () => {
@@ -538,6 +566,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     expect(unionQuery).toBeDefined()
     expect(unionQuery!.sql.toLowerCase()).toContain('inner join "customer_people" as m on "m"."id" = st.entity_id')
     expect(unionQuery!.sql.toLowerCase()).not.toContain('"m"."id"::text = st.entity_id')
+    expect(unionQuery!.sql.toLowerCase()).toContain('"m"."organization_id" is not distinct from st.organization_id')
   })
 
   it('keyset-pages all non-null tenants with pageSize=2, queries null-tenant once, and deduplicates ids (single-source)', async () => {
@@ -669,6 +698,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     const unnestQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('unnest('))
     expect(unnestQueries).toHaveLength(2)
     expect(unnestQueries[0].sql.toLowerCase()).toContain('group by combined.tenant_id, combined.resolved_entity_id')
+    expect(unnestQueries[0].sql.toLowerCase()).toContain('"m"."organization_id" is not distinct from st.organization_id')
 
     const nullProbes = executed.filter(
       (entry) => entry.sql.toLowerCase().includes('select 1') && entry.sql.toLowerCase().includes('tenant_id is null'),
@@ -676,6 +706,7 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     expect(nullProbes).toHaveLength(1)
     const nullLookups = executed.filter((entry) => entry.sql.toLowerCase().includes('st.tenant_id is null'))
     expect(nullLookups).toHaveLength(1)
+    expect(nullLookups[0].sql.toLowerCase()).toContain('"m"."organization_id" is not distinct from st.organization_id')
   })
 
   it('propagates key resolution errors fail-closed on a later keyset page (single-source and multi-source)', async () => {
