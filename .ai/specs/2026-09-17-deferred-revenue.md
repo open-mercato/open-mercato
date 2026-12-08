@@ -491,23 +491,24 @@ independent implementations of the same pattern, not a shared library
     again **409 `STOP_CATCH_UP_INCOMPLETE`**.
 
     **Ordering/coordination policy for concurrent correction creation.**
-    `deferred_revenue` never blocks or participates in a `sales` credit
-    memo or return insert — `sales` is a soft, read-only dependency with
-    no event this module could subscribe to (Design decision 14), and no
-    direct cross-module ORM relation or lock is introduced. Coordination
-    is therefore one-directional and detect-then-freeze: the module's
-    three write commands serialize *their own* detection and flag write
-    on the `RevenueDeferral` row lock (so two of them cannot race the
-    flag or each other), while a correction arriving from `sales` is
-    observed only at the next guard read — the preflight, the per-entry
-    check, or step 3's under-lock re-check. The residual window (a
-    correction committing between step 3's last re-read and the outer
-    commit) cannot be closed without a `sales` event or a shared lock,
-    and is accepted: it is exactly the case the frozen `ACTIVE` deferral
-    plus the accountant's manual ledger correction exists for
-    (Design decision 14, confirmed by the domain expert 2026-10-16). The
-    window is narrowed, not assumed away, and it is recorded under Risks
-    & Impact Review.
+    The row lock serializes deferral writers. Sales writes use a separate
+    transaction. Sales declares created, updated and deleted events for both
+    `sales.credit_memo` and `sales.return` in `sales/events.ts`. For example,
+    `sales/commands/returns.ts` emits return CRUD effects after its transaction.
+    These notifications provide no before-commit coordination with posting.
+    Phase 1 reads sales corrections at preflight, per entry and at stop's
+    final under-lock check.
+
+    A matching correction can commit after the last guard read and before
+    posting commits. Stop can then recognize the stale remaining balance,
+    remove the pending rows and commit `STOPPED`. An ordinary accrual
+    posting the last row can likewise commit `COMPLETED`. In either case
+    `correctionDetectedAt` can stay null. Subsequent accrual has no pending
+    row to check, and stop rejects the terminal state. The accountant must
+    compare sales corrections against the related invoice, deferral and
+    posted ledger entries, including terminal deferrals without a flag, and
+    manually post any necessary ledger adjustment. Phase 1 leaves the
+    terminal deferral in place.
 14. **Phase 1 guard against a correction/credit-memo on an
     already-deferred line — added, maintainer-review round; match key
     and coverage corrected in the 2026-10-15 review round.** The initial
@@ -518,8 +519,8 @@ independent implementations of the same pattern, not a shared library
     reconciliation (adjusting the remaining schedule to match a partial
     credit) is out of scope for Phase 1: there is no signal for the
     correct treatment in the source material, and `sales` and
-    `sales_invoices_gl_posting` are soft, read-only dependencies with no
-    event this module could subscribe to yet.
+    `sales_invoices_gl_posting` are soft, read-only dependencies. Phase 1 uses the guard reads
+    and accepts the terminal race described in Design decision 13.
 
     **The match key.** The first version of this decision read "any
     `SalesCreditMemo`/`SalesReturn` row referencing this deferral's
@@ -1246,9 +1247,8 @@ detection discussion.
   command adjusts the remaining schedule's `plannedAmount` to match a
   partial reversal, and a held deferral needs a human to resolve it —
   there is no automated reconciliation path yet. **Severity: Medium**
-  (bounded — the guard stops the overstatement from actually posting;
-  the residual cost is a manual-reconciliation backlog, not a wrong
-  ledger balance). **Detection**: every `blockedByCorrection` count in
+  (a correction visible at the guard stops posting and adds work to
+  the manual reconciliation backlog; the terminal race is assessed below). **Detection**: every `blockedByCorrection` count in
   `/accrue`'s response is directly observable per call; an operator
   dashboard/alert on a nonzero count is an operational follow-up, not
   designed here.
@@ -1267,7 +1267,7 @@ detection discussion.
   Design decision 14's match key cannot see a return against an
   invoice line whose `order_line_id` is null, nor a credit memo with
   neither an `invoice_id` nor a line link, so such a correction still
-  leaves revenue overstated. A deferral that does match is frozen for
+  leaves revenue overstated. A matching correction observed by the guard freezes the deferral for
   `accrue` and `stop` until a Phase 2 reconciliation command exists.
   **Severity: Medium** (a silent overstatement on an uncovered
   correction; a stuck deferral on a covered one). **Detection**: every
@@ -1288,17 +1288,13 @@ detection discussion.
   re-reads `correctionDetectedAt` and re-runs the Design decision 14
   match queries under the `RevenueDeferral` row lock immediately before
   posting, which closes the preflight-to-catch-up and catch-up-to-final
-  windows. It cannot close the last one: `sales` is a soft, read-only
-  dependency with no event and no shared lock, so a credit memo
-  committed between those final reads and the outer commit is not seen,
-  and that one final entry recognizes a stale amount. Closing it would
-  need a `sales` event or a cross-module lock, both outside Phase 1's
-  coupling rules. **Severity: Medium** (one posting, at most, per
-  affected deferral, and only under a genuinely concurrent correction).
-  **Detection**: the same `correctionDetectedAt` flag and
-  `blockedByCorrection` counts on the next `accrue`/`stop`, plus the
-  accountant's manual reconciliation (Design decision 14); no new
-  mechanism is invented for it.
+  windows. A correction that commits after the last guard read can leave
+  one stale posting on a terminal `STOPPED` or `COMPLETED` deferral.
+  **Severity: Medium** (revenue can be overstated until manually adjusted).
+  **Detection and recovery:** The flag can remain null and subsequent calls
+  can report no blocked rows. The accountant reconciles sales documents
+  against terminal deferrals and their journal entries and posts the ledger
+  adjustment described in Design decision 13.
 - **The concurrency fix (Design decision 12) adds a row lock shared by
   `accrue` and `stop` — added, maintainer-review round.** Under high
   contention (many schedule entries due for the same deferral at once,
@@ -1514,10 +1510,11 @@ review's own framing).
 | 15 | `deferRevenueRecognition` where the invoice `issueDate`'s period is locked or missing, no `reclassificationDate` given (**added 2026-10-15, revised the same day**) | **409 `FISCAL_PERIOD_LOCKED`**; no `RevenueDeferral`, schedule or entry written; the error names the two ways out |
 | 16 | The same call repeated with `reclassificationDate: 'CURRENT_DATE'` (**added 2026-10-15**) | Today's period open: succeeds, dated today, `reclassificationDated` is `CURRENT_DATE`, schedule generated as usual. Today's period locked or missing too: **409 `FISCAL_PERIOD_LOCKED`**, nothing written |
 | 17 | `stop` where a matching `SalesCreditMemo` commits **between the correction preflight and catch-up** (**added 2026-11-18**) | Catch-up holds the affected row as `blockedByCorrection` and sets `correctionDetectedAt`; step 3's gate rejects it → **409 `STOP_CATCH_UP_INCOMPLETE`** with the correction count; no row voided, status stays `ACTIVE` |
-| 18 | `stop` where a matching `SalesCreditMemo` commits **between catch-up and step 3's final post** (**added 2026-11-18**) | Step 3's under-lock re-read of `correctionDetectedAt` and the match queries aborts before posting: the transaction rolls back, no final `JournalEntry` is posted, no row is voided, status stays `ACTIVE`, **409 `STOP_CATCH_UP_INCOMPLETE`** |
+| 18 | `stop` where a matching `SalesCreditMemo` commits **after catch-up but before step 3's final correction read** (**added 2026-11-18**) | Step 3's under-lock re-read of `correctionDetectedAt` and the match queries aborts before posting: the transaction rolls back, no final `JournalEntry` is posted, no row is voided, status stays `ACTIVE`, **409 `STOP_CATCH_UP_INCOMPLETE`** |
 | 19 | Each financial command passes the `withAtomicFlush` manager and the exact `getTransactionLifetime(em)` token | Ledger checks final input on that manager before posting. Missing or mismatched lifetime is refused for this composition path. Ordinary and manager-only ledger callers keep their existing behavior |
 | 20 | Disable `sales` or `sales_invoices_gl_posting` individually | The adapter performs no reads against the disabled peer. Authorized preview/create receives its usual 404 for the unavailable source/posting row. Scoped saved schedules remain readable. Previously recorded correction holds remain effective |
 | 21 | A registered sales module lacks metadata or a required correction table, or its correction query fails | Preview/create or stop preflight returns the documented 503. During accrual or catch-up the affected row counts as `failed`. A stop finalization failure rolls back that step and retains committed catch-up. No ledger write or `correctionDetectedAt` is created for the failed unit |
+| 22 | Run both stop with a remaining balance and ordinary accrual of the last pending row. Pause each posting transaction at a barrier after its last negative correction read. On a second connection commit a matching credit memo before releasing the barrier. | Assert one posting for the stale amount and a null flag. Stop removes the pending rows and commits `STOPPED`; last-row accrual posts the row and commits `COMPLETED`. For each case, repeat accrue and stop. Assert zero blocked rows for accrual, terminal 409 for stop, no further posting and a still-null flag. |
 
 ### Integration matrix (finding 6)
 
@@ -1910,6 +1907,9 @@ frontend contract records the outstanding invoice host dependency and required
 implementation evidence. This review round updates the specification only.
 
 ## Changelog
+
+- **2026-12-08** — Documented the terminal correction race, manual ledger
+  reconciliation, sales event timing and deterministic two-transaction coverage.
 
 - **2026-12-05** — Clarified the empty-chart import prerequisite and the
   manual account setup required for existing charts. The importer
