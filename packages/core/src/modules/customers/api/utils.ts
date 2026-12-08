@@ -154,8 +154,7 @@ export async function findMatchingEntityIdsBySearchTokensAcrossSources(
 }
 
 async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Promise<boolean> {
-  const organizationIds = ctx.organizationIds
-    ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+  const organizationIds = resolveSearchOrganizationIds(ctx)
   if (organizationIds && organizationIds.length === 0) return false
   const em = ctx.container.resolve('em') as EntityManager
   const availability = createSearchTokenAvailability({

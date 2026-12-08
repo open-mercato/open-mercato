@@ -6,6 +6,7 @@ import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/s
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { resolveEntitySearchFieldPolicy } from '@open-mercato/shared/lib/search/fieldPolicy'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { DECRYPT_REFUSAL_LOG_MESSAGE } from '@open-mercato/shared/lib/encryption/decryptScope'
 import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
@@ -3928,5 +3929,137 @@ describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
     })).rejects.toThrow(/invalid input syntax/)
 
     expect(getTodoExecutions()).toBe(1)
+  })
+
+  test('M6a: invalidates all search-token schema caches before rethrowing schema mismatch in an active transaction', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+    })
+    db.isTransaction = true
+
+    const storageModeModule = await import('@open-mercato/shared/lib/search/storageMode')
+    const invalidateSpy = jest.spyOn(storageModeModule, 'invalidateAllSearchTokenSchemaCaches')
+    try {
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      await expect(engine.query('example:todo', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'title'],
+        filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+      })).rejects.toThrow(/search_tokens_v2/)
+
+      expect(getTodoExecutions()).toBe(1)
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      invalidateSpy.mockRestore()
+    }
+  })
+
+  test('M3: plaintext custom-field policy bypass still falls back to ILIKE when useIlikeForNonEncryptedFields is true', () => {
+    const engine = new HybridQueryEngine({} as any, { query: jest.fn() } as any)
+    const tokensSpy = jest.spyOn(engine as any, 'buildSearchTokensPredicate').mockReturnValue({ __sub: true } as any)
+    const wheres: any[] = []
+    const q: any = {
+      where: (...args: any[]) => {
+        wheres.push(args)
+        return q
+      },
+    }
+    const baseConfig = {
+      enabled: true,
+      minTokenLength: 3,
+      enablePartials: true,
+      hashAlgorithm: 'sha256' as const,
+      storeRawTokens: false,
+      blocklistedFields: [],
+      useIlikeForNonEncryptedFields: true,
+    }
+    registerSearchModuleConfigs([{
+      entities: [{
+        entityId: 'example:policy_cf',
+        fieldPolicy: { enumFields: ['cf:status_code'] },
+      }],
+    }])
+    try {
+      const searchRuntime = {
+        enabled: true,
+        config: baseConfig,
+        fieldPolicy: resolveEntitySearchFieldPolicy('example:policy_cf', baseConfig),
+        tenantId: 't1',
+        organizationScope: null,
+        mintAlias: () => 'st_0',
+        encryptedCustomFieldKeys: new Set<string>(),
+      }
+      ;(engine as any).applyCfFilterFromAlias(q, 'ce', 'example:policy_cf', 'cf:status_code', 'ilike', '%open%', searchRuntime)
+      expect(tokensSpy).not.toHaveBeenCalled()
+      expect(wheres).toHaveLength(1)
+      expect(JSON.stringify(wheres[0][0].toOperationNode())).toContain('ilike')
+    } finally {
+      registerSearchModuleConfigs([])
+    }
+  })
+
+  test('M4: queryCustomEntity populates searchRuntime.multilineCustomFieldKeys for cf: ilike token queries', async () => {
+    const prevPartials = process.env.OM_SEARCH_ENABLE_PARTIAL
+    const prevLongText = process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'false'
+    setSearchTokenStorageModeForTests('legacy_v1')
+    try {
+      const db = createFakeKysely({
+        baseTable: 'custom_entities_storage',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+        customFieldDefs: [
+          {
+            entity_id: 'custom:note',
+            key: 'body',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: null,
+            tenant_id: '11111111-1111-4111-8111-111111111111',
+            is_active: true,
+            deleted_at: null,
+            updated_at: null,
+          },
+        ],
+        rows: {
+          custom_entities: [{ id: 'reg-1' }],
+          custom_entities_storage: [],
+          search_tokens: [{ one: 1 }],
+        },
+      }) as any
+      const originalSelectFrom = db.selectFrom.bind(db)
+      db.selectFrom = (rawTable: unknown) => {
+        const chain = originalSelectFrom(rawTable)
+        const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+        if (table === 'search_tokens') {
+          chain.executeTakeFirst = async () => ({ one: 1 })
+        }
+        return chain
+      }
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      const spy = jest.spyOn(engine as any, 'applyCfFilterFromAlias')
+
+      await engine.query('custom:note', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'cf:body'],
+        filters: [{ field: 'cf:body', op: 'ilike', value: '%longword%' }],
+      })
+
+      expect(spy).toHaveBeenCalled()
+      const passedSearchRuntime = spy.mock.calls[0]?.[6] as { multilineCustomFieldKeys?: Set<string> } | undefined
+      expect(passedSearchRuntime?.multilineCustomFieldKeys).toEqual(new Set(['body']))
+    } finally {
+      if (prevPartials === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartials
+      if (prevLongText === undefined) delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+      else process.env.OM_SEARCH_LONG_TEXT_PARTIALS = prevLongText
+    }
   })
 })
