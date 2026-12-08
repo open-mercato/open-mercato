@@ -130,7 +130,7 @@ export function signAwsV4Headers(params: {
     headerMap['x-amz-security-token'] = params.sessionToken
   }
 
-  const sortedHeaderKeys = Object.keys(headerMap).sort()
+  const sortedHeaderKeys = Object.keys(headerMap).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
   const canonicalHeaders = sortedHeaderKeys.map((key) => `${key}:${headerMap[key].trim()}\n`).join('')
   const signedHeaders = sortedHeaderKeys.join(';')
 
