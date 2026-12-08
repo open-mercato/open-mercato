@@ -30,9 +30,14 @@ test('TC-ATT-017: host bytes use the real document share policy and retain unrel
       expect(denied.status).toBe(404)
       expect(denied.headers['cache-control']).toBe('private, no-store')
     }
-    const unrelated = await fixture.upload(randomUUID(), 'unrelated', { entityId: 'sync_excel:import' })
-    const read = await ownerPolicyRequest('GET', `/api/attachments/file/${unrelated}`, fixture.unshared.token)
-    expect(read.status).toBe(200)
-    expect(read.headers['cache-control']).toBe('private, no-store')
+    const libraryFile = await fixture.upload(randomUUID(), 'unrelated-library', { entityId: 'attachments:library' })
+    const libraryRead = await ownerPolicyRequest('GET', `/api/attachments/file/${libraryFile}`, fixture.unshared.token)
+    expect(libraryRead.status).toBe(200)
+    expect(libraryRead.headers['cache-control']).toBe('private, no-store')
+
+    const unauthorizedModuleFile = await fixture.upload(randomUUID(), 'unauthorized-module', { entityId: 'sync_excel:import' })
+    const deniedModuleRead = await ownerPolicyRequest('GET', `/api/attachments/file/${unauthorizedModuleFile}`, fixture.unshared.token)
+    expect(deniedModuleRead.status).toBe(403)
+    expect(deniedModuleRead.bytes.equals(OWNER_ACCESS_PNG)).toBe(false)
   })
 })

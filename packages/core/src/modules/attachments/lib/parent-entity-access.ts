@@ -84,6 +84,15 @@ const ATTACHMENT_PARENT_ENTITY_OVERRIDES: Record<string, AttachmentParentEntityR
     view: ['sales.channels.view'],
     manage: ['sales.channels.manage'],
   },
+  // AI chat composer uploads (see packages/ui/src/ai/upload-adapter.ts)
+  'ai-chat-draft': {
+    view: ['ai_assistant.view'],
+    manage: ['ai_assistant.view'],
+  },
+  'ai_assistant:chat_attachment': {
+    view: ['ai_assistant.view'],
+    manage: ['ai_assistant.view'],
+  },
 }
 
 export function mapAttachmentActionToParentAction(
