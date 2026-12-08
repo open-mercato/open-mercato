@@ -159,6 +159,7 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
       ${fieldPredicate}
       and ${tenantPredicate}
       ${nullOrgOnly}
+      and entity_id is not null
       and ${organization}
       and token_hash = any(${sql.val(allHashes)}::bigint[])`
     const exclusion = buildUncorrelatedExclusion(

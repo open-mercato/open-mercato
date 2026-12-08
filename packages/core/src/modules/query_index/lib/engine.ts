@@ -877,6 +877,16 @@ export class HybridQueryEngine implements QueryEngine {
         })
         return sharedNotIlikeCompactContext
       }
+      let preloadedNotIlikeCfMeta: { encryptedKeys: Set<string> | null; multilineKeys: Set<string> } | null = null
+      const ensureNotIlikeCfMeta = async () => {
+        if (preloadedNotIlikeCfMeta !== null) return preloadedNotIlikeCfMeta
+        const cfEntityIds = Array.from(new Set([
+          String(entity),
+          ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
+        ]))
+        preloadedNotIlikeCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null)
+        return preloadedNotIlikeCfMeta
+      }
       await prepareNotIlikeFilters(normalizedFilters, async (field) => {
         const separator = field.indexOf('.')
         const alias = separator > 0 ? field.slice(0, separator) : null
@@ -905,6 +915,9 @@ export class HybridQueryEngine implements QueryEngine {
           usedSearchTokens = true
           compactCtx = await getNotIlikeCompactContext()
         }
+        const isLongTextField = field.startsWith('cf:')
+          ? (await ensureNotIlikeCfMeta()).multilineKeys.has(field.slice(3))
+          : undefined
         return {
           entity: String(targetEntity), field: targetField,
           recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
@@ -914,6 +927,7 @@ export class HybridQueryEngine implements QueryEngine {
             : columns.has('organization_id') ? qualify('organization_id') : null,
           tenantId: opts.tenantId ?? null, organizationScope: orgScope,
           searchEnabled: notIlikeSearchEnabled, searchConfig, encryptedFields,
+          isLongTextField,
           storageMode: compactCtx?.storageMode,
           entityTypeIds: compactCtx?.entityTypeIds,
           fieldIds: compactCtx?.fieldIds,
@@ -2847,6 +2861,13 @@ export class HybridQueryEngine implements QueryEngine {
       .filter((filter) => filter.op === 'not_ilike')
       .map((filter) => String(filter.field))
     let ceNotIlikeCompactContext: CompactSearchTokenReadContext | null | undefined
+    let ceNotIlikeMultilineKeys: Set<string> | null = encryptionService
+      ? new Set(
+        definitions
+          .filter((def) => String(def.kind ?? '').toLowerCase() === 'multiline')
+          .map((def) => def.key),
+      )
+      : null
     await prepareNotIlikeFilters(normalizedFilters, async (field) => {
       if ((field.startsWith('cf:') && opts.customFieldSources?.length) || opts.joins?.some((join) => field.startsWith(`${join.alias}.`))) {
         throw new TypeError('[internal] QueryEngine: custom-storage text negation requires one document source')
@@ -2860,11 +2881,19 @@ export class HybridQueryEngine implements QueryEngine {
           keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
         })
       }
+      let isLongTextField: boolean | undefined
+      if (field.startsWith('cf:')) {
+        if (ceNotIlikeMultilineKeys === null) {
+          ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null)).multilineKeys
+        }
+        isLongTextField = ceNotIlikeMultilineKeys.has(field.slice(3))
+      }
       return {
         entity, field, recordIdColumn: `${alias}.entity_id`, recordIdIsUuid: false,
         organizationIdColumn: `${alias}.organization_id`,
         tenantId: opts.tenantId ?? null, organizationScope: orgScope,
         searchEnabled, searchConfig, encryptedFields: null, mixedValues: true,
+        isLongTextField,
         storageMode: ceNotIlikeCompactContext?.storageMode,
         entityTypeIds: ceNotIlikeCompactContext?.entityTypeIds,
         fieldIds: ceNotIlikeCompactContext?.fieldIds,
