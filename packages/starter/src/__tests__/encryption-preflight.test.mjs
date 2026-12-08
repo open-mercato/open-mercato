@@ -48,10 +48,10 @@ function fixture(records, options = {}) {
     queries.push(sql)
     if (sql.includes('FROM pg_class')) {
       const base = { schema: 'public', name: options.table ?? 'fixture', kind: 'r', rls: false }
-      return { rows: [{ ...base, column: 'value', type: 'text', ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid' }] : [])] }
+      return { rows: [{ ...base, column: 'value', type: 'text', builtin_type: true, ...options.metadata }, ...(records.some(record => record.tenant_id) ? [{ ...base, column: 'tenant_id', type: 'uuid', builtin_type: true }] : [])] }
     }
     if (sql.startsWith('SELECT EXISTS')) return { rows: [{ populated: records.length > 0 }] }
-    if (sql.startsWith('SELECT DISTINCT')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
+    if (sql.includes('SELECT DISTINCT tenant_id')) return { rows: [...new Set(records.map(record => record.tenant_id).filter(Boolean))].map(scope => ({ scope })) }
     if (sql.startsWith('FETCH')) { const rows = fetched ? [] : records.map(record => ({ record: structuredClone(record) })); fetched = true; return { rows } }
     return { rows: [] }
   } }
@@ -83,8 +83,6 @@ test('wrong keys, missing keys and unavailable KMS all reject with transaction r
   }
 })
 
-<<<<<<< HEAD
-=======
 test('a row sealed with the derived read key opens when the KMS lists read keys', async () => {
   const derived = Buffer.alloc(32, 3).toString('base64')
   const derivedSealed = encryptWithAesGcm('outage-fixture', derived).raw
@@ -204,7 +202,6 @@ test('the isolated probe derives its client and process limits from the configur
   }
 })
 
->>>>>>> 2a3f056ef1 (fix(starter): give the encryption preflight a configurable five-minute budget (#11815) (#11870))
 test('system-scoped onboarding keeps its system key after tenant assignment', async () => {
   const input = fixture([{ tenant_id: tenant, value: sealed }], { table: 'onboarding_requests' })
   assert.equal(await inspectEncryptionCompatibility(input), 'verified')

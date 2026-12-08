@@ -8,18 +8,15 @@ import { createServer } from 'node:http'
 import { spawnSync } from 'node:child_process'
 import { GenericContainer, Wait } from 'testcontainers'
 import pg from 'pg'
-import { assertEncryptionCompatible } from '../encryption-preflight.mjs'
+import { assertEncryptionCompatible, inspectEncryptionCompatibility } from '../encryption-preflight.mjs'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { EnvMasterKeyKmsAdapter, FormsEncryptionService } from '@open-mercato/core/modules/forms/services/encryption-service'
 
 const repository = fileURLToPath(new URL('../../../..', import.meta.url))
 const tenant = '00000000-0000-4000-8000-000000000001'
 const organization = '00000000-0000-4000-8000-000000000002'
 
-<<<<<<< HEAD
-test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 180_000 }, async () => {
-=======
 test('disposable PostgreSQL: preflight reads the whole row when a column is named source', {
   skip: process.env.GITHUB_ACTIONS !== 'true' && process.env.OM_PG_INTEGRATION !== '1',
   timeout: 90_000,
@@ -70,7 +67,6 @@ test('disposable PostgreSQL: preflight reads the whole row when a column is name
 })
 
 test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 240_000 }, async () => {
->>>>>>> 2a3f056ef1 (fix(starter): give the encryption preflight a configurable five-minute budget (#11815) (#11870))
   const container = await new GenericContainer('postgres:16-alpine')
     .withEnvironment({ POSTGRES_PASSWORD: 'disposable-fixture', POSTGRES_DB: 'fixture' })
     .withExposedPorts({ container: 5432, host: 0 })
@@ -122,8 +118,6 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     assert.equal((await run()).status, 'verified')
     await client.query('DROP TABLE audit_fixture')
 
-<<<<<<< HEAD
-=======
     await client.query('CREATE TABLE scalar_fixture (tenant_id uuid, value text)')
     await client.query("INSERT INTO scalar_fixture SELECT $1::uuid, 'plain' FROM generate_series(1, 150000)", [tenant])
     const scalarEnvelope = encryptWithAesGcm('incompatible-scalar-fixture', Buffer.alloc(32, 99).toString('base64')).raw
@@ -148,7 +142,6 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     }
     await client.query('DROP TABLE scalar_fixture')
 
->>>>>>> 2a3f056ef1 (fix(starter): give the encryption preflight a configurable five-minute budget (#11815) (#11870))
     for (const changes of [
       { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'wrong-fixture-key' },
       { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' },
