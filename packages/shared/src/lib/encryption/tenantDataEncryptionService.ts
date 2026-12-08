@@ -149,11 +149,13 @@ const toCamelCase = (value: string): string =>
   value.replace(/_([a-z])/g, (_, c) => c.toUpperCase())
 
 function findKey(obj: Record<string, unknown>, key: string): string | null {
-  const candidates = [key, toSnakeCase(key), toCamelCase(key)]
-  for (const candidate of candidates) {
-    if (Object.prototype.hasOwnProperty.call(obj, candidate)) return candidate
-  }
-  return null
+  if (Object.hasOwn(obj, key)) return key
+  const snakeCase = toSnakeCase(key)
+  if (snakeCase !== key && Object.hasOwn(obj, snakeCase)) return snakeCase
+  const camelCase = toCamelCase(key)
+  return camelCase !== key && camelCase !== snakeCase && Object.hasOwn(obj, camelCase)
+    ? camelCase
+    : null
 }
 
 /**
@@ -1664,8 +1666,10 @@ export class TenantDataEncryptionService {
       if (status) status.readKeyAvailable = false
       return payload
     }
-    const finish = (result: Record<string, unknown>) => {
-      const sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field))
+    const finish = (
+      result: Record<string, unknown>,
+      sealed = fields.some((rule) => isUnopenedEnvelope(result, payload, rule.field)),
+    ) => {
       if (status) status.readKeyAvailable = !sealed && status.readKeyAvailable !== false
       if (sealed) this.assertSealedReadAllowed(keyId)
       return result
@@ -1699,7 +1703,7 @@ export class TenantDataEncryptionService {
     debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-    if (!unopened.length || !keyId) return finish(decrypted)
+    if (!unopened.length || !keyId) return finish(decrypted, unopened.length > 0)
     let otherDeks: TenantDek[]
     try {
       otherDeks = await this.getOtherReadDeks(keyId, dek)

@@ -1136,7 +1136,7 @@ export class HybridQueryEngine implements QueryEngine {
         })
       }
 
-      const applyCustomFieldSourceJoins = (q: AnyBuilder): AnyBuilder => {
+      const applyCustomFieldSourceJoins = (q: AnyBuilder, omitUnusedScopedIndexes = false): AnyBuilder => {
         let next = q
         for (const source of preparedCfSources) {
           const join = source.join
@@ -1144,14 +1144,15 @@ export class HybridQueryEngine implements QueryEngine {
           const joinType = (join.type ?? 'left') === 'inner' ? 'innerJoin' : 'leftJoin'
           next = (next as any)[joinType](`${source.table} as ${source.alias}`, (jb: any) =>
             jb.onRef(`${source.alias}.${join.toField}`, '=', qualify(join.fromField)))
+          const orgRef = source.organizationField
+            ? `${source.alias}.${source.organizationField}`
+            : (columns.has('organization_id') ? qualify('organization_id') : null)
+          if (omitUnusedScopedIndexes && orgRef) continue
           // Index join for source
           next = next.leftJoin(`entity_indexes as ${source.indexAlias}`, (jb: any) => {
             let jc = jb
               .on(`${source.indexAlias}.entity_type`, '=', String(source.entityId))
               .onRef(`${source.indexAlias}.entity_id`, '=', sql<string>`(${sql.ref(`${source.alias}.${source.recordIdColumn}`)}::text)`)
-            const orgRef = source.organizationField
-              ? `${source.alias}.${source.organizationField}`
-              : (columns.has('organization_id') ? qualify('organization_id') : null)
             if (orgRef) {
               jc = jc
                 .onRef(`${source.indexAlias}.organization_id`, '=', orgRef)
@@ -1334,10 +1335,10 @@ export class HybridQueryEngine implements QueryEngine {
         columnExists: (targetTable, column) => this.columnExists(targetTable, column),
       })
 
-      const applyQueryShape = async (q: AnyBuilder): Promise<AnyBuilder> => {
+      const applyQueryShape = async (q: AnyBuilder, omitUnusedScopedIndexes = false): Promise<AnyBuilder> => {
         let next = applyBaseScope(q)
-        next = applyEntityIndexesJoin(next)
-        next = applyCustomFieldSourceJoins(next)
+        if (!omitUnusedScopedIndexes || !hasOrganizationColumn) next = applyEntityIndexesJoin(next)
+        next = applyCustomFieldSourceJoins(next, omitUnusedScopedIndexes)
         next = applyCfFilters(next)
         next = applyRegularBaseFilters(next)
         next = applyOrGroupedBaseFilters(next)
@@ -1645,7 +1646,11 @@ export class HybridQueryEngine implements QueryEngine {
         // in-memory sort over the full candidate set, then slice to the page's ids.
         const cap = resolveEncryptedSortMaxRows()
         const phase1Root = db.selectFrom(`${baseTable} as b` as any)
-        let phase1 = await applyQueryShape(phase1Root)
+        // An organization-constrained LEFT JOIN to entity_indexes can match at most one row
+        // per entity type, record id and organization. Keep source-table joins, which may
+        // multiply candidates, and any index joins used by a filter or a sort key.
+        const omitUnusedScopedIndexes = !needsIndexRowset && cfSortKeys.length === 0
+        let phase1 = await applyQueryShape(phase1Root, omitUnusedScopedIndexes)
         const scopeFieldNames = [
           hasTenantColumn ? 'tenant_id' : null,
           hasOrganizationColumn ? 'organization_id' : null,

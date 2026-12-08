@@ -871,7 +871,14 @@ describe('HybridQueryEngine', () => {
     ])
   })
 
-  test('sorts encrypted base fields after decryption before pagination', async () => {
+  test.each([
+    { scenario: 'projection-only', useFieldFilter: false, useFieldSort: false, hasOrgColumn: true, keepIndexes: false },
+    { scenario: 'custom-field filter', useFieldFilter: true, useFieldSort: false, hasOrgColumn: true, keepIndexes: true },
+    { scenario: 'custom-field sort', useFieldFilter: false, useFieldSort: true, hasOrgColumn: true, keepIndexes: true },
+    { scenario: 'org-less base table', useFieldFilter: false, useFieldSort: false, hasOrgColumn: false, keepIndexes: true },
+  ])('sorts encrypted candidates and keeps required joins ($scenario)', async ({
+    useFieldFilter, useFieldSort, hasOrgColumn, keepIndexes,
+  }) => {
     const db = createFakeKysely({
       baseTable: 'customer_entities',
       hasIndexAny: true,
@@ -880,7 +887,7 @@ describe('HybridQueryEngine', () => {
       columns: [
         { table_name: 'customer_entities', column_name: 'id' },
         { table_name: 'customer_entities', column_name: 'tenant_id' },
-        { table_name: 'customer_entities', column_name: 'organization_id' },
+        ...(hasOrgColumn ? [{ table_name: 'customer_entities', column_name: 'organization_id' }] : []),
         { table_name: 'customer_entities', column_name: 'deleted_at' },
         { table_name: 'customer_entities', column_name: 'display_name' },
       ],
@@ -922,9 +929,20 @@ describe('HybridQueryEngine', () => {
       // `tenant_id` is requested for output but is not a sort field, so phase 1
       // (id + sort columns only) should select fewer columns than phase 2 (full row).
       fields: ['id', 'display_name', 'tenant_id'],
+      includeCustomFields: ['birthday'],
+      customFieldSources: [{
+        entityId: 'customers:customer_person_profile',
+        table: 'customer_people',
+        alias: 'person_profile',
+        join: { fromField: 'id', toField: 'entity_id' },
+      }],
+      filters: useFieldFilter ? { cf_birthday: { $eq: '2000-01-01' } } : undefined,
       organizationId: 'org1',
       tenantId: 't1',
-      sort: [{ field: 'display_name', dir: SortDir.Asc }],
+      sort: [
+        { field: 'display_name', dir: SortDir.Asc },
+        ...(useFieldSort ? [{ field: 'cf:birthday', dir: SortDir.Asc }] : []),
+      ],
       page: { page: 2, pageSize: 2 },
     })
 
@@ -938,11 +956,15 @@ describe('HybridQueryEngine', () => {
     // and sorted in memory.
     expect(phase1Chain.orderBys).toEqual([])
     expect(phase1Chain.limit).toBeNull()
+    expect(phase1Chain.joins.map(({ table }) => table)).toEqual(
+      keepIndexes ? ['ei', 'person_profile', 'ei_person_profile'] : ['person_profile'],
+    )
     // Phase 2: filtered by `id in [...]`, no SQL order/limit needed since the id
     // list already bounds it to the page.
     expect(phase2Chain.orderBys).toEqual([])
     expect(phase2Chain.limit).toBeNull()
     expect(phase2Chain.offset).toBeNull()
+    expect(phase2Chain.joins.map(({ table }) => table)).toEqual(['ei', 'person_profile', 'ei_person_profile'])
     expect(phase2Chain.wheres.some((args: any[]) => args.includes('in'))).toBe(true)
   })
 
