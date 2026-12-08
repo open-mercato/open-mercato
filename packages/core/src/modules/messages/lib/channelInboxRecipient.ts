@@ -43,7 +43,8 @@ export async function ensureChannelInboxRecipient(
   const predicate = await resolveChannelInboxPredicate(container, scope)
   if (!predicate) return null
 
-  const db = (em as PostgresEntityManager).getKysely<MessagesParticipantScopeDatabase>()
+  const postgresEm = em as PostgresEntityManager
+  const db = postgresEm.getKysely<MessagesParticipantScopeDatabase>()
   let query = db
     .selectFrom('messages as m')
     .select('m.id')
@@ -79,7 +80,7 @@ export async function ensureChannelInboxRecipient(
   }
 
   return findOneWithDecryption(
-    em,
+    postgresEm,
     MessageRecipient,
     { messageId, recipientUserId: scope.userId, deletedAt: null },
     undefined,
