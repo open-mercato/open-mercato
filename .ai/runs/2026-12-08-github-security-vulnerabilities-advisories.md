@@ -57,15 +57,15 @@ Resolve all open GitHub Dependabot vulnerability alerts (`websocket-driver`, `do
 
 ### Phase 2: Attachment Parent-Entity Authorization (`GHSA-w32x-583w-gx4c`)
 
-- [ ] 2.1 Add `sync_excel` attachment access resolver and complete attachment entity ACL mappings
-- [ ] 2.2 Enforce parent-entity authorization across attachment REST routes, services, and AI tools
-- [ ] 2.3 Regenerate module registries with `yarn generate`
+- [x] 2.1 Add `sync_excel` attachment access resolver and complete attachment entity ACL mappings — 26055c8ec4
+- [x] 2.2 Enforce parent-entity authorization across attachment REST routes, services, and AI tools — 26055c8ec4
+- [x] 2.3 Regenerate module registries with `yarn generate` — 26055c8ec4
 
 ### Phase 3: Messages Audit History Verification (`GHSA-2hw3-grpq-p8rx`)
 
-- [ ] 3.1 Verify and harden any remaining `messages` audit-log exposure paths
+- [x] 3.1 Verify and harden any remaining `messages` audit-log exposure paths — 0b0b595657
 
 ### Phase 4: Regression Tests & Full Validation Gate
 
-- [ ] 4.1 Add unit tests for attachment parent-entity authorization, `sync_excel` resolver, AI tools, and REST routes
+- [x] 4.1 Add unit tests for attachment parent-entity authorization, `sync_excel` resolver, AI tools, and REST routes — 213f8fd3dc
 - [ ] 4.2 Run full validation gate and self-review
