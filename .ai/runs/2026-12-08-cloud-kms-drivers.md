@@ -64,6 +64,8 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ## Progress
 
+PR: #11937
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: OSS Host Binding Hook & Maintenance Profile Registry Extensions
@@ -95,6 +97,6 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 6: Packaging Isolation, Live Verification, Docs & Capability Archive
 
-- [ ] 6.1 Wire workspace configs, verify stock bundle isolation, and run live Docker/protocol verification
-- [ ] 6.2 Update operator encryption and provider documentation and check template sync
-- [ ] 6.3 Archive verified Deltas into capability specs
+- [x] 6.1 Wire workspace configs, verify stock bundle isolation, and run live Docker/protocol verification — 8614b06f49
+- [x] 6.2 Update operator encryption and provider documentation and check template sync — eb95954d2a
+- [x] 6.3 Archive verified Deltas into capability specs — 4fda1840ff
