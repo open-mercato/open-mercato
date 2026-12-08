@@ -7,6 +7,9 @@ import type {
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
 
 /**
@@ -22,6 +25,10 @@ export type TokenStrategyConfig = {
   minMatchRatio?: number
   /** Default limit for search results */
   defaultLimit?: number
+  /** Optional tenant encryption service for per-tenant search-token HKDF key resolution */
+  encryptionService?: WriteKeyService | null
+  /** Optional KMS service for instance/system search-token HKDF key resolution */
+  kmsService?: KmsService | null
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -96,6 +103,7 @@ export class TokenSearchStrategy implements SearchStrategy {
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
+  private readonly keyDeps?: SearchTokenKeyDeps
 
   constructor(
     private readonly db: Kysely<any>,
@@ -103,6 +111,12 @@ export class TokenSearchStrategy implements SearchStrategy {
   ) {
     this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
+    if (config?.encryptionService !== undefined || config?.kmsService !== undefined) {
+      this.keyDeps = {
+        encryptionService: config.encryptionService ?? null,
+        kmsService: config.kmsService ?? null,
+      }
+    }
   }
 
   async isAvailable(): Promise<boolean> {
@@ -266,6 +280,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       tenantId: global ? null : record.tenantId,
       organizationId: global ? null : record.organizationId,
       doc: normalizeCustomFieldKeys(record.fields),
+      keyDeps: this.keyDeps,
     })
   }
 
@@ -300,6 +315,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       tenantId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.tenantId,
       organizationId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.organizationId,
       doc: normalizeCustomFieldKeys(record.fields) as Record<string, unknown>,
+      keyDeps: this.keyDeps,
     }))
 
     if (payloads.length) await replaceSearchTokensForBatch(this.db, payloads)
@@ -308,13 +324,38 @@ export class TokenSearchStrategy implements SearchStrategy {
   async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
     const normalizedOrganizationId =
       typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
-    let query = this.db
-      .deleteFrom('search_tokens' as any)
-      .where('entity_type' as any, '=', entityId)
-      .where('tenant_id' as any, '=', tenantId)
-    if (normalizedOrganizationId !== null) {
-      query = query.where('organization_id' as any, '=', normalizedOrganizationId)
+    const { lookupSearchTokenEntityTypeId } = await import('@open-mercato/shared/lib/search/dictionary')
+    const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
+
+    const deleteFromTable = async (
+      tableName: 'search_tokens' | 'search_tokens_v2',
+      entityTypeValue: string | number,
+    ): Promise<void> => {
+      let query = this.db
+        .deleteFrom(tableName as any)
+        .where('entity_type' as any, '=', entityTypeValue)
+        .where('tenant_id' as any, '=', tenantId)
+      if (normalizedOrganizationId !== null) {
+        query = query.where('organization_id' as any, '=', normalizedOrganizationId)
+      }
+      await query.execute()
     }
-    await query.execute()
+
+    await withSearchTokenStorageModeRetry(this.db, async (mode) => {
+      if (mode === 'compact_v2') {
+        const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
+        if (entityTypeId === null) return
+        await deleteFromTable('search_tokens', entityTypeId)
+        return
+      }
+
+      await deleteFromTable('search_tokens', entityId)
+      if (mode === 'legacy_v1_with_shadow') {
+        const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
+        if (entityTypeId !== null) {
+          await deleteFromTable('search_tokens_v2', entityTypeId)
+        }
+      }
+    })
   }
 }

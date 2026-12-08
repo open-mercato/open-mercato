@@ -679,6 +679,7 @@ export async function reindexEntity(
         encryptDoc,
         decryptDoc,
         encryptionService: encryption,
+        keyDeps: encryption ? { encryptionService: encryption } : undefined,
         searchTokenGateQueryEngine,
         ciphertextGuard: () => resolveCiphertextGuard(encryption, decryptStatus),
       })

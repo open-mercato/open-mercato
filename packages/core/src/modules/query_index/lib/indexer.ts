@@ -631,6 +631,7 @@ export async function reindexSearchTokensForRecord(
     guardCiphertext,
     encryptedFields,
     multilineCustomFields,
+    keyDeps: encryption ? { encryptionService: encryption } : undefined,
   }, { trx: args.trx })
 }
 

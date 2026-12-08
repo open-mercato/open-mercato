@@ -15,6 +15,7 @@ import {
   resolveEncryptedFieldsForTokenPolicy,
   type EncryptionFieldNameLookup,
 } from './search-tokens'
+import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enrichers'
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -118,6 +119,8 @@ export type IndexBatchOptions = {
   ) => Promise<Record<string, unknown> | null | undefined>
   /** Optional encryption service for resolving runtime `encryption_maps` when applying token field policy. */
   encryptionService?: EncryptionFieldNameLookup
+  /** Optional key resolution dependencies for compact search-token HMAC hashing. */
+  keyDeps?: SearchTokenKeyDeps
   /** Query engine handed to the entity's `shouldIndex` gates before its search tokens are written. */
   searchTokenGateQueryEngine?: QueryEngine
   /**
@@ -538,6 +541,7 @@ export async function upsertIndexBatch(
       doc: payload.tokenDoc,
       encryptedFields,
       multilineCustomFields,
+      ...(options.keyDeps ? { keyDeps: options.keyDeps } : {}),
       ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
     }
   }))
