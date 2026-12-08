@@ -329,6 +329,17 @@ export const addressUpdateSchema = z
   })
   .merge(addressCreateSchema.partial())
 
+export const ADDRESS_OWNER_CHANGED_ERROR_CODE = 'customers.address_owner_changed'
+
+/**
+ * Command-only input: `expectedEntityId` makes the update fail with a 409 carrying
+ * `ADDRESS_OWNER_CHANGED_ERROR_CODE` when the address no longer belongs to that customer
+ * at the moment it is written. The HTTP route parses `addressUpdateSchema`, which drops it.
+ */
+export const addressUpdateCommandSchema = addressUpdateSchema.extend({
+  expectedEntityId: uuid().optional(),
+})
+
 export const tagCreateSchema = scopedSchema.extend({
   slug: z
     .string()
@@ -738,6 +749,7 @@ export type CommentCreateInput = z.infer<typeof commentCreateSchema>
 export type CommentUpdateInput = z.infer<typeof commentUpdateSchema>
 export type AddressCreateInput = z.infer<typeof addressCreateSchema>
 export type AddressUpdateInput = z.infer<typeof addressUpdateSchema>
+export type AddressUpdateCommandInput = z.infer<typeof addressUpdateCommandSchema>
 export type TagCreateInput = z.infer<typeof tagCreateSchema>
 export type TagUpdateInput = z.infer<typeof tagUpdateSchema>
 export type TagAssignmentInput = z.infer<typeof tagAssignmentSchema>

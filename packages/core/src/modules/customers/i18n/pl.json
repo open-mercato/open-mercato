@@ -2049,6 +2049,7 @@
   "customers.email.visibility.flipToShared.success": "E-mail udostępniony zespołowi",
   "customers.errors.access_denied": "Dostęp zabroniony",
   "customers.errors.activity_required": "Wymagany identyfikator aktywności",
+  "customers.errors.address_owner_changed": "Adres należy teraz do innego klienta.",
   "customers.errors.address_required": "Wymagany identyfikator adresu",
   "customers.errors.assign_failed": "Nie udało się przypisać tagu",
   "customers.errors.assignable_staff_load_failed": "Nie udało się załadować dostępnych pracowników",

@@ -34,7 +34,8 @@
       "storage_s3",
       "sync_akeneo",
       "sync_excel",
-      "sync_shopify"
+      "sync_shopify",
+      "sync_xero"
     ],
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
@@ -92,7 +93,8 @@
         "@open-mercato/channel-discord",
         "@open-mercato/checkout",
         "@open-mercato/webhooks",
-        "@open-mercato/queue"
+        "@open-mercato/queue",
+        "@open-mercato/sync-xero"
       ],
       "modules": {
         "@open-mercato/core": ["auth", "availability", "cart", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customer_groups", "customers", "devices", "directory", "ecommerce", "entities", "eudr", "integrations", "notifications", "payment_gateways", "progress", "promotions", "query_index", "sales", "staff", "translations", "warranty_claims", "wms", "workflows"]

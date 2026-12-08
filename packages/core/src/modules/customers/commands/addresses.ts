@@ -3,8 +3,15 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { CustomerAddress } from '../data/entities'
-import { addressCreateSchema, addressUpdateSchema, type AddressCreateInput, type AddressUpdateInput } from '../data/validators'
+import {
+  ADDRESS_OWNER_CHANGED_ERROR_CODE,
+  addressCreateSchema,
+  addressUpdateCommandSchema,
+  type AddressCreateInput,
+  type AddressUpdateCommandInput,
+} from '../data/validators'
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
@@ -138,6 +145,24 @@ async function enforcePrimaryAddress(
 
 function resolveAddressEntityId(address: CustomerAddress): string {
   return typeof address.entity === 'string' ? address.entity : address.entity.id
+}
+
+async function assertAddressOwnerUnchanged(em: EntityManager, address: CustomerAddress, expectedEntityId: string): Promise<void> {
+  const scope = { tenantId: address.tenantId, organizationId: address.organizationId }
+  const locked = await findOneWithDecryption(
+    em,
+    CustomerAddress,
+    { id: address.id, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    scope,
+  )
+  if (!locked) throw notFound('Address not found')
+  if (resolveAddressEntityId(locked) === expectedEntityId) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate('customers.errors.address_owner_changed', 'The address now belongs to another customer.'),
+    code: ADDRESS_OWNER_CHANGED_ERROR_CODE,
+  })
 }
 
 const ADDRESS_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -401,31 +426,34 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
   },
 }
 
-const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandResult> = {
+const updateAddressCommand: CommandHandler<AddressUpdateCommandInput, AddressCommandResult> = {
   id: 'customers.addresses.update',
   async prepare(rawInput, ctx) {
-    const parsed = addressUpdateSchema.parse(rawInput)
+    const parsed = addressUpdateCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadAddressSnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
-    const parsed = addressUpdateSchema.parse(rawInput)
+    const parsed = addressUpdateCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const address = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: parsed.id }, undefined, ctx)
     if (!address) throw notFound('Address not found')
     ensureTenantScope(ctx, address.tenantId)
     ensureOrganizationScope(ctx, address.organizationId)
 
-    if (parsed.entityId !== undefined) {
-      const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: address.tenantId, organizationId: address.organizationId }, undefined, 'Customer not found')
-      ensureSameScope(entity, address.organizationId, address.tenantId)
-      address.entity = entity
-    }
+    const targetEntity = parsed.entityId !== undefined
+      ? await requireCustomerEntity(em, parsed.entityId, { tenantId: address.tenantId, organizationId: address.organizationId }, undefined, 'Customer not found')
+      : null
+    if (targetEntity) ensureSameScope(targetEntity, address.organizationId, address.tenantId)
 
     let demotedPrimaryAddresses: DemotedPrimaryAddress[] = []
     await withAtomicFlush(em, [
+      async () => {
+        if (parsed.expectedEntityId !== undefined) await assertAddressOwnerUnchanged(em, address, parsed.expectedEntityId)
+      },
       () => {
+        if (targetEntity) address.entity = targetEntity
         if (parsed.name !== undefined) address.name = parsed.name ?? null
         if (parsed.recipientName !== undefined) address.recipientName = parsed.recipientName ?? null
         if (parsed.phone !== undefined) address.phone = parsed.phone ?? null
