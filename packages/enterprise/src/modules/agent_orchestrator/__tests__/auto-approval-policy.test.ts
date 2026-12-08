@@ -1,4 +1,4 @@
-import { describe, test, expect, jest, beforeEach } from '@jest/globals'
+import { describe, test, expect, jest, beforeEach, beforeAll, afterAll } from '@jest/globals'
 import {
   DispositionServiceImpl,
   autoApprovable,
@@ -10,6 +10,10 @@ import {
   type DispositionOnResult,
 } from '../lib/disposition/autoApprovalPolicy'
 import { readTenantAutoApprovalPolicy } from '../lib/disposition/tenantAutoApprovalPolicy'
+import {
+  clearWorkflowSafeCommandsForTests,
+  registerWorkflowSafeCommands,
+} from '@open-mercato/shared/modules/workflows/safe-commands'
 import type { ProposalOption } from '../data/validators'
 import type { AgentProposal } from '../data/entities'
 
@@ -53,17 +57,20 @@ function option(id: string, confidence?: number): ProposalOption {
  * gate and would pass for the wrong reason. Their own tests below vary them one
  * at a time.
  */
+const lowServerRisk = () => 'low' as const
+
 function decide(options: readonly ProposalOption[], onResult: DispositionOnResult) {
   return evaluateAutoApproval({
     options,
     onResult,
     guardrailsPassed: true,
     traceComplete: true,
+    trustedActionRisk: lowServerRisk,
   })
 }
 
 function approvable(options: readonly ProposalOption[], onResult: DispositionOnResult) {
-  return autoApprovable({ options, onResult, guardrailsPassed: true, traceComplete: true })
+  return autoApprovable({ options, onResult, guardrailsPassed: true, traceComplete: true, trustedActionRisk: lowServerRisk })
 }
 
 describe('evaluateAutoApproval — the guards that must survive', () => {
@@ -153,12 +160,47 @@ describe('the policy gates that do not depend on the model’s own opinion', () 
           { type: 'notify', payload: {}, risk: 'low' },
           { type: 'refund_order', payload: {}, risk: 'high' },
         ],
-      }),
+      }, lowServerRisk),
     ).toBe('high')
   })
 
-  test('an undeclared risk is medium — the conservative reading of "nobody said"', () => {
-    expect(optionActionRisk({ id: 'a', label: 'a', actions: [ACTION] })).toBe('medium')
+  test('an undeclared agent risk is medium — the conservative reading of "nobody said"', () => {
+    expect(optionActionRisk({ id: 'a', label: 'a', actions: [ACTION] }, lowServerRisk)).toBe('medium')
+  })
+
+  test('an action type the server never declared is high, whatever the agent wrote (#10605)', () => {
+    const selfReportedLow = { id: 'a', label: 'a', actions: [{ type: 'wipe', payload: {}, risk: 'low' as const }] }
+    expect(optionActionRisk(selfReportedLow)).toBe('high')
+    expect(optionActionRisk(selfReportedLow, () => null)).toBe('high')
+  })
+
+  test('the agent can raise the server tier but never lower it (#10605)', () => {
+    const declare = (risk: 'low' | 'high') => ({ id: 'a', label: 'a', actions: [{ type: 'refund_order', payload: {}, risk }] })
+    expect(optionActionRisk(declare('low'), () => 'high')).toBe('high')
+    expect(optionActionRisk(declare('high'), () => 'low')).toBe('high')
+  })
+
+  test('a self-reported low risk on a server-high action is held for a human (#10605)', () => {
+    expect(
+      evaluateAutoApproval({
+        options: [{ id: 'a', label: 'a', confidence: 1, actions: [{ type: 'refund_order', payload: {}, risk: 'low' }] }],
+        onResult: { autoApproveThreshold: 0 },
+        guardrailsPassed: true,
+        traceComplete: true,
+        trustedActionRisk: () => 'high',
+      }),
+    ).toEqual({ kind: 'review', block: 'risk' })
+  })
+
+  test('an explicit caller actionRisk raises the tier but cannot lower it', () => {
+    const base = {
+      options: [option('a', 1)],
+      onResult: { autoApproveThreshold: 0 },
+      guardrailsPassed: true,
+      traceComplete: true,
+    }
+    expect(evaluateAutoApproval({ ...base, trustedActionRisk: () => 'high', actionRisk: 'low' })).toEqual({ kind: 'review', block: 'risk' })
+    expect(evaluateAutoApproval({ ...base, trustedActionRisk: lowServerRisk, actionRisk: 'high' })).toEqual({ kind: 'review', block: 'risk' })
   })
 
   test('a tenant that has configured nothing refuses unattended high-risk action', () => {
@@ -171,6 +213,7 @@ describe('the policy gates that do not depend on the model’s own opinion', () 
         onResult: { autoApproveThreshold: 0 },
         guardrailsPassed: true,
         traceComplete: true,
+        trustedActionRisk: lowServerRisk,
       }),
     ).toEqual({ kind: 'review', block: 'risk' })
   })
@@ -189,6 +232,17 @@ describe('the policy gates that do not depend on the model’s own opinion', () 
 })
 
 describe('DispositionService applies the rule', () => {
+  beforeAll(() => {
+    registerWorkflowSafeCommands([
+      { commandId: 'set_stage', requiredFeatures: ['customers.deals.manage'], risk: 'low' },
+      { commandId: 'refund_order', requiredFeatures: ['sales.orders.manage'], risk: 'high' },
+    ])
+  })
+
+  afterAll(() => {
+    clearWorkflowSafeCommandsForTests()
+  })
+
   function makeProposal(payload: unknown): AgentProposal {
     return {
       id: 'proposal-1',
@@ -361,6 +415,46 @@ describe('DispositionService applies the rule', () => {
             actions: [{ type: 'refund_order', payload: {}, risk: 'high' }],
           },
         ],
+      }),
+      { autoApproveThreshold: 0.8 },
+      ctx,
+    )
+
+    expect(outcome.kind).toBe('user_task')
+    expect(execute).not.toHaveBeenCalled()
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'proposal-1' }),
+      { autoDispositionBlock: 'risk' },
+    )
+  })
+
+  test('an agent that calls a server-high action low risk is still held (#10605)', async () => {
+    const { service, execute, nativeUpdate } = makeService()
+
+    const outcome = await service.dispose(
+      makeProposal({
+        options: [{ id: 'a', label: 'a', confidence: 0.99, actions: [{ type: 'refund_order', payload: {}, risk: 'low' }] }],
+      }),
+      { autoApproveThreshold: 0.8 },
+      ctx,
+    )
+
+    expect(outcome.kind).toBe('user_task')
+    expect(execute).not.toHaveBeenCalled()
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: 'proposal-1' }),
+      { autoDispositionBlock: 'risk' },
+    )
+  })
+
+  test('an action type with no server-side tier never auto-approves under the default ceiling (#10605)', async () => {
+    const { service, execute, nativeUpdate } = makeService()
+
+    const outcome = await service.dispose(
+      makeProposal({
+        options: [{ id: 'a', label: 'a', confidence: 0.99, actions: [{ type: 'undeclared_effect', payload: {}, risk: 'low' }] }],
       }),
       { autoApproveThreshold: 0.8 },
       ctx,
