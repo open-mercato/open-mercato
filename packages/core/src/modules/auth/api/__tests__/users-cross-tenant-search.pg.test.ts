@@ -11,7 +11,7 @@
  */
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
-import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { MikroORM } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
@@ -58,7 +58,7 @@ const describeWithPostgres = PG_URL || process.env.OM_PG_INTEGRATION === '1' ? d
 describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search against PostgreSQL', () => {
   const originalEnv = { ...process.env }
   let postgres: StartedTestContainer | undefined
-  let orm: MikroORM<PostgreSqlDriver>
+  let orm: MikroORM
   let schemaName: string | undefined
 
   const TENANT_1 = '00000000-0000-4000-8000-000000000101'
@@ -199,15 +199,19 @@ describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search 
       { id: TENANT_4, name: 'Tenant Four', orgId: ORG_4, orgName: 'Org Four' },
     ]
     for (const spec of tenantSpecs) {
-      const tenant = seedEm.create(Tenant, { id: spec.id, name: spec.name, isActive: true })
-      seedEm.create(Organization, { id: spec.orgId, tenant, name: spec.orgName, isActive: true })
-      seedEm.create(EncryptionMap, {
-        tenantId: spec.id,
-        organizationId: null,
-        entityId: 'auth:user',
-        fieldsJson: userEncryptionMap?.fields ?? [],
-        isActive: true,
-      })
+      const tenant = seedEm.create(Tenant, { id: spec.id, name: spec.name, isActive: true }, { partial: true })
+      seedEm.create(Organization, { id: spec.orgId, tenant, name: spec.orgName, isActive: true }, { partial: true })
+      seedEm.create(
+        EncryptionMap,
+        {
+          tenantId: spec.id,
+          organizationId: null,
+          entityId: 'auth:user',
+          fieldsJson: userEncryptionMap?.fields ?? [],
+          isActive: true,
+        },
+        { partial: true },
+      )
     }
     await seedEm.flush()
 
@@ -222,14 +226,18 @@ describeWithPostgres('GET /api/auth/users cross-tenant compact_v2 keyset search 
     ]
 
     for (const spec of userSpecs) {
-      seedEm.create(User, {
-        id: spec.id,
-        email: spec.email,
-        name: spec.name,
-        tenantId: spec.tenantId,
-        organizationId: spec.organizationId,
-        isConfirmed: true,
-      })
+      seedEm.create(
+        User,
+        {
+          id: spec.id,
+          email: spec.email,
+          name: spec.name,
+          tenantId: spec.tenantId,
+          organizationId: spec.organizationId,
+          isConfirmed: true,
+        },
+        { partial: true },
+      )
     }
     await seedEm.flush()
 

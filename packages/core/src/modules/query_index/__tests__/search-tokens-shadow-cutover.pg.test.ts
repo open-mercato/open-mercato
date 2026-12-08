@@ -461,7 +461,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         config: resolveSearchConfig(),
         keyDeps: { kmsService: kmsHarness.kms },
       })
-      expect(matchedAli.ids).toEqual([custA1])
+      expect(matchedAli).toEqual({ matched: true, ids: [custA1] })
 
       const matchedLive = await findEntityIdsBySearchTokens({
         db,
@@ -472,7 +472,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         config: resolveSearchConfig(),
         keyDeps: { kmsService: kmsHarness.kms },
       })
-      expect(matchedLive.ids).toEqual([custA3])
+      expect(matchedLive).toEqual({ matched: true, ids: [custA3] })
 
       // Verify cross-tenant isolation: Tenant A cannot see Tenant B
       const crossTenant = await findEntityIdsBySearchTokens({
@@ -484,7 +484,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         config: resolveSearchConfig(),
         keyDeps: { kmsService: kmsHarness.kms },
       })
-      expect(crossTenant.ids).toEqual([])
+      expect(crossTenant).toEqual({ matched: true, ids: [] })
 
       // 8. Drop legacy table
       const dropResult = await dropLegacySearchTokensTable(orm.em)
@@ -512,7 +512,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         config: resolveSearchConfig(),
         keyDeps: { kmsService: kmsHarness.kms },
       })
-      expect(beforeRekeyMatch.ids).toEqual([custA2])
+      expect(beforeRekeyMatch).toEqual({ matched: true, ids: [custA2] })
 
       // Run rekeySearchTokens for tenantA with tiny batchSize = 1
       const rekeyResult = await rekeySearchTokens(orm.em, {
@@ -555,7 +555,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         config: resolveSearchConfig(),
         keyDeps: { kmsService: singleKeyKms },
       })
-      expect(afterRekeyMatch.ids).toEqual([custA2])
+      expect(afterRekeyMatch).toEqual({ matched: true, ids: [custA2] })
 
       const finalStatus = await getSearchTokensStatus(orm.em)
       expect(finalStatus.keyVersions.some((kv) => kv.tenantId === tenantA && kv.keyVersion === newTenantAKey.keyVersion)).toBe(true)
