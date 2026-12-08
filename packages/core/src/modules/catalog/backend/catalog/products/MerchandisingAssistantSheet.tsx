@@ -43,7 +43,9 @@ import { ChatPaneTabs } from '@open-mercato/ui/ai/ChatPaneTabs'
 // (catalog.show_stats today; user-defined tools tomorrow) automatically
 // resolve to the card without dispatcher changes.
 import '../../../components/CatalogStatsCard'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { fetchAiAssistantAgents } from '@open-mercato/ui/ai/fetchAiAssistantAgents'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
+import { AI_ASSISTANT_MODULE_ID } from '@open-mercato/shared/lib/ai/availability'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { ButtonGroup } from '@open-mercato/ui/primitives/button-group'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -245,6 +247,7 @@ interface MerchandisingAgentsState {
 
 function useMerchandisingAgents(): MerchandisingAgentsState {
   const t = useT()
+  const moduleEnabled = useModuleEnabled(AI_ASSISTANT_MODULE_ID)
   const [accessibleAgentIds, setAccessibleAgentIds] = React.useState<Set<string> | null>(null)
   const declaredAgents = React.useMemo(
     () => [
@@ -265,11 +268,13 @@ function useMerchandisingAgents(): MerchandisingAgentsState {
   )
 
   React.useEffect(() => {
+    if (moduleEnabled === false) {
+      setAccessibleAgentIds(new Set())
+      return
+    }
+
     let cancelled = false
-    apiCall<AgentsResponse>('/api/ai_assistant/ai/agents', {
-      credentials: 'same-origin',
-      headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
-    })
+    fetchAiAssistantAgents<AgentsResponse>()
       .then((call) => {
         if (cancelled) return
         if (!call.ok || !call.result || !Array.isArray(call.result.agents)) {
@@ -290,7 +295,7 @@ function useMerchandisingAgents(): MerchandisingAgentsState {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [moduleEnabled])
 
   return React.useMemo(
     () => ({

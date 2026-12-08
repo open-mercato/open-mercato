@@ -25,6 +25,8 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_BASE_REF = 'origin/main'
@@ -107,7 +109,7 @@ function splitPackagePath(changedPath) {
  * @returns {{ matrix: { include: Array<{ package: string, mutate: string }> }, dropped: Array<{ package: string, files: string[] }> }}
  */
 export function computeScope(changedFiles, options = {}) {
-  const { allowlist = ALLOWLISTED_PACKAGES, maxFiles = DEFAULT_MAX_FILES } = options
+  const { allowlist = ALLOWLISTED_PACKAGES, maxFiles = DEFAULT_MAX_FILES, changedLines = null } = options
   const byPackage = new Map()
 
   for (const changedPath of changedFiles) {
@@ -129,11 +131,78 @@ export function computeScope(changedFiles, options = {}) {
     const kept = files.slice(0, maxFiles)
     const truncated = files.slice(maxFiles)
 
-    if (kept.length > 0) include.push({ package: packageName, mutate: kept.join(',') })
+    const mutate =
+      changedLines === null
+        ? kept
+        : kept.flatMap((file) => toMutationRanges(file, changedLines.get(`packages/${packageName}/${file}`)))
+
+    if (mutate.length > 0) include.push({ package: packageName, mutate: mutate.join(',') })
     if (truncated.length > 0) dropped.push({ package: packageName, files: truncated })
   }
 
   return { matrix: { include }, dropped }
+}
+
+/**
+ * A file's added or modified lines as Stryker mutation ranges (`file:start-end`), so a
+ * pull request mutates the code it wrote rather than every line of the files it
+ * touched. A one-line fix in a 3,000-line shared file otherwise produces thousands of
+ * mutants for untouched code and blows the job's timeout (PR #10787: 58 changed lines,
+ * 4,907 mutants). A file with no added lines — a pure deletion or a rename — has
+ * nothing new to mutate and yields no entry.
+ */
+function toMutationRanges(file, ranges) {
+  if (!Array.isArray(ranges)) return []
+  return ranges.map((range) => `${file}:${range.start}-${range.end}`)
+}
+
+const DIFF_FILE_HEADER = /^\+\+\+ b\/(.+)$/
+const DIFF_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
+
+/**
+ * Parses `git diff --unified=0` output into the added/modified line ranges of each
+ * file, keyed by repository-root path. Adjacent hunks are merged so the mutate list
+ * stays short.
+ *
+ * @returns {Map<string, Array<{ start: number, end: number }>>}
+ */
+export function parseChangedLineRanges(diffOutput) {
+  const rangesByFile = new Map()
+  let currentFile = null
+
+  for (const line of String(diffOutput ?? '').split('\n')) {
+    const fileMatch = DIFF_FILE_HEADER.exec(line)
+    if (fileMatch !== null) {
+      currentFile = fileMatch[1]
+      continue
+    }
+    if (line.startsWith('+++ ')) {
+      currentFile = null
+      continue
+    }
+
+    const hunkMatch = DIFF_HUNK_HEADER.exec(line)
+    if (hunkMatch === null || currentFile === null) continue
+
+    const start = Number(hunkMatch[1])
+    const count = hunkMatch[2] === undefined ? 1 : Number(hunkMatch[2])
+    if (count === 0) continue
+
+    const end = start + count - 1
+    const ranges = rangesByFile.get(currentFile) ?? []
+    const previous = ranges[ranges.length - 1]
+    if (previous !== undefined && start <= previous.end + 1) previous.end = Math.max(previous.end, end)
+    else ranges.push({ start, end })
+    rangesByFile.set(currentFile, ranges)
+  }
+
+  return rangesByFile
+}
+
+export function readChangedLineRanges(baseRef, runGit = defaultRunGit) {
+  return parseChangedLineRanges(
+    runGit(['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]),
+  )
 }
 
 export function readChangedFiles(baseRef, runGit = defaultRunGit) {
@@ -145,7 +214,17 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
 }
 
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8' })
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-git-'))
+  const outputPath = path.join(directory, 'stdout')
+  let outputDescriptor
+  try {
+    outputDescriptor = fs.openSync(outputPath, 'w')
+    execFileSync('git', args, { stdio: ['ignore', outputDescriptor, 'pipe'] })
+    return fs.readFileSync(outputPath, 'utf8')
+  } finally {
+    if (outputDescriptor !== undefined) fs.closeSync(outputDescriptor)
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 export function parseArgs(argv) {
@@ -185,11 +264,10 @@ export function explicitChangedFiles(packageName, mutateList) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2))
-  const changedFiles =
-    args.package === null && args.mutate === null
-      ? readChangedFiles(args.base)
-      : explicitChangedFiles(args.package, args.mutate)
-  const { matrix, dropped } = computeScope(changedFiles)
+  const isDiff = args.package === null && args.mutate === null
+  const changedFiles = isDiff ? readChangedFiles(args.base) : explicitChangedFiles(args.package, args.mutate)
+  const changedLines = isDiff ? readChangedLineRanges(args.base) : null
+  const { matrix, dropped } = computeScope(changedFiles, { changedLines })
 
   for (const entry of dropped) {
     process.stderr.write(

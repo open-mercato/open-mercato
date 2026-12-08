@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   ALLOWLISTED_PACKAGES,
@@ -8,8 +13,65 @@ import {
   explicitChangedFiles,
   isInScopePath,
   parseArgs,
+  parseChangedLineRanges,
   readChangedFiles,
 } from '../stryker/scope.mjs'
+
+const scopeScript = fileURLToPath(new URL('../stryker/scope.mjs', import.meta.url))
+
+test('discovers exact mutation ranges across a real Git diff larger than 1 MiB', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-large-diff-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope regression'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+    const sourceDirectory = path.join(repository, 'packages/shared/src/lib')
+    fs.mkdirSync(sourceDirectory, { recursive: true })
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 1\n')
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 1\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const base = runGit(['rev-parse', 'HEAD']).trim()
+    fs.writeFileSync(path.join(sourceDirectory, 'alpha.ts'), 'export const alpha = 2\n')
+    const irrelevantText = 'irrelevant text that must not consume the Git output buffer\n'.repeat(40_000)
+    assert.ok(Buffer.byteLength(irrelevantText) > 1024 * 1024)
+    fs.writeFileSync(path.join(sourceDirectory, 'notes.md'), irrelevantText)
+    fs.writeFileSync(path.join(sourceDirectory, 'zebra.ts'), 'export const zebra = 2\nexport const added = true\n')
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'large diff'])
+    const temporaryDirectory = path.join(repository, 'temporary')
+    fs.mkdirSync(temporaryDirectory)
+    const environment = { ...process.env, TMPDIR: temporaryDirectory, TMP: temporaryDirectory, TEMP: temporaryDirectory }
+
+    const output = execFileSync(process.execPath, [scopeScript, '--base', base], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+
+    assert.deepEqual(JSON.parse(output), {
+      include: [{ package: 'shared', mutate: 'src/lib/alpha.ts:1-1,src/lib/zebra.ts:1-2' }],
+    })
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+
+    const failed = spawnSync(process.execPath, [scopeScript, '--base', 'missing-base'], {
+      cwd: repository,
+      env: environment,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.equal(failed.error, undefined)
+    assert.notEqual(failed.status, 0)
+    assert.equal(failed.stdout, '')
+    assert.match(failed.stderr, /missing-base/)
+    assert.deepEqual(fs.readdirSync(temporaryDirectory), [])
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
+})
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'])
@@ -249,4 +311,59 @@ test('parseArgs leaves the dispatch selection null for a plain diff run', () => 
   assert.equal(args.base, 'origin/main')
   assert.equal(args.package, null)
   assert.equal(args.mutate, null)
+})
+
+test('parseChangedLineRanges keeps added and modified lines per file and merges adjacent hunks', () => {
+  const diff = [
+    'diff --git a/packages/shared/src/lib/a.ts b/packages/shared/src/lib/a.ts',
+    '--- a/packages/shared/src/lib/a.ts',
+    '+++ b/packages/shared/src/lib/a.ts',
+    '@@ -10,2 +10,3 @@ export function a() {',
+    '@@ -20 +21 @@',
+    '@@ -21,0 +22,2 @@',
+    '@@ -40,3 +43,0 @@',
+    'diff --git a/packages/shared/src/lib/b.ts b/packages/shared/src/lib/b.ts',
+    '--- /dev/null',
+    '+++ b/packages/shared/src/lib/b.ts',
+    '@@ -0,0 +1,5 @@',
+  ].join('\n')
+
+  const ranges = parseChangedLineRanges(diff)
+
+  assert.deepEqual(ranges.get('packages/shared/src/lib/a.ts'), [
+    { start: 10, end: 12 },
+    { start: 21, end: 23 },
+  ])
+  assert.deepEqual(ranges.get('packages/shared/src/lib/b.ts'), [{ start: 1, end: 5 }])
+})
+
+test('parseChangedLineRanges records nothing for a file whose hunks only delete lines', () => {
+  const diff = ['+++ b/packages/shared/src/lib/a.ts', '@@ -5,3 +4,0 @@'].join('\n')
+
+  assert.equal(parseChangedLineRanges(diff).has('packages/shared/src/lib/a.ts'), false)
+})
+
+test('with changed lines, mutates only the changed ranges instead of whole files', () => {
+  const changedLines = new Map([
+    ['packages/shared/src/lib/crud/factory.ts', [{ start: 120, end: 131 }, { start: 900, end: 900 }]],
+    ['packages/shared/src/lib/boolean.ts', [{ start: 1, end: 4 }]],
+  ])
+
+  const { matrix } = computeScope(
+    ['packages/shared/src/lib/crud/factory.ts', 'packages/shared/src/lib/boolean.ts'],
+    { changedLines },
+  )
+
+  assert.deepEqual(matrix.include, [
+    {
+      package: 'shared',
+      mutate: 'src/lib/boolean.ts:1-4,src/lib/crud/factory.ts:120-131,src/lib/crud/factory.ts:900-900',
+    },
+  ])
+})
+
+test('with changed lines, a file with no added lines (pure deletion or rename) is not mutated', () => {
+  const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
+
+  assert.deepEqual(matrix.include, [])
 })

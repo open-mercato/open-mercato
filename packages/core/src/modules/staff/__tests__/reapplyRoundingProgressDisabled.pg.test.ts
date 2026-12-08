@@ -85,6 +85,7 @@ describeWithPostgres('staff reapply-rounding with the progress module disabled o
         if (name === 'commandBus') return commandBus
         if (name === 'dataEngine') return dataEngine
         if (name === 'moduleConfigService') return moduleConfigService
+        if (name === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] staff reapply-rounding test container has no ${name} — progress is disabled`)
       },
     } as unknown as AwilixContainer

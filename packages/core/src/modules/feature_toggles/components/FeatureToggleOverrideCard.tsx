@@ -4,21 +4,25 @@ import { DataLoader } from "@open-mercato/ui";
 import { Alert, AlertDescription, AlertTitle } from "@open-mercato/ui/primitives/alert";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiCall, withScopedApiRequestHeaders } from "@open-mercato/ui/backend/utils/apiCall";
-import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
+import { buildUpsertOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
 import { surfaceRecordConflict } from "@open-mercato/ui/backend/conflicts";
 import { raiseCrudError } from "@open-mercato/ui/backend/utils/serverErrors";
 import { useT } from "@open-mercato/shared/lib/i18n/context";
 import { CrudForm } from "@open-mercato/ui/backend/CrudForm";
 import { createOverrideFieldDefinitions, createOverrideFormGroups } from "./overrideFormConfig";
+import { assertNumberInputParsed } from "./LocaleNumberInput";
 import { FeatureToggleOverrideResponse } from "../data/validators";
 
+
+type ChangeOverrideStateResult = { ok: boolean; overrideToggleId?: string | null; updatedAt?: string | null }
 
 export function FeatureToggleOverrideCard({ toggleId }: { toggleId: string }) {
     const t = useT()
     const queryClient = useQueryClient()
-    
+    const overrideQueryKey = ['feature_toggle_override', toggleId]
+
     const { data: overrideData, isLoading, error } = useQuery({
-        queryKey: ['feature_toggle_override', toggleId],
+        queryKey: overrideQueryKey,
         queryFn: async () => {
             const call = await apiCall<FeatureToggleOverrideResponse>(`/api/feature_toggles/global/${toggleId}/override`)
             if (!call.ok) {
@@ -31,9 +35,10 @@ export function FeatureToggleOverrideCard({ toggleId }: { toggleId: string }) {
 
     const mutation = useMutation({
         mutationFn: async (input: { toggleId: string; isOverride: boolean; overrideValue?: any; tenantId: string }) => {
+            const latest = queryClient.getQueryData<FeatureToggleOverrideResponse>(overrideQueryKey)
             const call = await withScopedApiRequestHeaders(
-                buildOptimisticLockHeader(overrideData?.updatedAt ?? null),
-                () => apiCall<{ ok: boolean }>(
+                buildUpsertOptimisticLockHeader(latest?.updatedAt),
+                () => apiCall<ChangeOverrideStateResult>(
                     `/api/feature_toggles/overrides`,
                     {
                         method: 'PUT',
@@ -51,13 +56,22 @@ export function FeatureToggleOverrideCard({ toggleId }: { toggleId: string }) {
             }
             return call.result
         },
+        onMutate: async () => {
+            await queryClient.cancelQueries({ queryKey: overrideQueryKey })
+        },
+        onSuccess: (result) => {
+            if (!result || result.updatedAt === undefined) return
+            queryClient.setQueryData<FeatureToggleOverrideResponse>(overrideQueryKey, (previous) =>
+                previous ? { ...previous, updatedAt: result.updatedAt ?? null } : previous,
+            )
+        },
         onError: (err: unknown) => {
             // Route an optimistic-lock 409 to the unified conflict bar; other errors
             // already surfaced via raiseCrudError inside mutationFn.
             surfaceRecordConflict(err, t)
         },
         onSettled: async () => {
-            await queryClient.invalidateQueries({ queryKey: ['feature_toggle_override', toggleId] })
+            await queryClient.invalidateQueries({ queryKey: overrideQueryKey })
             await queryClient.invalidateQueries({ queryKey: ['feature_toggle_overrides'] })
         },
     })
@@ -90,6 +104,9 @@ export function FeatureToggleOverrideCard({ toggleId }: { toggleId: string }) {
 
     const handleSubmit = async (values: any) => {
         if (!overrideData) return
+        if (values.isOverride && values.toggleType === 'number') {
+            assertNumberInputParsed(values.overrideValue, 'overrideValue', t)
+        }
         await mutation.mutateAsync({
             toggleId,
             isOverride: values.isOverride,

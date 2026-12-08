@@ -15,8 +15,12 @@ import path from 'node:path'
  * `instrumentations: []` for that reason). No database is needed — a connection to
  * a dead port still drives the query path, and the instrumentation records the
  * span before the underlying call fails.
+ * The server-error case uses a minimal in-process PostgreSQL wire server that
+ * answers every query with an ErrorResponse echoing a sentinel, so the export of
+ * a real server-side failure is checked without a database.
  */
 const pkgRoot = path.resolve(__dirname, '../..')
+const PROBE_TIMEOUT_MS = 120_000
 
 const CHILD_SCRIPT = `
 import assert from 'node:assert/strict'
@@ -75,14 +79,96 @@ try {
 }
 `
 
-type ProbeSpan = { name: string; attributes: Record<string, unknown> }
+const SERVER_ERROR_SCRIPT = `
+import net from 'node:net'
+const { OtlpProvider } = await import('@open-mercato/telemetry/provider/otlp-provider')
+const { InMemorySpanExporter, SimpleSpanProcessor } = await import('@opentelemetry/sdk-trace-base')
 
-function runChild(order: string): ProbeSpan[] {
+const exporter = new InMemorySpanExporter()
+const processor = new SimpleSpanProcessor(exporter)
+const provider = new OtlpProvider({ spanProcessors: [processor], logRecordProcessors: [], metricReaders: [] })
+await provider.start()
+
+const cstr = (value) => Buffer.concat([Buffer.from(value), Buffer.alloc(1)])
+const frame = (type, body) => {
+  const header = Buffer.alloc(5)
+  header.write(type, 0)
+  header.writeInt32BE(body.length + 4, 1)
+  return Buffer.concat([header, body])
+}
+const int32 = (value) => { const buffer = Buffer.alloc(4); buffer.writeInt32BE(value); return buffer }
+const readyForQuery = frame('Z', Buffer.from('I'))
+const errorResponse = frame('E', Buffer.concat([
+  Buffer.from('S'), cstr('ERROR'),
+  Buffer.from('V'), cstr('ERROR'),
+  Buffer.from('C'), cstr('22P02'),
+  Buffer.from('M'), cstr('invalid input syntax for type uuid: "pii-sentinel-value"'),
+  Buffer.alloc(1),
+]))
+
+const server = net.createServer((socket) => {
+  let pending = Buffer.alloc(0)
+  let started = false
+  socket.on('data', (chunk) => {
+    pending = Buffer.concat([pending, chunk])
+    while (true) {
+      if (!started) {
+        if (pending.length < 4) return
+        const length = pending.readInt32BE(0)
+        if (pending.length < length) return
+        pending = pending.subarray(length)
+        started = true
+        socket.write(Buffer.concat([frame('R', int32(0)), readyForQuery]))
+        continue
+      }
+      if (pending.length < 5) return
+      const type = String.fromCharCode(pending[0])
+      const length = pending.readInt32BE(1)
+      if (pending.length < length + 1) return
+      pending = pending.subarray(length + 1)
+      if (type === 'X') { socket.end(); return }
+      if (type === 'Q' || type === 'S') socket.write(Buffer.concat([errorResponse, readyForQuery]))
+    }
+  })
+})
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+
+const pgModule = await import('pg')
+const Client = (pgModule.default ?? pgModule).Client
+const client = new Client({ host: '127.0.0.1', port: server.address().port, user: 'telemetry-probe', database: 'telemetry-probe' })
+try {
+  await client.connect()
+  const failures = []
+  for (const [text, values] of [['SELECT $1::uuid', ['pii-sentinel-value']], ["select 'pii-sentinel-value'::uuid", undefined]]) {
+    try { await client.query(text, values) } catch (error) { failures.push(error.code) }
+  }
+  if (failures.join(',') !== '22P02,22P02') throw new Error('[internal] fake server did not fail both queries: ' + failures.join(','))
+  await processor.forceFlush()
+  const spans = exporter.getFinishedSpans().map((span) => ({
+    name: span.name,
+    attributes: span.attributes,
+    status: span.status,
+    events: span.events.map((event) => ({ name: event.name, attributes: event.attributes })),
+  }))
+  console.log('SPANS=' + JSON.stringify(spans))
+} finally {
+  await client.end().catch(() => undefined)
+  server.close()
+  await provider.shutdown()
+}
+`
+
+type ProbeSpan = { name: string; attributes: Record<string, unknown>
+  status?: { code: number; message?: string }
+  events?: Array<{ name: string; attributes?: Record<string, unknown> }>
+}
+
+function runChild(order: string, script = CHILD_SCRIPT): ProbeSpan[] {
   // The script must live inside the package tree: ESM resolves bare specifiers
   // (`@open-mercato/telemetry`, `@opentelemetry/*`, `pg`) relative to the file's
   // location, not the process cwd.
   const scriptFile = path.join(pkgRoot, `.pg-instrumentation-probe.${process.pid}.mjs`)
-  fs.writeFileSync(scriptFile, CHILD_SCRIPT)
+  fs.writeFileSync(scriptFile, script)
   try {
     const result = spawnSync(process.execPath, [scriptFile, order], {
       cwd: pkgRoot,
@@ -93,7 +179,7 @@ function runChild(order: string): ProbeSpan[] {
         OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:1',
         OM_LOG_LEVEL: 'error',
       },
-      timeout: 30_000,
+      timeout: PROBE_TIMEOUT_MS,
     })
     const line = (result.stdout || '').split('\n').find((candidate) => candidate.startsWith('SPANS='))
     if (result.error || result.status !== 0 || result.signal || !line) {
@@ -118,6 +204,22 @@ describe('OTLP provider pg instrumentation', () => {
       const statements = spans.flatMap((span) => [span.attributes['db.query.text'], span.attributes['db.statement']])
       expect(statements).toContain('select "s0".* from "sessions" as "s0" where "s0"."id" = ? limit ?')
     },
-    35_000,
+    PROBE_TIMEOUT_MS + 10_000,
+  )
+
+  it(
+    'exports a failed pg query with the SQLSTATE classification and without the value the server echoed',
+    () => {
+      const spans = runChild('server-error', SERVER_ERROR_SCRIPT).filter((span) => span.name.startsWith('pg.query'))
+      expect(spans).toHaveLength(2)
+      expect(JSON.stringify(spans)).not.toContain('pii-sentinel-value')
+      for (const span of spans) {
+        expect(span.status).toEqual({ code: 2, message: "PostgreSQL error of type 'error' occurred (code: 22P02)" })
+        expect(span.events).toEqual([
+          { name: 'exception', attributes: { 'exception.message': "PostgreSQL error of type 'error' occurred (code: 22P02)" } },
+        ])
+      }
+    },
+    PROBE_TIMEOUT_MS + 10_000,
   )
 })

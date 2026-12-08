@@ -121,9 +121,11 @@ describe('ai_assistant encryption maps applied by the tenant encryption service'
 
   function createService() {
     const em = {
-      execute: async (_sql: string, params: unknown[]) => {
-        const map = defaultEncryptionMaps.find((entry) => entry.entityId === params[0])
-        return map ? [{ entity_id: map.entityId, fields_json: map.fields }] : []
+      execute: async (sql: string, params: unknown[]) => {
+        const entityId = /entity_id = \?/.test(sql) ? params[0] : null
+        return defaultEncryptionMaps
+          .filter((entry) => entityId === null || entry.entityId === entityId)
+          .map((entry) => ({ entity_id: entry.entityId, fields_json: entry.fields }))
       },
     }
     const kms: KmsService = {
