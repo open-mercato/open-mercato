@@ -220,7 +220,9 @@ async function ensureDictionaryIds<DB>(
 ): Promise<Map<string, number>> {
   const normalized = normalizeNames(names)
   const resolved = await lookupDictionaryIds(db, kind, normalized, { bypassNegativeCache: true })
-  const missing = normalized.filter((name) => !resolved.has(name))
+  const missing = normalized
+    .filter((name) => !resolved.has(name))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   if (!missing.length) return resolved
 
   const tableName = tableNameForKind(kind)

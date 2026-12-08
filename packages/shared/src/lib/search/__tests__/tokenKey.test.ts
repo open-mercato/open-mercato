@@ -517,4 +517,89 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: systemKms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
   })
+
+  it('rejects quoted whitespace-only env keys in normalizeEnv', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const noop = new NoopKmsService()
+
+    for (const raw of ['"   "', "'   '", ' "  " ', " '\t ' "]) {
+      process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = raw
+      clearSearchTokenKeyCache()
+      expect(() => assertSearchTokenKeyConfigured(noop)).toThrow(SearchTokenKeyConfigurationError)
+      await expect(resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: noop })).rejects.toBeInstanceOf(
+        EncryptionUnavailableError,
+      )
+    }
+
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '"  valid-quoted-secret  "'
+    clearSearchTokenKeyCache()
+    expect(() => assertSearchTokenKeyConfigured(noop)).not.toThrow()
+    const key = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: noop })
+    const expected = deriveSearchTokenKey(
+      crypto.createHash('sha256').update('valid-quoted-secret').digest(),
+      { tenantId: null },
+    )
+    expect(key.key.equals(expected.key)).toBe(true)
+  })
+
+  it('normalizes empty and whitespace-only tenantId consistently to null across HKDF, key resolution, and cache eviction', async () => {
+    const dek = Buffer.alloc(32, 0x42)
+    const nullDerived = deriveSearchTokenKey(dek, { tenantId: null })
+    const emptyDerived = deriveSearchTokenKey(dek, { tenantId: '' })
+    const blankDerived = deriveSearchTokenKey(dek, { tenantId: '   ' })
+
+    expect(emptyDerived.scope).toBe('instance')
+    expect(blankDerived.scope).toBe('instance')
+    expect(emptyDerived.key.equals(nullDerived.key)).toBe(true)
+    expect(blankDerived.key.equals(nullDerived.key)).toBe(true)
+    expect(emptyDerived.keyVersion).toBe(nullDerived.keyVersion)
+    expect(blankDerived.keyVersion).toBe(nullDerived.keyVersion)
+
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const requestedIds: string[] = []
+    let failKms = false
+    const systemDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x88)
+    const vaultKms: KmsService = {
+      isHealthy: () => !failKms,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      resolveTenantWriteDek: async (keyId) => {
+        requestedIds.push(keyId)
+        if (failKms) throw new Error('vault down')
+        return systemDek
+      },
+      getTenantReadDeks: async (keyId) => {
+        requestedIds.push(keyId)
+        if (failKms) throw new Error('vault down')
+        return [systemDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    // Resolving with '' or '   ' routes to null-tenant system scope, never KMS('') or KMS('   ')
+    const writeFromEmpty = await resolveSearchTokenWriteKey({ tenantId: '' }, { kmsService: vaultKms })
+    const readFromBlank = await resolveSearchTokenReadKeys({ tenantId: '   ' }, { kmsService: vaultKms })
+    const writeFromNull = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: vaultKms })
+
+    expect(requestedIds).toEqual([
+      SEARCH_TOKEN_SYSTEM_KEY_ID,
+      SEARCH_TOKEN_SYSTEM_KEY_ID,
+      SEARCH_TOKEN_SYSTEM_KEY_ID,
+    ])
+    expect(writeFromEmpty.scope).toBe('instance')
+    expect(readFromBlank[0].scope).toBe('instance')
+    expect(writeFromEmpty.key.equals(writeFromNull.key)).toBe(true)
+    expect(readFromBlank[0].key.equals(writeFromNull.key)).toBe(true)
+
+    // Warm cache and eviction share the exact same __instance__ key for '', '   ', and null
+    failKms = true
+    const cachedBlank = await resolveSearchTokenWriteKey({ tenantId: '   ' }, { kmsService: vaultKms })
+    expect(cachedBlank.key.equals(writeFromNull.key)).toBe(true)
+
+    clearSearchTokenKeyCache('')
+    await expect(resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: vaultKms })).rejects.toBeInstanceOf(
+      EncryptionUnavailableError,
+    )
+  })
 })

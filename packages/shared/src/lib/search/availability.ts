@@ -255,7 +255,9 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
       let query = db
         .selectFrom('search_tokens')
         .select(sql<number>`1`.as('one'))
-        .where('entity_type', '=', entityTypeValue)
+      query = mode === 'compact_v2'
+        ? query.where(sql<boolean>`entity_type = ${entityTypeValue}::smallint`)
+        : query.where('entity_type', '=', entityTypeValue)
       // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
       // for a string|null tenant): the latter cannot serve as an index condition, which is
       // part of why the planner degraded this probe to a seq scan on large tables (#4723).
@@ -301,10 +303,14 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
           organizationScope: orgScope,
           error: err instanceof Error ? err.message : String(err),
         })
+        if ((deps.getDb() as { isTransaction?: boolean }).isTransaction === true) {
+          throw err
+        }
         return false
       }
     })()
     tokenPresence.set(key, probe)
+    probe.catch(() => tokenPresence.delete(key))
     return probe
   }
 

@@ -1,10 +1,12 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearSearchTokenDictionaryCache } from '../../search/dictionary'
-import { setSearchTokenStorageModeForTests } from '../../search/storageMode'
+import { clearSearchTokenKeyCache } from '../../search/tokenKey'
+import { invalidateAllSearchTokenSchemaCaches, setSearchTokenStorageModeForTests } from '../../search/storageMode'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
 import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
@@ -2606,5 +2608,150 @@ describe('BasicQueryEngine cf ne/nin value-set routing (#10168)', () => {
     ])
     expect(columnOpSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
     expect(columnExpressionSpy.mock.calls.filter((call) => call[2] === op)).toHaveLength(0)
+  })
+})
+
+describe('BasicQueryEngine search-token schema mismatch retry', () => {
+  const originalInstanceKey = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests(null)
+    invalidateAllSearchTokenSchemaCaches()
+    clearSearchTokenKeyCache()
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-engine-retry-instance-key'
+  })
+
+  afterEach(() => {
+    if (originalInstanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = originalInstanceKey
+    setSearchTokenStorageModeForTests(null)
+    invalidateAllSearchTokenSchemaCaches()
+    clearSearchTokenKeyCache()
+    jest.restoreAllMocks()
+  })
+
+  function setupRetryHarness(options: {
+    initialModeRow: { token_hash_type: string; has_shadow: boolean }
+    onUsersExecute: (attempt: number, flipMode: (next: { token_hash_type: string; has_shadow: boolean }) => void) => void
+  }) {
+    let currentModeRow = options.initialModeRow
+    let modeProbeCount = 0
+    let userExecCount = 0
+
+    const probeKysely = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(probeKysely.getExecutor(), 'executeQuery').mockImplementation(async () => {
+      modeProbeCount += 1
+      return { rows: [currentModeRow] }
+    })
+
+    const fakeDb = createFakeKysely({
+      users: [{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }],
+      search_tokens: [{ one: 1 }],
+      search_token_entity_types: [{ id: 1, name: 'auth:user' }],
+      search_token_fields: [{ id: 2, name: 'name' }],
+      'information_schema.tables': [{ table_name: 'search_tokens' }],
+      'information_schema.columns': [
+        { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'users', column_name: 'name', data_type: 'text' },
+      ],
+    }) as any
+    fakeDb.getExecutor = () => probeKysely.getExecutor()
+
+    const origSelectFrom = fakeDb.selectFrom.bind(fakeDb)
+    fakeDb.selectFrom = (tableArg: any) => {
+      const builder = origSelectFrom(tableArg)
+      if (builder._ops.table === 'users') {
+        const origExecute = builder.execute.bind(builder)
+        builder.execute = async () => {
+          userExecCount += 1
+          options.onUsersExecute(userExecCount, (next) => {
+            currentModeRow = next
+          })
+          return origExecute()
+        }
+      }
+      return builder
+    }
+
+    const engine = new BasicQueryEngine(
+      {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+      (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+    )
+
+    return {
+      engine,
+      getModeProbeCount: () => modeProbeCount,
+      getUserExecCount: () => userExecCount,
+    }
+  }
+
+  test('does not retry PG 22P02 when cached search-token storage mode is compact_v2', async () => {
+    const { engine, getModeProbeCount, getUserExecCount } = setupRetryHarness({
+      initialModeRow: { token_hash_type: 'bigint', has_shadow: false },
+      onUsersExecute: () => {
+        throw Object.assign(new Error('invalid input syntax for type uuid'), { code: '22P02' })
+      },
+    })
+
+    await expect(
+      engine.query('auth:user', {
+        tenantId: '00000000-0000-4000-8000-0000000000aa',
+        fields: ['id', 'name'],
+        filters: { name: { $ilike: '%Alice%' } },
+      }),
+    ).rejects.toThrow('invalid input syntax for type uuid')
+
+    expect(getUserExecCount()).toBe(1)
+    expect(getModeProbeCount()).toBe(1)
+  })
+
+  test('does not retry PG 42883 when re-detected storage mode is unchanged', async () => {
+    const { engine, getModeProbeCount, getUserExecCount } = setupRetryHarness({
+      initialModeRow: { token_hash_type: 'bigint', has_shadow: false },
+      onUsersExecute: () => {
+        throw Object.assign(new Error('operator does not exist: text = integer'), { code: '42883' })
+      },
+    })
+
+    await expect(
+      engine.query('auth:user', {
+        tenantId: '00000000-0000-4000-8000-0000000000aa',
+        fields: ['id', 'name'],
+        filters: { name: { $ilike: '%Alice%' } },
+      }),
+    ).rejects.toThrow('operator does not exist')
+
+    expect(getUserExecCount()).toBe(1)
+    expect(getModeProbeCount()).toBe(2)
+  })
+
+  test('retries once when cached mode is legacy_v1_with_shadow and DB flips to compact_v2 on 22P02', async () => {
+    const { engine, getModeProbeCount, getUserExecCount } = setupRetryHarness({
+      initialModeRow: { token_hash_type: 'text', has_shadow: true },
+      onUsersExecute: (attempt, flipMode) => {
+        if (attempt === 1) {
+          flipMode({ token_hash_type: 'bigint', has_shadow: false })
+          throw Object.assign(new Error('invalid input syntax for type bigint'), { code: '22P02' })
+        }
+      },
+    })
+
+    const result = await engine.query('auth:user', {
+      tenantId: '00000000-0000-4000-8000-0000000000aa',
+      fields: ['id', 'name'],
+      filters: { name: { $ilike: '%Alice%' } },
+    })
+
+    expect(result.items).toEqual([{ id: '00000000-0000-4000-8000-000000000001', name: 'Alice' }])
+    expect(getUserExecCount()).toBe(2)
+    expect(getModeProbeCount()).toBe(2)
   })
 })

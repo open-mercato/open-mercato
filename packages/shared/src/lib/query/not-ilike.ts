@@ -9,6 +9,7 @@ import type { NormalizedFilter } from './join-utils'
 
 const NEGATED_TEXT_CONTEXT = Symbol('negatedTextContext')
 const CIPHERTEXT_ENVELOPE_PATTERN = '^[A-Za-z0-9+/=]{16}:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]{24}:v1$'
+const UUID_TEXT_PATTERN = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 const AGGREGATE_SEARCH_FIELD = 'search_text'
 
 export type NegatedTextContext = {
@@ -147,9 +148,10 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
     const fieldPredicate = fieldId !== null
       ? sql<boolean>`and field = ${fieldId}`
       : sql``
+    const recordIdRef = sql.ref(context.recordIdColumn)
     const entityIdMatch = context.recordIdIsUuid
-      ? sql<boolean>`entity_id = ${sql.ref(context.recordIdColumn)}`
-      : sql<boolean>`entity_id::text = ${sql.ref(context.recordIdColumn)}::text`
+      ? sql<boolean>`entity_id = ${recordIdRef}`
+      : sql<boolean>`entity_id = (case when ${recordIdRef}::text ~ ${UUID_TEXT_PATTERN} then ${recordIdRef}::text::uuid else null::uuid end)`
     const scope = sql<boolean>`entity_type = ${entityTypeId}
       and ${entityIdMatch}
       ${fieldPredicate}

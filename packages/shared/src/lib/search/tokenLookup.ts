@@ -9,8 +9,10 @@ import {
 import {
   resolveSearchConfig,
   resolveSearchMaxCrossTenantScopes,
+  resolveSearchMaxQueryTerms,
   type SearchConfig,
 } from './config'
+import { mapWithConcurrency } from '../query/bounded-decrypt'
 import {
   lookupSearchTokenEntityTypeId,
   lookupSearchTokenEntityTypeIds,
@@ -232,6 +234,8 @@ async function hasAuthorizedNullTenantTokens(params: {
   return probe.rows.length > 0
 }
 
+const CROSS_TENANT_KEY_RESOLUTION_CONCURRENCY = 16
+
 async function buildCrossTenantUnnestVectors(
   tenantIds: readonly string[],
   tokens: readonly string[],
@@ -240,9 +244,16 @@ async function buildCrossTenantUnnestVectors(
   const vTenantIds: string[] = []
   const vTokenHashes: string[] = []
   const vWordSlots: number[] = []
-  for (const tenantId of tenantIds) {
-    const readKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps)
-    const { hashesByWord } = hashSearchTokenCandidates(tokens, readKeys)
+  const resolvedByTenant = await mapWithConcurrency(
+    tenantIds,
+    CROSS_TENANT_KEY_RESOLUTION_CONCURRENCY,
+    async (tenantId) => {
+      const readKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps)
+      const { hashesByWord } = hashSearchTokenCandidates(tokens, readKeys)
+      return { tenantId, hashesByWord }
+    },
+  )
+  for (const { tenantId, hashesByWord } of resolvedByTenant) {
     for (let wordSlot = 0; wordSlot < hashesByWord.length; wordSlot += 1) {
       for (const hash of hashesByWord[wordSlot]) {
         vTenantIds.push(tenantId)
@@ -408,7 +419,10 @@ export async function findEntityIdsBySearchTokens<DB = SearchTokenDatabase>({
 
   const scopedFields = (fields ?? []).filter((field) => typeof field === 'string' && field.length > 0)
   const isLongText = includesLongTextField(entityType, scopedFields, searchConfig)
-  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, { isLongText })
+  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, {
+    isLongText,
+    maxTerms: resolveSearchMaxQueryTerms(searchConfig),
+  })
   if (!tokens.length) return { matched: false, reason: 'no-tokens' }
 
   const orgIds = resolveOrganizationIds(scope)
@@ -575,7 +589,10 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
   const isLongText = normalizedSources.some((source) =>
     includesLongTextField(source.entityType, source.fields, searchConfig),
   )
-  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, { isLongText })
+  const { tokens, hashes } = tokenizeQueryForField(trimmed, searchConfig, {
+    isLongText,
+    maxTerms: resolveSearchMaxQueryTerms(searchConfig),
+  })
   if (!tokens.length) return { matched: false, reason: 'no-tokens' }
 
   const orgIds = resolveOrganizationIds(scope)
