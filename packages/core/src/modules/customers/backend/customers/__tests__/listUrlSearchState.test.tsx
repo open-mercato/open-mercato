@@ -64,14 +64,18 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: Record<string, unknown>) => {
+jest.mock('@open-mercato/ui/backend/DataTable', () => {
+  const DataTable = (props: Record<string, unknown>) => {
     dataTablePropsCapture.current = props
     columnSnapshots.push((props.columns as Array<{ accessorKey?: string; id?: string }>).map((column) => column.accessorKey ?? column.id ?? ''))
     return <div data-testid="data-table" />
-  },
-  withDataTableNamespaces: <T,>(row: T) => row,
-}))
+  }
+  return {
+    DataTable,
+    DataTableWithFieldDefinitions: DataTable,
+    withDataTableNamespaces: <T,>(row: T) => row,
+  }
+})
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
   Button: ({ children }: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) => <>{children}</>,

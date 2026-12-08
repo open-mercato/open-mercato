@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/customers/extension-
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
+import { DataTableWithFieldDefinitions, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -62,6 +62,7 @@ import { USER_TIMEZONE } from '../../../lib/localDay'
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
 const EMPTY_CUSTOM_FIELD_DEFINITIONS: CustomFieldDefDto[] = []
+const FIELD_DEFINITION_ENTITY_IDS = [E.customers.customer_entity, E.customers.customer_person_profile]
 
 function makePeoplePresets(): FilterPreset[] {
   return [
@@ -315,7 +316,7 @@ export default function CustomersPeoplePage() {
   }, [dictionaryMaps])
 
   const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
-    [E.customers.customer_entity, E.customers.customer_person_profile],
+    FIELD_DEFINITION_ENTITY_IDS,
   )
   const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
@@ -894,7 +895,7 @@ export default function CustomersPeoplePage() {
   return (
     <Page>
       <PageBody>
-        <DataTable<PersonRow>
+        <DataTableWithFieldDefinitions<PersonRow>
           error={loadError}
           stickyFirstColumn
           stickyActionsColumn
@@ -918,7 +919,8 @@ export default function CustomersPeoplePage() {
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           searchPlaceholder={t('customers.people.list.searchPlaceholder')}
-          entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
+          entityIds={FIELD_DEFINITION_ENTITY_IDS}
+          definitions={fieldDefinitions}
           perspective={{ tableId: extensionPoints.hosts.peopleTable.tableId }}
           onRowClick={(row) => router.push(`/backend/customers/people-v2/${row.id}`)}
           sortable

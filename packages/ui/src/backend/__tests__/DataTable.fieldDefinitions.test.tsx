@@ -4,11 +4,12 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { LegacyColumnDef } from '@tanstack/react-table/legacy'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
-import { DataTable } from '../DataTable'
+import { DataTable, DataTableWithFieldDefinitions } from '../DataTable'
 import { readApiResultOrThrow } from '../utils/apiCall'
 import { applyCustomFieldVisibility } from '../utils/customFieldColumns'
-import { invalidateCustomFieldDefs, useCustomFieldDefinitionsPayload } from '../utils/customFieldDefs'
+import { invalidateCustomFieldDefs, useCustomFieldDefinitionsPayload, useCustomFieldDefs } from '../utils/customFieldDefs'
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
@@ -26,7 +27,6 @@ jest.mock('../utils/apiCall', () => ({
 const readApi = jest.mocked(readApiResultOrThrow)
 const customerEntity = 'customers:customer_entity'
 const firstScope = { organizationId: 'org-a', tenantId: 'tenant-a' }
-const secondScope = { organizationId: 'org-b', tenantId: 'tenant-b' }
 const rows = [{ id: '1', name: 'Ada', cf_segment: 'Partner' }]
 
 function createWrapper(client: QueryClient) {
@@ -48,9 +48,10 @@ function CrmList({ profile, renderCount }: { profile: string; renderCount: numbe
     <>
       <div>Render {renderCount}</div>
       <button type="button" onClick={() => void refetch()}>Refresh definitions</button>
-      <DataTable
+      <DataTableWithFieldDefinitions
         title="Customers"
         columns={applyCustomFieldVisibility(columns, data?.items ?? [])}
+        definitions={data}
         data={rows}
         entityIds={entityIds}
         columnChooser={{ auto: true }}
@@ -76,9 +77,9 @@ describe('DataTable custom field definition requests', () => {
   })
 
   it.each([
-    'customers:customer_person_profile',
-    'customers:customer_company_profile',
-  ])('shares the parent, fieldset, chooser and filter reads for %s across rerenders', async (profile) => {
+    ['customers:customer_person_profile', { ...firstScope, organizationId: 'org-b' }],
+    ['customers:customer_company_profile', { ...firstScope, tenantId: 'tenant-b' }],
+  ] as const)('shares definition reads across rerenders and isolates scope for %s', async (profile, secondScope) => {
     let label = 'Organization A segment'
     readApi.mockImplementation(async () => segmentDefinition(label))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -94,11 +95,19 @@ describe('DataTable custom field definition requests', () => {
       await act(async () => {})
       expect(definitionRequests()).toEqual([expectedUrl])
 
-      label = 'Organization B segment'
+      label = 'New scope segment'
+      let allowNewScope = () => {}
+      const delay = new Promise<void>((resolve) => { allowNewScope = resolve })
+      readApi.mockImplementationOnce(async () => {
+        await delay
+        return segmentDefinition(label)
+      })
       act(() => emitOrganizationScopeChanged(secondScope))
-      expect(await screen.findByRole('columnheader', { name: 'Organization B segment' })).toBeVisible()
+      await waitFor(() => expect(definitionRequests()).toEqual([expectedUrl, expectedUrl]))
       expect(screen.queryByRole('columnheader', { name: 'Organization A segment' })).not.toBeInTheDocument()
-      expect(definitionRequests()).toEqual([expectedUrl, expectedUrl])
+      expect(screen.queryByRole('columnheader', { name: 'New scope segment' })).not.toBeInTheDocument()
+      allowNewScope()
+      expect(await screen.findByRole('columnheader', { name: 'New scope segment' })).toBeVisible()
 
       label = 'Manually refreshed segment'
       fireEvent.click(screen.getByRole('button', { name: 'Refresh definitions' }))
@@ -112,6 +121,123 @@ describe('DataTable custom field definition requests', () => {
     } finally {
       view.unmount()
       client.clear()
+    }
+  })
+
+  it('keeps legacy parent refreshes linked to the table filter options', async () => {
+    const entityId = 'catalog:catalog_product'
+    const entityIds = [entityId]
+    const columns = [{ accessorKey: 'name', header: 'Name' }]
+    let label = 'Original segment'
+    readApi.mockImplementation(async () => ({
+      items: [{
+        entityId,
+        key: 'segment',
+        kind: 'select',
+        multi: true,
+        label: 'Segment',
+        filterable: true,
+        options: [{ value: 'segment', label }],
+      }],
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    function ProductsList() {
+      const scopeVersion = useOrganizationScopeVersion()
+      const { data, refetch } = useCustomFieldDefs(entityId, { keyExtras: [scopeVersion] })
+      return (
+        <>
+          <button type="button" onClick={() => void refetch()}>Refresh product definitions</button>
+          <DataTable
+            columns={applyCustomFieldVisibility(columns, data ?? [])}
+            data={rows}
+            entityIds={entityIds}
+            customFieldFilterKeyExtras={[scopeVersion]}
+            filterValues={{}}
+            onFiltersApply={() => {}}
+          />
+        </>
+      )
+    }
+
+    const view = render(<ProductsList />, { wrapper: createWrapper(client) })
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: 'Filters' }))
+      expect(await screen.findByRole('checkbox', { name: 'Original segment' })).toBeInTheDocument()
+
+      label = 'Refreshed segment'
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh product definitions' }))
+      expect(await screen.findByRole('checkbox', { name: 'Refreshed segment' })).toBeInTheDocument()
+      expect(screen.queryByRole('checkbox', { name: 'Original segment' })).not.toBeInTheDocument()
+    } finally {
+      view.unmount()
+      client.clear()
+    }
+  })
+
+  it('retains a selected fieldset through failed and successful same-key refreshes', async () => {
+    const entityIds = [customerEntity]
+    const onFieldsetChange = jest.fn()
+    let failRefresh = false
+    readApi.mockImplementation(async (requestUrl) => {
+      const fieldset = new URL(String(requestUrl), 'http://localhost').searchParams.get('fieldset')
+      if (!fieldset && failRefresh) throw new Error('Temporary definitions error')
+      return {
+        ...segmentDefinition(fieldset ?? 'Segment'),
+        fieldsetsByEntity: {
+          [customerEntity]: [
+            { code: 'retail', label: 'Retail' },
+            { code: 'wholesale', label: 'Wholesale' },
+          ],
+        },
+      }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    function TableWithRefresh() {
+      const { data, isError, refetch } = useCustomFieldDefinitionsPayload(entityIds)
+      return (
+        <>
+          <button type="button" onClick={() => void refetch()}>Refresh fieldsets</button>
+          <div role="status">{isError ? 'Fieldsets refresh failed' : 'Fieldsets ready'}</div>
+          <DataTableWithFieldDefinitions
+            columns={[{ accessorKey: 'name', header: 'Name' }]}
+            data={rows}
+            entityIds={entityIds}
+            definitions={data}
+            onSearchChange={() => {}}
+            onCustomFieldFilterFieldsetChange={onFieldsetChange}
+          />
+        </>
+      )
+    }
+
+    const previousScrollIntoView = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = jest.fn()
+    const view = render(<TableWithRefresh />, { wrapper: createWrapper(client) })
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: 'Filters' }))
+      const fieldset = await screen.findByRole('combobox')
+      expect(fieldset).toHaveTextContent('Retail')
+      fireEvent.keyDown(fieldset, { key: 'Enter' })
+      fireEvent.keyDown(await screen.findByRole('option', { name: 'Wholesale' }), { key: 'Enter' })
+      await waitFor(() => expect(screen.getByRole('combobox')).toHaveTextContent('Wholesale'))
+      onFieldsetChange.mockClear()
+
+      failRefresh = true
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh fieldsets' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Fieldsets refresh failed'))
+      expect(screen.getByRole('combobox')).toHaveTextContent('Wholesale')
+
+      failRefresh = false
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh fieldsets' }))
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Fieldsets ready'))
+      expect(screen.getByRole('combobox')).toHaveTextContent('Wholesale')
+      expect(onFieldsetChange).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      client.clear()
+      Element.prototype.scrollIntoView = previousScrollIntoView
     }
   })
 

@@ -27,8 +27,15 @@ import { ErrorMessage } from './detail/ErrorMessage'
 import { FilterBar, type FilterDef, type FilterValues } from './FilterBar'
 import { FilteredEmptyResults } from './filters/FilteredEmptyResults'
 import { SearchEmptyResults } from './filters/SearchEmptyResults'
-import { buildFilterDefsFromCustomFields } from './utils/customFieldFilters'
-import { useCustomFieldDefinitionsPayload, type CustomFieldsetDto } from './utils/customFieldDefs'
+import { buildFilterDefsFromCustomFields, useCustomFieldFilterDefs } from './utils/customFieldFilters'
+import {
+  fetchCustomFieldDefinitionsPayload,
+  normalizeEntityIds,
+  useCustomFieldDefinitionsPayload,
+  useCustomFieldDefs,
+  type CustomFieldDefinitionsPayload,
+  type CustomFieldsetDto,
+} from './utils/customFieldDefs'
 import { RowActions, type RowActionItem } from './RowActions'
 import { subscribeOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { InjectionSpot } from './injection/InjectionSpot'
@@ -1441,6 +1448,30 @@ function ViewSwitcherDropdown({
 }
 
 const EMPTY_CUSTOM_FIELDSETS: Record<string, CustomFieldsetDto[]> = {}
+
+const TableFieldDefinitionsContext = React.createContext<{
+  entityIds: readonly string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+} | null>(null)
+
+/** Shares the same definitions read with a page that renders columns from that payload. */
+export function DataTableWithFieldDefinitions<T extends RowData>({
+  definitions,
+  ...props
+}: DataTableProps<T> & {
+  entityIds: string[]
+  definitions: CustomFieldDefinitionsPayload | undefined
+}) {
+  const value = React.useMemo(
+    () => ({ entityIds: normalizeEntityIds(props.entityIds), definitions }),
+    [props.entityIds, definitions],
+  )
+  return (
+    <TableFieldDefinitionsContext.Provider value={value}>
+      <DataTable {...props} />
+    </TableFieldDefinitionsContext.Provider>
+  )
+}
 
 function DataTableImpl<T extends RowData>({
   columns,
@@ -3222,79 +3253,153 @@ function DataTableImpl<T extends RowData>({
     }
     return []
   }, [entityId, entityIds])
-  const definitionsQuery = useCustomFieldDefinitionsPayload(resolvedEntityIds, {
-    keyExtras: customFieldFilterKeyExtras,
-  })
-  const cfFilterFieldsetsByEntity = definitionsQuery.isError
-    ? EMPTY_CUSTOM_FIELDSETS
-    : definitionsQuery.data?.fieldsetsByEntity ?? EMPTY_CUSTOM_FIELDSETS
+  const entityKey = React.useMemo(() => (resolvedEntityIds.length ? resolvedEntityIds.join('|') : null), [resolvedEntityIds])
+  const customFieldFilterExtrasSignature = React.useMemo(
+    () => JSON.stringify(customFieldFilterKeyExtras ?? []),
+    [customFieldFilterKeyExtras]
+  )
+
+  const tableFieldDefinitions = React.useContext(TableFieldDefinitionsContext)
+  const sharedFieldDefinitions = tableFieldDefinitions
+    && tableFieldDefinitions.entityIds.length === resolvedEntityIds.length
+    && resolvedEntityIds.every((id, index) => tableFieldDefinitions.entityIds[index] === id)
+    ? tableFieldDefinitions
+    : null
+  const usesSharedDefinitions = sharedFieldDefinitions !== null
+  const [legacyFieldsets, setLegacyFieldsets] = React.useState<Record<string, CustomFieldsetDto[]>>({})
+  const cfFilterFieldsetsByEntity = usesSharedDefinitions
+    ? sharedFieldDefinitions.definitions?.fieldsetsByEntity ?? EMPTY_CUSTOM_FIELDSETS
+    : legacyFieldsets
   const [cfFilterFieldsetSelection, setCfFilterFieldsetSelection] = React.useState<Record<string, string | null>>({})
-  const fieldsetSelectionRef = React.useRef(cfFilterFieldsetSelection)
-  const updateFieldsetSelection = React.useCallback((selection: Record<string, string | null>) => {
-    fieldsetSelectionRef.current = selection
-    setCfFilterFieldsetSelection(selection)
-  }, [])
 
   React.useEffect(() => {
-    if (resolvedEntityIds.length > 0 && !definitionsQuery.data && !definitionsQuery.isError) return
-    const previous = fieldsetSelectionRef.current
+    if (usesSharedDefinitions) return
+    if (!entityKey) {
+      setLegacyFieldsets({})
+      setCfFilterFieldsetSelection({})
+      return
+    }
+    let cancelled = false
+    const loadFieldsets = async () => {
+      try {
+        const payload = await fetchCustomFieldDefinitionsPayload(resolvedEntityIds)
+        if (cancelled) return
+        const fieldsets = payload.fieldsetsByEntity ?? {}
+        setLegacyFieldsets(fieldsets)
+        const selectionChanges: Array<[string, string | null]> = []
+        let shouldNotify = false
+        setCfFilterFieldsetSelection((prev) => {
+          const next: Record<string, string | null> = {}
+          let changed = false
+          resolvedEntityIds.forEach((entityId) => {
+            const list = fieldsets[entityId] ?? []
+            if (!list.length) {
+              if (prev[entityId] !== undefined) changed = true
+              return
+            }
+            const existing = prev[entityId]
+            const fallback = list[0]?.code ?? null
+            const isValidExisting = existing ? list.some((entry) => entry.code === existing) : false
+            const value = isValidExisting ? existing : fallback ?? null
+            next[entityId] = value
+            if (value !== existing) {
+              changed = true
+              selectionChanges.push([entityId, value])
+            }
+          })
+          if (Object.keys(prev).length !== Object.keys(next).length) changed = true
+          if (changed) {
+            shouldNotify = true
+            return next
+          }
+          return prev
+        })
+        if (shouldNotify && selectionChanges.length && onCustomFieldFilterFieldsetChange) {
+          selectionChanges.forEach(([entityId, value]) => onCustomFieldFilterFieldsetChange(value, entityId))
+        }
+      } catch {
+        if (!cancelled) {
+          setLegacyFieldsets({})
+          setCfFilterFieldsetSelection({})
+        }
+      }
+    }
+    loadFieldsets()
+    return () => {
+      cancelled = true
+    }
+  }, [customFieldFilterExtrasSignature, entityKey, onCustomFieldFilterFieldsetChange, resolvedEntityIds, usesSharedDefinitions])
+
+  React.useEffect(() => {
+    if (!sharedFieldDefinitions?.definitions) return
     const next: Record<string, string | null> = {}
     for (const id of resolvedEntityIds) {
       const fieldsets = cfFilterFieldsetsByEntity[id]
       if (!fieldsets?.length) continue
-      const existing = previous[id]
+      const existing = cfFilterFieldsetSelection[id]
       next[id] = fieldsets.some(({ code }) => code === existing) ? existing : fieldsets[0].code
     }
-    const changes = Object.entries(next).filter(([id, value]) => value !== previous[id])
-    if (!changes.length && Object.keys(next).length === Object.keys(previous).length) return
-    updateFieldsetSelection(next)
+    const changes = Object.entries(next).filter(([id, value]) => value !== cfFilterFieldsetSelection[id])
+    if (!changes.length && Object.keys(next).length === Object.keys(cfFilterFieldsetSelection).length) return
+    setCfFilterFieldsetSelection(next)
     changes.forEach(([id, value]) => onCustomFieldFilterFieldsetChange?.(value, id))
   }, [
+    cfFilterFieldsetSelection,
     cfFilterFieldsetsByEntity,
-    definitionsQuery.data,
-    definitionsQuery.isError,
     onCustomFieldFilterFieldsetChange,
     resolvedEntityIds,
-    updateFieldsetSelection,
+    sharedFieldDefinitions,
   ])
 
-  const filterFieldsets = resolvedEntityIds.length === 1
-    ? cfFilterFieldsetsByEntity[resolvedEntityIds[0]]
-    : undefined
+  const filterFieldsets = resolvedEntityIds.length === 1 ? cfFilterFieldsetsByEntity[resolvedEntityIds[0]] : undefined
   const supportsCustomFieldFilterFieldsets = !!filterFieldsets?.length
   const selectedFieldset = cfFilterFieldsetSelection[resolvedEntityIds[0]]
-  const activeCustomFieldFilterFieldset = filterFieldsets?.some(({ code }) => code === selectedFieldset)
+  const usableFieldset = supportsCustomFieldFilterFieldsets && (!usesSharedDefinitions || filterFieldsets?.some(({ code }) => code === selectedFieldset))
     ? selectedFieldset
-    : filterFieldsets?.[0]?.code ?? null
+    : null
+  const activeCustomFieldFilterFieldset = usableFieldset ?? filterFieldsets?.[0]?.code ?? null
 
   const handleCustomFieldFilterFieldsetChange = React.useCallback(
     (value: string) => {
       if (!supportsCustomFieldFilterFieldsets) return
       const entityId = resolvedEntityIds[0]
       const nextValue = value || null
-      const previous = fieldsetSelectionRef.current
-      if (previous[entityId] !== nextValue) {
-        updateFieldsetSelection({ ...previous, [entityId]: nextValue })
-      }
+      setCfFilterFieldsetSelection((prev) => {
+        if (prev[entityId] === nextValue) return prev
+        return { ...prev, [entityId]: nextValue }
+      })
       if (onCustomFieldFilterFieldsetChange) {
         onCustomFieldFilterFieldsetChange(nextValue, entityId)
       }
     },
-    [onCustomFieldFilterFieldsetChange, resolvedEntityIds, supportsCustomFieldFilterFieldsets, updateFieldsetSelection],
+    [onCustomFieldFilterFieldsetChange, resolvedEntityIds, supportsCustomFieldFilterFieldsets],
   )
 
-  const { data: fieldsetDefinitions } = useCustomFieldDefinitionsPayload(resolvedEntityIds, {
-    enabled: !!activeCustomFieldFilterFieldset,
+  const { data: legacyCfFilters } = useCustomFieldFilterDefs(usesSharedDefinitions ? [] : resolvedEntityIds, {
+    enabled: !usesSharedDefinitions && !!entityKey,
     fieldset: activeCustomFieldFilterFieldset ?? undefined,
     keyExtras: customFieldFilterKeyExtras,
   })
-  const filterDefinitions = activeCustomFieldFilterFieldset ? fieldsetDefinitions?.items : definitionsQuery.data?.items
-  const cfFilters = React.useMemo(() => buildFilterDefsFromCustomFields(filterDefinitions ?? []), [filterDefinitions])
+  const { data: scopedFieldsetDefinitions } = useCustomFieldDefinitionsPayload(
+    usesSharedDefinitions && activeCustomFieldFilterFieldset ? resolvedEntityIds : [],
+    { fieldset: activeCustomFieldFilterFieldset ?? undefined, keyExtras: customFieldFilterKeyExtras },
+  )
+  const sharedFilterDefinitions = activeCustomFieldFilterFieldset
+    ? scopedFieldsetDefinitions?.items
+    : sharedFieldDefinitions?.definitions?.items
+  const cfFilters = React.useMemo(
+    () => usesSharedDefinitions ? buildFilterDefsFromCustomFields(sharedFilterDefinitions ?? []) : legacyCfFilters ?? [],
+    [legacyCfFilters, sharedFilterDefinitions, usesSharedDefinitions],
+  )
 
   const isAutoAdvancedFilter = Boolean(advancedFilter?.auto)
   const isAutoColumnChooser = Boolean(columnChooser?.auto)
   const needsAutoDiscovery = isAutoAdvancedFilter || isAutoColumnChooser
-  const autoDiscoveryDefs = needsAutoDiscovery ? definitionsQuery.data?.items ?? [] : []
+  const { data: legacyAutoDiscoveryDefs } = useCustomFieldDefs(
+    !usesSharedDefinitions && needsAutoDiscovery ? resolvedEntityIds : [],
+    { enabled: !usesSharedDefinitions && needsAutoDiscovery && !!entityKey },
+  )
+  const autoDiscoveryDefs = (usesSharedDefinitions ? sharedFieldDefinitions.definitions?.items : legacyAutoDiscoveryDefs) ?? []
   const autoDiscovered = useAutoDiscoveredFields({
     columns: needsAutoDiscovery ? mergedColumns : [],
     customFieldDefs: needsAutoDiscovery ? autoDiscoveryDefs : [],
