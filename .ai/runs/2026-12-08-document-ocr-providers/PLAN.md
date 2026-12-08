@@ -17,7 +17,7 @@
 | 2 | 2.1 | Create @open-mercato/ocr-provider-openai default package (100% BC) | inline | done | committed |
 | 2 | 2.2 | Create @open-mercato/ocr-provider-tesseract on-host package | inline | done | committed |
 | 3 | 3.1 | Create @open-mercato/ocr-provider-ollama multi-driver package (default Qwen) | inline | done | committed |
-| 3 | 3.2 | Create @open-mercato/ocr-provider-openrouter package | inline | todo | |
+| 3 | 3.2 | Create @open-mercato/ocr-provider-openrouter package | inline | done | committed |
 | 3 | 3.3 | Create @open-mercato/ocr-provider-azure package (Vision Read, Document Intelligence, OpenAI Vision) | inline | todo | |
 | 3 | 3.4 | Create @open-mercato/ocr-provider-google package (Cloud Vision, Gemini Vision) | inline | todo | |
 | 3 | 3.5 | Create @open-mercato/ocr-provider-claude package (Messages API + hardened CLI) | inline | todo | |
