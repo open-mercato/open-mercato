@@ -68,6 +68,23 @@ describe('ReplicaAwarePostgreSqlDriver', () => {
     expect(replicas[1].primary).toBe(driver.getConnection('write'))
   })
 
+  test('routes as soon as the driver exists, because MikroORM v7 never calls connect() on init', async () => {
+    const driver = createDriver(1, { now: 0 })
+    await inScope(async () => {
+      expect(driver.getConnection('read')).toBe(driver.readReplicas()[0])
+    })
+  })
+
+  test('closing a stale driver does not unregister the active one', async () => {
+    const stale = createDriver(1, { now: 0 })
+    const active = createDriver(1, { now: 0 })
+    jest.spyOn(PostgreSqlConnection.prototype, 'close').mockResolvedValue(undefined)
+    await stale.close(true)
+    await inScope(async () => {
+      expect(active.getConnection('read')).toBe(active.readReplicas()[0])
+    })
+  })
+
   test('writes and reads outside a scope use the primary', async () => {
     const driver = createDriver(2, { now: 0 })
     jest.spyOn(PostgreSqlConnection.prototype, 'connect').mockResolvedValue(undefined)

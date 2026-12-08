@@ -13,6 +13,7 @@ import {
   noteRoutedRead,
   registerReadReplicaRouter,
   replicaFallbackReason,
+  unregisterReadReplicaRouter,
   resolveReadRoute,
   runOnPrimary,
   tagReplicaFailure,
@@ -364,6 +365,14 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
       allowsSource: (source: DatabaseExecutionSource) => this.replicaSettings.sources.has(source),
       hasHealthyReplica: () => this.readReplicas().some((replica) => replica.health.isAvailable()),
     })
+    // MikroORM v7 opens connections lazily: `MikroORM.init` never calls `connect()`,
+    // so routing must be live as soon as the driver exists.
+    this.activate()
+  }
+
+  private activate(): void {
+    registerReadReplicaRouter(this.router)
+    this.startCollectors()
   }
 
   /** The replica connections, in `DATABASE_READ_URL` order. */
@@ -379,13 +388,12 @@ export class ReplicaAwarePostgreSqlDriver extends PostgreSqlDriver {
       const replica = this.readReplicas()[index]
       replica.health.reportFailure('connection', result.reason)
     })
-    registerReadReplicaRouter(this.router)
-    this.startCollectors()
+    this.activate()
     return this.connection
   }
 
   override async close(force?: boolean): Promise<void> {
-    registerReadReplicaRouter(undefined)
+    unregisterReadReplicaRouter(this.router)
     if (this.lagTimer) clearInterval(this.lagTimer)
     this.lagTimer = undefined
     this.disposeCollector?.()

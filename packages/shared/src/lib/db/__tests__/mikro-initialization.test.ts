@@ -138,7 +138,7 @@ describe('read replicas', () => {
     const { getOrm, registerOrmEntities } = await import('../mikro')
     registerOrmEntities([])
     const healths = [0, 1].map((index) => new ReplicaHealth(`replica:${index}`, 1_000, () => 0, async () => undefined))
-    const replicaConnections = healths.map((health) => ({ health, ensureConnection: async () => undefined }))
+    const replicaConnections = healths.map((health) => ({ health, ensureConnection: async () => undefined, getClient: () => ({}) }))
     const driver = Object.create(ReplicaAwarePostgreSqlDriver.prototype) as InstanceType<typeof ReplicaAwarePostgreSqlDriver>
     Object.defineProperty(driver, 'readReplicas', { value: () => replicaConnections })
     const createPool = () => Object.assign(new EventEmitter(), { connect: jest.fn(), end: jest.fn(async () => undefined), ended: false, totalCount: 0, idleCount: 0, waitingCount: 0 })

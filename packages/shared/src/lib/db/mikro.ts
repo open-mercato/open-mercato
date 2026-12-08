@@ -499,6 +499,11 @@ async function verifyReplicaReadiness(orm: AppMikroORM, registry: ReplicaPoolReg
       await replica.ensureConnection()
       await registry.reconfigure(index)
     }
+    try {
+      replica.getClient()
+    } catch (error) {
+      logger.warn('Read replica pool could not be created', { replica: replica.health.id, err: error })
+    }
     const lifecycle = registry.entries[index]?.lifecycle
     if (!lifecycle) {
       replica.health.reportFailure('connection', new Error(`[internal] Read replica ${replica.health.id} did not open its pool`))

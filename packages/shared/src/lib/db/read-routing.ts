@@ -110,6 +110,12 @@ export function registerReadReplicaRouter(router: ReadReplicaRouter | undefined)
   state().router = router
 }
 
+/** @internal Unregisters `router` only if it is still the active one. */
+export function unregisterReadReplicaRouter(router: ReadReplicaRouter): void {
+  const current = state()
+  if (current.router === router) current.router = undefined
+}
+
 /** @internal Tags an error raised by a replica pool so callers can fall back to the primary. */
 export function tagReplicaFailure(error: unknown, poolId: string): void {
   if (!error || typeof error !== 'object') return
