@@ -1,4 +1,5 @@
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('scheduler').child({ component: 'next-run-sync' })
@@ -77,9 +78,9 @@ export async function readBullmqNextRun(
   timeoutMs: number = BULLMQ_NEXT_RUN_READ_TIMEOUT_MS,
 ): Promise<BullmqNextRun | null> {
   const { Queue } = await import('bullmq')
-  const queue = new Queue('scheduler-execution', {
+  const queue = new Queue('scheduler-execution', bullMQOptions({
     connection: resolveQueueRedisConnection(),
-  }) as unknown as BullNextRunQueue
+  })) as unknown as BullNextRunQueue
   let lastConnectionError: Error | undefined
   queue.on('error', (error) => {
     lastConnectionError = error

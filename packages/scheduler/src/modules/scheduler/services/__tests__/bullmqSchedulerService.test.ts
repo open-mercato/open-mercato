@@ -98,6 +98,30 @@ describe('BullMQSchedulerService', () => {
     })
   })
 
+  it('namespaces the scheduler-execution queue under REDIS_KEY_PREFIX when set', async () => {
+    const previousPrefix = process.env.REDIS_KEY_PREFIX
+    process.env.REDIS_KEY_PREFIX = 'om-stg'
+    try {
+      await service.register({
+        id: 'test-prefix',
+        name: 'Test Schedule',
+        isEnabled: true,
+        scheduleType: 'cron',
+        scheduleValue: '0 0 * * *',
+        timezone: 'UTC',
+        scopeType: 'system',
+      } as ScheduledJob)
+
+      expect(mockQueueConstructor).toHaveBeenCalledWith('scheduler-execution', {
+        connection: expect.objectContaining({ host: 'localhost', port: 6379 }),
+        prefix: 'om-stg:bull',
+      })
+    } finally {
+      if (previousPrefix === undefined) delete process.env.REDIS_KEY_PREFIX
+      else process.env.REDIS_KEY_PREFIX = previousPrefix
+    }
+  })
+
   describe('register', () => {
     it('falls back to repeatable jobs for BullMQ 5 releases without Job Schedulers', async () => {
       useLegacyQueue = true

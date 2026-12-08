@@ -1,4 +1,5 @@
 import { resolveQueueRedisConnection } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { withSchedulerMaintenance } from '../lib/databaseContext.js'
 import type { EntityManager } from '@mikro-orm/core'
@@ -79,9 +80,9 @@ export class BullMQSchedulerService {
     if (!this.queue) {
       try {
         const { Queue } = await import('bullmq')
-        this.queue = new Queue('scheduler-execution', {
+        this.queue = new Queue('scheduler-execution', bullMQOptions({
           connection: resolveQueueRedisConnection(),
-        })
+        }))
       } catch {
         throw new Error('BullMQ is required for async scheduler. Install it with: npm install bullmq')
       }

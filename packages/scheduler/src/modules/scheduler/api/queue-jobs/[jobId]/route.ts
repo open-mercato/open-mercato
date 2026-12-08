@@ -1,4 +1,5 @@
 import { resolveQueueRedisConnection, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { bullMQOptions } from '@open-mercato/queue/bullmqOptions'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -90,9 +91,9 @@ export async function GET(
 
     // Fetch job from BullMQ
     const { Queue } = await import('bullmq')
-    const queue = new Queue(queueName, {
+    const queue = new Queue(queueName, bullMQOptions({
       connection: resolveQueueRedisConnection(),
-    })
+    }))
 
     try {
       const job = await queue.getJob(jobId)
