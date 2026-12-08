@@ -959,56 +959,76 @@ export class TokenSearchStrategy implements SearchStrategy {
       await query.execute()
     }
 
+    const purgeCompactTableLocked = async (
+      tableName: 'search_tokens' | 'search_tokens_v2',
+      entityTypeId: number,
+    ): Promise<void> => {
+      const {
+        acquireSearchTokenShadowLocks,
+        isSearchTokenUuid,
+        normalizeSearchTokenUuid,
+        runReadCommittedTransaction,
+      } = await import('@open-mercato/core/modules/query_index/lib/search-tokens')
+      const COMPACT_PURGE_LOCK_BATCH_SIZE = 500
+      let cursorId: string | null = null
+      while (true) {
+        let idQuery = typedDb
+          .selectFrom(tableName)
+          .select('entity_id')
+          .distinct()
+          .where('entity_type', '=', entityTypeId)
+          .where('tenant_id', '=', tenantId)
+        if (normalizedOrganizationId !== null) {
+          idQuery = idQuery.where('organization_id', '=', normalizedOrganizationId)
+        }
+        if (cursorId !== null) {
+          idQuery = idQuery.where('entity_id', '>', cursorId)
+        }
+        const idRows = await idQuery
+          .orderBy('entity_id', 'asc')
+          .limit(COMPACT_PURGE_LOCK_BATCH_SIZE)
+          .execute()
+        if (!idRows.length) break
+
+        cursorId = normalizeSearchTokenUuid(String(idRows[idRows.length - 1]!.entity_id))
+        const candidateIds = idRows
+          .map((row) => String(row.entity_id))
+          .filter((id) => isSearchTokenUuid(id))
+          .map((id) => normalizeSearchTokenUuid(id))
+
+        if (candidateIds.length > 0) {
+          await runReadCommittedTransaction(typedDb as unknown as Kysely<any>, async (trx) => {
+            await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+            await deleteFromTable(
+              trx as unknown as Transaction<SearchTokensPurgeDatabase>,
+              tableName,
+              entityTypeId,
+              candidateIds,
+            )
+          })
+        }
+
+        if (idRows.length < COMPACT_PURGE_LOCK_BATCH_SIZE) break
+      }
+    }
+
     await withSearchTokenStorageModeRetry(typedDb, async (mode) => {
       if (mode === 'compact_v2') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId)
+        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId, {
+          bypassNegativeCache: true,
+        })
         if (entityTypeId === null) return
-        await deleteFromTable(typedDb, 'search_tokens', entityTypeId)
+        await purgeCompactTableLocked('search_tokens', entityTypeId)
         return
       }
 
       await deleteFromTable(typedDb, 'search_tokens', entityId)
       if (mode === 'legacy_v1_with_shadow') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId)
+        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId, {
+          bypassNegativeCache: true,
+        })
         if (entityTypeId !== null) {
-          const { acquireSearchTokenShadowLocks, isSearchTokenUuid } = await import(
-            '@open-mercato/core/modules/query_index/lib/search-tokens'
-          )
-          const SHADOW_PURGE_LOCK_BATCH_SIZE = 500
-          let cursorId: string | null = null
-          while (true) {
-            let idQuery = typedDb
-              .selectFrom('search_tokens_v2')
-              .select('entity_id')
-              .distinct()
-              .where('entity_type', '=', entityTypeId)
-              .where('tenant_id', '=', tenantId)
-            if (normalizedOrganizationId !== null) {
-              idQuery = idQuery.where('organization_id', '=', normalizedOrganizationId)
-            }
-            if (cursorId !== null) {
-              idQuery = idQuery.where('entity_id', '>', cursorId)
-            }
-            const idRows = await idQuery
-              .orderBy('entity_id', 'asc')
-              .limit(SHADOW_PURGE_LOCK_BATCH_SIZE)
-              .execute()
-            if (!idRows.length) break
-
-            cursorId = String(idRows[idRows.length - 1]!.entity_id)
-            const candidateIds = idRows
-              .map((row) => String(row.entity_id))
-              .filter((id) => isSearchTokenUuid(id))
-
-            if (candidateIds.length > 0) {
-              await typedDb.transaction().execute(async (trx) => {
-                await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
-                await deleteFromTable(trx, 'search_tokens_v2', entityTypeId, candidateIds)
-              })
-            }
-
-            if (idRows.length < SHADOW_PURGE_LOCK_BATCH_SIZE) break
-          }
+          await purgeCompactTableLocked('search_tokens_v2', entityTypeId)
         }
       }
     })

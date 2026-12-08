@@ -5,7 +5,12 @@ import {
   withSearchTokenStorageModeRetry,
   type SearchTokenStorageMode,
 } from '@open-mercato/shared/lib/search/storageMode'
-import { acquireSearchTokenShadowLocks, isSearchTokenUuid } from './search-tokens'
+import {
+  acquireSearchTokenShadowLocks,
+  isSearchTokenUuid,
+  normalizeSearchTokenUuid,
+  runReadCommittedTransaction,
+} from './search-tokens'
 
 const SHADOW_DELETE_LOCK_BATCH_SIZE = 500
 
@@ -92,12 +97,12 @@ async function purgeOrphanTokensFromTable(
   const { entityType } = options
   let entityTypeValue: string | number = entityType
   if (isCompact) {
-    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
+    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType, { bypassNegativeCache: true })
     if (entityTypeId === null) return
     entityTypeValue = entityTypeId
   }
 
-  if (targetTable !== 'search_tokens_v2') {
+  if (!isCompact) {
     await applyPurgeOrphanPredicates(
       db.deleteFrom(targetTable as any),
       targetTable,
@@ -127,13 +132,14 @@ async function purgeOrphanTokensFromTable(
       .execute() as Array<{ entity_id: string }>
     if (!idRows.length) break
 
-    cursorId = String(idRows[idRows.length - 1]!.entity_id)
+    cursorId = normalizeSearchTokenUuid(String(idRows[idRows.length - 1]!.entity_id))
     const candidateIds = idRows
       .map((row) => String(row.entity_id))
       .filter((id) => isSearchTokenUuid(id))
+      .map((id) => normalizeSearchTokenUuid(id))
 
     if (candidateIds.length > 0) {
-      await db.transaction().execute(async (trx) => {
+      await runReadCommittedTransaction(db, async (trx) => {
         await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
         await applyPurgeOrphanPredicates(
           trx.deleteFrom(targetTable as any),
@@ -262,12 +268,12 @@ async function retireScopedTokensFromTable(
   const { entityType } = options
   let entityTypeValue: string | number = entityType
   if (isCompact) {
-    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
+    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType, { bypassNegativeCache: true })
     if (entityTypeId === null) return
     entityTypeValue = entityTypeId
   }
 
-  if (targetTable !== 'search_tokens_v2') {
+  if (!isCompact) {
     await applyRetireScopedPredicates(
       db.deleteFrom(targetTable as any),
       targetTable,
@@ -297,13 +303,14 @@ async function retireScopedTokensFromTable(
       .execute() as Array<{ entity_id: string }>
     if (!idRows.length) break
 
-    cursorId = String(idRows[idRows.length - 1]!.entity_id)
+    cursorId = normalizeSearchTokenUuid(String(idRows[idRows.length - 1]!.entity_id))
     const candidateIds = idRows
       .map((row) => String(row.entity_id))
       .filter((id) => isSearchTokenUuid(id))
+      .map((id) => normalizeSearchTokenUuid(id))
 
     if (candidateIds.length > 0) {
-      await db.transaction().execute(async (trx) => {
+      await runReadCommittedTransaction(db, async (trx) => {
         await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
         await applyRetireScopedPredicates(
           trx.deleteFrom(targetTable as any),

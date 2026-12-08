@@ -331,4 +331,62 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     expect(shadowDelete).toBeDefined()
     expect(statements.indexOf(lockStatements[1]!)).toBeLessThan(statements.indexOf(shadowDelete!))
   })
+
+  it('serializes compact_v2 orphan and scoped-catalogue deletes on search_tokens with canonical lowercase advisory locks', async () => {
+    const idHigh = '00000000-0000-4000-8000-0000000000bb'
+    const idLow = '00000000-0000-4000-8000-0000000000aa'
+    const orphanRun = makeDb({
+      storageMode: 'compact_v2',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 21, name: 'example:todo' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens"')) {
+          return [{ entity_id: idHigh.toUpperCase() }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await purgeOrphans(orphanRun.db, { ...BASE, tenantId: 't1', organizationId: 'o1' })
+
+    expect(orphanRun.transactions).toEqual(['begin', 'commit'])
+    const orphanLocks = orphanRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(orphanLocks.map((entry) => entry.parameters[0])).toEqual([
+      `om:st:21:${idLow}`,
+      `om:st:21:${idHigh}`,
+    ])
+    const orphanDelete = orphanRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
+    expect(orphanDelete).toBeDefined()
+    expect(orphanRun.statements.indexOf(orphanLocks[1]!)).toBeLessThan(orphanRun.statements.indexOf(orphanDelete!))
+
+    const retireRun = makeDb({
+      storageMode: 'compact_v2',
+      responder: (compiled) => {
+        if (compiled.sql.includes('from "search_token_entity_types"')) {
+          return [{ id: 22, name: 'feature_toggles:feature_toggle' }]
+        }
+        if (compiled.sql.startsWith('select distinct "entity_id" from "search_tokens"')) {
+          return [{ entity_id: idHigh.toUpperCase() }, { entity_id: idLow }]
+        }
+        return undefined
+      },
+    })
+
+    await retireScopedCatalogueRows(retireRun.db, {
+      entityType: 'feature_toggles:feature_toggle',
+      partitionIndex: null,
+      partitionCount: null,
+    })
+
+    expect(retireRun.transactions).toEqual(['begin', 'commit'])
+    const retireLocks = retireRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
+    expect(retireLocks.map((entry) => entry.parameters[0])).toEqual([
+      `om:st:22:${idLow}`,
+      `om:st:22:${idHigh}`,
+    ])
+    const retireDelete = retireRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
+    expect(retireDelete).toBeDefined()
+    expect(retireRun.statements.indexOf(retireLocks[1]!)).toBeLessThan(retireRun.statements.indexOf(retireDelete!))
+  })
 })

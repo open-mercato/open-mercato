@@ -181,19 +181,31 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(JSON.stringify(mainQuery!.parameters)).toContain(hashSearchToken('alpha', k2).hash)
   })
 
-  it('purge resolves smallint dict ID in compact_v2 and dual-deletes search_tokens_v2 in legacy_v1_with_shadow', async () => {
+  it('purge serializes compact_v2 and shadow search_tokens_v2 deletes with sorted advisory locks', async () => {
+    const idHigh = '00000000-0000-4000-8000-00000000000b'
+    const idLow = '00000000-0000-4000-8000-00000000000a'
     const compact = createCapturingDb((sqlText) => {
       if (sqlText.includes('search_token_entity_types')) return [{ id: 17, name: 'demo:item' }]
+      if (sqlText.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens"')) {
+        return [{ entity_id: idHigh.toUpperCase() }, { entity_id: idLow }]
+      }
       return []
     })
     await new TokenSearchStrategy(compact.db).purge('demo:item', 'tenant-1', 'org-1')
+    expect(compact.transactions).toEqual(['begin', 'commit'])
+    const compactLocks = compact.executed.filter((q) => q.sql.includes('pg_advisory_xact_lock'))
+    expect(compactLocks.map((q) => q.parameters[0])).toEqual([
+      `om:st:17:${idLow}`,
+      `om:st:17:${idHigh}`,
+    ])
     const compactDel = compact.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
-    expect(compactDel?.parameters).toEqual([17, 'tenant-1', 'org-1'])
+    expect(compactDel?.parameters).toEqual([17, 'tenant-1', 'org-1', idHigh, idLow])
+    expect(compact.executed.indexOf(compactDel!)).toBeGreaterThan(
+      compact.executed.indexOf(compactLocks[compactLocks.length - 1]!),
+    )
 
     clearSearchTokenDictionaryCache()
     setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
-    const idHigh = '00000000-0000-4000-8000-00000000000b'
-    const idLow = '00000000-0000-4000-8000-00000000000a'
     const dual = createCapturingDb((sqlText) => {
       if (sqlText.includes('search_token_entity_types')) return [{ id: 17, name: 'demo:item' }]
       if (sqlText.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens_v2"')) {

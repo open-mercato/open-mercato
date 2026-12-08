@@ -509,11 +509,29 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         for (const suffix of ['lookup_idx', 'entity_idx', 'tenant_token_hash_idx', 'presence_idx']) {
           await sql`alter index ${sql.id('search_tokens_legacy_' + suffix)} rename to ${sql.id('search_tokens_' + suffix)}`.execute(trx)
         }
-        await sql`update search_token_backfill_state set phase = 'ready_to_swap' where scope_key = '__migration__'`.execute(trx)
+        await sql`
+          update search_token_backfill_state
+          set phase = 'dual_write', completed_at = null, error_message = null, updated_at = now()
+          where scope_key = '__migration__'
+        `.execute(trx)
+        await sql`
+          delete from search_token_backfill_state
+          where scope_key <> '__migration__' and scope_key not like 'rekey:%'
+        `.execute(trx)
         await sql`truncate search_tokens`.execute(trx)
       })
 
       invalidateAllSearchTokenSchemaCaches()
+      const statusAfterRollback = await getSearchTokensStatus(orm.em)
+      expect(statusAfterRollback.storageMode).toBe('legacy_v1_with_shadow')
+      expect(statusAfterRollback.phase).toBe('dual_write')
+      expect(statusAfterRollback.backfill.totalPartitions).toBe(0)
+      expect(statusAfterRollback.backfill.completedPartitions).toBe(0)
+      await expect(buildSearchTokenIndexes(orm.em, { concurrently: false }))
+        .rejects.toThrow(/Run search-tokens:backfill first/i)
+      await expect(swapSearchTokensTables(orm.em))
+        .rejects.toThrow(/Run search-tokens:backfill first/i)
+
       const currentCustomers = await sql<{
         id: string
         tenant_id: string
@@ -548,9 +566,10 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       await assertRollbackSearch()
 
       await sql`truncate search_tokens_v2`.execute(db)
+      await expect(swapSearchTokensTables(orm.em))
+        .rejects.toThrow(/Run search-tokens:backfill first/i)
       await backfillSearchTokens(orm.em, {
         entityType: CUSTOMER_ENTITY,
-        force: true,
         partitions: 1,
         skipIndexes: true,
         kmsService: kmsHarness.kms,
@@ -1106,6 +1125,12 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       const newKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kmsHarness.kms })
       expect(newKey.keyVersion).not.toBe(oldKey.keyVersion)
 
+      // Seed a stranded global rekey checkpoint from a different partition count to prove IS NULL cleanup
+      await sql`
+        insert into search_token_backfill_state (scope_key, phase, entity_type, tenant_id, partition_index, partition_count, target_key_version)
+        values (${`rekey:${CUSTOMER_ENTITY}#p0/5`}, 'running', ${CUSTOMER_ENTITY}, null, 0, 5, ${oldKey.keyVersion})
+      `.execute(db)
+
       const rekeyRes = await rekeySearchTokens(orm.em, {
         tenantId: null,
         entityType: CUSTOMER_ENTITY,
@@ -1117,7 +1142,359 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
         select distinct key_version from search_tokens where entity_id = ${globalUserId}::uuid and tenant_id is null
       `.execute(db)
       expect(versions.rows.map((r) => Number(r.key_version))).toEqual([newKey.keyVersion])
+
+      const remainingGlobalRekeyRows = await sql<{ scope_key: string }>`
+        select scope_key from search_token_backfill_state where scope_key like 'rekey:%' and tenant_id is null
+      `.execute(db)
+      expect(remainingGlobalRekeyRows.rows).toEqual([])
     } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('rekeySearchTokens persists checkpoints, resumes without rescanning, invalidates on target_key_version change, and scopes cleanup', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_rekey_ckpt')
+    try {
+      const ids = [
+        '00000000-0000-4000-8000-000000000001',
+        '00000000-0000-4000-8000-000000000002',
+        '00000000-0000-4000-8000-000000000003',
+      ]
+      const em = orm.em.fork()
+      for (let i = 0; i < ids.length; i += 1) {
+        em.create(CustomerEntity, {
+          id: ids[i]!,
+          kind: 'person',
+          displayName: `Rekey Checkpoint Customer ${i + 1}`,
+          primaryEmail: `ckpt${i + 1}@acme.example`,
+          status: 'active',
+          tenantId,
+          organizationId: orgId,
+          isActive: true,
+        })
+      }
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      // Rotate key to v2 and interrupt on batch 2 (after batch 1 commits its checkpoint)
+      kmsHarness.rotate(tenantId)
+      const v2Key = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      let batchCalls = 0
+      await expect(
+        rekeySearchTokens(orm.em, {
+          tenantId,
+          entityType: CUSTOMER_ENTITY,
+          batchSize: 1,
+          partitions: 1,
+          kmsService: kmsHarness.kms,
+          onCandidatesEnumerated: () => {
+            batchCalls += 1
+            if (batchCalls === 2) throw new Error('simulated mid-rekey crash')
+          },
+        }),
+      ).rejects.toThrow('simulated mid-rekey crash')
+
+      const persistedRows = await sql<{
+        scope_key: string
+        last_entity_id: string | null
+        target_key_version: number | null
+        records_processed: string
+      }>`
+        select scope_key, last_entity_id::text as last_entity_id, target_key_version, records_processed::text as records_processed
+        from search_token_backfill_state
+        where scope_key like 'rekey:%'
+      `.execute(db)
+      expect(persistedRows.rows).toHaveLength(1)
+      expect(persistedRows.rows[0]?.last_entity_id).toBe(ids[0])
+      expect(Number(persistedRows.rows[0]?.target_key_version)).toBe(v2Key.keyVersion)
+      expect(Number(persistedRows.rows[0]?.records_processed)).toBe(1)
+
+      // rekey:% checkpoints must not pollute backfill status
+      const statusMidRekey = await getSearchTokensStatus(orm.em)
+      expect(statusMidRekey.backfill.totalPartitions).toBe(1) // only the original completed cutover partition
+      expect(statusMidRekey.backfill.completedPartitions).toBe(1)
+
+      // Resume: must scan only remaining 2 records (skipping page 1) and clean up on completion
+      const resumeRes = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        kmsService: kmsHarness.kms,
+      })
+      expect(resumeRes.recordsScanned).toBe(2)
+      expect(resumeRes.recordsRekeyed).toBe(2)
+
+      const versionsAfterV2 = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where tenant_id = ${tenantId}::uuid
+      `.execute(db)
+      expect(versionsAfterV2.rows.map((r) => Number(r.key_version))).toEqual([v2Key.keyVersion])
+
+      const remainingAfterV2 = await sql<{ scope_key: string }>`
+        select scope_key from search_token_backfill_state where scope_key like 'rekey:%'
+      `.execute(db)
+      expect(remainingAfterV2.rows).toEqual([])
+
+      // Rotate to v3, seed mismatched target_key_version row, stranded --partitions row, and other-tenant row
+      kmsHarness.rotate(tenantId)
+      const v3Key = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+      const otherTenantId = randomUUID()
+      const currentScopeKey = persistedRows.rows[0]!.scope_key
+      await sql`
+        insert into search_token_backfill_state (scope_key, phase, entity_type, tenant_id, partition_index, partition_count, last_entity_id, target_key_version, records_processed)
+        values
+          (${currentScopeKey}, 'running', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 1, ${ids[1]}::uuid, ${v2Key.keyVersion}, 2),
+          (${`rekey:force:${CUSTOMER_ENTITY}#p0/5:t:${tenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${tenantId}::uuid, 0, 5, ${ids[0]}::uuid, ${v3Key.keyVersion}, 1),
+          (${`rekey:${CUSTOMER_ENTITY}#p0/1:t:${otherTenantId}`}, 'running', ${CUSTOMER_ENTITY}, ${otherTenantId}::uuid, 0, 1, ${ids[0]}::uuid, ${v2Key.keyVersion}, 1)
+      `.execute(db)
+
+      const v3Res = await rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 2,
+        partitions: 1,
+        kmsService: kmsHarness.kms,
+      })
+      // Mismatched v2 checkpoint must be ignored -> full 3 records scanned and rekeyed
+      expect(v3Res.recordsScanned).toBe(3)
+      expect(v3Res.recordsRekeyed).toBe(3)
+
+      const remainingAfterV3 = await sql<{ scope_key: string; tenant_id: string | null }>`
+        select scope_key, tenant_id::text as tenant_id
+        from search_token_backfill_state
+        where scope_key like 'rekey:%'
+      `.execute(db)
+      expect(remainingAfterV3.rows).toEqual([
+        {
+          scope_key: `rekey:${CUSTOMER_ENTITY}#p0/1:t:${otherTenantId}`,
+          tenant_id: otherTenantId,
+        },
+      ])
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('replaceSearchTokensForRecord serializes revert-to-committed-value against an uncommitted compact_v2 lock holder (including uppercase UUID)', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId, writeKey } = await initDualWriteCustomerFixture('st_live_revert_race')
+    let releaseCompetingTx = () => {}
+    try {
+      const custId = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: 'AliceOriginal',
+        primaryEmail: 'alice@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+      const lockKey = `om:st:${entityTypeId}:${custId.toLowerCase()}`
+
+      let markLockHeld!: () => void
+      const lockHeld = new Promise<void>((resolve) => {
+        markLockHeld = resolve
+      })
+      const commitGate = new Promise<void>((resolve) => {
+        releaseCompetingTx = resolve
+      })
+
+      // Competing writer/rekey holds the advisory lock and writes 'BobConcurrent' uncommitted while
+      // 'AliceOriginal' is still the committed state in search_tokens.
+      const competingTxPromise = db.transaction().execute(async (trx) => {
+        await acquireSearchTokenShadowLock(trx, entityTypeId, custId)
+        await replaceSearchTokensForRecord(
+          db,
+          {
+            entityType: CUSTOMER_ENTITY,
+            recordId: custId,
+            tenantId,
+            organizationId: orgId,
+            doc: { display_name: 'BobConcurrent' },
+            keyDeps: { kmsService: kmsHarness.kms },
+          },
+          { trx },
+        )
+        markLockHeld()
+        await commitGate
+      })
+
+      await lockHeld
+
+      // Live revert back to committed 'AliceOriginal' (with uppercase UUID) MUST wait on the
+      // advisory lock rather than returning early from a pre-lock unchanged-compare.
+      const liveRevertPromise = replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custId.toUpperCase(),
+        tenantId,
+        organizationId: orgId,
+        doc: { display_name: 'AliceOriginal' },
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+
+      let blockedOnAdvisoryLock = false
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const waitRes = await sql<{ waiting: number }>`
+          select count(*)::int as waiting
+          from pg_locks l
+          where l.locktype = 'advisory'
+            and l.granted = false
+            and l.objsubid = 1
+            and ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended(${lockKey}, 0)
+        `.execute(db)
+        if (Number(waitRes.rows[0]?.waiting ?? 0) >= 1) {
+          blockedOnAdvisoryLock = true
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+
+      releaseCompetingTx()
+      await Promise.all([competingTxPromise, liveRevertPromise])
+
+      expect(blockedOnAdvisoryLock).toBe(true)
+      const rows = await sql<{ token_hash: string }>`
+        select token_hash::text from search_tokens where entity_id = ${custId}::uuid
+      `.execute(db)
+      const hashes = new Set(rows.rows.map((r) => r.token_hash))
+      expect(hashes.has(hashSearchToken('aliceoriginal', writeKey).hash)).toBe(true)
+      expect(hashes.has(hashSearchToken('bobconcurrent', writeKey).hash)).toBe(false)
+    } finally {
+      releaseCompetingTx()
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('deleteSearchTokensForRecord serializes against rekeySearchTokens in compact_v2 and skips dictionary allocation for excluded entities', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_rekey_delete_race')
+    let releaseLiveDelete = () => {}
+    try {
+      const custId = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custId,
+        kind: 'person',
+        displayName: 'DeleteRaceTarget',
+        primaryEmail: 'delrace@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      await buildSearchTokenIndexes(orm.em, { concurrently: false })
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      // Excluded system entity delete must NOT allocate a smallint ID in search_token_entity_types
+      const excludedType = 'audit_logs:action_log'
+      await deleteSearchTokensForRecord(db, {
+        entityType: excludedType,
+        recordId: randomUUID(),
+        tenantId,
+        organizationId: orgId,
+      })
+      const excludedDictRows = await sql<{ id: number }>`
+        select id from search_token_entity_types where name = ${excludedType}
+      `.execute(db)
+      expect(excludedDictRows.rows).toEqual([])
+
+      // Rotate key to v2, then race a real deleteSearchTokensForRecord against rekeySearchTokens
+      kmsHarness.rotate(tenantId)
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+      const lockKey = `om:st:${entityTypeId}:${custId.toLowerCase()}`
+
+      let markDeleteLockHeld!: () => void
+      const deleteLockHeld = new Promise<void>((resolve) => {
+        markDeleteLockHeld = resolve
+      })
+      const deleteCommitGate = new Promise<void>((resolve) => {
+        releaseLiveDelete = resolve
+      })
+
+      const liveDeleteTx = db.transaction().execute(async (trx) => {
+        await sql`delete from customer_entities where id = ${custId}::uuid`.execute(trx)
+        await deleteSearchTokensForRecord(
+          db,
+          {
+            entityType: CUSTOMER_ENTITY,
+            recordId: custId,
+            tenantId,
+            organizationId: orgId,
+          },
+          { trx },
+        )
+        markDeleteLockHeld()
+        await deleteCommitGate
+      })
+
+      await deleteLockHeld
+
+      const rekeyPromise = rekeySearchTokens(orm.em, {
+        tenantId,
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        kmsService: kmsHarness.kms,
+      })
+
+      let blockedOnAdvisoryLock = false
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const waitRes = await sql<{ waiting: number }>`
+          select count(*)::int as waiting
+          from pg_locks l
+          where l.locktype = 'advisory'
+            and l.granted = false
+            and l.objsubid = 1
+            and ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended(${lockKey}, 0)
+        `.execute(db)
+        if (Number(waitRes.rows[0]?.waiting ?? 0) >= 1) {
+          blockedOnAdvisoryLock = true
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+
+      releaseLiveDelete()
+      await Promise.all([liveDeleteTx, rekeyPromise])
+
+      expect(blockedOnAdvisoryLock).toBe(true)
+      const surviving = await sql<{ count: string }>`
+        select count(*)::text as count from search_tokens where entity_id = ${custId}::uuid
+      `.execute(db)
+      expect(Number(surviving.rows[0]?.count ?? 0)).toBe(0)
+    } finally {
+      releaseLiveDelete()
       await orm.close(true)
     }
   }, 60_000)

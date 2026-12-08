@@ -272,9 +272,10 @@ export async function lookupSearchTokenEntityTypeIds<DB = SearchTokenDictionaryD
 export async function lookupSearchTokenEntityTypeId<DB = SearchTokenDictionaryDatabase>(
   db: SearchTokenDictionaryExecutor<DB>,
   entityType: string,
+  options?: { bypassNegativeCache?: boolean },
 ): Promise<number | null> {
   if (!entityType) return null
-  const resolved = await lookupDictionaryIds(db, 'entity_type', [entityType])
+  const resolved = await lookupDictionaryIds(db, 'entity_type', [entityType], options)
   return resolved.get(entityType) ?? null
 }
 

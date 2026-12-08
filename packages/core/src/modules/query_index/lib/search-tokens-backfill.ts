@@ -194,6 +194,12 @@ export type RekeySearchTokensOptions = {
   kmsService?: KmsService | null
   encryptionService?: WriteKeyService | null
   eventBus?: Pick<EventBus, 'emitEvent'> | null
+  /** Optional test hook invoked after each batch's candidates are enumerated, before locking/rewriting. */
+  onCandidatesEnumerated?: (info: {
+    entityType: string
+    partitionIndex: number
+    candidateIds: readonly string[]
+  }) => Promise<void> | void
 }
 
 function clampPositiveInt(value: number | undefined, fallback: number, min = 1): number {
@@ -1577,7 +1583,7 @@ async function assertBackfillCompleteForCutover(
     .select(['phase' as any])
     .where('scope_key' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
     .executeTakeFirst() as { phase: string } | undefined
-  if (!sentinel || sentinel.phase === 'dual_write') {
+  if (!sentinel || (sentinel.phase !== 'backfilling' && sentinel.phase !== 'ready_to_swap')) {
     throw new Error(
       `[internal] Cannot ${actionLabel}: migration phase is "${sentinel?.phase ?? 'missing'}". Run search-tokens:backfill first.`,
     )
@@ -1928,7 +1934,6 @@ export async function rekeySearchTokens(
   const gateQueryEngine = createSearchTokenGateQueryEngine(em)
   const optionalTables = await detectOptionalBackfillTables(db)
 
-  const checkpointKeys: string[] = []
   let recordsScanned = 0
   let recordsRekeyed = 0
 
@@ -1940,13 +1945,22 @@ export async function rekeySearchTokens(
 
     for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
       const scopeKey = `rekey:${options.force ? 'force:' : ''}${buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)}`
-      const checkpoint = await db.selectFrom('search_token_backfill_state')
-        .select('last_entity_id')
-        .where('scope_key', '=', scopeKey)
-        .where('target_key_version', '=', targetKeyVersion)
-        .executeTakeFirst() as { last_entity_id: string | null } | undefined
-      checkpointKeys.push(scopeKey)
-      let cursorId = checkpoint?.last_entity_id ?? null
+      let cursorId: string | null = null
+      let partitionProcessed = 0
+      let isFirstCheckpointWrite = true
+      if (target.idIsUuid) {
+        const checkpoint = await db
+          .selectFrom('search_token_backfill_state' as any)
+          .select(['last_entity_id' as any, 'records_processed' as any])
+          .where('scope_key' as any, '=', scopeKey)
+          .where('target_key_version' as any, '=', targetKeyVersion)
+          .executeTakeFirst() as { last_entity_id: string | null; records_processed: number | string | null } | undefined
+        if (checkpoint) {
+          cursorId = checkpoint.last_entity_id ?? null
+          partitionProcessed = Number(checkpoint.records_processed ?? 0)
+          isFirstCheckpointWrite = false
+        }
+      }
       while (true) {
         let query = db
           .selectFrom(qualifiedTable as any)
@@ -1973,7 +1987,7 @@ export async function rekeySearchTokens(
 
         const rows = await query.execute() as Array<{ id: unknown }>
         if (!rows.length) break
-        cursorId = String(rows[rows.length - 1]!.id)
+        const batchLastId = String(rows[rows.length - 1]!.id)
         recordsScanned += rows.length
 
         let rowsToRewrite = rows
@@ -1981,36 +1995,54 @@ export async function rekeySearchTokens(
           const uuidIds = rows
             .map((row) => String(row.id))
             .filter((id) => isSearchTokenUuid(id))
-          const tenantPredicate = options.tenantId === null
-            ? sql<boolean>`tenant_id is null`
-            : sql<boolean>`tenant_id = ${options.tenantId}`
-          const staleResult = await sql<{ entity_id: string }>`
-            select distinct entity_id::text as entity_id
-            from "search_tokens"
-            where entity_type = ${entityTypeId}
-              and ${tenantPredicate}
-              and entity_id = any(${sql.val(uuidIds)}::uuid[])
-              and key_version <> ${targetKeyVersion}
-          `.execute(db)
-          const staleSet = new Set(staleResult.rows.map((row) => row.entity_id))
-          rowsToRewrite = rows.filter((row) => staleSet.has(String(row.id)))
+          if (uuidIds.length === 0) {
+            rowsToRewrite = []
+          } else {
+            const tenantPredicate = options.tenantId === null
+              ? sql<boolean>`tenant_id is null`
+              : sql<boolean>`tenant_id = ${options.tenantId}`
+            const staleResult = await sql<{ entity_id: string }>`
+              select distinct entity_id::text as entity_id
+              from "search_tokens"
+              where entity_type = ${entityTypeId}
+                and ${tenantPredicate}
+                and entity_id = any(${sql.val(uuidIds)}::uuid[])
+                and key_version <> ${targetKeyVersion}
+            `.execute(db)
+            const staleSet = new Set(staleResult.rows.map((row) => row.entity_id))
+            rowsToRewrite = rows.filter((row) => staleSet.has(String(row.id)))
+          }
         }
 
-        const result = await backfillLockedCandidateBatch({
-          em,
-          db,
-          targetTable: 'search_tokens',
-          target,
-          candidateIds: rowsToRewrite.map((row) => String(row.id)),
-          tenantFilter: options.tenantId,
-          optionalTables,
-          encryption,
-          decryptDoc,
-          ciphertextGuard,
-          gateQueryEngine,
-          keyDeps,
-        })
-        recordsRekeyed += result.written + result.cleared
+        const candidateIds = rowsToRewrite.map((row) => String(row.id))
+        if (options.onCandidatesEnumerated) {
+          await options.onCandidatesEnumerated({
+            entityType: target.entityType,
+            partitionIndex,
+            candidateIds,
+          })
+        }
+
+        if (candidateIds.length > 0) {
+          const result = await backfillLockedCandidateBatch({
+            em,
+            db,
+            targetTable: 'search_tokens',
+            target,
+            candidateIds,
+            tenantFilter: options.tenantId,
+            optionalTables,
+            encryption,
+            decryptDoc,
+            ciphertextGuard,
+            gateQueryEngine,
+            keyDeps,
+          })
+          recordsRekeyed += result.written + result.cleared
+        }
+
+        cursorId = batchLastId
+        partitionProcessed += rows.length
 
         if (target.idIsUuid) {
           await upsertBackfillStateRow(db, {
@@ -2021,7 +2053,11 @@ export async function rekeySearchTokens(
             partitionCount: partitions,
             targetKeyVersion,
             lastEntityId: cursorId,
+            processedRows: partitionProcessed,
+            resetCursor: isFirstCheckpointWrite,
+            updateStartedAt: isFirstCheckpointWrite,
           })
+          isFirstCheckpointWrite = false
         }
 
         if (rows.length < batchSize) break
@@ -2029,11 +2065,17 @@ export async function rekeySearchTokens(
     }
   }
 
-  if (checkpointKeys.length > 0) {
-    await db.deleteFrom('search_token_backfill_state')
-      .where('scope_key', 'in', checkpointKeys)
-      .where('target_key_version', '=', targetKeyVersion)
-      .execute()
+  if (targets.length > 0) {
+    let cleanupQuery = db
+      .deleteFrom('search_token_backfill_state' as any)
+      .where('scope_key' as any, 'like', 'rekey:%')
+      .where('entity_type' as any, 'in', targets.map((t) => t.entityType))
+    if (typeof options.tenantId === 'string') {
+      cleanupQuery = cleanupQuery.where('tenant_id' as any, '=', options.tenantId)
+    } else {
+      cleanupQuery = cleanupQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    await cleanupQuery.execute()
   }
 
   if (options.eventBus) {

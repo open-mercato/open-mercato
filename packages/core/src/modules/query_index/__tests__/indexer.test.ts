@@ -666,6 +666,23 @@ describe('Indexer', () => {
     expect(del.table).toBe('entity_indexes')
   })
 
+  test('markDeleted deletes entity_indexes before search_tokens when given a shared transaction', async () => {
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: [],
+      cfValues: [],
+      indexRows: [{ entity_type: 'example:todo', entity_id: '1', organization_id: 'org1', deleted_at: null }],
+    })
+    const em: any = { getKysely: () => fake.db }
+    await markDeleted(em, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      trx: fake.db,
+    })
+    expect(fake.deletes.map((entry) => entry.table)).toEqual(['entity_indexes', 'search_tokens'])
+  })
+
   test('delete subscriber preserves the projection for retry when token cleanup fails', async () => {
     const failure = new Error('token cleanup unavailable')
     const fake = createFakeKysely({

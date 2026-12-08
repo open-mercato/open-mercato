@@ -369,9 +369,15 @@ export async function upsertIndexRow(
 
   const doc = await buildIndexDoc(em, args)
   if (!doc) {
-    // When the caller defers token work it owns the matching token cleanup; the
-    // projection-row removal below stays synchronous so list reads converge immediately.
-    if (!args.deferSearchTokens) {
+    const deleteIndexRow = async () => {
+      if (!existed) return
+      await scopeEntityIndexes(
+        executor.deleteFrom('entity_indexes' as any) as any,
+        args,
+      ).execute()
+    }
+    const clearTokens = async () => {
+      if (args.deferSearchTokens) return
       try {
         await reindexSearchTokensForRecord(em, {
           entityType: args.entityType,
@@ -386,11 +392,16 @@ export async function upsertIndexRow(
         await recordTokenMaintenanceFailure(em, args, error)
       }
     }
-    if (existed) {
-      await scopeEntityIndexes(
-        executor.deleteFrom('entity_indexes' as any) as any,
-        args,
-      ).execute()
+    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
+    // acquiring the search-token advisory lock to match `upsertIndexRow`'s lock order
+    // (`entity_indexes` -> advisory lock) and prevent AB-BA deadlocks; rollback preserves atomicity.
+    // Outside a transaction, clear tokens first so failed cleanup still leaves the projection for retry.
+    if (args.trx) {
+      await deleteIndexRow()
+      await clearTokens()
+    } else {
+      await clearTokens()
+      await deleteIndexRow()
     }
     return { doc: null, existed, wasDeleted, created: false, revived: false }
   }
@@ -650,16 +661,29 @@ export async function markDeleted(
   const wasActive = !!existing && existing.deleted_at == null
 
   if (existing) {
-    await deleteSearchTokensForRecord(db, {
-      entityType: args.entityType,
-      recordId: args.recordId,
-      organizationId: args.organizationId ?? null,
-      tenantId: args.tenantId ?? null,
-    }, { trx: args.trx })
-    await scopeEntityIndexes(
-      executor.deleteFrom('entity_indexes' as any) as any,
-      args,
-    ).execute()
+    const deleteIndexRow = () =>
+      scopeEntityIndexes(
+        executor.deleteFrom('entity_indexes' as any) as any,
+        args,
+      ).execute()
+    const clearTokens = () =>
+      deleteSearchTokensForRecord(db, {
+        entityType: args.entityType,
+        recordId: args.recordId,
+        organizationId: args.organizationId ?? null,
+        tenantId: args.tenantId ?? null,
+      }, { trx: args.trx })
+    // Inside a shared transaction (`alwaysConsistent = true`), delete `entity_indexes` before
+    // acquiring the search-token advisory lock so `markDeleted` matches `upsertIndexRow`'s lock
+    // order (`entity_indexes` -> advisory lock) and avoids AB-BA deadlocks. Outside a transaction,
+    // clear tokens first so a token-delete failure leaves the projection intact for subscriber retry.
+    if (args.trx) {
+      await deleteIndexRow()
+      await clearTokens()
+    } else {
+      await clearTokens()
+      await deleteIndexRow()
+    }
   }
 
   return { wasActive }
