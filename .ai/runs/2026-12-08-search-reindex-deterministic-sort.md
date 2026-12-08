@@ -45,7 +45,7 @@ Ensure every paginated reindex loop in `SearchIndexer` passes `sort: [{ field: '
 
 ### Phase 1: Deterministic pagination sort in SearchIndexer
 
-- [ ] 1.1 Add deterministic id sort to all paginated reindex loops in search-indexer.ts
+- [x] 1.1 Add deterministic id sort to all paginated reindex loops in search-indexer.ts — 1a72999cf5
 
 ### Phase 2: Regression unit tests
 
