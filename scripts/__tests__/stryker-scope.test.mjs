@@ -10,6 +10,7 @@ import {
   parseArgs,
   parseChangedLineRanges,
   readChangedFiles,
+  readChangedLineRanges,
 } from '../stryker/scope.mjs'
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
@@ -305,4 +306,22 @@ test('with changed lines, a file with no added lines (pure deletion or rename) i
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
 
   assert.deepEqual(matrix.include, [])
+})
+
+test('readChangedLineRanges skips git diff when no in-scope paths exist and scopes git diff to given paths', () => {
+  const calls = []
+  const runGit = (args) => {
+    calls.push(args)
+    return '+++ b/packages/shared/src/lib/boolean.ts\n@@ -1 +1,2 @@\n'
+  }
+
+  const empty = readChangedLineRanges('origin/main', runGit, [])
+  assert.equal(empty.size, 0)
+  assert.equal(calls.length, 0)
+
+  const scoped = readChangedLineRanges('origin/main', runGit, ['packages/shared/src/lib/boolean.ts'])
+  assert.deepEqual(scoped.get('packages/shared/src/lib/boolean.ts'), [{ start: 1, end: 2 }])
+  assert.deepEqual(calls, [
+    ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', 'origin/main...HEAD', '--', 'packages/shared/src/lib/boolean.ts'],
+  ])
 })

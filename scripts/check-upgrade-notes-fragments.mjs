@@ -26,11 +26,18 @@ export function parseArgs(argv) {
     head: 'HEAD',
     allowRelease: false,
   }
+  const requireValue = (flag, index) => {
+    const value = argv[index]
+    if (value === undefined || value.startsWith('--')) {
+      throw new Error(`Missing value for ${flag}`)
+    }
+    return value
+  }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--root') options.root = path.resolve(argv[++i])
-    else if (arg === '--base') options.base = argv[++i]
-    else if (arg === '--head') options.head = argv[++i]
+    if (arg === '--root') options.root = path.resolve(requireValue(arg, ++i))
+    else if (arg === '--base') options.base = requireValue(arg, ++i)
+    else if (arg === '--head') options.head = requireValue(arg, ++i)
     else if (arg === '--allow-release') options.allowRelease = true
     else throw new Error(`Unknown argument: ${arg}`)
   }
@@ -38,12 +45,14 @@ export function parseArgs(argv) {
 }
 
 function stripFrontmatter(content) {
-  if (!content.startsWith('---\n')) return { frontmatter: null, body: content }
-  const end = content.indexOf('\n---\n', 4)
-  if (end === -1) return { frontmatter: null, body: content, invalidFrontmatter: true }
+  const normalized = content.replace(/\r\n/g, '\n')
+  if (!normalized.startsWith('---\n')) return { frontmatter: null, body: normalized, invalidFrontmatter: false }
+  const closeMatch = /\n---(?:\n|$)/.exec(normalized.slice(3))
+  if (!closeMatch) return { frontmatter: null, body: normalized, invalidFrontmatter: true }
+  const end = 3 + closeMatch.index
   return {
-    frontmatter: content.slice(4, end),
-    body: content.slice(end + 5),
+    frontmatter: normalized.slice(4, end),
+    body: normalized.slice(end + closeMatch[0].length),
     invalidFrontmatter: false,
   }
 }
@@ -55,13 +64,18 @@ export function validateFragmentDirectory(root) {
   if (fs.existsSync(unreleasedDir)) {
     for (const entry of fs.readdirSync(unreleasedDir).sort((a, b) => a.localeCompare(b))) {
       if (entry === '.gitkeep' || entry.startsWith('.')) continue
+      const fullPath = path.join(unreleasedDir, entry)
+      if (!fs.statSync(fullPath).isFile()) {
+        errors.push(`upgrade-notes/unreleased/${entry}: expected a Markdown file, not a directory`)
+        continue
+      }
       if (!UNRELEASED_FILE_RE.test(entry)) {
         errors.push(
           `upgrade-notes/unreleased/${entry}: filename must match YYYY-MM-DD-kebab-slug.md`,
         )
         continue
       }
-      const raw = fs.readFileSync(path.join(unreleasedDir, entry), 'utf8')
+      const raw = fs.readFileSync(fullPath, 'utf8')
       const { body, invalidFrontmatter } = stripFrontmatter(raw)
       if (invalidFrontmatter) {
         errors.push(`upgrade-notes/unreleased/${entry}: unclosed YAML frontmatter`)
@@ -79,13 +93,18 @@ export function validateFragmentDirectory(root) {
   if (fs.existsSync(compatDir)) {
     for (const entry of fs.readdirSync(compatDir).sort((a, b) => a.localeCompare(b))) {
       if (entry === '.gitkeep' || entry.startsWith('.')) continue
+      const fullPath = path.join(compatDir, entry)
+      if (!fs.statSync(fullPath).isFile()) {
+        errors.push(`upgrade-notes/compatibility-records/${entry}: expected a Markdown file, not a directory`)
+        continue
+      }
       if (!COMPAT_FILE_RE.test(entry)) {
         errors.push(
           `upgrade-notes/compatibility-records/${entry}: filename must match YYYY-MM-DD-kebab-slug.md`,
         )
         continue
       }
-      const raw = fs.readFileSync(path.join(compatDir, entry), 'utf8')
+      const raw = fs.readFileSync(fullPath, 'utf8')
       const { body, invalidFrontmatter } = stripFrontmatter(raw)
       if (invalidFrontmatter) {
         errors.push(`upgrade-notes/compatibility-records/${entry}: unclosed YAML frontmatter`)
@@ -108,8 +127,21 @@ function isProtectedTarget(filePath) {
   )
 }
 
+function hasFragmentLayoutAtBase(root, base) {
+  try {
+    const entries = execFileSync('git', ['ls-tree', '-d', '--name-only', base, '--', 'upgrade-notes/versions'], {
+      cwd: root,
+      encoding: 'utf8',
+    })
+    return entries.trim().length > 0
+  } catch {
+    return false
+  }
+}
+
 export function checkDiff(root, base, head, allowRelease) {
   if (allowRelease) return []
+  if (!hasFragmentLayoutAtBase(root, base)) return []
   const output = execFileSync('git', ['diff', '--name-only', base, head], {
     cwd: root,
     encoding: 'utf8',

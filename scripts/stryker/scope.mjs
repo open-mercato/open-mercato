@@ -197,10 +197,13 @@ export function parseChangedLineRanges(diffOutput) {
   return rangesByFile
 }
 
-export function readChangedLineRanges(baseRef, runGit = defaultRunGit) {
-  return parseChangedLineRanges(
-    runGit(['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]),
-  )
+const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024
+
+export function readChangedLineRanges(baseRef, runGit = defaultRunGit, paths = null) {
+  if (Array.isArray(paths) && paths.length === 0) return new Map()
+  const args = ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]
+  if (Array.isArray(paths)) args.push('--', ...paths)
+  return parseChangedLineRanges(runGit(args))
 }
 
 export function readChangedFiles(baseRef, runGit = defaultRunGit) {
@@ -212,7 +215,7 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
 }
 
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8' })
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: GIT_MAX_BUFFER_BYTES })
 }
 
 export function parseArgs(argv) {
@@ -254,7 +257,13 @@ function main() {
   const args = parseArgs(process.argv.slice(2))
   const isDiff = args.package === null && args.mutate === null
   const changedFiles = isDiff ? readChangedFiles(args.base) : explicitChangedFiles(args.package, args.mutate)
-  const changedLines = isDiff ? readChangedLineRanges(args.base) : null
+  const candidateFiles = isDiff
+    ? changedFiles.filter((changedPath) => {
+        const split = splitPackagePath(changedPath)
+        return split !== null && ALLOWLISTED_PACKAGES.includes(split.packageName) && isInScopePath(split.relativePath)
+      })
+    : []
+  const changedLines = isDiff ? readChangedLineRanges(args.base, defaultRunGit, candidateFiles) : null
   const { matrix, dropped } = computeScope(changedFiles, { changedLines })
 
   for (const entry of dropped) {
