@@ -21,6 +21,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
@@ -321,6 +322,11 @@ const movementStatusMap: Record<string, StatusBadgeVariant> = {
 }
 
 export default function WmsOperationalDashboardPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <WmsOperationalDashboard key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function WmsOperationalDashboard({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
   const access = useWmsInventoryMutationAccess()
@@ -378,7 +384,7 @@ export default function WmsOperationalDashboardPage() {
   )
 
   const warehousesQuery = useQuery({
-    queryKey: ['wms-dashboard', 'warehouses'],
+    queryKey: ['wms-dashboard', 'warehouses', scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams({ page: '1', pageSize: '100', sortField: 'name', sortDir: 'asc' })
       const call = await apiCall<PagedWarehouses>(`/api/wms/warehouses?${params.toString()}`)
@@ -392,7 +398,7 @@ export default function WmsOperationalDashboardPage() {
   const hasWarehouses = (warehousesQuery.data ?? []).length > 0
 
   const locationsCountQuery = useQuery({
-    queryKey: ['wms-dashboard', 'locations-count'],
+    queryKey: ['wms-dashboard', 'locations-count', scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams({ page: '1', pageSize: '1' })
       const call = await apiCall<{ total?: number }>(`/api/wms/locations?${params.toString()}`)
@@ -405,7 +411,7 @@ export default function WmsOperationalDashboardPage() {
   })
 
   const dashboardQuery = useQuery({
-    queryKey: ['wms-dashboard', 'operational', warehouseId],
+    queryKey: ['wms-dashboard', 'operational', scopeVersion, warehouseId],
     queryFn: async () => {
       const params = new URLSearchParams()
       if (warehouseId !== 'all') params.set('warehouseId', warehouseId)
