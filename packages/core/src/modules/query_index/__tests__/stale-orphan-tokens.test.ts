@@ -290,13 +290,15 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
 
     expect(transactions).toEqual(['begin', 'commit'])
     const lockStatements = statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
-    expect(lockStatements.map((entry) => entry.parameters[0])).toEqual([
+    expect(lockStatements).toHaveLength(1)
+    expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(lockStatements[0]!.parameters[0]).toEqual([
       `om:st:12:${idLow}`,
       `om:st:12:${idHigh}`,
     ])
     const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
     expect(shadowDelete).toBeDefined()
-    expect(statements.indexOf(lockStatements[1]!)).toBeLessThan(statements.indexOf(shadowDelete!))
+    expect(statements.indexOf(lockStatements[0]!)).toBeLessThan(statements.indexOf(shadowDelete!))
   })
 
   it('serializes search_tokens_v2 scoped-catalogue retirement deletes in legacy_v1_with_shadow with sorted advisory locks inside a transaction', async () => {
@@ -323,13 +325,15 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
 
     expect(transactions).toEqual(['begin', 'commit'])
     const lockStatements = statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
-    expect(lockStatements.map((entry) => entry.parameters[0])).toEqual([
+    expect(lockStatements).toHaveLength(1)
+    expect(lockStatements[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(lockStatements[0]!.parameters[0]).toEqual([
       `om:st:19:${idLow}`,
       `om:st:19:${idHigh}`,
     ])
     const shadowDelete = statements.find((entry) => entry.sql.startsWith('delete from "search_tokens_v2"'))
     expect(shadowDelete).toBeDefined()
-    expect(statements.indexOf(lockStatements[1]!)).toBeLessThan(statements.indexOf(shadowDelete!))
+    expect(statements.indexOf(lockStatements[0]!)).toBeLessThan(statements.indexOf(shadowDelete!))
   })
 
   it('serializes compact_v2 orphan and scoped-catalogue deletes on search_tokens with canonical lowercase advisory locks', async () => {
@@ -352,13 +356,15 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
 
     expect(orphanRun.transactions).toEqual(['begin', 'commit'])
     const orphanLocks = orphanRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
-    expect(orphanLocks.map((entry) => entry.parameters[0])).toEqual([
+    expect(orphanLocks).toHaveLength(1)
+    expect(orphanLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(orphanLocks[0]!.parameters[0]).toEqual([
       `om:st:21:${idLow}`,
       `om:st:21:${idHigh}`,
     ])
     const orphanDelete = orphanRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
     expect(orphanDelete).toBeDefined()
-    expect(orphanRun.statements.indexOf(orphanLocks[1]!)).toBeLessThan(orphanRun.statements.indexOf(orphanDelete!))
+    expect(orphanRun.statements.indexOf(orphanLocks[0]!)).toBeLessThan(orphanRun.statements.indexOf(orphanDelete!))
 
     const retireRun = makeDb({
       storageMode: 'compact_v2',
@@ -381,12 +387,14 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
 
     expect(retireRun.transactions).toEqual(['begin', 'commit'])
     const retireLocks = retireRun.statements.filter((entry) => entry.sql.includes('pg_advisory_xact_lock'))
-    expect(retireLocks.map((entry) => entry.parameters[0])).toEqual([
+    expect(retireLocks).toHaveLength(1)
+    expect(retireLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(retireLocks[0]!.parameters[0]).toEqual([
       `om:st:22:${idLow}`,
       `om:st:22:${idHigh}`,
     ])
     const retireDelete = retireRun.statements.find((entry) => entry.sql.startsWith('delete from "search_tokens"'))
     expect(retireDelete).toBeDefined()
-    expect(retireRun.statements.indexOf(retireLocks[1]!)).toBeLessThan(retireRun.statements.indexOf(retireDelete!))
+    expect(retireRun.statements.indexOf(retireLocks[0]!)).toBeLessThan(retireRun.statements.indexOf(retireDelete!))
   })
 })

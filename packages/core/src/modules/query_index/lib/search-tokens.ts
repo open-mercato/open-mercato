@@ -185,7 +185,7 @@ export async function acquireSearchTokenShadowLocks(
     new Set(
       Array.from(entityIds, (id) => `om:st:${entityTypeId}:${normalizeSearchTokenUuid(id)}`),
     ),
-  )
+  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   if (!lockKeys.length) return
   await sql`
     select pg_advisory_xact_lock(k)

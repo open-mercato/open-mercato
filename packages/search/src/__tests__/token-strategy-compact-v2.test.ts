@@ -197,7 +197,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     await new TokenSearchStrategy(compact.db).purge('demo:item', 'tenant-1', 'org-1')
     expect(compact.transactions).toEqual(['begin', 'commit'])
     const compactLocks = compact.executed.filter((q) => q.sql.includes('pg_advisory_xact_lock'))
-    expect(compactLocks.map((q) => q.parameters[0])).toEqual([
+    expect(compactLocks).toHaveLength(1)
+    expect(compactLocks[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(compactLocks[0]!.parameters[0]).toEqual([
       `om:st:17:${idLow}`,
       `om:st:17:${idHigh}`,
     ])
@@ -232,7 +234,9 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     )
     expect(shadowSelect?.sql.toLowerCase()).toContain('entity_type = $1::smallint')
     const lockQueries = dual.executed.filter((q) => q.sql.includes('pg_advisory_xact_lock'))
-    expect(lockQueries.map((q) => q.parameters[0])).toEqual([
+    expect(lockQueries).toHaveLength(1)
+    expect(lockQueries[0]!.sql.toLowerCase()).toContain('order by 1 asc')
+    expect(lockQueries[0]!.parameters[0]).toEqual([
       `om:st:17:${idLow}`,
       `om:st:17:${idHigh}`,
     ])
