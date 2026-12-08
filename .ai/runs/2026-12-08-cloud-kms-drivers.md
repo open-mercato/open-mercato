@@ -68,8 +68,8 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 1: OSS Host Binding Hook & Maintenance Profile Registry Extensions
 
-- [ ] 1.1 Extend KMS driver host with binding check hook, maintenance profiles, and CLI generator
-- [ ] 1.2 Verify and test isolatedKeyCache bypass across all 4 serving DEK and in-flight maps
+- [x] 1.1 Extend KMS driver host with binding check hook, maintenance profiles, and CLI generator — 95d52f8169
+- [x] 1.2 Verify and test isolatedKeyCache bypass across all 4 serving DEK and in-flight maps — f7e23a8855
 
 ### Phase 2: OSS Opt-In OpenBao Driver
 
