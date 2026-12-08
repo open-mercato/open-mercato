@@ -69,10 +69,10 @@ Ship the optional `REDIS_KEY_PREFIX` so several environments or apps can share o
 
 ### Phase 2: Cache, rate limiting, maintenance, collaboration
 
-- [ ] 2.1 Cache prefix and namespace default
-- [ ] 2.2 Rate limiter prefix
-- [ ] 2.3 Maintenance store prefix
-- [ ] 2.4 Documents collaboration prefix
+- [x] 2.1 Cache prefix and namespace default — c38b37128c
+- [x] 2.2 Rate limiter prefix — 32deca824c
+- [x] 2.3 Maintenance store prefix — 3045ee542d
+- [x] 2.4 Documents collaboration prefix — 3bc4fa04e6
 
 ### Phase 3: Operability and docs
 
