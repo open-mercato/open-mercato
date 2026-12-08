@@ -678,7 +678,7 @@ function safeDescribeKmsMode(kms: KmsService | null | undefined) {
   if (typeof describeKmsMode === 'function' && kms) {
     return describeKmsMode(kms)
   }
-  return kms?.isConfigured?.() !== false ? ('env-key' as const) : ('none' as const)
+  return kms && kms.isConfigured?.() !== false ? ('env-key' as const) : ('none' as const)
 }
 
 export function assertSearchTokenKeyConfigured(kms?: KmsService | null): void {

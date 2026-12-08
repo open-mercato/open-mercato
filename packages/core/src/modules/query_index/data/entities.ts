@@ -331,10 +331,10 @@ export class SearchTokenBackfillState {
   @Property({ name: 'target_key_version', type: 'smallint', nullable: true })
   targetKeyVersion?: number | null
 
-  @Property({ name: 'records_processed', type: 'bigint', default: '0' })
+  @Property({ name: 'records_processed', type: 'bigint', default: 0 })
   recordsProcessed: string = '0'
 
-  @Property({ name: 'tokens_written', type: 'bigint', default: '0' })
+  @Property({ name: 'tokens_written', type: 'bigint', default: 0 })
   tokensWritten: string = '0'
 
   @Property({ name: 'error_message', type: 'text', nullable: true })

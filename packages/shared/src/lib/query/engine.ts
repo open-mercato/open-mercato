@@ -575,6 +575,17 @@ export class BasicQueryEngine implements QueryEngine {
       return sharedNotIlikeCompactContext
     }
 
+    let preloadedCfMeta: { encryptedKeys: Set<string> | null; multilineKeys: Set<string> } | null = null
+    const ensureCfSearchMeta = async () => {
+      if (preloadedCfMeta !== null) return preloadedCfMeta
+      const cfEntityIds = Array.from(new Set([
+        String(entity),
+        ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
+      ]))
+      preloadedCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null)
+      return preloadedCfMeta
+    }
+
     await prepareNotIlikeFilters(normalizedFilters, async (field) => {
       const separator = field.indexOf('.')
       const alias = separator > 0 ? field.slice(0, separator) : null
@@ -599,6 +610,9 @@ export class BasicQueryEngine implements QueryEngine {
       const compactContext = negationSearchEnabled && !isPlaintextTarget
         ? await getNotIlikeCompactContext()
         : null
+      const isLongTextField = field.startsWith('cf:')
+        ? (await ensureCfSearchMeta()).multilineKeys.has(field.slice(3))
+        : undefined
       const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
       return {
         entity: String(targetEntity), field: targetField,
@@ -609,6 +623,7 @@ export class BasicQueryEngine implements QueryEngine {
         tenantId: opts.tenantId ?? null, organizationScope: orgScope,
         searchEnabled: negationSearchEnabled,
         searchConfig: resolveSearchConfig(), encryptedFields,
+        isLongTextField,
         storageMode: compactContext?.storageMode,
         entityTypeIds: compactContext?.entityTypeIds,
         fieldIds: compactContext?.fieldIds,
@@ -678,11 +693,7 @@ export class BasicQueryEngine implements QueryEngine {
       searchActive &&
       searchFilters.some((filter) => String(filter.field).startsWith('cf:'))
     ) {
-      const cfEntityIds = Array.from(new Set([
-        String(entity),
-        ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
-      ]))
-      const cfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null)
+      const cfMeta = await ensureCfSearchMeta()
       encryptedCustomFieldKeys = cfMeta.encryptedKeys
       multilineCustomFieldKeys = cfMeta.multilineKeys
     }

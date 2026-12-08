@@ -213,4 +213,46 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     const lastLockIdx = dual.executed.indexOf(lockQueries[lockQueries.length - 1]!)
     expect(shadowDelIdx).toBeGreaterThan(lastLockIdx)
   })
+
+  it('includes declarative tokenParentSource UNION ALL arm during legacy_v1_with_shadow cutover', async () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'customers:customer_person_profile',
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            tokenParentSource: {
+              entityId: 'customers:customer_entity',
+              joinTable: 'customer_people',
+              profileIdColumn: 'id',
+              parentIdColumn: 'entity_id',
+            },
+          },
+        ],
+      },
+    ])
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, executed } = createCapturingDb(() => [
+      {
+        entity_type: 'customers:customer_person_profile',
+        entity_id: '00000000-0000-4000-8000-000000000009',
+        organization_id: 'org-1',
+        match_count: '1',
+      },
+    ])
+
+    const strategy = new TokenSearchStrategy(db)
+    const results = await strategy.search('Lovelace', {
+      tenantId: 'tenant-1',
+      organizationIds: ['org-1'],
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]?.entityId).toBe('customers:customer_person_profile')
+    const unionQuery = executed.find((q) => q.sql.toLowerCase().includes('union all'))
+    expect(unionQuery).toBeDefined()
+    expect(unionQuery!.sql.toLowerCase()).toContain('inner join "customer_people" as p')
+    expect(unionQuery!.sql.toLowerCase()).toContain('"p"."entity_id"::text = st.entity_id')
+  })
 })

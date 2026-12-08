@@ -1,4 +1,4 @@
-import { type Kysely, sql, type RawBuilder } from 'kysely'
+import { type Kysely, type Transaction, sql, type RawBuilder } from 'kysely'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -10,7 +10,50 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  buildCustomFieldDefinitionIndexFromRows,
+  normalizeDefinitionKey,
+  selectDefinitionForRecord,
+  type CustomFieldDefinitionRow,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
+
+const logger = createLogger('search').child({ component: 'token-strategy' })
+
+type SearchTokenEncryptionLookupService = WriteKeyService & {
+  getEncryptedFieldNames?: (
+    entityId: string,
+    tenantId?: string | null,
+    organizationId?: string | null,
+    options?: { ignoreRuntimeHealth?: boolean },
+  ) => Promise<string[]>
+}
+
+type SearchTokensPurgeTable = {
+  entity_type: string | number
+  entity_id: string
+  tenant_id: string | null
+  organization_id: string | null
+}
+
+type SearchTokensPurgeDatabase = {
+  search_tokens: SearchTokensPurgeTable
+  search_tokens_v2: SearchTokensPurgeTable
+  custom_field_defs: {
+    key: string
+    entity_id: string
+    kind: string | null
+    config_json: unknown
+    organization_id: string | null
+    tenant_id: string | null
+    is_active: boolean
+    deleted_at: Date | null
+    updated_at: Date | null
+  }
+}
 
 /**
  * Configuration for TokenSearchStrategy.
@@ -26,7 +69,7 @@ export type TokenStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
   /** Optional tenant encryption service for per-tenant search-token HKDF key resolution */
-  encryptionService?: WriteKeyService | null
+  encryptionService?: SearchTokenEncryptionLookupService | null
   /** Optional KMS service for instance/system search-token HKDF key resolution */
   kmsService?: KmsService | null
 }
@@ -126,6 +169,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
   private readonly keyDeps?: SearchTokenKeyDeps
+  private readonly encryptionService?: SearchTokenEncryptionLookupService | null
 
   constructor(
     private readonly db: Kysely<any>,
@@ -133,6 +177,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   ) {
     this.minMatchRatio = config?.minMatchRatio ?? 1
     this.defaultLimit = config?.defaultLimit ?? 50
+    this.encryptionService = config?.encryptionService ?? null
     if (config?.encryptionService !== undefined || config?.kmsService !== undefined) {
       this.keyDeps = {
         encryptionService: config.encryptionService ?? null,
@@ -196,9 +241,160 @@ export class TokenSearchStrategy implements SearchStrategy {
       : scope.tenantGlobalEntityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
 
     const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
+    const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
+
+    const blockedSet = new Set<string>(scope.blockedEntityTypes)
+    const excludedSet = new Set<string>(excludedEntityTypes)
+
+    // Collect active declarative tokenParentSource entries (e.g. customer_person_profile -> customer_entity)
+    // so both `legacy_v1_with_shadow` and `compact_v2` search parent tokens cleanly during zero-downtime cutover.
+    const parentSourceArms: Array<{
+      profileEntityId: string
+      parentEntityId: string
+      joinTable: string
+      profileIdColumn: string
+      parentIdColumn: string
+    }> = []
+    for (const moduleConfig of getSearchModuleConfigs()) {
+      for (const entityConfig of moduleConfig.entities) {
+        if (entityConfig.enabled === false || !entityConfig.tokenParentSource) continue
+        const profileEntityId = String(entityConfig.entityId)
+        const parentEntityId = String(entityConfig.tokenParentSource.entityId)
+        if (excludedSet.has(profileEntityId) || blockedSet.has(profileEntityId)) continue
+        if (requestedEntityTypes !== undefined && !requestedEntityTypes.includes(profileEntityId)) continue
+        parentSourceArms.push({
+          profileEntityId,
+          parentEntityId,
+          joinTable: assertSafeSqlIdentifier(entityConfig.tokenParentSource.joinTable, 'tokenParentSource.joinTable'),
+          profileIdColumn: assertSafeSqlIdentifier(
+            entityConfig.tokenParentSource.profileIdColumn ?? 'id',
+            'tokenParentSource.profileIdColumn',
+          ),
+          parentIdColumn: assertSafeSqlIdentifier(
+            entityConfig.tokenParentSource.parentIdColumn,
+            'tokenParentSource.parentIdColumn',
+          ),
+        })
+      }
+    }
 
     const rows = await withSearchTokenStorageModeRetry(this.db, async (mode) => {
       if (mode !== 'compact_v2') {
+        if (parentSourceArms.length > 0) {
+          const legacyArms: RawBuilder<unknown>[] = []
+          const directPredicates: RawBuilder<boolean>[] = [
+            sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
+          ]
+          if (globalEntityTypes.length === 0) {
+            directPredicates.push(sql<boolean>`st.tenant_id = ${options.tenantId}`)
+          } else {
+            directPredicates.push(sql<boolean>`(
+              st.tenant_id = ${options.tenantId}
+              or (st.tenant_id is null and st.entity_type = any(${sql.val(globalEntityTypes)}::text[]))
+            )`)
+          }
+          if (organizationIds) {
+            if (globalEntityTypes.length === 0) {
+              directPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
+            } else {
+              directPredicates.push(sql<boolean>`(
+                st.organization_id = any(${sql.val(organizationIds)}::uuid[])
+                or (st.organization_id is null and st.tenant_id is null and st.entity_type = any(${sql.val(globalEntityTypes)}::text[]))
+              )`)
+            }
+          }
+          if (requestedEntityTypes?.length) {
+            directPredicates.push(sql<boolean>`st.entity_type = any(${sql.val(requestedEntityTypes)}::text[])`)
+          } else if (excludedEntityTypes.length) {
+            directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(excludedEntityTypes)}::text[]))`)
+          }
+          if (scope.blockedEntityTypes.length) {
+            directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`)
+          }
+          legacyArms.push(sql`
+            select
+              st.entity_type as entity_type,
+              st.entity_id as entity_id,
+              st.organization_id as organization_id,
+              st.tenant_id as tenant_id,
+              st.token_hash as token_hash
+            from search_tokens as st
+            where ${sql.join(directPredicates, sql` and `)}
+          `)
+
+          for (const arm of parentSourceArms) {
+            const parentPredicates: RawBuilder<boolean>[] = [
+              sql<boolean>`st.tenant_id = ${options.tenantId}`,
+              sql<boolean>`st.entity_type = ${arm.parentEntityId}`,
+              sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
+              sql<boolean>`p.tenant_id = ${options.tenantId}`,
+              sql<boolean>`st.organization_id is not distinct from p.organization_id`,
+            ]
+            if (organizationIds) {
+              parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
+              parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(organizationIds)}::uuid[])`)
+            }
+            legacyArms.push(sql`
+              select
+                ${arm.profileEntityId}::text as entity_type,
+                ${sql.ref(`p.${arm.profileIdColumn}`)}::text as entity_id,
+                p.organization_id as organization_id,
+                p.tenant_id as tenant_id,
+                st.token_hash as token_hash
+              from search_tokens as st
+              inner join ${sql.table(arm.joinTable)} as p
+                on ${sql.ref(`p.${arm.parentIdColumn}`)}::text = st.entity_id
+              where ${sql.join(parentPredicates, sql` and `)}
+            `)
+          }
+
+          const legacyOuterPredicates: RawBuilder<boolean>[] = [
+            buildQueryIndexSearchScopePredicate(
+              scope,
+              {
+                entityTypeRef: 'combined.entity_type',
+                recordIdRef: 'combined.entity_id',
+                organizationIdRef: 'combined.organization_id',
+              },
+              options.tenantId,
+            ),
+          ]
+          if (scope.blockedEntityTypes.length > 0) {
+            legacyOuterPredicates.push(
+              sql<boolean>`not (combined.entity_type = any(${sql.val(Array.from(scope.blockedEntityTypes))}::text[]))`,
+            )
+          }
+          if (options.indexDocFilter) {
+            legacyOuterPredicates.push(
+              buildIndexDocFilterExists(options.indexDocFilter, {
+                entityTypeRef: 'combined.entity_type',
+                recordIdRef: 'combined.entity_id',
+                tenantIdRef: 'combined.tenant_id',
+                tenantGlobalEntityTypes: globalEntityTypes,
+              }),
+            )
+          }
+          const legacyOffsetClause = options.offset !== undefined ? sql` offset ${options.offset}` : sql``
+          const legacyUnionResult = await sql<{
+            entity_type: string
+            entity_id: string
+            organization_id: string | null
+            match_count: string | number
+          }>`
+            select
+              combined.entity_type as entity_type,
+              combined.entity_id as entity_id,
+              combined.organization_id as organization_id,
+              count(distinct combined.token_hash) as match_count
+            from (${sql.join(legacyArms, sql` union all `)}) as combined
+            where ${sql.join(legacyOuterPredicates, sql` and `)}
+            group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
+            order by count(distinct combined.token_hash) desc, combined.entity_type, combined.entity_id, combined.organization_id
+            limit ${limit}${legacyOffsetClause}
+          `.execute(this.db)
+          return legacyUnionResult.rows
+        }
+
         let queryBuilder = this.db
           .selectFrom('search_tokens' as any)
           .select([
@@ -277,41 +473,6 @@ export class TokenSearchStrategy implements SearchStrategy {
 
       const { lookupSearchTokenEntityTypeIds } = await import('@open-mercato/shared/lib/search/dictionary')
       const { hashSearchTokenCandidates, resolveSearchTokenReadKeys } = await import('@open-mercato/shared/lib/search/tokenKey')
-      const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
-
-      const blockedSet = new Set<string>(scope.blockedEntityTypes)
-      const excludedSet = new Set<string>(excludedEntityTypes)
-
-      // Collect active declarative tokenParentSource entries (e.g. customer_person_profile -> customer_entity).
-      const parentSourceArms: Array<{
-        profileEntityId: string
-        parentEntityId: string
-        joinTable: string
-        profileIdColumn: string
-        parentIdColumn: string
-      }> = []
-      for (const moduleConfig of getSearchModuleConfigs()) {
-        for (const entityConfig of moduleConfig.entities) {
-          if (entityConfig.enabled === false || !entityConfig.tokenParentSource) continue
-          const profileEntityId = String(entityConfig.entityId)
-          const parentEntityId = String(entityConfig.tokenParentSource.entityId)
-          if (excludedSet.has(profileEntityId) || blockedSet.has(profileEntityId)) continue
-          if (requestedEntityTypes !== undefined && !requestedEntityTypes.includes(profileEntityId)) continue
-          parentSourceArms.push({
-            profileEntityId,
-            parentEntityId,
-            joinTable: assertSafeSqlIdentifier(entityConfig.tokenParentSource.joinTable, 'tokenParentSource.joinTable'),
-            profileIdColumn: assertSafeSqlIdentifier(
-              entityConfig.tokenParentSource.profileIdColumn ?? 'id',
-              'tokenParentSource.profileIdColumn',
-            ),
-            parentIdColumn: assertSafeSqlIdentifier(
-              entityConfig.tokenParentSource.parentIdColumn,
-              'tokenParentSource.parentIdColumn',
-            ),
-          })
-        }
-      }
 
       const namesToLookup = new Set<string>([
         ...excludedEntityTypes,
@@ -521,6 +682,180 @@ export class TokenSearchStrategy implements SearchStrategy {
     })
   }
 
+  private async resolvePolicyMetadataForDocs(
+    records: ReadonlyArray<{
+      entityType: string
+      tenantId: string | null
+      organizationId: string | null
+      doc: Record<string, unknown> | null | undefined
+    }>,
+  ): Promise<Array<{ encryptedFields: Set<string> | null; multilineCustomFields: Set<string> }>> {
+    const { resolveEncryptedFieldsForTokenPolicy } = await import(
+      '@open-mercato/core/modules/query_index/lib/search-tokens'
+    )
+    const { resolveEntitySearchFieldPolicy, normalizeSearchPolicyFieldName } = await import(
+      '@open-mercato/shared/lib/search/fieldPolicy'
+    )
+
+    const cfKeysByEntity = new Map<string, { keys: Set<string>; tenantIds: Set<string> }>()
+    for (const record of records) {
+      if (!record.doc) continue
+      for (const key of Object.keys(record.doc)) {
+        if (!key.startsWith('cf:')) continue
+        const bare = key.slice(3)
+        if (!bare) continue
+        let bucket = cfKeysByEntity.get(record.entityType)
+        if (!bucket) {
+          bucket = { keys: new Set<string>(), tenantIds: new Set<string>() }
+          cfKeysByEntity.set(record.entityType, bucket)
+        }
+        bucket.keys.add(bare)
+        if (record.tenantId) bucket.tenantIds.add(record.tenantId)
+      }
+    }
+
+    const defIndexByEntity = new Map<string, ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null>()
+    const typedDb = this.db as unknown as Kysely<SearchTokensPurgeDatabase>
+    for (const [entityType, bucket] of cfKeysByEntity.entries()) {
+      if (typeof typedDb?.selectFrom !== 'function') {
+        defIndexByEntity.set(entityType, null)
+        continue
+      }
+      try {
+        let defQuery = typedDb
+          .selectFrom('custom_field_defs')
+          .select(['key', 'kind', 'config_json', 'organization_id', 'tenant_id', 'updated_at'])
+          .where('entity_id', '=', entityType)
+          .where('key', 'in', Array.from(bucket.keys))
+          .where('is_active', '=', true)
+          .where('deleted_at', 'is', null)
+        const tenantList = Array.from(bucket.tenantIds)
+        if (tenantList.length > 0) {
+          defQuery = defQuery.where((eb) => eb.or([
+            eb('tenant_id', 'in', tenantList),
+            eb('tenant_id', 'is', null),
+          ]))
+        } else {
+          defQuery = defQuery.where('tenant_id', 'is', null)
+        }
+        const defRows = await defQuery.execute()
+        defIndexByEntity.set(
+          entityType,
+          buildCustomFieldDefinitionIndexFromRows(
+            defRows.map((row): CustomFieldDefinitionRow => ({
+              key: String(row.key ?? ''),
+              entityId: entityType,
+              kind: typeof row.kind === 'string' ? row.kind : null,
+              configJson: row.config_json,
+              organizationId: row.organization_id ?? null,
+              tenantId: row.tenant_id ?? null,
+              deletedAt: null,
+              updatedAt: row.updated_at ?? null,
+            })),
+          ),
+        )
+      } catch (error) {
+        logger.warn('Failed to load custom_field_defs for TokenSearchStrategy write; failing closed', {
+          entityType,
+          err: error,
+        })
+        try {
+          reportTelemetryError(error, {
+            module: 'search',
+            code: 'search.token_strategy_cf_defs_failed',
+            attributes: { entityType },
+          })
+        } catch {
+          // Telemetry faults must never fail indexing.
+        }
+        defIndexByEntity.set(entityType, null)
+      }
+    }
+
+    const encryptionEnabled = isTenantDataEncryptionEnabled()
+    const hasEncryptionLookup = typeof this.encryptionService?.getEncryptedFieldNames === 'function'
+    const baseEncryptedCache = new Map<string, Set<string> | null>()
+    const results: Array<{ encryptedFields: Set<string> | null; multilineCustomFields: Set<string> }> = []
+
+    for (const record of records) {
+      const multilineCustomFields = new Set<string>()
+      let encryptedCustomFields: Set<string> | null = new Set<string>()
+
+      if (record.doc) {
+        const hasCfKeys = Object.keys(record.doc).some((key) => key.startsWith('cf:'))
+        if (hasCfKeys) {
+          const defIndex = defIndexByEntity.get(record.entityType) ?? null
+          if (!defIndex) {
+            encryptedCustomFields = encryptionEnabled ? null : new Set<string>()
+          } else {
+            for (const key of Object.keys(record.doc)) {
+              if (!key.startsWith('cf:')) continue
+              const bare = key.slice(3)
+              const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
+              const def = selectDefinitionForRecord(definitions, record.organizationId, record.tenantId)
+              if (!def) continue
+              const normalizedCf = `cf:${bare.toLowerCase()}`
+              if (def.encrypted) encryptedCustomFields.add(normalizedCf)
+              if (def.kind === 'multiline') multilineCustomFields.add(normalizedCf)
+            }
+          }
+        }
+      }
+
+      if (encryptedCustomFields === null) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+        continue
+      }
+
+      const policy = resolveEntitySearchFieldPolicy(record.entityType)
+      const hasBaseEnumOrMetaCandidate = Boolean(
+        record.doc
+          && Object.keys(record.doc).some((key) => {
+            if (key.startsWith('cf:')) return false
+            const normalized = normalizeSearchPolicyFieldName(key)
+            return normalized.length > 0 && (
+              policy.enumFields.has(normalized) || policy.nonSearchableMetadataFields.has(normalized)
+            )
+          }),
+      )
+
+      if (hasBaseEnumOrMetaCandidate && encryptionEnabled && !hasEncryptionLookup) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+        continue
+      }
+
+      let baseEncrypted: Set<string> | null
+      if (!hasBaseEnumOrMetaCandidate || !hasEncryptionLookup) {
+        baseEncrypted = new Set<string>()
+      } else {
+        const cacheKey = `${record.entityType}|${record.tenantId ?? '__null__'}`
+        const cached = baseEncryptedCache.get(cacheKey)
+        if (cached !== undefined) {
+          baseEncrypted = cached
+        } else {
+          const getEncryptedFieldNames = this.encryptionService!.getEncryptedFieldNames!.bind(this.encryptionService)
+          baseEncrypted = await resolveEncryptedFieldsForTokenPolicy({
+            entityType: record.entityType,
+            tenantId: record.tenantId,
+            encryption: { getEncryptedFieldNames },
+            policy,
+          })
+          baseEncryptedCache.set(cacheKey, baseEncrypted)
+        }
+      }
+
+      if (baseEncrypted === null) {
+        results.push({ encryptedFields: null, multilineCustomFields })
+      } else {
+        const merged = new Set<string>(baseEncrypted)
+        for (const field of encryptedCustomFields) merged.add(field)
+        results.push({ encryptedFields: merged, multilineCustomFields })
+      }
+    }
+
+    return results
+  }
+
   async index(record: IndexableRecord): Promise<void> {
     // Dynamically import to avoid circular dependencies
     const { replaceSearchTokensForRecord } = await import(
@@ -531,12 +866,23 @@ export class TokenSearchStrategy implements SearchStrategy {
     const scope = await resolveQueryIndexSearchScope()
     if (!(await filterQueryIndexSearchRecords(this.db, scope, [record])).length) return
     const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
+    const normalizedDoc = normalizeCustomFieldKeys(record.fields)
+    const tenantId = global ? null : record.tenantId
+    const organizationId = global ? null : (record.organizationId ?? null)
+    const [policyMeta] = await this.resolvePolicyMetadataForDocs([{
+      entityType: record.entityId,
+      tenantId,
+      organizationId,
+      doc: normalizedDoc,
+    }])
     await replaceSearchTokensForRecord(this.db, {
       entityType: record.entityId,
       recordId: record.recordId,
-      tenantId: global ? null : record.tenantId,
-      organizationId: global ? null : record.organizationId,
-      doc: normalizeCustomFieldKeys(record.fields),
+      tenantId,
+      organizationId,
+      doc: normalizedDoc,
+      encryptedFields: policyMeta?.encryptedFields,
+      multilineCustomFields: policyMeta?.multilineCustomFields,
       keyDeps: this.keyDeps,
     })
   }
@@ -566,12 +912,21 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { resolveQueryIndexSearchScope, filterQueryIndexSearchRecords } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
     const scope = await resolveQueryIndexSearchScope()
     const allowedRecords = await filterQueryIndexSearchRecords(this.db, scope, records)
-    const payloads = allowedRecords.map((record) => ({
-      entityType: record.entityId,
-      recordId: record.recordId,
-      tenantId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.tenantId,
-      organizationId: scope.tenantGlobalEntityTypes.includes(record.entityId) ? null : record.organizationId,
-      doc: normalizeCustomFieldKeys(record.fields) as Record<string, unknown>,
+    const normalizedEntries = allowedRecords.map((record) => {
+      const global = scope.tenantGlobalEntityTypes.includes(record.entityId)
+      return {
+        entityType: record.entityId,
+        recordId: record.recordId,
+        tenantId: global ? null : record.tenantId,
+        organizationId: global ? null : (record.organizationId ?? null),
+        doc: normalizeCustomFieldKeys(record.fields) as Record<string, unknown>,
+      }
+    })
+    const policyMetas = await this.resolvePolicyMetadataForDocs(normalizedEntries)
+    const payloads = normalizedEntries.map((entry, idx) => ({
+      ...entry,
+      encryptedFields: policyMetas[idx]?.encryptedFields,
+      multilineCustomFields: policyMetas[idx]?.multilineCustomFields,
       keyDeps: this.keyDeps,
     }))
 
@@ -583,37 +938,38 @@ export class TokenSearchStrategy implements SearchStrategy {
       typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
     const { lookupSearchTokenEntityTypeId } = await import('@open-mercato/shared/lib/search/dictionary')
     const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
+    const typedDb = this.db as unknown as Kysely<SearchTokensPurgeDatabase>
 
     const deleteFromTable = async (
-      executor: Kysely<any>,
+      executor: Kysely<SearchTokensPurgeDatabase> | Transaction<SearchTokensPurgeDatabase>,
       tableName: 'search_tokens' | 'search_tokens_v2',
       entityTypeValue: string | number,
       entityIds?: readonly string[],
     ): Promise<void> => {
       let query = executor
-        .deleteFrom(tableName as any)
-        .where('entity_type' as any, '=', entityTypeValue)
-        .where('tenant_id' as any, '=', tenantId)
+        .deleteFrom(tableName)
+        .where('entity_type', '=', entityTypeValue)
+        .where('tenant_id', '=', tenantId)
       if (normalizedOrganizationId !== null) {
-        query = query.where('organization_id' as any, '=', normalizedOrganizationId)
+        query = query.where('organization_id', '=', normalizedOrganizationId)
       }
       if (entityIds?.length) {
-        query = query.where('entity_id' as any, 'in', Array.from(entityIds))
+        query = query.where('entity_id', 'in', Array.from(entityIds))
       }
       await query.execute()
     }
 
-    await withSearchTokenStorageModeRetry(this.db, async (mode) => {
+    await withSearchTokenStorageModeRetry(typedDb, async (mode) => {
       if (mode === 'compact_v2') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
+        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId)
         if (entityTypeId === null) return
-        await deleteFromTable(this.db, 'search_tokens', entityTypeId)
+        await deleteFromTable(typedDb, 'search_tokens', entityTypeId)
         return
       }
 
-      await deleteFromTable(this.db, 'search_tokens', entityId)
+      await deleteFromTable(typedDb, 'search_tokens', entityId)
       if (mode === 'legacy_v1_with_shadow') {
-        const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
+        const entityTypeId = await lookupSearchTokenEntityTypeId(typedDb, entityId)
         if (entityTypeId !== null) {
           const { acquireSearchTokenShadowLocks, isSearchTokenUuid } = await import(
             '@open-mercato/core/modules/query_index/lib/search-tokens'
@@ -621,22 +977,22 @@ export class TokenSearchStrategy implements SearchStrategy {
           const SHADOW_PURGE_LOCK_BATCH_SIZE = 500
           let cursorId: string | null = null
           while (true) {
-            let idQuery = this.db
-              .selectFrom('search_tokens_v2' as any)
-              .select('entity_id' as any)
+            let idQuery = typedDb
+              .selectFrom('search_tokens_v2')
+              .select('entity_id')
               .distinct()
-              .where('entity_type' as any, '=', entityTypeId)
-              .where('tenant_id' as any, '=', tenantId)
+              .where('entity_type', '=', entityTypeId)
+              .where('tenant_id', '=', tenantId)
             if (normalizedOrganizationId !== null) {
-              idQuery = idQuery.where('organization_id' as any, '=', normalizedOrganizationId)
+              idQuery = idQuery.where('organization_id', '=', normalizedOrganizationId)
             }
             if (cursorId !== null) {
-              idQuery = idQuery.where('entity_id' as any, '>', cursorId)
+              idQuery = idQuery.where('entity_id', '>', cursorId)
             }
             const idRows = await idQuery
-              .orderBy('entity_id' as any, 'asc')
+              .orderBy('entity_id', 'asc')
               .limit(SHADOW_PURGE_LOCK_BATCH_SIZE)
-              .execute() as Array<{ entity_id: string }>
+              .execute()
             if (!idRows.length) break
 
             cursorId = String(idRows[idRows.length - 1]!.entity_id)
@@ -645,7 +1001,7 @@ export class TokenSearchStrategy implements SearchStrategy {
               .filter((id) => isSearchTokenUuid(id))
 
             if (candidateIds.length > 0) {
-              await this.db.transaction().execute(async (trx) => {
+              await typedDb.transaction().execute(async (trx) => {
                 await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
                 await deleteFromTable(trx, 'search_tokens_v2', entityTypeId, candidateIds)
               })

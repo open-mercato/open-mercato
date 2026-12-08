@@ -1,4 +1,11 @@
-import { type Kysely, sql, type RawBuilder } from 'kysely'
+import {
+  type ExpressionBuilder,
+  type Kysely,
+  type OperationNodeSource,
+  type RawBuilder,
+  type SelectQueryBuilder,
+  sql,
+} from 'kysely'
 import {
   resolveSearchConfig,
   resolveSearchMaxCrossTenantScopes,
@@ -64,8 +71,8 @@ export type SearchTokenLookupResult =
   | { matched: true; ids: string[] }
   | { matched: false; reason: SearchTokenLookupSkipReason }
 
-export type FindEntityIdsBySearchTokensInput = {
-  db: Kysely<SearchTokenDatabase> | Kysely<any>
+export type FindEntityIdsBySearchTokensInput<DB = SearchTokenDatabase> = {
+  db: Kysely<DB>
   entityType: string
   query: string
   fields?: readonly string[] | null
@@ -86,8 +93,8 @@ export type SearchTokenCrossSourceSpec = {
   }
 }
 
-export type FindEntityIdsBySearchTokensAcrossSourcesInput = {
-  db: Kysely<SearchTokenDatabase> | Kysely<any>
+export type FindEntityIdsBySearchTokensAcrossSourcesInput<DB = SearchTokenDatabase> = {
+  db: Kysely<DB>
   sources: readonly SearchTokenCrossSourceSpec[]
   query: string
   scope?: SearchTokenScope
@@ -380,7 +387,7 @@ async function findCompactEntityIdsCrossTenant(params: {
  * Resolve the record ids whose indexed `search_tokens` cover every token in
  * `query`.
  */
-export async function findEntityIdsBySearchTokens({
+export async function findEntityIdsBySearchTokens<DB = SearchTokenDatabase>({
   db,
   entityType,
   query,
@@ -388,7 +395,7 @@ export async function findEntityIdsBySearchTokens({
   scope,
   config,
   keyDeps,
-}: FindEntityIdsBySearchTokensInput): Promise<SearchTokenLookupResult> {
+}: FindEntityIdsBySearchTokensInput<DB>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
@@ -414,10 +421,13 @@ export async function findEntityIdsBySearchTokens({
         .where('entity_type', '=', entityType)
         .where('token_hash', 'in', hashes)
 
-      if (scopedFields.length === 1) {
-        builder = builder.where('field', '=', scopedFields[0])
-      } else if (scopedFields.length > 1) {
-        builder = builder.where('field', 'in', Array.from(scopedFields))
+      const hasLegacyAggregateField = scopedFields.includes(AGGREGATE_SEARCH_FIELD)
+      if (!hasLegacyAggregateField) {
+        if (scopedFields.length === 1) {
+          builder = builder.where('field', '=', scopedFields[0])
+        } else if (scopedFields.length > 1) {
+          builder = builder.where('field', 'in', Array.from(scopedFields))
+        }
       }
 
       if (scope?.tenantId !== undefined) {
@@ -515,14 +525,14 @@ export async function findEntityIdsBySearchTokens({
  * `GROUP BY resolved_entity_id HAVING ...` so cross-source multi-word phrases
  * (e.g. customer entity + person/company profile) match in one round trip.
  */
-export async function findEntityIdsBySearchTokensAcrossSources({
+export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenDatabase>({
   db,
   sources,
   query,
   scope,
   config,
   keyDeps,
-}: FindEntityIdsBySearchTokensAcrossSourcesInput): Promise<SearchTokenLookupResult> {
+}: FindEntityIdsBySearchTokensAcrossSourcesInput<DB>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
 
@@ -578,10 +588,13 @@ export async function findEntityIdsBySearchTokensAcrossSources({
           sql<boolean>`st.token_hash = any(${sql.val(hashes)}::text[])`,
         ]
 
-        if (source.fields.length === 1) {
-          predicates.push(sql<boolean>`st.field = ${source.fields[0]}`)
-        } else if (source.fields.length > 1) {
-          predicates.push(sql<boolean>`st.field = any(${sql.val(source.fields)}::text[])`)
+        const hasLegacyAggregateField = source.fields.includes(AGGREGATE_SEARCH_FIELD)
+        if (!hasLegacyAggregateField) {
+          if (source.fields.length === 1) {
+            predicates.push(sql<boolean>`st.field = ${source.fields[0]}`)
+          } else if (source.fields.length > 1) {
+            predicates.push(sql<boolean>`st.field = any(${sql.val(source.fields)}::text[])`)
+          }
         }
 
         if (scope?.tenantId !== undefined) {
@@ -910,8 +923,8 @@ export type CompactSearchTokenReadContext = {
   readKeys: readonly SearchTokenKeyMaterial[]
 }
 
-export async function prepareCompactSearchTokenReadContext(params: {
-  db: Kysely<any>
+export async function prepareCompactSearchTokenReadContext<DB = SearchTokenDatabase>(params: {
+  db: Kysely<DB>
   tenantId: string | null
   entityTypes: Iterable<string>
   fields: Iterable<string>
@@ -943,12 +956,24 @@ export async function prepareCompactSearchTokenReadContext(params: {
   }
 }
 
+export type SearchTokensOrganizationScope = { ids: string[]; includeNull: boolean }
+
+export type SearchTokensSubqueryExpression = OperationNodeSource
+
 export type BuildSearchTokensSubqueryResult =
   | { kind: 'never' }
-  | { kind: 'subquery'; subquery: any; recordIdIsUuid: boolean }
+  | { kind: 'subquery'; subquery: SearchTokensSubqueryExpression; recordIdIsUuid: boolean }
 
-export function buildSearchTokensSubquery(params: {
-  eb: any
+export type SearchTokensOrganizationScopeApplier<
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+> = (query: Q, column: string, scope: SearchTokensOrganizationScope) => Q
+
+export function buildSearchTokensSubquery<
+  DB = Record<string, Record<string, unknown>>,
+  TB extends keyof DB = keyof DB,
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+>(params: {
+  eb: ExpressionBuilder<DB, TB>
   alias: string
   entity: string
   field: string
@@ -956,11 +981,17 @@ export function buildSearchTokensSubquery(params: {
   legacyHashes: readonly string[]
   recordIdIsUuid?: boolean
   tenantId?: string | null
-  organizationScope?: { ids: string[]; includeNull: boolean } | null
-  applyOrganizationScope: (query: any, column: string, scope: { ids: string[]; includeNull: boolean }) => any
+  organizationScope?: SearchTokensOrganizationScope | null
+  applyOrganizationScope: SearchTokensOrganizationScopeApplier<Q>
   compactContext?: CompactSearchTokenReadContext | null
 }): BuildSearchTokensSubqueryResult {
   const { eb, alias, entity, field, tenantId, organizationScope, applyOrganizationScope, compactContext } = params
+  const dynamicEb = eb as unknown as ExpressionBuilder<Record<string, Record<string, unknown>>, string>
+  const applyOrg = <S>(
+    query: S,
+    column: string,
+    scope: SearchTokensOrganizationScope,
+  ): S => applyOrganizationScope(query as unknown as Q, column, scope) as unknown as S
 
   if (compactContext?.storageMode === 'compact_v2') {
     const entityTypeId = compactContext.entityTypeIds.get(entity)
@@ -974,7 +1005,7 @@ export function buildSearchTokensSubquery(params: {
     if (!allHashes.length) return { kind: 'never' }
 
     const recordIdIsUuid = params.recordIdIsUuid === true
-    let sub = eb
+    let sub = dynamicEb
       .selectFrom(`search_tokens as ${alias}`)
       .select(recordIdIsUuid ? `${alias}.entity_id` : sql<string>`${sql.ref(`${alias}.entity_id`)}::text`.as('entity_id'))
       .where(`${alias}.entity_type`, '=', entityTypeId)
@@ -990,7 +1021,7 @@ export function buildSearchTokensSubquery(params: {
         : sub.where(`${alias}.tenant_id`, '=', tenantId)
     }
     if (organizationScope) {
-      sub = applyOrganizationScope(sub, `${alias}.organization_id`, organizationScope)
+      sub = applyOrg(sub, `${alias}.organization_id`, organizationScope)
     }
 
     if (hashesByWord.length === 1) {
@@ -1010,27 +1041,33 @@ export function buildSearchTokensSubquery(params: {
     return { kind: 'subquery', subquery: sub, recordIdIsUuid }
   }
 
-  let sub = eb
+  let sub = dynamicEb
     .selectFrom(`search_tokens as ${alias}`)
     .select(`${alias}.entity_id`)
     .where(`${alias}.entity_type`, '=', entity)
-    .where(`${alias}.field`, '=', field)
     .where(`${alias}.token_hash`, 'in', Array.from(params.legacyHashes))
     .groupBy(`${alias}.entity_id`)
     .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${params.legacyHashes.length}`)
+  if (field !== AGGREGATE_SEARCH_FIELD) {
+    sub = sub.where(`${alias}.field`, '=', field)
+  }
   if (tenantId !== undefined) {
     sub = tenantId === null
       ? sub.where(`${alias}.tenant_id`, 'is', null)
       : sub.where(`${alias}.tenant_id`, '=', tenantId)
   }
   if (organizationScope) {
-    sub = applyOrganizationScope(sub, `${alias}.organization_id`, organizationScope)
+    sub = applyOrg(sub, `${alias}.organization_id`, organizationScope)
   }
   return { kind: 'subquery', subquery: sub, recordIdIsUuid: false }
 }
 
-export function buildSearchTokensInPredicate(params: {
-  eb: any
+export function buildSearchTokensInPredicate<
+  DB = Record<string, Record<string, unknown>>,
+  TB extends keyof DB = keyof DB,
+  Q = SelectQueryBuilder<Record<string, Record<string, unknown>>, string, Record<string, unknown>>,
+>(params: {
+  eb: ExpressionBuilder<DB, TB>
   alias: string
   entity: string
   field: string
@@ -1039,8 +1076,8 @@ export function buildSearchTokensInPredicate(params: {
   recordIdColumn: string
   recordIdIsUuid?: boolean
   tenantId?: string | null
-  organizationScope?: { ids: string[]; includeNull: boolean } | null
-  applyOrganizationScope: (query: any, column: string, scope: { ids: string[]; includeNull: boolean }) => any
+  organizationScope?: SearchTokensOrganizationScope | null
+  applyOrganizationScope: SearchTokensOrganizationScopeApplier<Q>
   compactContext?: CompactSearchTokenReadContext | null
 }): RawBuilder<boolean> {
   const built = buildSearchTokensSubquery(params)
@@ -1055,8 +1092,8 @@ export function buildSearchTokensInPredicate(params: {
  * {@link SearchTokenLookupResult}: `null` for a blank query, `[]` for every
  * other non-answer, otherwise the matched ids.
  */
-export async function findEntityIdsBySearchTokensCompat(
-  input: FindEntityIdsBySearchTokensInput,
+export async function findEntityIdsBySearchTokensCompat<DB = SearchTokenDatabase>(
+  input: FindEntityIdsBySearchTokensInput<DB>,
 ): Promise<string[] | null> {
   const result = await findEntityIdsBySearchTokens(input)
   if (result.matched) return result.ids

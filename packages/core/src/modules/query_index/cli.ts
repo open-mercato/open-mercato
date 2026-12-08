@@ -1241,6 +1241,7 @@ const searchTokensStatus: ModuleCli = {
     const jsonOutput = flagEnabled(args, 'json')
     if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
       console.error(`Invalid --tenant UUID: ${tenantArg}`)
+      process.exitCode = 1
       return
     }
     const tenantId = tenantArg === 'null' ? null : tenantArg
@@ -1342,7 +1343,7 @@ const searchTokensBackfill: ModuleCli = {
         resume,
         force,
         kmsService,
-        encryptionService,
+        encryptionService: encryptionService ?? undefined,
         eventBus,
       })
       console.log(
@@ -1498,7 +1499,7 @@ const searchTokensRekey: ModuleCli = {
         partitions,
         force,
         kmsService,
-        encryptionService,
+        encryptionService: encryptionService ?? undefined,
         eventBus,
       })
       console.log(

@@ -1,13 +1,13 @@
-import { sql, type QueryExecutorProvider } from 'kysely'
+import { sql, type Kysely, type QueryExecutorProvider } from 'kysely'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
-import { lookupSearchTokenEntityTypeId } from './dictionary'
-import { withSearchTokenStorageModeRetry } from './storageMode'
+import { lookupSearchTokenEntityTypeId, type SearchTokenDictionaryDatabase } from './dictionary'
+import { withSearchTokenStorageModeRetry, type SearchTokenStorageModeExecutor } from './storageMode'
 
 export type OrganizationScope = { ids: string[]; includeNull: boolean }
 
 export type SearchTokenSourceRef = { entity: string; recordIdColumn?: string }
 
-type ProbeExpression = object | string | readonly string[] | null
+type ProbeExpression = object | string | number | readonly string[] | null
 
 export type SearchTokenProbeQueryBuilder = {
   select: (selection: ProbeExpression) => SearchTokenProbeQueryBuilder
@@ -241,10 +241,13 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     entity: string,
     tenantId: string | null,
     orgScope?: OrganizationScope | null,
-  ): Promise<boolean> => withSearchTokenStorageModeRetry(deps.getDb() as any, async (mode) => {
+  ): Promise<boolean> => withSearchTokenStorageModeRetry(deps.getDb() as SearchTokenStorageModeExecutor, async (mode) => {
     let entityTypeValue: string | number = entity
     if (mode === 'compact_v2') {
-      const entityTypeId = await lookupSearchTokenEntityTypeId(deps.getDb() as any, entity)
+      const entityTypeId = await lookupSearchTokenEntityTypeId(
+        deps.getDb() as unknown as Kysely<SearchTokenDictionaryDatabase>,
+        entity,
+      )
       if (entityTypeId === null) return false
       entityTypeValue = entityTypeId
     }
@@ -252,7 +255,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
       let query = db
         .selectFrom('search_tokens')
         .select(sql<number>`1`.as('one'))
-        .where('entity_type', '=', entityTypeValue as any)
+        .where('entity_type', '=', entityTypeValue)
       // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
       // for a string|null tenant): the latter cannot serve as an index condition, which is
       // part of why the planner degraded this probe to a seq scan on large tables (#4723).

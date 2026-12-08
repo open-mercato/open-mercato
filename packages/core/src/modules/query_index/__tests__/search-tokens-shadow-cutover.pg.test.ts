@@ -23,6 +23,7 @@ import {
   hashSearchToken,
   resolveSearchTokenReadKeys,
   resolveSearchTokenWriteKey,
+  SEARCH_TOKEN_SYSTEM_KEY_ID,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { clearSearchTokenDictionaryCache, ensureSearchTokenEntityTypeId } from '@open-mercato/shared/lib/search/dictionary'
 import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
@@ -368,6 +369,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
           status: 'active',
           search_text: 'Live DualWrite Contact active',
         },
+        encryptedFields: new Set(),
         guardCiphertext: false,
         keyDeps: { kmsService: kmsHarness.kms },
       })
@@ -382,6 +384,9 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       `.execute(db)
       expect(shadowLiveRows.rows.length).toBeGreaterThan(0)
       expect(shadowLiveRows.rows[0]?.key_version).toBeGreaterThan(0)
+
+      // 3a. Guardrail: refuse buildSearchTokenIndexes before backfill has run (dual_write phase)
+      await expect(buildSearchTokenIndexes(orm.em, { concurrently: true })).rejects.toThrow(/Run search-tokens:backfill first/i)
 
       // 3. Backfill with tiny batchSize (2), skipIndexes: true so we test buildSearchTokenIndexes separately
       const eventsEmitted: Array<{ name: string; payload: unknown }> = []
@@ -848,6 +853,7 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
               tenantId,
               organizationId: orgId,
               doc: { display_name: '', primary_email: null, status: 'active' },
+              encryptedFields: new Set(),
               guardCiphertext: false,
               keyDeps: { kmsService: kmsHarness.kms },
             })
@@ -976,6 +982,74 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       expect(hashes.has(hashSearchToken('prelockstalename', writeKey).hash)).toBe(false)
     } finally {
       releaseLiveTx()
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  it('rekeySearchTokens --global rekeys nullable tenant_id IS NULL rows and --force clears stale failed partitions', async () => {
+    const { orm } = await initSchemaOrm('st_rekey_global')
+    try {
+      const db = orm.em.getKysely<any>()
+      for (const ddl of createLegacySearchTokensDdl()) {
+        await sql.raw(ddl).execute(db)
+      }
+      await sql.raw('alter table "customer_entities" alter column "tenant_id" drop not null').execute(db)
+      await sql.raw('alter table "customer_entities" alter column "organization_id" drop not null').execute(db)
+
+      // Seed 1 legacy row so migration enters dual_write, then seed a nullable-tenant_id global row
+      await sql`
+        insert into search_tokens (entity_type, entity_id, tenant_id, organization_id, field, token_hash, token)
+        values (${CUSTOMER_ENTITY}, ${randomUUID()}, null, null, 'display_name', 'legacyhash', null)
+      `.execute(db)
+
+      await runCompactMigration(db)
+      invalidateAllSearchTokenSchemaCaches()
+
+      const globalUserId = randomUUID()
+      await sql`
+        insert into customer_entities (id, tenant_id, organization_id, kind, display_name, status, is_active, created_at, updated_at)
+        values (${globalUserId}::uuid, null, null, 'person', 'Global Superadmin Account', 'active', true, now(), now())
+      `.execute(db)
+
+      // Simulate a failed 5-partition run, then recover with --partitions 2 --force
+      await sql`
+        insert into search_token_backfill_state (scope_key, phase, entity_type, tenant_id, partition_index, partition_count, error_message)
+        values (${`${CUSTOMER_ENTITY}#p1/5`}, 'failed', ${CUSTOMER_ENTITY}, null, 1, 5, 'simulated crash')
+      `.execute(db)
+
+      const kmsHarness = createRotatableKms()
+      await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        partitions: 2,
+        batchSize: 5,
+        force: true,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+      })
+      // Stale failed #p1/5 row must be cleared so build-indexes + swap succeed
+      const indexRes = await buildSearchTokenIndexes(orm.em, { concurrently: true })
+      expect(indexRes.phase).toBe('ready_to_swap')
+      await swapSearchTokensTables(orm.em, { dropLegacy: true })
+
+      const oldKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kmsHarness.kms })
+      process.env.OM_SEARCH_TOKEN_OLD_INSTANCE_KEY = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+      process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'
+      clearSearchTokenKeyCache()
+      const newKey = await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kmsHarness.kms })
+      expect(newKey.keyVersion).not.toBe(oldKey.keyVersion)
+
+      const rekeyRes = await rekeySearchTokens(orm.em, {
+        tenantId: null,
+        entityType: CUSTOMER_ENTITY,
+        kmsService: kmsHarness.kms,
+      })
+      expect(rekeyRes.recordsRekeyed).toBe(1)
+
+      const versions = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where entity_id = ${globalUserId}::uuid and tenant_id is null
+      `.execute(db)
+      expect(versions.rows.map((r) => Number(r.key_version))).toEqual([newKey.keyVersion])
+    } finally {
       await orm.close(true)
     }
   }, 60_000)

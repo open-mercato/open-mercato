@@ -66,7 +66,7 @@ test('TC-PHONE-HUB-007: list search finds an ingested call after token presence 
         [phoneCallEntityType, ingestedId, scope.tenantId, scope.organizationId],
       )
       return result.rows.map(({ field }) => field)
-    })).toContain('provider_key')
+    })).toContain('raw_snapshot')
 
     await setTimeout(Math.max(0, expiresAt - Date.now()))
 

@@ -749,4 +749,18 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
     ).rejects.toThrow()
     expect(failingEncryptionService.getReadDeks).toHaveBeenCalledWith(T3)
   })
+
+  it('omits field = search_text predicate in legacy_v1_with_shadow mode so dropped aggregate rows remain searchable', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, executed } = createCompactCapturingDb(() => [{ entity_id: 'legacy-1' }])
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'customers:customer_entity',
+      query: 'Acme',
+      fields: ['search_text'],
+      scope: { tenantId: 't1' },
+    })
+    expect(res).toEqual({ matched: true, ids: ['legacy-1'] })
+    expect(executed[0]!.sql.toLowerCase()).not.toContain('"field"')
+  })
 })

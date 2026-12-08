@@ -1484,7 +1484,8 @@
           "default": null,
           "comment": null,
           "enumItems": [],
-          "mappedType": "smallint"
+          "mappedType": "smallint",
+          "generated": "by default as identity"
         },
         "name": {
           "name": "name",
@@ -1563,7 +1564,8 @@
           "default": null,
           "comment": null,
           "enumItems": [],
-          "mappedType": "smallint"
+          "mappedType": "smallint",
+          "generated": "by default as identity"
         },
         "name": {
           "name": "name",

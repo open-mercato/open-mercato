@@ -1,4 +1,4 @@
-import { sql, type Kysely, type Transaction } from 'kysely'
+import { sql, type QueryExecutorProvider } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { clearSearchTokenPresenceCache } from './availability'
@@ -25,7 +25,13 @@ type GlobalStorageModeState = {
   testOverride: SearchTokenStorageMode | null
 }
 
-type StorageModeExecutor = Kysely<any> | Transaction<any>
+export type SearchTokenStorageModeExecutor = Partial<QueryExecutorProvider> & { isTransaction?: boolean }
+
+function hasQueryExecutor(
+  db: SearchTokenStorageModeExecutor | null | undefined,
+): db is QueryExecutorProvider & { isTransaction?: boolean } {
+  return typeof db?.getExecutor === 'function'
+}
 
 function getStorageModeState(): GlobalStorageModeState {
   const g = globalThis as Record<symbol, unknown>
@@ -89,7 +95,7 @@ export function setSearchTokenStorageModeForTests(mode: SearchTokenStorageMode |
 }
 
 export async function detectSearchTokenStorageMode(
-  db: StorageModeExecutor,
+  db: SearchTokenStorageModeExecutor,
   options?: { forceRefresh?: boolean },
 ): Promise<SearchTokenStorageMode> {
   const state = getStorageModeState()
@@ -103,12 +109,13 @@ export async function detectSearchTokenStorageMode(
     return state.entry.mode
   }
 
-  if (typeof (db as { getExecutor?: unknown } | null)?.getExecutor !== 'function') {
+  if (!hasQueryExecutor(db)) {
     // Non-Postgres / partial mock Kysely objects used in unit tests default to compact_v2.
     return 'compact_v2'
   }
 
   let mode: SearchTokenStorageMode = 'compact_v2'
+  let observedTableType = false
   try {
     const probe = await sql<{
       token_hash_type: string | null
@@ -140,25 +147,33 @@ export async function detectSearchTokenStorageMode(
     const row = probe.rows[0]
     if (row?.token_hash_type === 'bigint') {
       mode = 'compact_v2'
+      observedTableType = true
     } else if (row?.token_hash_type === 'text') {
       mode = row.has_shadow ? 'legacy_v1_with_shadow' : 'legacy_v1'
+      observedTableType = true
     } else {
-      // No rows returned (e.g. unit-test DummyDriver or pre-migration empty DB)
-      mode = 'compact_v2'
+      // No rows returned (e.g. unit-test DummyDriver or pre-migration empty DB) — do not pin POSITIVE_INFINITY.
+      return 'compact_v2'
     }
   } catch (error) {
     logger.warn('Failed to probe search_tokens storage mode; defaulting to compact_v2', { err: error })
-    reportTelemetryError(error, {
-      module: 'search',
-      code: 'search.storage_mode_probe_failed',
-    })
+    try {
+      reportTelemetryError(error, {
+        module: 'search',
+        code: 'search.storage_mode_probe_failed',
+      })
+    } catch {
+      // Telemetry faults must never break the compact_v2 fallback return.
+    }
     return 'compact_v2'
   }
 
-  const expiresAt = mode === 'compact_v2'
-    ? Number.POSITIVE_INFINITY
-    : now + LEGACY_SHADOW_STORAGE_MODE_TTL_MS
-  state.entry = { mode, expiresAt }
+  if (observedTableType) {
+    const expiresAt = mode === 'compact_v2'
+      ? Number.POSITIVE_INFINITY
+      : now + LEGACY_SHADOW_STORAGE_MODE_TTL_MS
+    state.entry = { mode, expiresAt }
+  }
 
   if (mode === 'compact_v2') {
     warnDeprecatedSearchConfigForCompactV2()
@@ -172,7 +187,7 @@ export async function detectSearchTokenStorageMode(
  * concurrent `search-tokens:swap` flips the active table schema under a cached mode.
  */
 export async function withSearchTokenStorageModeRetry<T>(
-  db: StorageModeExecutor,
+  db: SearchTokenStorageModeExecutor,
   operation: (mode: SearchTokenStorageMode) => Promise<T>,
 ): Promise<T> {
   const mode = await detectSearchTokenStorageMode(db)
@@ -181,7 +196,7 @@ export async function withSearchTokenStorageModeRetry<T>(
   } catch (error) {
     if (!isSearchTokenSchemaMismatchError(error, mode)) throw error
     invalidateAllSearchTokenSchemaCaches()
-    if ((db as { isTransaction?: boolean }).isTransaction) throw error
+    if (db.isTransaction) throw error
     const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
     return operation(nextMode)
   }

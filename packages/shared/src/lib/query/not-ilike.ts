@@ -176,7 +176,9 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
       and ${exclusion}`
   }
 
-  const legacyFieldPredicate = sql<boolean>`and field = ${context.field}`
+  const legacyFieldPredicate = context.field === AGGREGATE_SEARCH_FIELD
+    ? sql``
+    : sql<boolean>`and field = ${context.field}`
   const scope = sql<boolean>`entity_type = ${context.entity}
     and entity_id = ${sql.ref(context.recordIdColumn)}::text
     ${legacyFieldPredicate}

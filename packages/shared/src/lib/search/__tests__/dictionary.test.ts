@@ -163,4 +163,37 @@ describe('search token dictionary cache & upsert', () => {
       SearchTokenDictionaryOverflowError,
     )
   })
+
+  it('does not cache uncommitted dictionary IDs when called with a Transaction executor', async () => {
+    const txDb = createFakeDictionaryDb()
+    Object.defineProperty(txDb.db, 'isTransaction', { value: true, configurable: true })
+    const allocated = await ensureSearchTokenFieldIds(txDb.db, ['tx_only_field'])
+    expect(allocated.get('tx_only_field')).toBe(1)
+
+    // A rolled-back transaction must never poison the process-global cache for subsequent callers.
+    const emptyDb = createFakeDictionaryDb()
+    const afterRollback = await lookupSearchTokenFieldIds(emptyDb.db, ['tx_only_field'])
+    expect(afterRollback.size).toBe(0)
+  })
+
+  it('caches absent field lookups briefly and invalidates immediately when ensure allocates them', async () => {
+    const { db, queries } = createFakeDictionaryDb()
+    const first = await lookupSearchTokenFieldIds(db, ['unindexed_col'])
+    expect(first.size).toBe(0)
+    expect(queries.filter((q) => q.op === 'select')).toHaveLength(1)
+
+    // Repeat lookup within TTL avoids redundant DB SELECTs on hot write/read paths.
+    const second = await lookupSearchTokenFieldIds(db, ['unindexed_col'])
+    expect(second.size).toBe(0)
+    expect(queries.filter((q) => q.op === 'select')).toHaveLength(1)
+
+    // Allocating via ensure bypasses the negative cache and populates the positive cache immediately.
+    const allocated = await ensureSearchTokenFieldIds(db, ['unindexed_col'])
+    expect(allocated.get('unindexed_col')).toBe(1)
+
+    const selectsBeforePositiveHit = queries.filter((q) => q.op === 'select').length
+    const third = await lookupSearchTokenFieldIds(db, ['unindexed_col'])
+    expect(third.get('unindexed_col')).toBe(1)
+    expect(queries.filter((q) => q.op === 'select')).toHaveLength(selectsBeforePositiveHit)
+  })
 })

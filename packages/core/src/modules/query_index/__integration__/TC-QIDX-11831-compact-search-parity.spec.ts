@@ -28,12 +28,12 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
     const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
     const uniqueWord = `ZephyrCompact${suffix}`
     const longTextWord = `HyperbolicArchitecture${suffix}`
-    const paymentCode = `pay_${suffix}`
-    const paymentName = `CompactPay ${suffix}`
+    const channelCode = `ch_${suffix}`
+    const channelName = `CompactChannel ${suffix}`
 
     let personId: string | null = null
     let companyId: string | null = null
-    let paymentMethodId: string | null = null
+    let channelId: string | null = null
 
     try {
       // 1. Create a person with Azerbaijani Əli + cross-source display_name/first_name/last_name
@@ -54,19 +54,19 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
       })
       expect(updateCompanyRes.ok(), 'Update company fixture description').toBeTruthy()
 
-      // 3. Create a sales payment method to verify sales config `?search=` cutover (buildFieldSearchFilter)
-      const paymentRes = await apiRequest(request, 'POST', '/api/sales/payment-methods', {
+      // 3. Create a sales channel to verify sales config `?search=` cutover (buildFieldSearchFilter)
+      const channelRes = await apiRequest(request, 'POST', '/api/sales/channels', {
         token: adminToken,
         data: {
-          name: paymentName,
-          code: paymentCode,
-          description: `Gateway ${uniqueWord}`,
+          name: channelName,
+          code: channelCode,
+          description: `Channel ${uniqueWord}`,
         },
       })
-      expect(paymentRes.status(), 'Create sales payment method fixture').toBe(201)
-      const paymentBody = await readJsonSafe<{ id?: string }>(paymentRes)
-      paymentMethodId = paymentBody?.id ?? null
-      expect(paymentMethodId).toBeTruthy()
+      expect(channelRes.status(), 'Create sales channel fixture').toBe(201)
+      const channelBody = await readJsonSafe<{ id?: string }>(channelRes)
+      channelId = channelBody?.id ?? null
+      expect(channelId).toBeTruthy()
 
       // 4. Verify compact schema column types in PostgreSQL
       await withClient(async (client) => {
@@ -166,17 +166,17 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
         )
       }, { timeout: 20_000 }).toBe(true)
 
-      // 8. Sales config route `?search=` (buildFieldSearchFilter) returns the payment method
+      // 8. Sales config route `?search=` (buildFieldSearchFilter) returns the channel
       await expect.poll(async () => {
         const res = await apiRequest(
           request,
           'GET',
-          `/api/sales/payment-methods?search=${encodeURIComponent(paymentCode)}&pageSize=20`,
+          `/api/sales/channels?search=${encodeURIComponent(channelCode)}&pageSize=20`,
           { token: adminToken },
         )
         const body = await readJsonSafe<ListItemsResponse>(res)
         return (body?.items ?? []).map((item) => item.id)
-      }, { timeout: 20_000 }).toContain(paymentMethodId)
+      }, { timeout: 20_000 }).toContain(channelId)
 
       // 9. Superadmin cross-tenant user search works on compact search_tokens
       const usersRes = await apiRequest(
@@ -189,7 +189,7 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
       const usersBody = await readJsonSafe<ListItemsResponse>(usersRes)
       expect((usersBody?.items ?? []).length).toBeGreaterThan(0)
     } finally {
-      await deleteEntityIfExists(request, adminToken, '/api/sales/payment-methods', paymentMethodId)
+      await deleteEntityIfExists(request, adminToken, '/api/sales/channels', channelId)
       await deleteEntityIfExists(request, adminToken, '/api/customers/companies', companyId)
       await deleteEntityIfExists(request, adminToken, '/api/customers/people', personId)
     }

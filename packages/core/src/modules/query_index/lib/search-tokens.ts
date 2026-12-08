@@ -32,6 +32,7 @@ import { hashToken, tokenizeIndexField } from '@open-mercato/shared/lib/search/t
 import { fieldNameCandidates } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -369,7 +370,13 @@ function shouldIndexField(
     const isEnumOrMeta = policy.enumFields.has(lower) || policy.nonSearchableMetadataFields.has(lower)
     if (isEnumOrMeta) {
       const encryptedFields = fieldContext?.encryptedFields
-      if (encryptedFields !== null && !encryptedFields?.has(lower)) {
+      if (encryptedFields === null) {
+        // Explicit fail-closed sentinel — keep tokens rather than dropping encrypted fields.
+      } else if (encryptedFields === undefined) {
+        if (!isTenantDataEncryptionEnabled()) {
+          return false
+        }
+      } else if (!encryptedFields.has(lower)) {
         return false
       }
     }
@@ -703,11 +710,11 @@ async function writeCompactRecordToTable(
       return
     }
 
-    const existingTypeId = await lookupSearchTokenEntityTypeId(reader, params.entityType)
+    const existingTypeId = await lookupSearchTokenEntityTypeId(db, params.entityType)
     if (existingTypeId === null) return
 
     const deleteFieldIds = options.fieldPairs.length
-      ? Array.from((await lookupSearchTokenFieldIds(reader, options.fieldPairs.map(([, f]) => f))).values())
+      ? Array.from((await lookupSearchTokenFieldIds(db, options.fieldPairs.map(([, f]) => f))).values())
       : null
     if (deleteFieldIds && !deleteFieldIds.length) return
 
@@ -785,7 +792,7 @@ async function writeCompactRecordToTable(
   }
 
   const precomputedDeleteFieldIds = !options.skipUnchangedCompare && options.fieldPairs.length
-    ? Array.from((await lookupSearchTokenFieldIds(reader, options.fieldPairs.map(([, f]) => f))).values())
+    ? Array.from((await lookupSearchTokenFieldIds(db, options.fieldPairs.map(([, f]) => f))).values())
     : []
 
   if (!options.skipUnchangedCompare) {
@@ -833,7 +840,7 @@ async function writeCompactRecordToTable(
     }
     const deleteFieldIds = options.skipUnchangedCompare
       ? (options.fieldPairs.length
-          ? Array.from((await lookupSearchTokenFieldIds(executor, options.fieldPairs.map(([, f]) => f))).values())
+          ? Array.from((await lookupSearchTokenFieldIds(db, options.fieldPairs.map(([, f]) => f))).values())
           : [])
       : precomputedDeleteFieldIds
     let deleteQuery = applyNullableScope(

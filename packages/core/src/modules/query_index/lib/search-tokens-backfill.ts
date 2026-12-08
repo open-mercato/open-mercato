@@ -227,6 +227,7 @@ type SourceTarget = {
   isGlobal: boolean
   idIsUuid: boolean
   hasTenantColumn: boolean
+  tenantNullable: boolean
   hasOrganizationColumn: boolean
   hasDeletedColumn: boolean
   hasUpdatedAtColumn: boolean
@@ -323,16 +324,24 @@ async function inspectIndexStates(
   return stateMap
 }
 
-async function getColumnTypes(db: Kysely<any>, tableName: string, schema?: string): Promise<Map<string, string>> {
+type ColumnMeta = {
+  dataType: string
+  isNullable: boolean
+}
+
+async function getColumnTypes(db: Kysely<any>, tableName: string, schema?: string): Promise<Map<string, ColumnMeta>> {
   const rows = await db
     .selectFrom('information_schema.columns' as any)
-    .select(['column_name' as any, 'data_type' as any])
+    .select(['column_name' as any, 'data_type' as any, 'is_nullable' as any])
     .where(schema ? sql<boolean>`table_schema = ${schema}` : sql<boolean>`table_schema = current_schema()`)
     .where('table_name' as any, '=', tableName)
-    .execute() as Array<{ column_name: string; data_type: string }>
-  const map = new Map<string, string>()
+    .execute() as Array<{ column_name: string; data_type: string; is_nullable?: string | null }>
+  const map = new Map<string, ColumnMeta>()
   for (const row of rows) {
-    map.set(String(row.column_name).toLowerCase(), String(row.data_type ?? '').toLowerCase())
+    map.set(String(row.column_name).toLowerCase(), {
+      dataType: String(row.data_type ?? '').toLowerCase(),
+      isNullable: String(row.is_nullable ?? '').toUpperCase() === 'YES',
+    })
   }
   return map
 }
@@ -353,9 +362,12 @@ async function resolveTargetEntities(
     if (!source?.table) continue
     const tableName = source.tableName ?? source.table
     const columns = await getColumnTypes(db, tableName, source.schema)
-    if (!columns.has('id')) continue
-    const idIsUuid = columns.get('id') === 'uuid'
-    const hasTenantColumn = columns.has('tenant_id')
+    const idCol = columns.get('id')
+    if (!idCol) continue
+    const idIsUuid = idCol.dataType === 'uuid'
+    const tenantCol = columns.get('tenant_id')
+    const hasTenantColumn = Boolean(tenantCol)
+    const tenantNullable = Boolean(tenantCol?.isNullable)
     const hasOrganizationColumn = columns.has('organization_id')
     const isGlobal =
       !hasTenantColumn
@@ -364,7 +376,7 @@ async function resolveTargetEntities(
       && !source.organizationColumn
       && isTenantGlobalEntityType(entityType)
     if (!hasTenantColumn && !isGlobal) continue
-    if (options.tenantId === null && !isGlobal) continue
+    if (options.tenantId === null && !isGlobal && !(hasTenantColumn && tenantNullable)) continue
     if (typeof options.tenantId === 'string' && !hasTenantColumn) continue
     targets.push({
       entityType,
@@ -373,6 +385,7 @@ async function resolveTargetEntities(
       isGlobal,
       idIsUuid,
       hasTenantColumn,
+      tenantNullable,
       hasOrganizationColumn,
       hasDeletedColumn: columns.has('deleted_at'),
       hasUpdatedAtColumn: columns.has('updated_at'),
@@ -401,6 +414,7 @@ async function upsertBackfillStateRow(
     tokensWritten?: number
     status?: string
     startedAt?: Date | 'now' | null
+    updateStartedAt?: boolean
     completedAt?: Date | 'now' | null
     lastError?: string | null
   },
@@ -463,6 +477,7 @@ async function upsertBackfillStateRow(
       "records_processed" = excluded."records_processed",
       "tokens_written" = excluded."tokens_written",
       "error_message" = excluded."error_message",
+      "started_at" = ${params.updateStartedAt ? sql`excluded."started_at"` : sql`"search_token_backfill_state"."started_at"`},
       "updated_at" = now(),
       "completed_at" = excluded."completed_at"
   `.execute(db)
@@ -541,23 +556,60 @@ async function loadBackfillDocsForChunk(params: {
         entityType: target.entityType,
         err: error,
       })
-      reportTelemetryError(error, {
-        module: 'query_index',
-        code: 'query_index.backfill_cf_values_failed',
-        attributes: { entityType: target.entityType },
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.backfill_cf_values_failed',
+          attributes: { entityType: target.entityType },
+        })
+      } catch {
+        // Telemetry faults must not mask backfill errors.
+      }
+      throw error
+    }
+  }
+
+  const cfByRecord = new Map<string, IndexCustomFieldValue[]>()
+  const multilineCfByRecord = new Map<string, Set<string>>()
+  const presentCfKeys = new Set<string>()
+  for (const cf of cfRows) {
+    if (cf.field_key) presentCfKeys.add(cf.field_key)
+    const bucket = cfByRecord.get(cf.record_id) ?? []
+    const value =
+      cf.value_text ??
+      cf.value_multiline ??
+      cf.value_int ??
+      cf.value_float ??
+      cf.value_bool ??
+      null
+    if (cf.value_multiline != null && cf.value_multiline !== '') {
+      let mlSet = multilineCfByRecord.get(cf.record_id)
+      if (!mlSet) {
+        mlSet = new Set<string>()
+        multilineCfByRecord.set(cf.record_id, mlSet)
+      }
+      mlSet.add(`cf:${cf.field_key.toLowerCase()}`)
+    }
+    if (value !== null) {
+      bucket.push({
+        key: cf.field_key,
+        value,
+        organizationId: cf.organization_id,
+        tenantId: cf.tenant_id,
       })
-      if (inTransaction) throw error
+      cfByRecord.set(cf.record_id, bucket)
     }
   }
 
   let defIndex: ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null = null
   let cfDefsFailed = false
-  if (optionalTables.hasCustomFieldDefs) {
+  if (optionalTables.hasCustomFieldDefs && presentCfKeys.size > 0) {
     try {
       let defQuery = db
         .selectFrom('custom_field_defs' as any)
         .select(['key' as any, 'kind' as any, 'config_json' as any, 'organization_id' as any, 'tenant_id' as any, 'updated_at' as any])
         .where('entity_id' as any, '=', target.entityType)
+        .where('key' as any, 'in', Array.from(presentCfKeys))
         .where('is_active' as any, '=', true)
         .where('deleted_at' as any, 'is', null as any)
       if (tenantIds.length > 0) {
@@ -587,33 +639,16 @@ async function loadBackfillDocsForChunk(params: {
         entityType: target.entityType,
         err: error,
       })
-      reportTelemetryError(error, {
-        module: 'query_index',
-        code: 'query_index.backfill_cf_defs_failed',
-        attributes: { entityType: target.entityType },
-      })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.backfill_cf_defs_failed',
+          attributes: { entityType: target.entityType },
+        })
+      } catch {
+        // Telemetry faults must not mask backfill errors.
+      }
       if (inTransaction) throw error
-    }
-  }
-
-  const cfByRecord = new Map<string, IndexCustomFieldValue[]>()
-  for (const cf of cfRows) {
-    const bucket = cfByRecord.get(cf.record_id) ?? []
-    const value =
-      cf.value_text ??
-      cf.value_multiline ??
-      cf.value_int ??
-      cf.value_float ??
-      cf.value_bool ??
-      null
-    if (value !== null) {
-      bucket.push({
-        key: cf.field_key,
-        value,
-        organizationId: cf.organization_id,
-        tenantId: cf.tenant_id,
-      })
-      cfByRecord.set(cf.record_id, bucket)
     }
   }
 
@@ -640,7 +675,20 @@ async function loadBackfillDocsForChunk(params: {
         }
       }
     } catch (error) {
-      if (inTransaction) throw error
+      logger.warn('Failed to load entity_translations during search-tokens backfill', {
+        entityType: target.entityType,
+        err: error,
+      })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.backfill_translations_failed',
+          attributes: { entityType: target.entityType },
+        })
+      } catch {
+        // Telemetry faults must not mask backfill errors.
+      }
+      throw error
     }
   }
 
@@ -720,7 +768,7 @@ async function loadBackfillDocsForChunk(params: {
     }
 
     const encryptedCustomFields = cfDefsFailed ? null : new Set<string>()
-    const multilineCustomFields = new Set<string>()
+    const multilineCustomFields = new Set<string>(multilineCfByRecord.get(recordId) ?? [])
     if (!cfDefsFailed && defIndex) {
       for (const key of Object.keys(decryptedDoc)) {
         if (!key.startsWith('cf:')) continue
@@ -843,6 +891,8 @@ async function backfillLockedCandidateBatch(params: {
         .where('id' as any, 'in', sortedIds)
       if (typeof tenantFilter === 'string' && target.hasTenantColumn) {
         baseQuery = baseQuery.where('tenant_id' as any, '=', tenantFilter)
+      } else if (tenantFilter === null && target.hasTenantColumn) {
+        baseQuery = baseQuery.where('tenant_id' as any, 'is', null as any)
       }
       if (target.hasDeletedColumn) {
         baseQuery = baseQuery.where('deleted_at' as any, 'is', null as any)
@@ -1174,15 +1224,25 @@ export async function backfillSearchTokens(
     : { kmsService }
 
   // Ensure the system search-token key is provisioned on Vault / explicit KMS drivers
-  // before scanning platform-wide global entities (`tenant_id IS NULL`).
+  // before scanning platform-wide global entities (`tenant_id IS NULL`), unless an explicit
+  // instance key override is configured.
+  const hasExplicitInstanceKey = Boolean(process.env.OM_SEARCH_TOKEN_INSTANCE_KEY?.trim())
   const kmsMode = describeKmsMode(kmsService)
-  if (kmsMode === 'vault' || kmsMode === 'vault+env-fallback' || kmsMode.startsWith('driver:')) {
+  if (!hasExplicitInstanceKey && (kmsMode === 'vault' || kmsMode === 'vault+env-fallback' || kmsMode.startsWith('driver:'))) {
     try {
       await resolveWriteDek(kmsService, SEARCH_TOKEN_SYSTEM_KEY_ID, { createIfMissing: true })
     } catch (error) {
       logger.warn('Could not pre-provision system search-token DEK via KMS; continuing with configured fallback', {
         err: error,
       })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.backfill_system_key_provision_failed',
+        })
+      } catch {
+        // Telemetry faults must never fail backfill startup.
+      }
     }
   }
 
@@ -1193,14 +1253,35 @@ export async function backfillSearchTokens(
     tenantId: options.tenantId,
   })
 
-  const backfillStartedAt = await selectDbNow(db)
+  const nowDb = await selectDbNow(db)
+  let backfillStartedAt = nowDb
   if (targetTable === 'search_tokens_v2') {
+    const existingSentinel = await db
+      .selectFrom('search_token_backfill_state' as any)
+      .select(['phase' as any, 'started_at' as any])
+      .where('scope_key' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
+      .executeTakeFirst() as { phase: string; started_at: Date | string | null } | undefined
+    const isFreshRun =
+      options.force === true
+      || options.resume === false
+      || !existingSentinel
+      || existingSentinel.phase === 'dual_write'
+      || existingSentinel.phase === 'completed'
+    if (!isFreshRun && existingSentinel?.started_at) {
+      const parsed = existingSentinel.started_at instanceof Date
+        ? existingSentinel.started_at
+        : new Date(String(existingSentinel.started_at))
+      if (!Number.isNaN(parsed.getTime())) {
+        backfillStartedAt = parsed
+      }
+    }
     await upsertBackfillStateRow(db, {
       entityType: SEARCH_TOKENS_MIGRATION_SENTINEL,
       partitionIndex: 0,
       phase: 'backfilling',
       status: 'running',
       startedAt: backfillStartedAt,
+      updateStartedAt: isFreshRun,
       completedAt: null,
       lastError: null,
     })
@@ -1218,8 +1299,25 @@ export async function backfillSearchTokens(
   let rowsCleared = 0
   let catchUpRowsScanned = 0
 
+  const resettingAnyTargetCursor = options.resume === false || options.force === true
+
   for (const target of targets) {
     const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
+
+    // When resetting cursors (`--force` or `--resume=false`), clear prior partition rows for this
+    // `(entity_type, tenant_id)` so changing `--partitions` cannot strand old failed partition rows.
+    if (resettingAnyTargetCursor) {
+      let clearPartitionsQuery = db
+        .deleteFrom('search_token_backfill_state' as any)
+        .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+        .where('entity_type' as any, '=', target.entityType)
+      if (typeof options.tenantId === 'string') {
+        clearPartitionsQuery = clearPartitionsQuery.where('tenant_id' as any, '=', options.tenantId)
+      } else {
+        clearPartitionsQuery = clearPartitionsQuery.where('tenant_id' as any, 'is', null as any)
+      }
+      await clearPartitionsQuery.execute()
+    }
 
     for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
       const scopeKey = buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)
@@ -1278,6 +1376,8 @@ export async function backfillSearchTokens(
           }
           if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
             query = query.where('tenant_id' as any, '=', options.tenantId)
+          } else if (options.tenantId === null && target.hasTenantColumn) {
+            query = query.where('tenant_id' as any, 'is', null as any)
           }
           if (target.hasDeletedColumn) {
             query = query.where('deleted_at' as any, 'is', null as any)
@@ -1407,6 +1507,8 @@ export async function backfillSearchTokens(
         }
         if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
           query = query.where('tenant_id' as any, '=', options.tenantId)
+        } else if (options.tenantId === null && target.hasTenantColumn) {
+          query = query.where('tenant_id' as any, 'is', null as any)
         }
 
         const idRows = await query.execute() as Array<{ id: unknown }>
@@ -1462,6 +1564,90 @@ export async function backfillSearchTokens(
   }
 }
 
+async function assertBackfillCompleteForCutover(
+  em: EntityManager,
+  db: Kysely<any>,
+  actionLabel: string,
+): Promise<void> {
+  const sentinel = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['phase' as any])
+    .where('scope_key' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .executeTakeFirst() as { phase: string } | undefined
+  if (!sentinel || sentinel.phase === 'dual_write') {
+    throw new Error(
+      `[internal] Cannot ${actionLabel}: migration phase is "${sentinel?.phase ?? 'missing'}". Run search-tokens:backfill first.`,
+    )
+  }
+
+  const partitionRows = await db
+    .selectFrom('search_token_backfill_state' as any)
+    .select(['scope_key' as any, 'entity_type' as any, 'tenant_id' as any, 'partition_index' as any, 'partition_count' as any, 'phase' as any])
+    .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
+    .execute() as Array<{
+      scope_key: string
+      entity_type: string | null
+      tenant_id: string | null
+      partition_index: number
+      partition_count: number
+      phase: string
+    }>
+
+  const incompletePartitions = partitionRows.filter((row) => row.phase === 'running' || row.phase === 'failed')
+  if (incompletePartitions.length > 0) {
+    const summary = incompletePartitions.slice(0, 5).map((p) => `${p.scope_key}:${p.phase}`).join(', ')
+    throw new Error(
+      `[internal] Cannot ${actionLabel} while backfill partitions are incomplete (${summary}). Complete or resume search-tokens:backfill first.`,
+    )
+  }
+
+  const requiredTargets = await resolveTargetEntities(em, {})
+  if (requiredTargets.length === 0) return
+
+  const completedByEntity = new Map<string, Set<string>>()
+  const expectedCountByEntity = new Map<string, number>()
+  for (const row of partitionRows) {
+    if (row.phase !== 'completed' || !row.entity_type || row.tenant_id !== null) continue
+    let set = completedByEntity.get(row.entity_type)
+    if (!set) {
+      set = new Set<string>()
+      completedByEntity.set(row.entity_type, set)
+    }
+    const pCount = Number(row.partition_count ?? 1)
+    const pIdx = Number(row.partition_index ?? 0)
+    set.add(`${pIdx}/${pCount}`)
+    expectedCountByEntity.set(row.entity_type, Math.max(expectedCountByEntity.get(row.entity_type) ?? 0, pCount))
+  }
+
+  const missingEntities: string[] = []
+  for (const target of requiredTargets) {
+    const completed = completedByEntity.get(target.entityType)
+    const expectedCount = expectedCountByEntity.get(target.entityType) ?? 0
+    if (!completed || expectedCount < 1) {
+      missingEntities.push(target.entityType)
+      continue
+    }
+    let allPartitionsPresent = true
+    for (let idx = 0; idx < expectedCount; idx += 1) {
+      if (!completed.has(`${idx}/${expectedCount}`)) {
+        allPartitionsPresent = false
+        break
+      }
+    }
+    if (!allPartitionsPresent) {
+      missingEntities.push(target.entityType)
+    }
+  }
+
+  if (missingEntities.length > 0) {
+    const summary = missingEntities.slice(0, 5).join(', ')
+    const extra = missingEntities.length > 5 ? ` (+${missingEntities.length - 5} more)` : ''
+    throw new Error(
+      `[internal] Cannot ${actionLabel}: unscoped backfill has not completed for all target entities (missing: ${summary}${extra}). Run a full search-tokens:backfill first.`,
+    )
+  }
+}
+
 export async function buildSearchTokenIndexes(
   em: EntityManager,
   options: BuildSearchTokenIndexesOptions = {},
@@ -1474,19 +1660,7 @@ export async function buildSearchTokenIndexes(
     throw new Error('[internal] Cannot build shadow indexes: table search_tokens_v2 does not exist.')
   }
 
-  const incompletePartitions = await db
-    .selectFrom('search_token_backfill_state' as any)
-    .select(['scope_key' as any, 'phase' as any])
-    .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
-    .where('phase' as any, 'in', ['running', 'failed'])
-    .limit(5)
-    .execute() as Array<{ scope_key: string; phase: string }>
-  if (incompletePartitions.length > 0) {
-    const summary = incompletePartitions.map((p) => `${p.scope_key}:${p.phase}`).join(', ')
-    throw new Error(
-      `[internal] Cannot build shadow indexes while backfill partitions are incomplete (${summary}). Complete or resume search-tokens:backfill first.`,
-    )
-  }
+  await assertBackfillCompleteForCutover(em, db, 'build shadow indexes')
 
   const indexStates = await inspectIndexStates(db, SHADOW_INDEX_SPECS.map((spec) => spec.shadowName))
   const invalidStubsDropped: string[] = []
@@ -1552,19 +1726,7 @@ export async function swapSearchTokensTables(
     )
   }
 
-  const incompletePartitions = await db
-    .selectFrom('search_token_backfill_state' as any)
-    .select(['scope_key' as any, 'phase' as any])
-    .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
-    .where('phase' as any, 'in', ['running', 'failed'])
-    .limit(5)
-    .execute() as Array<{ scope_key: string; phase: string }>
-  if (incompletePartitions.length > 0) {
-    const summary = incompletePartitions.map((p) => `${p.scope_key}:${p.phase}`).join(', ')
-    throw new Error(
-      `[internal] Cannot swap search_tokens tables while backfill partitions are incomplete (${summary}).`,
-    )
-  }
+  await assertBackfillCompleteForCutover(em, db, 'swap search_tokens tables')
 
   const sentinel = await db
     .selectFrom('search_token_backfill_state' as any)
@@ -1676,6 +1838,15 @@ export async function swapSearchTokensTables(
       })
     } catch (error) {
       logger.warn('Failed to emit query_index.search_token.swapped event', { err: error })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.search_token_event_emit_failed',
+          attributes: { event: 'query_index.search_token.swapped' },
+        })
+      } catch {
+        // Telemetry faults must never fail completed swap.
+      }
     }
   }
 
@@ -1778,6 +1949,8 @@ export async function rekeySearchTokens(
         }
         if (typeof options.tenantId === 'string' && target.hasTenantColumn) {
           query = query.where('tenant_id' as any, '=', options.tenantId)
+        } else if (options.tenantId === null && target.hasTenantColumn) {
+          query = query.where('tenant_id' as any, 'is', null as any)
         }
         if (target.hasDeletedColumn) {
           query = query.where('deleted_at' as any, 'is', null as any)
@@ -1863,6 +2036,15 @@ export async function rekeySearchTokens(
       })
     } catch (error) {
       logger.warn('Failed to emit query_index.search_token.rekeyed event', { err: error })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.search_token_event_emit_failed',
+          attributes: { event: 'query_index.search_token.rekeyed' },
+        })
+      } catch {
+        // Telemetry faults must never fail completed rekey.
+      }
     }
   }
 
