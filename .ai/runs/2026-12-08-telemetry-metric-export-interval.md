@@ -64,8 +64,8 @@ Read and validate the standard OpenTelemetry `OTEL_METRIC_EXPORT_INTERVAL` and `
 
 ### Phase 3: Document configuration and sync create-app template
 
-- [ ] 3.1 Document OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT in packages/telemetry/README.md
-- [ ] 3.2 Update apps/mercato/.env.example and mirror to packages/create-app/template/.env.example
+- [x] 3.1 Document OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT in packages/telemetry/README.md — 7be225ec9f
+- [x] 3.2 Update apps/mercato/.env.example and mirror to packages/create-app/template/.env.example — 7be225ec9f
 
 ### Phase 4: Full validation gate
 
