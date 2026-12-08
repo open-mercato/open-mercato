@@ -260,6 +260,25 @@ const baseInput = {
 }
 
 describe('journal_entry_line_dimensions.dimensions.set', () => {
+  it('runs execute and undo on ctx.transactionalEm when the caller supplies one, without forking the container em', async () => {
+    const { em: callerEm, dimensionRows } = makeFakeEm({ dimensionRows: [dimRow('CostCenter', 'cc-old', 'posting_rules')] })
+    const { em: containerEm } = makeFakeEm({})
+    const ctx: CommandRuntimeContext = { ...makeCtx(containerEm, TENANT_A, ORG_A), transactionalEm: callerEm }
+    const handler = getHandler()
+
+    const prepared = await handler.prepare!(baseInput, ctx)
+    const result = await handler.execute(baseInput, ctx)
+    expect(dimensionRows.map((r) => r.dimensionId)).toEqual(['cc-new'])
+
+    const log = await handler.buildLog!({ input: baseInput, result, snapshots: { before: prepared?.before }, ctx })
+    await handler.undo!({ input: baseInput, ctx, logEntry: { payload: log!.payload } as unknown as CommandUndoLogEntry })
+    expect(dimensionRows.map((r) => r.dimensionId)).toEqual(['cc-old'])
+
+    expect(containerEm.fork).not.toHaveBeenCalled()
+    expect(containerEm.execute).not.toHaveBeenCalled()
+    expect(containerEm.nativeDelete).not.toHaveBeenCalled()
+  })
+
   it('replaces only the rows for the given (journalEntryLineId, dimensionType) pair, leaving another type on the same line untouched', async () => {
     const { em, dimensionRows } = makeFakeEm({
       dimensionRows: [dimRow('BankAccount', 'bank-1', 'posting_rules'), dimRow('CostCenter', 'cc-old', 'posting_rules')],

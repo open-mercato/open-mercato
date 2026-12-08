@@ -318,7 +318,9 @@ const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDim
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    // A caller that composes this command into its own transaction passes
+    // `ctx.transactionalEm`; withAtomicFlush then joins that transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     await withAtomicFlush(
       em,
       [
@@ -379,7 +381,9 @@ const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDim
     ensureTenantScope(ctx, payload.tenantId)
     ensureOrganizationScope(ctx, payload.organizationId)
     const { translate } = await resolveTranslations()
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    // A caller that composes this command into its own transaction passes
+    // `ctx.transactionalEm`; withAtomicFlush then joins that transaction.
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const scope: Scope = { tenantId: payload.tenantId, organizationId: payload.organizationId }
 
     await withAtomicFlush(
