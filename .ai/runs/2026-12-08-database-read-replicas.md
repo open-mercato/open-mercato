@@ -65,8 +65,8 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 
 ### Phase 1: Configuration and driver options
 
-- [ ] 1.1 Read-replica config parsing and validation
-- [ ] 1.2 Shared buildDriverOptions for primary and replicas
+- [x] 1.1 Read-replica config parsing and validation — 647ab157e0
+- [x] 1.2 Shared buildDriverOptions for primary and replicas — b563eca023
 
 ### Phase 2: Routing core
 
