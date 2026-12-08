@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildIsolatedOcrCommand, type OcrCliIsolation } from './cli-isolation'
 import { createLogger } from '../logger'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 import { safeOutboundFetch, UnsafeOutboundUrlError } from '../url-safety'
 
 export { isolatedOcrImagePath } from './cli-isolation'
@@ -973,9 +974,18 @@ export async function closeManagedOcrProvider(): Promise<void> {
   const previous = state.cachedRuntime.resolved
   state.cachedRuntime = null
   if (previous.kind === 'provider') {
-    await Promise.resolve(previous.instance.close?.()).catch((error) => {
-      logger.warn('Failed to close OCR provider cleanly', { err: error })
-    })
+    try {
+      await previous.instance.close?.()
+    } catch {
+      const error = new Error('[internal] Failed to close OCR provider cleanly')
+      const attributes = { providerId: previous.instance.id }
+      logger.warn('Failed to close OCR provider cleanly', attributes)
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'shared',
+        code: 'shared.ocr_provider_close_failed',
+        attributes,
+      })
+    }
   }
 }
 

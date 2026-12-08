@@ -13,6 +13,7 @@ import {
   type OcrProviderInstance,
   type OcrProviderProvenance,
 } from '@open-mercato/shared/lib/ocr/provider'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveOcrPageTimeoutMs } from './ocrLimits'
 import {
   getImageMediaType,
@@ -168,11 +169,14 @@ function wrapProviderInstance(
             pageContents.push(pageContent)
           }
         }
-      } catch (error) {
-        logger.error('Failed to process PDF page via managed OCR provider', {
-          providerId: provenance.providerId,
-          pageNumber: page.pageNumber,
-          err: error,
+      } catch {
+        const error = new Error('[internal] Failed to process PDF page via managed OCR provider')
+        const attributes = { providerId: provenance.providerId, pageNumber: page.pageNumber }
+        logger.error('Failed to process PDF page via managed OCR provider', attributes)
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'attachments',
+          code: 'attachments.ocr_page_failed',
+          attributes,
         })
       }
     }

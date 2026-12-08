@@ -28,6 +28,12 @@ import {
 import { CONFORMANCE_SAMPLE_PNG, verifyOcrProviderConformance } from '../conformance'
 import fs from 'node:fs'
 
+const mockReportError = jest.fn()
+jest.mock('../../telemetry/runtime', () => ({
+  ...jest.requireActual('../../telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 function createFakeProviderDef(overrides: Partial<Parameters<typeof defineOcrProvider>[0]> = {}) {
   return defineOcrProvider({
     contractVersion: OCR_PROVIDER_CONTRACT_VERSION,
@@ -76,6 +82,7 @@ const FAKE_PACKAGE_META = {
 describe('shared OCR provider contract and runtime', () => {
   afterEach(async () => {
     await resetOcrProviderRuntimeForTests()
+    mockReportError.mockClear()
   })
 
   it('parses OM_DOCUMENT_OCR_PROVIDER selection modes strictly', () => {
@@ -163,6 +170,34 @@ describe('shared OCR provider contract and runtime', () => {
     expect(probeOk).toEqual({ ok: true, status: 'ready', providerId: 'open-mercato/fake', reasonCode: null })
 
     await closeManagedOcrProvider()
+  })
+
+  it.each([
+    ['synchronous', () => { throw new Error('synthetic provider credential') }],
+    ['asynchronous', async () => { throw new Error('synthetic provider credential') }],
+  ] as const)('reports a %s provider-close failure without surfacing provider error content', async (_mode, fail) => {
+    const definition = createFakeProviderDef()
+    const close = jest.fn(fail)
+    const provider = createFakeProviderDef({
+      create: async (settings, host) => ({ ...await definition.create(settings, host), close }),
+    })
+    setOcrProviderRegistrations([
+      defineOcrProviderRegistration({
+        packageMetadata: FAKE_PACKAGE_META,
+        load: async () => provider,
+        settings: () => ({ token: 'test' }),
+      }),
+    ])
+    await expect(resolveManagedOcrProvider({ [OCR_PROVIDER_ENV]: provider.id })).resolves.toMatchObject({ kind: 'provider' })
+    await expect(closeManagedOcrProvider()).resolves.toBeUndefined()
+    await expect(closeManagedOcrProvider()).resolves.toBeUndefined()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(new Error('[internal] Failed to close OCR provider cleanly'), {
+      module: 'shared',
+      code: 'shared.ocr_provider_close_failed',
+      attributes: { providerId: provider.id },
+    })
   })
 
   it('produces legacy ready snapshot when no manifest exists and OPENAI_API_KEY is set', async () => {
