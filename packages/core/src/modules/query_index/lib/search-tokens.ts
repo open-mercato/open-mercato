@@ -25,9 +25,11 @@ import {
 } from '@open-mercato/shared/lib/search/storageMode'
 import {
   hashSearchToken,
-  resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
   type SearchTokenKeyDeps,
+  type SearchTokenKeyDomain,
   type SearchTokenKeyMaterial,
+  type SearchTokenKeySet,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { hashToken, tokenizeIndexField } from '@open-mercato/shared/lib/search/tokenize'
 import { fieldNameCandidates } from '@open-mercato/shared/lib/query/encrypted-sort'
@@ -88,9 +90,10 @@ export type EncryptionFieldNameLookup = Pick<TenantDataEncryptionService, 'getEn
 
 /**
  * Resolves the lowercased set of encrypted field names (base columns + `cf:*` keys)
- * that MUST keep search tokens even if classified as `enumFields` or
- * `nonSearchableMetadataFields`. Returns `null` (fail-closed sentinel) if either the
- * runtime `encryption_maps` lookup or the `custom_field_defs` lookup failed.
+ * used for both token omission policy (preserving encrypted enum/metadata fields) and
+ * 2-domain HKDF key selection (`'encrypted'` vs `'plaintext'`). Returns `null`
+ * (fail-closed sentinel) if either the runtime `encryption_maps` lookup or the
+ * `custom_field_defs` lookup failed while `TENANT_DATA_ENCRYPTION` is enabled.
  */
 export async function resolveEncryptedFieldsForTokenPolicy(params: {
   entityType: string
@@ -98,6 +101,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   encryption?: EncryptionFieldNameLookup
   encryptedCustomFields?: ReadonlySet<string> | null
   policy?: ResolvedEntitySearchFieldPolicy
+  /** @deprecated Unused; kept for signature compatibility. Encrypted base columns are always resolved when encryption is enabled. */
   candidateDoc?: Record<string, unknown> | null
 }): Promise<Set<string> | null> {
   if (params.encryptedCustomFields === null) return null
@@ -108,22 +112,13 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
       if (normalized) result.add(normalized.startsWith('cf:') ? normalized : `cf:${normalized}`)
     }
   }
-  const policy = params.policy ?? resolveEntitySearchFieldPolicy(params.entityType)
-  if (params.candidateDoc) {
-    const hasPolicyOmitCandidate = Object.keys(params.candidateDoc).some((key) => {
-      if (key.startsWith('cf:')) return false
-      const normalized = normalizeSearchPolicyFieldName(key)
-      return normalized.length > 0 && (
-        policy.enumFields.has(normalized) || policy.nonSearchableMetadataFields.has(normalized)
-      )
-    })
-    if (!hasPolicyOmitCandidate) {
-      return result
-    }
+  if (!isTenantDataEncryptionEnabled()) {
+    return result
   }
+  const policy = params.policy ?? resolveEntitySearchFieldPolicy(params.entityType)
   const encryption = params.encryption
   if (!encryption || typeof encryption.getEncryptedFieldNames !== 'function') {
-    return isTenantDataEncryptionEnabled() ? null : result
+    return null
   }
   try {
     const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, null, {
@@ -239,6 +234,7 @@ export type CompactSearchTokenRow = {
 export type NormalizedSearchToken = {
   field: string
   token: string
+  domain: SearchTokenKeyDomain
 }
 
 export type BuildTokenOptions = {
@@ -361,7 +357,97 @@ export function resetCiphertextGuardState(): void {
 type FieldPolicyCheckContext = {
   policy?: ResolvedEntitySearchFieldPolicy
   encryptedFields?: ReadonlySet<string> | null
+  normalizedEncryptedFields?: ReadonlySet<string>
   parentCopiedFields?: ReadonlySet<string>
+}
+
+function buildNormalizedEncryptedFieldSet(
+  encryptedFields: ReadonlySet<string> | null | undefined,
+): ReadonlySet<string> | undefined {
+  if (!encryptedFields || encryptedFields.size === 0) return undefined
+  const normalized = new Set<string>()
+  for (const entry of encryptedFields) {
+    const trimmed = String(entry ?? '').trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (lower.startsWith('cf:')) {
+      const bare = trimmed.slice(3).trim()
+      if (!bare) continue
+      const lowerBare = bare.toLowerCase()
+      normalized.add(`cf:${lowerBare}`)
+      for (const candidate of fieldNameCandidates(bare)) {
+        const normCandidate = normalizeSearchPolicyFieldName(candidate)
+        if (normCandidate) normalized.add(`cf:${normCandidate}`)
+      }
+      continue
+    }
+    normalized.add(lower)
+    for (const candidate of fieldNameCandidates(trimmed)) {
+      const normCandidate = normalizeSearchPolicyFieldName(candidate)
+      if (normCandidate) normalized.add(normCandidate)
+    }
+  }
+  return normalized.size > 0 ? normalized : undefined
+}
+
+function isEncryptedSearchField(
+  field: string,
+  normalizedEncryptedFields: ReadonlySet<string> | undefined,
+): boolean {
+  if (!normalizedEncryptedFields || normalizedEncryptedFields.size === 0) return false
+  const trimmed = field.trim()
+  if (!trimmed) return false
+  const lower = trimmed.toLowerCase()
+  if (normalizedEncryptedFields.has(lower)) return true
+  if (lower.startsWith('cf:')) {
+    const bare = trimmed.slice(3).trim()
+    if (!bare) return false
+    for (const candidate of fieldNameCandidates(bare)) {
+      const norm = normalizeSearchPolicyFieldName(candidate)
+      if (norm && normalizedEncryptedFields.has(`cf:${norm}`)) return true
+    }
+    return false
+  }
+  for (const candidate of fieldNameCandidates(trimmed)) {
+    const norm = normalizeSearchPolicyFieldName(candidate)
+    if (norm && normalizedEncryptedFields.has(norm)) return true
+  }
+  return false
+}
+
+/**
+ * Fail-closed guard for compact/shadow `search_tokens` writes when `TENANT_DATA_ENCRYPTION`
+ * is enabled. Refuses any write whose `encryptedFields` set could not be resolved (`null` or
+ * `undefined`) BEFORE any `DELETE`/`INSERT` executes so existing tokens stay intact and
+ * encrypted PII is never hashed under the plaintext HKDF domain (`'om-search-token-v1'`).
+ */
+export function assertCompactEncryptedFieldsResolved(
+  encryptedFields: ReadonlySet<string> | null | undefined,
+  entityType: string,
+): asserts encryptedFields is ReadonlySet<string> {
+  if (!isTenantDataEncryptionEnabled()) return
+  if (encryptedFields !== null && encryptedFields !== undefined) return
+  const sanitized = new EncryptionUnavailableError()
+  logger.warn('Search token compact write refused because encrypted field policy could not be resolved', {
+    entityType,
+    code: sanitized.code,
+  })
+  try {
+    reportTelemetryError(sanitized, {
+      module: 'query_index',
+      code: 'query_index.search_token_encrypted_fields_unavailable',
+      attributes: { entityType },
+    })
+  } catch {
+    // Telemetry failures must not mask the sanitized EncryptionUnavailableError.
+  }
+  throw sanitized
+}
+
+function isSearchTokenKeySet(
+  value: SearchTokenKeySet | SearchTokenKeyMaterial,
+): value is SearchTokenKeySet {
+  return 'plaintext' in value && 'encrypted' in value
 }
 
 function buildParentCopiedFieldSet(
@@ -413,7 +499,7 @@ function shouldIndexField(
         if (!isTenantDataEncryptionEnabled()) {
           return false
         }
-      } else if (!encryptedFields.has(lower)) {
+      } else if (!isEncryptedSearchField(field, fieldContext?.normalizedEncryptedFields ?? buildNormalizedEncryptedFieldSet(encryptedFields))) {
         return false
       }
     }
@@ -435,10 +521,12 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
   if (!params.doc) return []
   const policy = resolveEntitySearchFieldPolicy(params.entityType, config)
   const parentCopiedFields = buildParentCopiedFieldSet(policy, params.parentCopiedFields)
+  const normalizedEncryptedFields = buildNormalizedEncryptedFieldSet(params.encryptedFields)
   const longTextPartials = resolveSearchLongTextPartials(config)
   const fieldContext: FieldPolicyCheckContext = {
     policy,
     encryptedFields: params.encryptedFields,
+    normalizedEncryptedFields,
     parentCopiedFields,
   }
   const collected: NormalizedSearchToken[] = []
@@ -454,6 +542,9 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
     if (guardedFields.has(field)) continue
     if (!shouldIndexField(field, rawValue, config, params.entityType, fieldContext)) continue
     const lowerField = field.toLowerCase()
+    const domain: SearchTokenKeyDomain = isEncryptedSearchField(field, normalizedEncryptedFields)
+      ? 'encrypted'
+      : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
     const enablePartials = isLongText ? longTextPartials : config.enablePartials
     const values = collectTextValues(rawValue)
@@ -473,7 +564,7 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
         if (seen.has(dedupeKey)) continue
         seen.add(dedupeKey)
         fieldTokenCount += 1
-        collected.push({ field, token })
+        collected.push({ field, token, domain })
       }
     }
   }
@@ -484,13 +575,18 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
 /**
  * Builds compact `search_tokens` rows (`int8` keyed HMAC hash, `uuid` `entity_id`,
  * `integer` `field`, `smallint` `entity_type`/`key_version`, no `id` or raw `token` column).
+ *
+ * Uses paired `SearchTokenKeySet` so plaintext fields hash under `'om-search-token-v1'` and
+ * encrypted PII fields hash under `'om-search-token-encrypted-v1'`. Fails closed when
+ * `TENANT_DATA_ENCRYPTION` is enabled and `params.encryptedFields` is `null` or `undefined`.
  */
 export function buildCompactSearchTokenRows(
   params: BuildTokenOptions,
-  keyMaterial: SearchTokenKeyMaterial,
+  keySetOrMaterial: SearchTokenKeySet | SearchTokenKeyMaterial,
   entityTypeId: number,
   fieldIds: ReadonlyMap<string, number>,
 ): CompactSearchTokenRow[] {
+  assertCompactEncryptedFieldsResolved(params.encryptedFields, params.entityType)
   const rawRecordId = String(params.recordId)
   if (!isSearchTokenUuid(rawRecordId)) {
     logNonUuidSearchTokenSkip(params.entityType)
@@ -503,9 +599,18 @@ export function buildCompactSearchTokenRows(
   const tenantId = params.tenantId ?? DEFAULT_SCOPE.tenantId
   const rows: CompactSearchTokenRow[] = []
   const seen = new Set<string>()
-  for (const { field, token } of normalized) {
+  for (const { field, token, domain } of normalized) {
     const fieldId = fieldIds.get(field)
     if (fieldId === undefined) continue
+    let keyMaterial: SearchTokenKeyMaterial
+    if (isSearchTokenKeySet(keySetOrMaterial)) {
+      keyMaterial = domain === 'encrypted' ? keySetOrMaterial.encrypted : keySetOrMaterial.plaintext
+    } else {
+      if (domain === 'encrypted' && keySetOrMaterial.domain !== 'encrypted') {
+        throw new Error('[internal] Compact search token hashing for encrypted fields requires SearchTokenKeySet')
+      }
+      keyMaterial = keySetOrMaterial
+    }
     const { hash, keyVersion } = hashSearchToken(token, keyMaterial)
     const dedupeKey = `${fieldId}|${hash}`
     if (seen.has(dedupeKey)) continue
@@ -589,7 +694,7 @@ function isUnconditionallyNonIndexableSearchField(
   if (PRESENTATION_METADATA_FIELDS.has(lower)) {
     if (encryptedFields === null) return false
     if (encryptedFields === undefined) return !isTenantDataEncryptionEnabled()
-    return !encryptedFields.has(lower)
+    return !isEncryptedSearchField(field, buildNormalizedEncryptedFieldSet(encryptedFields))
   }
   return false
 }
@@ -731,13 +836,13 @@ export function sanitizeWriteKeyUnavailableError(error: unknown): EncryptionUnav
   return new EncryptionUnavailableError({ retryAfterSeconds })
 }
 
-async function resolveWriteKeyOrThrow(
+async function resolveWriteKeySetOrThrow(
   tenantId: string | null,
   entityType: string,
   keyDeps?: SearchTokenKeyDeps,
-): Promise<SearchTokenKeyMaterial> {
+): Promise<SearchTokenKeySet> {
   try {
-    return await resolveSearchTokenWriteKey({ tenantId }, keyDeps)
+    return await resolveSearchTokenWriteKeySet({ tenantId }, keyDeps)
   } catch (error) {
     const sanitized = sanitizeWriteKeyUnavailableError(error)
     logger.warn('Search token write failed because HMAC key material is unavailable', {
@@ -795,6 +900,7 @@ async function writeCompactRecordToTable(
     logNonUuidSearchTokenSkip(params.entityType)
     return
   }
+  assertCompactEncryptedFieldsResolved(params.encryptedFields, params.entityType)
   const recordId = normalizeSearchTokenUuid(rawRecordId)
   const organizationId = params.organizationId ?? null
   const tenantId = params.tenantId ?? null
@@ -859,7 +965,7 @@ async function writeCompactRecordToTable(
     return
   }
 
-  const keyMaterial = await resolveWriteKeyOrThrow(tenantId, params.entityType, params.keyDeps)
+  const writeKeySet = await resolveWriteKeySetOrThrow(tenantId, params.entityType, params.keyDeps)
 
   // Allocate dictionary IDs on `reader` (`options.trx` when caller owns a transaction so we never
   // acquire a second pool connection and self-deadlock; `db` otherwise so IDs stay outside our
@@ -870,9 +976,10 @@ async function writeCompactRecordToTable(
 
   const rows: CompactSearchTokenRow[] = []
   const seen = new Set<string>()
-  for (const { field, token } of normalized) {
+  for (const { field, token, domain } of normalized) {
     const fieldId = fieldIds.get(field)
     if (fieldId === undefined) continue
+    const keyMaterial = domain === 'encrypted' ? writeKeySet.encrypted : writeKeySet.plaintext
     const { hash, keyVersion } = hashSearchToken(token, keyMaterial)
     const dedupeKey = `${fieldId}|${hash}`
     if (seen.has(dedupeKey)) continue
@@ -1246,6 +1353,10 @@ async function writeCompactBatchToTable(
   })
   if (!validPayloads.length) return
 
+  for (const payload of validPayloads) {
+    assertCompactEncryptedFieldsResolved(payload.encryptedFields, payload.entityType)
+  }
+
   const entityType = validPayloads[0].entityType
   const batchFieldPairs: EntityFieldPair[] = []
   let mergedEncryptedFields: ReadonlySet<string> | null | undefined
@@ -1327,25 +1438,25 @@ async function writeCompactBatchToTable(
     return
   }
 
-  // Resolve write keys per distinct tenantId once per batch; fail-closed by propagating
+  // Resolve paired write key sets per distinct tenantId once per batch; fail-closed by propagating
   // sanitized `EncryptionUnavailableError` so callers record token maintenance failures.
-  const tenantKeys = new Map<string, SearchTokenKeyMaterial>()
+  const tenantKeySets = new Map<string, SearchTokenKeySet>()
   const activePayloads: Array<{
     payload: BuildTokenOptions & { doc: Record<string, unknown> }
     tokens: NormalizedSearchToken[]
-    keyMaterial: SearchTokenKeyMaterial
+    writeKeySet: SearchTokenKeySet
   }> = []
 
   for (const entry of normalizedByPayload) {
     if (!entry.tokens.length) continue
     const tenantId = entry.payload.tenantId ?? null
     const tenantKeyCacheKey = tenantId ?? '__null__'
-    let keyMaterial = tenantKeys.get(tenantKeyCacheKey)
-    if (!keyMaterial) {
-      keyMaterial = await resolveWriteKeyOrThrow(tenantId, entityType, entry.payload.keyDeps)
-      tenantKeys.set(tenantKeyCacheKey, keyMaterial)
+    let writeKeySet = tenantKeySets.get(tenantKeyCacheKey)
+    if (!writeKeySet) {
+      writeKeySet = await resolveWriteKeySetOrThrow(tenantId, entityType, entry.payload.keyDeps)
+      tenantKeySets.set(tenantKeyCacheKey, writeKeySet)
     }
-    activePayloads.push({ ...entry, keyMaterial })
+    activePayloads.push({ ...entry, writeKeySet })
   }
   if (!activePayloads.length) return
 
@@ -1362,10 +1473,11 @@ async function writeCompactBatchToTable(
     const organizationId = entry.payload.organizationId ?? null
     const tenantId = entry.payload.tenantId ?? null
     const seen = new Set<string>()
-    for (const { field, token } of entry.tokens) {
+    for (const { field, token, domain } of entry.tokens) {
       const fieldId = fieldIds.get(field)
       if (fieldId === undefined) continue
-      const { hash, keyVersion } = hashSearchToken(token, entry.keyMaterial)
+      const keyMaterial = domain === 'encrypted' ? entry.writeKeySet.encrypted : entry.writeKeySet.plaintext
+      const { hash, keyVersion } = hashSearchToken(token, keyMaterial)
       const dedupeKey = `${fieldId}|${hash}`
       if (seen.has(dedupeKey)) continue
       seen.add(dedupeKey)

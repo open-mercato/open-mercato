@@ -178,6 +178,76 @@ test.describe('TC-QIDX-11831: compact search_tokens parity, policy filtering, an
         return (body?.items ?? []).map((item) => item.id)
       }, { timeout: 20_000 }).toContain(channelId)
 
+      // 8b. Cross-domain HKDF check (#11995): when `customers:customer_entity.display_name` is encrypted
+      //     for this tenant, `uniqueWord` in encrypted `display_name` vs plaintext `sales:sales_channel.description`
+      //     must produce disjoint `token_hash` sets while sharing the same `key_version`.
+      await expect.poll(async () => {
+        return withClient(async (client) => {
+          const result = await client.query<{ cnt: string }>(
+            `select count(*)::text as cnt
+               from search_tokens st
+               join search_token_entity_types et on et.id = st.entity_type
+               join search_token_fields f on f.id = st.field
+              where et.name = 'sales:sales_channel'
+                and f.name = 'description'
+                and st.entity_id = $1::uuid
+                and st.tenant_id = $2::uuid`,
+            [channelId, tenantId],
+          )
+          return Number(result.rows[0]?.cnt ?? 0)
+        })
+      }, { timeout: 20_000, message: 'Wait for sales_channel description compact tokens' }).toBeGreaterThan(0)
+
+      await withClient(async (client) => {
+        const encMapRes = await client.query<{ fields_json: Array<{ field?: string }> | null }>(
+          `select fields_json
+             from encryption_maps
+            where entity_id = 'customers:customer_entity'
+              and tenant_id = $1::uuid
+              and is_active = true
+              and deleted_at is null`,
+          [tenantId],
+        )
+        const displayNameEncrypted = encMapRes.rows.some((row) =>
+          Array.isArray(row.fields_json) && row.fields_json.some((entry) => entry?.field === 'display_name'),
+        )
+        if (!displayNameEncrypted) return
+
+        const [personHashesRes, channelHashesRes] = await Promise.all([
+          client.query<{ token_hash: string; key_version: number }>(
+            `select st.token_hash::text as token_hash, st.key_version
+               from search_tokens st
+               join search_token_entity_types et on et.id = st.entity_type
+               join search_token_fields f on f.id = st.field
+              where et.name = 'customers:customer_entity'
+                and f.name = 'display_name'
+                and st.entity_id = $1::uuid
+                and st.tenant_id = $2::uuid`,
+            [personId, tenantId],
+          ),
+          client.query<{ token_hash: string; key_version: number }>(
+            `select st.token_hash::text as token_hash, st.key_version
+               from search_tokens st
+               join search_token_entity_types et on et.id = st.entity_type
+               join search_token_fields f on f.id = st.field
+              where et.name = 'sales:sales_channel'
+                and f.name = 'description'
+                and st.entity_id = $1::uuid
+                and st.tenant_id = $2::uuid`,
+            [channelId, tenantId],
+          ),
+        ])
+        expect(personHashesRes.rows.length).toBeGreaterThan(0)
+        expect(channelHashesRes.rows.length).toBeGreaterThan(0)
+        const channelHashSet = new Set(channelHashesRes.rows.map((r) => r.token_hash))
+        for (const row of personHashesRes.rows) {
+          expect(channelHashSet.has(row.token_hash)).toBe(false)
+        }
+        const personVersions = new Set(personHashesRes.rows.map((r) => Number(r.key_version)))
+        const channelVersions = new Set(channelHashesRes.rows.map((r) => Number(r.key_version)))
+        expect(Array.from(personVersions)).toEqual(Array.from(channelVersions))
+      })
+
       // 9. Superadmin cross-tenant user search works on compact search_tokens
       const usersRes = await apiRequest(
         request,

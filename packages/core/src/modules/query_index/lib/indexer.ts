@@ -3,6 +3,7 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { decryptIndexDocForTokens } from './decrypt-for-tokens'
 import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -609,7 +610,7 @@ export async function reindexSearchTokensForRecord(
         if (definition?.kind === 'multiline') {
           multilineCustomFields.add(normalizedCf)
         }
-        if (definition?.encrypted === true) {
+        if (definition?.encrypted === true && isTenantDataEncryptionEnabled()) {
           encryptedCustomFields.add(normalizedCf)
         }
       }

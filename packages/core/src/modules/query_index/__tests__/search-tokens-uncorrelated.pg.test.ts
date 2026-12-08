@@ -609,8 +609,8 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
     const db = em.getKysely<any>()
     const rawDekV1 = Buffer.alloc(32, 0x31)
     const rawDekV2 = Buffer.alloc(32, 0x32)
-    const keyMatV1 = deriveSearchTokenKey(rawDekV1, { tenantId: tenantA })
-    const keyMatV2 = deriveSearchTokenKey(rawDekV2, { tenantId: tenantA })
+    const keyMatV1 = deriveSearchTokenKey(rawDekV1, { tenantId: tenantA }, 'encrypted')
+    const keyMatV2 = deriveSearchTokenKey(rawDekV2, { tenantId: tenantA }, 'encrypted')
     const defaultEncryptionService = {
       isEnabled: () => true,
       getEncryptedFieldNames: async () => ['primary_email', 'display_name'],
@@ -916,6 +916,128 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
       await db.deleteFrom('custom_field_defs').where('entity_id', '=', CUSTOMER_ENTITY).where('key', '=', 'bio').execute()
       await db.deleteFrom('entity_indexes').where('entity_id', 'in', [multiOrgSharedId, rotatedId, multilineKeepId, multilineExcludeId]).execute()
       await db.deleteFrom('customer_entities').where('id', 'in', [multiOrgSharedId, rotatedId, multilineKeepId, multilineExcludeId]).execute()
+      if (prevForcePartial === undefined) delete process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+      else process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = prevForcePartial
+    }
+  })
+
+  test('same word in plaintext vs encrypted column produces distinct token_hash while both stay searchable (#11995)', async () => {
+    const prevForcePartial = process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
+    process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = 'true'
+    const em = orm.em.fork()
+    const db = em.getKysely<any>()
+    const recordId = randomUUID()
+    const sharedWord = 'crossdomainoraclecheck'
+    const cipher = (tag: string) => `AAAAAAAAAAAAAAAA:${Buffer.from(tag).toString('base64')}:BBBBBBBBBBBBBBBBBBBBBBBB:v1`
+
+    try {
+      await db.insertInto('customer_entities').values({
+        id: recordId,
+        kind: 'person',
+        display_name: cipher('domain-name'),
+        primary_email: cipher('domain-email'),
+        tenant_id: tenantA,
+        organization_id: orgA,
+        is_active: true,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+      await db.insertInto('custom_field_values').values({
+        id: randomUUID(),
+        entity_id: CUSTOMER_ENTITY,
+        record_id: recordId,
+        field_key: 'notes',
+        value_text: sharedWord,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        created_at: new Date(),
+      }).execute()
+      await db.insertInto('entity_indexes').values({
+        id: randomUUID(),
+        entity_type: CUSTOMER_ENTITY,
+        entity_id: recordId,
+        tenant_id: tenantA,
+        organization_id: orgA,
+        doc: JSON.stringify({ id: recordId, display_name: cipher('domain-name'), 'cf:notes': sharedWord }),
+        created_at: new Date(),
+        updated_at: new Date(),
+      }).execute()
+
+      // Index with `display_name` marked encrypted and `cf:notes` left plaintext.
+      await replaceSearchTokensForRecord(db as any, {
+        entityType: CUSTOMER_ENTITY,
+        recordId,
+        tenantId: tenantA,
+        organizationId: orgA,
+        doc: {
+          display_name: sharedWord,
+          'cf:notes': sharedWord,
+        },
+        guardCiphertext: false,
+        encryptedFields: new Set(['display_name']),
+      })
+
+      const tokenRows = await sql<{ field_name: string; token_hash: string; key_version: number }>`
+        select f.name as field_name, st.token_hash::text as token_hash, st.key_version
+        from search_tokens st
+        join search_token_fields f on f.id = st.field
+        where st.entity_id = ${recordId}::uuid
+      `.execute(db)
+
+      const encryptedHashes = new Set(
+        tokenRows.rows.filter((r) => r.field_name === 'display_name').map((r) => r.token_hash),
+      )
+      const plaintextHashes = new Set(
+        tokenRows.rows.filter((r) => r.field_name === 'cf:notes').map((r) => r.token_hash),
+      )
+      expect(encryptedHashes.size).toBeGreaterThan(0)
+      expect(plaintextHashes.size).toBeGreaterThan(0)
+      for (const h of encryptedHashes) {
+        expect(plaintextHashes.has(h)).toBe(false)
+      }
+      // Same DEK -> identical 15-bit key_version across both domains.
+      expect(new Set(tokenRows.rows.map((r) => Number(r.key_version))).size).toBe(1)
+
+      const { basic, hybrid } = makeEngines()
+      const [hybridEnc, basicEnc, hybridPlain, basicPlain] = await Promise.all([
+        hybrid.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { display_name: { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        basic.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { display_name: { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        hybrid.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { 'cf:notes': { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+        basic.query(CUSTOMER_ENTITY, {
+          tenantId: tenantA,
+          organizationIds: [orgA],
+          fields: ['id'],
+          filters: { 'cf:notes': { $ilike: `%${sharedWord}%` } },
+          page: { page: 1, pageSize: 20 },
+        }),
+      ])
+      expect(hybridEnc.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(basicEnc.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(hybridPlain.items.map((r: any) => r.id)).toEqual([recordId])
+      expect(basicPlain.items.map((r: any) => r.id)).toEqual([recordId])
+    } finally {
+      await db.deleteFrom('search_tokens').where('entity_id', '=', recordId).execute()
+      await db.deleteFrom('custom_field_values').where('record_id', '=', recordId).execute()
+      await db.deleteFrom('entity_indexes').where('entity_id', '=', recordId).execute()
+      await db.deleteFrom('customer_entities').where('id', '=', recordId).execute()
       if (prevForcePartial === undefined) delete process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES
       else process.env.FORCE_QUERY_INDEX_ON_PARTIAL_INDEXES = prevForcePartial
     }

@@ -16,6 +16,7 @@ import {
   type EncryptionFieldNameLookup,
 } from './search-tokens'
 import type { SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enrichers'
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -302,6 +303,13 @@ export async function upsertIndexBatch(
       } else {
         defQuery = defQuery.where('tenant_id' as any, 'is', null)
       }
+      const batchOrgIds = Array.from(new Set(
+        [
+          ...rows.map((row) => normalizeScopedValue((row as AnyRow).organization_id)),
+          ...rows.map((row) => (options.deriveOrganizationId ? normalizeScopedValue(options.deriveOrganizationId(row)) : null)),
+          normalizeScopedValue(scope.orgId),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
       const defRows = await defQuery.execute() as Array<Record<string, any>>
       cfDefinitionIndex = buildCustomFieldDefinitionIndexFromRows(
         defRows.map((row): CustomFieldDefinitionRow => ({
@@ -314,6 +322,7 @@ export async function upsertIndexBatch(
           deletedAt: row.deleted_at ?? null,
           updatedAt: row.updated_at ?? null,
         })),
+        { organizationIds: batchOrgIds },
       )
     } catch (cfDefError) {
       cfDefinitionLookupFailed = true
@@ -548,13 +557,17 @@ export async function upsertIndexBatch(
     const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
     if (cfDefinitionIndex && recordCfRows.length > 0) {
       for (const cfRow of recordCfRows) {
-        const defs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
-        const def = selectDefinitionForRecord(defs, payload.organization_id, payload.tenant_id)
+        const allDefs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
+        const scopedDefs = allDefs.filter((entry) =>
+          (entry.tenantId == null || entry.tenantId === payload.tenant_id)
+          && (entry.organizationId == null || entry.organizationId === payload.organization_id),
+        )
+        const def = selectDefinitionForRecord(scopedDefs, payload.organization_id, payload.tenant_id)
         const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
         if (def?.kind === 'multiline') {
           multilineCustomFields.add(normalizedCf)
         }
-        if (encryptedFields !== null && def?.encrypted === true) {
+        if (encryptedFields !== null && def?.encrypted === true && isTenantDataEncryptionEnabled()) {
           encryptedFields.add(normalizedCf)
         }
       }

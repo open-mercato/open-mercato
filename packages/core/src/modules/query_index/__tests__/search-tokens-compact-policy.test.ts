@@ -6,6 +6,7 @@ import {
   clearSearchTokenKeyCache,
   hashSearchToken,
   resolveSearchTokenWriteKey,
+  resolveSearchTokenWriteKeySet,
 } from '@open-mercato/shared/lib/search/tokenKey'
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import customersSearchConfig from '../../customers/search'
@@ -137,8 +138,9 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
       }),
     ).toBeNull()
 
-    // Missing encryption fails closed when TENANT_DATA_ENCRYPTION is enabled and candidateDoc
-    // contains a policy-omit candidate (or candidateDoc is omitted).
+    // Missing encryption ALWAYS fails closed when TENANT_DATA_ENCRYPTION is enabled — even when
+    // candidateDoc has no enum/metadata policy-omit candidates — because encrypted PII base
+    // columns must be resolved for 2-domain HKDF key selection (#11995).
     expect(
       await resolveEncryptedFieldsForTokenPolicy({
         entityType: 'customers:customer_entity',
@@ -153,16 +155,31 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
         encryptedCustomFields: new Set(['secret_code']),
       }),
     ).toBeNull()
+    expect(
+      await resolveEncryptedFieldsForTokenPolicy({
+        entityType: 'customers:customer_entity',
+        tenantId: TENANT_ID,
+        encryptedCustomFields: new Set(['secret_code']),
+        candidateDoc: { display_name: 'Ada Lovelace' },
+      }),
+    ).toBeNull()
 
-    // When candidateDoc has no policy-omit candidates, missing encryption does not need to fail closed,
-    // and custom fields marked encrypted are normalized to `cf:<key>`.
-    const resolved = await resolveEncryptedFieldsForTokenPolicy({
+    // With an encryption service and NO enum/meta columns in candidateDoc, getEncryptedFieldNames
+    // MUST still be called (no candidateDoc short-circuit) so PII base columns get the encrypted domain.
+    const piiEncryption = {
+      getEncryptedFieldNames: jest.fn(async () => ['display_name', 'primaryEmail']),
+    }
+    const resolvedWithPiiDoc = await resolveEncryptedFieldsForTokenPolicy({
       entityType: 'customers:customer_entity',
       tenantId: TENANT_ID,
+      encryption: piiEncryption,
       encryptedCustomFields: new Set(['secret_code']),
-      candidateDoc: { display_name: 'Ada Lovelace' },
+      candidateDoc: { display_name: 'Ada Lovelace', primary_email: 'ada@example.com' },
     })
-    expect(resolved?.has('cf:secret_code')).toBe(true)
+    expect(piiEncryption.getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    expect(resolvedWithPiiDoc?.has('display_name')).toBe(true)
+    expect(resolvedWithPiiDoc?.has('primary_email')).toBe(true)
+    expect(resolvedWithPiiDoc?.has('cf:secret_code')).toBe(true)
 
     // When TENANT_DATA_ENCRYPTION is explicitly disabled, missing encryption returns the Set instead of null.
     process.env.TENANT_DATA_ENCRYPTION = 'false'
@@ -272,39 +289,102 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
     expect(rows).toEqual([])
   })
 
-  it('builds compact int8 HMAC rows with key_version and skips non-UUID recordIds', async () => {
+  it('builds compact int8 HMAC rows with 2-domain HKDF separation, key_version, and skips non-UUID recordIds', async () => {
     expect(isSearchTokenUuid(RECORD_UUID)).toBe(true)
     expect(isSearchTokenUuid('not-a-uuid')).toBe(false)
 
-    const key = await resolveSearchTokenWriteKey({ tenantId: null }, { env: process.env })
-    expect(key).not.toBeNull()
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: null }, { env: process.env })
+    expect(keySet).not.toBeNull()
+    expect(keySet.plaintext.keyVersion).toBe(keySet.encrypted.keyVersion)
+    expect(keySet.plaintext.key.equals(keySet.encrypted.key)).toBe(false)
 
-    const fieldIds = new Map<string, number>([['display_name', 7]])
+    const fieldIds = new Map<string, number>([
+      ['display_name', 7],
+      ['primary_email', 8],
+      ['cf:private_note', 9],
+      ['cf:public_note', 10],
+    ])
     const compactRows = buildCompactSearchTokenRows(
       {
         entityType: 'customers:customer_entity',
         recordId: RECORD_UUID,
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
-        doc: { display_name: 'Əli' },
+        doc: {
+          display_name: 'Əli',
+          primary_email: 'Əli',
+          'cf:private_note': 'Əli',
+          'cf:public_note': 'Əli',
+        },
+        encryptedFields: new Set(['primaryEmail', 'CF:private_note']),
         guardCiphertext: false,
       },
-      key,
+      keySet,
       3,
       fieldIds,
     )
 
     expect(compactRows.length).toBeGreaterThan(0)
-    const expected = hashSearchToken('eli', key)
+    const expectedPlain = hashSearchToken('eli', keySet.plaintext)
+    const expectedEncrypted = hashSearchToken('eli', keySet.encrypted)
+    expect(expectedPlain.hash).not.toBe(expectedEncrypted.hash)
+    expect(expectedPlain.keyVersion).toBe(expectedEncrypted.keyVersion)
+
     expect(compactRows).toContainEqual({
       entity_type: 3,
       entity_id: RECORD_UUID,
       organization_id: ORG_ID,
       tenant_id: TENANT_ID,
       field: 7,
-      token_hash: expected.hash,
-      key_version: expected.keyVersion,
+      token_hash: expectedPlain.hash,
+      key_version: expectedPlain.keyVersion,
     })
+    expect(compactRows).toContainEqual({
+      entity_type: 3,
+      entity_id: RECORD_UUID,
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      field: 8,
+      token_hash: expectedEncrypted.hash,
+      key_version: expectedEncrypted.keyVersion,
+    })
+    expect(compactRows).toContainEqual({
+      entity_type: 3,
+      entity_id: RECORD_UUID,
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      field: 9,
+      token_hash: expectedEncrypted.hash,
+      key_version: expectedEncrypted.keyVersion,
+    })
+    expect(compactRows).toContainEqual({
+      entity_type: 3,
+      entity_id: RECORD_UUID,
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      field: 10,
+      token_hash: expectedPlain.hash,
+      key_version: expectedPlain.keyVersion,
+    })
+
+    // Single plaintext SearchTokenKeyMaterial must refuse to hash encrypted-domain tokens.
+    const plaintextOnlyKey = await resolveSearchTokenWriteKey({ tenantId: null }, { env: process.env })
+    expect(() =>
+      buildCompactSearchTokenRows(
+        {
+          entityType: 'customers:customer_entity',
+          recordId: RECORD_UUID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          doc: { primary_email: 'ada@example.com' },
+          encryptedFields: new Set(['primary_email']),
+          guardCiphertext: false,
+        },
+        plaintextOnlyKey,
+        3,
+        fieldIds,
+      ),
+    ).toThrow(/SearchTokenKeySet/)
 
     const uppercaseUuid = '33333333-3333-4333-8333-33333333333A'
     const normalizedRows = buildCompactSearchTokenRows(
@@ -314,9 +394,10 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         doc: { display_name: 'Ada' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
       },
-      key,
+      keySet,
       3,
       fieldIds,
     )
@@ -330,13 +411,127 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         doc: { display_name: 'Ada' },
+        encryptedFields: new Set(),
         guardCiphertext: false,
       },
-      key,
+      keySet,
       3,
       fieldIds,
     )
     expect(skippedNonUuid).toEqual([])
+  })
+
+  it('tags NormalizedSearchToken domain using encryptedFields and fails closed on null/undefined encryptedFields in compact writes (#11995)', async () => {
+    const tagged = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_entity',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc: {
+        display_name: 'Ada',
+        primary_email: 'ada@example.com',
+        'cf:privateCode': 'classified',
+        'cf:public_note': 'visible',
+      },
+      encryptedFields: new Set(['primaryEmail', 'cf:private_code']),
+      guardCiphertext: false,
+    })
+
+    expect(tagged.filter((t) => t.field === 'display_name').every((t) => t.domain === 'plaintext')).toBe(true)
+    expect(tagged.filter((t) => t.field === 'primary_email').every((t) => t.domain === 'encrypted')).toBe(true)
+    expect(tagged.filter((t) => t.field === 'cf:privateCode').length).toBeGreaterThan(0)
+    expect(tagged.filter((t) => t.field === 'cf:privateCode').every((t) => t.domain === 'encrypted')).toBe(true)
+    expect(tagged.filter((t) => t.field === 'cf:public_note').every((t) => t.domain === 'plaintext')).toBe(true)
+
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: null }, { env: process.env })
+    const fieldIds = new Map<string, number>([['display_name', 7]])
+
+    for (const missingEncryptedFields of [null, undefined] as const) {
+      let caughtSync: unknown
+      try {
+        buildCompactSearchTokenRows(
+          {
+            entityType: 'customers:customer_entity',
+            recordId: RECORD_UUID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            doc: { display_name: 'Ada' },
+            encryptedFields: missingEncryptedFields,
+            guardCiphertext: false,
+          },
+          keySet,
+          3,
+          fieldIds,
+        )
+      } catch (err) {
+        caughtSync = err
+      }
+      expect(isEncryptionUnavailableError(caughtSync)).toBe(true)
+      expect((caughtSync as Error).message).toBe('api.errors.serviceUnavailable')
+    }
+
+    // Compact/shadow write via replaceSearchTokensForRecord throws BEFORE any DELETE/INSERT or transaction.
+    const deleteCalled = jest.fn()
+    const insertCalled = jest.fn()
+    const txCalled = jest.fn()
+    const fakeDb = {
+      deleteFrom: () => {
+        deleteCalled()
+        throw new Error('should never delete')
+      },
+      insertInto: () => {
+        insertCalled()
+        throw new Error('should never insert')
+      },
+      transaction: () => {
+        txCalled()
+        throw new Error('should never open tx')
+      },
+    } as any
+
+    setSearchTokenStorageModeForTests('compact_v2')
+    try {
+      for (const missingEncryptedFields of [null, undefined] as const) {
+        let caughtAsync: unknown
+        try {
+          await replaceSearchTokensForRecord(fakeDb, {
+            entityType: 'customers:customer_entity',
+            recordId: RECORD_UUID,
+            tenantId: TENANT_ID,
+            organizationId: ORG_ID,
+            doc: { display_name: 'Sensitive PII' },
+            encryptedFields: missingEncryptedFields,
+            guardCiphertext: false,
+          })
+        } catch (err) {
+          caughtAsync = err
+        }
+        expect(isEncryptionUnavailableError(caughtAsync)).toBe(true)
+        expect(String((caughtAsync as Error).message)).not.toContain('Sensitive PII')
+      }
+      expect(deleteCalled).not.toHaveBeenCalled()
+      expect(insertCalled).not.toHaveBeenCalled()
+      expect(txCalled).not.toHaveBeenCalled()
+    } finally {
+      setSearchTokenStorageModeForTests(null)
+    }
+
+    // When TENANT_DATA_ENCRYPTION=false, undefined encryptedFields does NOT throw in buildCompactSearchTokenRows.
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const disabledRows = buildCompactSearchTokenRows(
+      {
+        entityType: 'customers:customer_entity',
+        recordId: RECORD_UUID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        doc: { display_name: 'Ada' },
+        guardCiphertext: false,
+      },
+      keySet,
+      3,
+      fieldIds,
+    )
+    expect(disabledRows.length).toBeGreaterThan(0)
   })
 
   it('acquires batch shadow advisory locks in a single hash-ordered SQL query and returns early on empty input', async () => {
@@ -401,6 +596,7 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
           tenantId: TENANT_ID,
           organizationId: ORG_ID,
           doc: { display_name: 'Confidential Person' },
+          encryptedFields: new Set(['display_name']),
           keyDeps: {
             kmsService: {
               isConfigured: () => true,

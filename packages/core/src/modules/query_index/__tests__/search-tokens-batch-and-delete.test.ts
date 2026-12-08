@@ -1,4 +1,5 @@
 import type { Kysely } from 'kysely'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { setSearchTokenStorageModeForTests, type SearchTokenStorageMode } from '@open-mercato/shared/lib/search/storageMode'
 import { deleteSearchTokensForRecord, replaceSearchTokensForBatch } from '../lib/search-tokens'
@@ -228,8 +229,8 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     const store = createDualModeStore('compact_v2')
 
     await replaceSearchTokensForBatch(store.db, [
-      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, guardCiphertext: false },
-      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget' }, guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, encryptedFields: new Set(), guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget' }, encryptedFields: new Set(), guardCiphertext: false },
     ])
     expect(store.tables.search_tokens.some((r) => r.entity_id === RECORD_A)).toBe(true)
     expect(store.tables.search_tokens.some((r) => r.entity_id === RECORD_B)).toBe(true)
@@ -239,8 +240,8 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
 
     // Mixed batch: RECORD_A unchanged (has tokens), RECORD_B cleared (0 tokens).
     await replaceSearchTokensForBatch(store.db, [
-      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, guardCiphertext: false },
-      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, encryptedFields: new Set(), guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, encryptedFields: new Set(), guardCiphertext: false },
     ])
 
     // Both RECORD_A and RECORD_B must have been shadow-locked.
@@ -257,15 +258,15 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     const store = createDualModeStore('legacy_v1_with_shadow')
 
     await replaceSearchTokensForBatch(store.db, [
-      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, guardCiphertext: false },
-      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget' }, guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget' }, encryptedFields: new Set(), guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget' }, encryptedFields: new Set(), guardCiphertext: false },
     ])
     expect(store.tables.search_tokens_v2.some((r) => r.entity_id === RECORD_B)).toBe(true)
 
     store.lockCalls.length = 0
     await replaceSearchTokensForBatch(store.db, [
-      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, guardCiphertext: false },
-      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, encryptedFields: new Set(), guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, encryptedFields: new Set(), guardCiphertext: false },
     ])
 
     const lockedKeys = store.lockCalls.flatMap((c) => c.keys)
@@ -280,8 +281,8 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
 
     // Seed both records with `title` and `l10n:pl:title`.
     await replaceSearchTokensForBatch(store.db, [
-      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget', 'l10n:pl:title': 'alfa polski' }, guardCiphertext: false },
-      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget', 'l10n:pl:title': 'beta polski' }, guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'alpha widget', 'l10n:pl:title': 'alfa polski' }, encryptedFields: new Set(), guardCiphertext: false },
+      { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'beta gadget', 'l10n:pl:title': 'beta polski' }, encryptedFields: new Set(), guardCiphertext: false },
     ])
     const titleFieldId = store.fields.get('title')!
     const l10nFieldId = store.fields.get('l10n:pl:title')!
@@ -292,8 +293,8 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     await replaceSearchTokensForBatch(
       store.db,
       [
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, guardCiphertext: false },
-        { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, encryptedFields: new Set(), guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, encryptedFields: new Set(), guardCiphertext: false },
       ],
       { scopeDeleteToDocFields: true },
     )
@@ -307,8 +308,8 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     await replaceSearchTokensForBatch(
       store.db,
       [
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, guardCiphertext: false },
-        { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'gamma widget' }, encryptedFields: new Set(), guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, encryptedFields: new Set(), guardCiphertext: false },
       ],
       { scopeDeleteToDocFields: true },
     )
@@ -318,7 +319,7 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     await replaceSearchTokensForBatch(
       store.db,
       [
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { never_indexed: '' }, guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { never_indexed: '' }, encryptedFields: new Set(), guardCiphertext: false },
       ],
       { scopeDeleteToDocFields: true },
     )
@@ -329,7 +330,7 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     await replaceSearchTokensForBatch(
       store.db,
       [
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, encryptedFields: new Set(), guardCiphertext: false },
       ],
       { scopeDeleteToDocFields: true },
     )
@@ -343,9 +344,9 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
       const store = createDualModeStore(mode)
 
       await replaceSearchTokensForBatch(store.db, [
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'org one' }, guardCiphertext: false },
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_2, doc: { title: 'org two' }, guardCiphertext: false },
-        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_2, organizationId: ORG_1, doc: { title: 'other tenant' }, guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'org one' }, encryptedFields: new Set(), guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_2, doc: { title: 'org two' }, encryptedFields: new Set(), guardCiphertext: false },
+        { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_2, organizationId: ORG_1, doc: { title: 'other tenant' }, encryptedFields: new Set(), guardCiphertext: false },
       ])
 
       const activeTables = mode === 'legacy_v1_with_shadow'
@@ -411,5 +412,30 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
     expect(
       store.tables.search_tokens.some((r) => r.entity_type === ENTITY_ORDER && r.tenant_id === TENANT_2 && r.organization_id === ORG_2),
     ).toBe(true)
+  })
+
+  it('fails closed BEFORE any DELETE/INSERT in compact_v2 batch when any payload has null or undefined encryptedFields (#11995)', async () => {
+    const store = createDualModeStore('compact_v2')
+    await replaceSearchTokensForBatch(store.db, [
+      { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'existing alpha' }, encryptedFields: new Set(), guardCiphertext: false },
+    ])
+    const rowsBefore = [...store.tables.search_tokens]
+    expect(rowsBefore.length).toBeGreaterThan(0)
+
+    store.deleteCalls.length = 0
+    for (const missing of [null, undefined] as const) {
+      let caught: unknown
+      try {
+        await replaceSearchTokensForBatch(store.db, [
+          { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'updated' }, encryptedFields: new Set(), guardCiphertext: false },
+          { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'sensitive' }, encryptedFields: missing, guardCiphertext: false },
+        ])
+      } catch (err) {
+        caught = err
+      }
+      expect(isEncryptionUnavailableError(caught)).toBe(true)
+    }
+    expect(store.deleteCalls).toEqual([])
+    expect(store.tables.search_tokens).toEqual(rowsBefore)
   })
 })
