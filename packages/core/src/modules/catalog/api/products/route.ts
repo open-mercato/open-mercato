@@ -136,6 +136,197 @@ type ProductListItem = Record<string, unknown> & {
   omnibus?: OmnibusBlock;
 };
 
+async function waitForProductReads<const Reads extends readonly unknown[]>(reads: Reads) {
+  try {
+    return await Promise.all(reads);
+  } catch (error) {
+    // The request owns the database scope until every started read settles.
+    await Promise.allSettled(reads);
+    throw error;
+  }
+}
+
+async function loadProductDecorationReads(
+  em: EntityManager,
+  transactional: boolean,
+  productIds: string[],
+  ctx: CrudCtx,
+  requestQuantityUnitKey: string | null,
+) {
+  // Keep dependent catalog reads on one identity map and avoid concurrent hydration on a fork.
+  const categoryEm = transactional ? em : em.fork();
+  const lookupEm = transactional ? em : em.fork();
+  const scope = {
+    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+    tenantId: ctx.auth?.tenantId ?? null,
+  };
+
+  const readOffers = async () =>
+    findWithDecryption(
+      em,
+      CatalogOffer,
+      { product: { $in: productIds }, deletedAt: null, ...scope },
+      { orderBy: { createdAt: "asc" } },
+      scope,
+    );
+
+  const readChannels = async (offers: CatalogOffer[]) => {
+    const channelIds = Array.from(
+      new Set(
+        offers
+          .map((offer) => offer.channelId)
+          .filter(
+            (id): id is string => typeof id === "string" && id.length > 0,
+          ),
+      ),
+    );
+    if (channelIds.length && isSalesModuleAvailable(lookupEm, SalesChannel)) {
+      const scopedChannelsWhere = buildScopedWhere(
+        { id: { $in: channelIds } },
+        {
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+          organizationIds: Array.isArray(ctx.organizationIds)
+            ? ctx.organizationIds
+            : undefined,
+          tenantId: ctx.auth?.tenantId ?? null,
+        },
+      );
+      return findWithDecryption(lookupEm, SalesChannel, scopedChannelsWhere, {
+        fields: ["id", "name", "code"],
+      });
+    }
+    return [];
+  };
+
+  const readCategoryAssignments = async () =>
+    findWithDecryption(
+      categoryEm,
+      CatalogProductCategoryAssignment,
+      { product: { $in: productIds }, ...scope },
+      { populate: ["category"], orderBy: { position: "asc" } },
+      scope,
+    );
+
+  const readParentCategories = async (categoryAssignments: CatalogProductCategoryAssignment[]) => {
+    const parentIds = new Set<string>();
+    for (const assignment of categoryAssignments) {
+      const category =
+        typeof assignment.category === "string"
+          ? null
+          : (assignment.category ?? null);
+      if (!category) continue;
+      const parentId = category.parentId ?? null;
+      if (parentId) parentIds.add(parentId);
+    }
+    return parentIds.size
+      ? findWithDecryption(
+          categoryEm,
+          CatalogProductCategory,
+          { id: { $in: Array.from(parentIds) }, ...scope },
+          { fields: ["id", "name"] },
+          scope,
+        )
+      : [];
+  };
+
+  const readTagAssignments = async () =>
+    findWithDecryption(
+      lookupEm,
+      CatalogProductTagAssignment,
+      { product: { $in: productIds } },
+      { populate: ["tag"] },
+      {
+        tenantId: ctx.auth?.tenantId ?? null,
+        organizationId: ctx.auth?.orgId ?? null,
+      },
+    );
+
+  const readVariantToProduct = async () => {
+    const variants = await findWithDecryption(
+      em,
+      CatalogProductVariant,
+      { product: { $in: productIds }, deletedAt: null, ...scope },
+      { fields: ["id", "product"] },
+      scope,
+    );
+    const variantToProduct = new Map<string, string>();
+    for (const variant of variants) {
+      const productId =
+        typeof variant.product === "string"
+          ? variant.product
+          : (variant.product?.id ?? null);
+      if (!productId) continue;
+      variantToProduct.set(variant.id, productId);
+    }
+    return variantToProduct;
+  };
+
+  const readPrices = async (variantToProduct: Map<string, string>) => {
+    const variantIds = Array.from(variantToProduct.keys());
+    const priceWhere =
+      variantIds.length > 0
+        ? {
+            $or: [
+              { product: { $in: productIds } },
+              { variant: { $in: variantIds } },
+            ],
+          }
+        : { product: { $in: productIds } };
+    return findWithDecryption<CatalogProductPrice>(
+      em,
+      CatalogProductPrice,
+      { ...priceWhere, ...scope },
+      { populate: ["offer", "variant", "product", "priceKind"] },
+      scope,
+    );
+  };
+
+  const readConversions = async () => {
+    if (!requestQuantityUnitKey || !scope.organizationId || !scope.tenantId) return [];
+    return findWithDecryption(
+      lookupEm,
+      CatalogProductUnitConversion,
+      {
+        product: { $in: productIds },
+        ...scope,
+        deletedAt: null,
+        isActive: true,
+      },
+      { fields: ["id", "product", "unitCode", "toBaseFactor"] },
+      scope,
+    );
+  };
+
+  if (transactional) {
+    // A transaction binds all reads to the same connection. Keep their original order.
+    const offers = await readOffers();
+    const channels = await readChannels(offers);
+    const categoryAssignments = await readCategoryAssignments();
+    const parentCategories = await readParentCategories(categoryAssignments);
+    const tagAssignments = await readTagAssignments();
+    const variantToProduct = await readVariantToProduct();
+    const priceRows = await readPrices(variantToProduct);
+    const conversionRows = await readConversions();
+    return { offers, channels, categoryAssignments, parentCategories, tagAssignments, variantToProduct, priceRows, conversionRows };
+  }
+
+  const [offers, categoryAssignments, tagAssignments] = await waitForProductReads([
+    readOffers(),
+    readCategoryAssignments(),
+    readTagAssignments(),
+  ]);
+  const [channels, parentCategories, variantToProduct] = await waitForProductReads([
+    readChannels(offers),
+    readParentCategories(categoryAssignments),
+    readVariantToProduct(),
+  ]);
+  const [priceRows, conversionRows] = await waitForProductReads([
+    readPrices(variantToProduct),
+    readConversions(),
+  ]);
+  return { offers, channels, categoryAssignments, parentCategories, tagAssignments, variantToProduct, priceRows, conversionRows };
+}
+
 async function decorateProductsAfterList(
   payload: { items?: ProductListItem[] },
   ctx: CrudCtx & { query: ProductsQuery },
@@ -147,51 +338,30 @@ async function decorateProductsAfterList(
     .filter((id): id is string => !!id);
   if (!productIds.length) return;
   try {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const scope = {
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-    };
-    const offers = await findWithDecryption(
-      em,
-      CatalogOffer,
-      { product: { $in: productIds }, deletedAt: null, ...scope },
-      { orderBy: { createdAt: "asc" } },
-      scope,
-    );
-    const channelIds = Array.from(
-      new Set(
-        offers
-          .map((offer) => offer.channelId)
-          .filter(
-            (id): id is string => typeof id === "string" && id.length > 0,
-          ),
-      ),
-    );
+    const requestEm = ctx.container.resolve<EntityManager>("em");
+    const transactional = requestEm.isInTransaction();
+    const em = requestEm.fork({ keepTransactionContext: transactional });
+    const requestQuantityUnitKey = toUnitLookupKey(ctx.query.quantityUnit);
+    const {
+      offers,
+      channels,
+      categoryAssignments,
+      parentCategories,
+      tagAssignments,
+      variantToProduct,
+      priceRows,
+      conversionRows,
+    } = await loadProductDecorationReads(em, transactional, productIds, ctx, requestQuantityUnitKey);
+
     const channelLookup = new Map<
       string,
       { name?: string | null; code?: string | null }
     >();
-    if (channelIds.length && isSalesModuleAvailable(em, SalesChannel)) {
-      const scopedChannelsWhere = buildScopedWhere(
-        { id: { $in: channelIds } },
-        {
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
-          organizationIds: Array.isArray(ctx.organizationIds)
-            ? ctx.organizationIds
-            : undefined,
-          tenantId: ctx.auth?.tenantId ?? null,
-        },
-      );
-      const channels = await findWithDecryption(em, SalesChannel, scopedChannelsWhere, {
-        fields: ["id", "name", "code"],
+    for (const channel of channels) {
+      channelLookup.set(channel.id, {
+        name: channel.name,
+        code: channel.code ?? null,
       });
-      for (const channel of channels) {
-        channelLookup.set(channel.id, {
-          name: channel.name,
-          code: channel.code ?? null,
-        });
-      }
     }
     const offersByProduct = new Map<string, Array<Record<string, unknown>>>();
     for (const offer of offers) {
@@ -221,32 +391,6 @@ async function decorateProductsAfterList(
       offersByProduct.set(productId, entry);
     }
 
-    const categoryAssignments = await findWithDecryption(
-      em,
-      CatalogProductCategoryAssignment,
-      { product: { $in: productIds }, ...scope },
-      { populate: ["category"], orderBy: { position: "asc" } },
-      scope,
-    );
-    const parentIds = new Set<string>();
-    for (const assignment of categoryAssignments) {
-      const category =
-        typeof assignment.category === "string"
-          ? null
-          : (assignment.category ?? null);
-      if (!category) continue;
-      const parentId = category.parentId ?? null;
-      if (parentId) parentIds.add(parentId);
-    }
-    const parentCategories = parentIds.size
-      ? await findWithDecryption(
-          em,
-          CatalogProductCategory,
-          { id: { $in: Array.from(parentIds) }, ...scope },
-          { fields: ["id", "name"] },
-          scope,
-        )
-      : [];
     const parentNameById = new Map<string, string | null>();
     for (const parent of parentCategories) {
       parentNameById.set(parent.id, parent.name ?? null);
@@ -287,16 +431,6 @@ async function decorateProductsAfterList(
       categoriesByProduct.set(productId, bucket);
     }
 
-    const tagAssignments = await findWithDecryption(
-      em,
-      CatalogProductTagAssignment,
-      { product: { $in: productIds } },
-      { populate: ["tag"] },
-      {
-        tenantId: ctx.auth?.tenantId ?? null,
-        organizationId: ctx.auth?.orgId ?? null,
-      },
-    );
     const tagsByProduct = new Map<string, string[]>();
     for (const assignment of tagAssignments) {
       const productId =
@@ -317,39 +451,6 @@ async function decorateProductsAfterList(
       tagsByProduct.set(productId, bucket);
     }
 
-    const variants = await findWithDecryption(
-      em,
-      CatalogProductVariant,
-      { product: { $in: productIds }, deletedAt: null, ...scope },
-      { fields: ["id", "product"] },
-      scope,
-    );
-    const variantToProduct = new Map<string, string>();
-    for (const variant of variants) {
-      const productId =
-        typeof variant.product === "string"
-          ? variant.product
-          : (variant.product?.id ?? null);
-      if (!productId) continue;
-      variantToProduct.set(variant.id, productId);
-    }
-    const variantIds = Array.from(variantToProduct.keys());
-    const priceWhere =
-      variantIds.length > 0
-        ? {
-            $or: [
-              { product: { $in: productIds } },
-              { variant: { $in: variantIds } },
-            ],
-          }
-        : { product: { $in: productIds } };
-    const priceRows = await findWithDecryption<CatalogProductPrice>(
-      em,
-      CatalogProductPrice,
-      { ...priceWhere, ...scope },
-      { populate: ["offer", "variant", "product", "priceKind"] },
-      scope,
-    );
     const pricesByProduct = new Map<string, PriceRow[]>();
     for (const price of priceRows) {
       let productId: string | null = null;
@@ -369,46 +470,20 @@ async function decorateProductsAfterList(
       pricesByProduct.set(productId, entry);
     }
 
-    const requestQuantityUnitKey = toUnitLookupKey(
-      ctx.query.quantityUnit,
-    );
     const conversionsByProduct = new Map<string, Map<string, number>>();
-    const conversionOrganizationId =
-      ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null;
-    const conversionTenantId = ctx.auth?.tenantId ?? null;
-    if (
-      requestQuantityUnitKey &&
-      productIds.length &&
-      conversionOrganizationId &&
-      conversionTenantId
-    ) {
-      const conversionRows = await findWithDecryption(
-        em,
-        CatalogProductUnitConversion,
-        {
-          product: { $in: productIds },
-          organizationId: conversionOrganizationId,
-          tenantId: conversionTenantId,
-          deletedAt: null,
-          isActive: true,
-        },
-        { fields: ["id", "product", "unitCode", "toBaseFactor"] },
-        { organizationId: conversionOrganizationId, tenantId: conversionTenantId },
-      );
-      for (const row of conversionRows) {
-        const productId =
-          typeof row.product === "string"
-            ? row.product
-            : (row.product?.id ?? null);
-        const unitKey = toUnitLookupKey(row.unitCode);
-        const factor = Number(row.toBaseFactor);
-        if (!productId || !unitKey || !Number.isFinite(factor) || factor <= 0)
-          continue;
-        const bucket =
-          conversionsByProduct.get(productId) ?? new Map<string, number>();
-        bucket.set(unitKey, factor);
-        conversionsByProduct.set(productId, bucket);
-      }
+    for (const row of conversionRows) {
+      const productId =
+        typeof row.product === "string"
+          ? row.product
+          : (row.product?.id ?? null);
+      const unitKey = toUnitLookupKey(row.unitCode);
+      const factor = Number(row.toBaseFactor);
+      if (!productId || !unitKey || !Number.isFinite(factor) || factor <= 0)
+        continue;
+      const bucket =
+        conversionsByProduct.get(productId) ?? new Map<string, number>();
+      bucket.set(unitKey, factor);
+      conversionsByProduct.set(productId, bucket);
     }
 
     const channelFilterIds = parseIdList(ctx.query.channelIds);
