@@ -226,6 +226,73 @@ describe('GET /api/gateway_autopay/return', () => {
     expect(response.headers.get('Location')).toBe(CANCEL_URL)
   })
 
+  it('sends a still-pending payer to the success page, which reads the final status itself', async () => {
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'pending' })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(302)
+    expect(response.headers.get('Location')).toBe(SUCCESS_URL)
+  })
+
+  it('never redirects an unrecognized status: shows a not-confirmed page with a link back to the shop', async () => {
+    findMock.mockResolvedValue([makeTransaction()] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'unknown' })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    const html = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Location')).toBeNull()
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+    expect(html).toContain('Payment not confirmed yet')
+    expect(html).toContain(`<a href="${SUCCESS_URL}">Back to the shop</a>`)
+  })
+
+  it('tells a pending payer the payment is still in progress when no shop address was stored', async () => {
+    const transaction = makeTransaction()
+    transaction.gatewayMetadata.returnTargets = {}
+    findMock.mockResolvedValue([transaction] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'pending' })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    const html = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(html).toContain('Payment in progress')
+    expect(html).not.toContain('Payment status updated')
+    expect(html).not.toContain('<a ')
+  })
+
+  it('tells a failed payer the payment was not completed when no cancel address was stored', async () => {
+    const transaction = makeTransaction()
+    transaction.gatewayMetadata.returnTargets = { successUrl: SUCCESS_URL }
+    findMock.mockResolvedValue([transaction] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'failed' })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    const html = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Location')).toBeNull()
+    expect(html).toContain('Payment not completed')
+    expect(html).toContain(`<a href="${SUCCESS_URL}">Back to the shop</a>`)
+  })
+
+  it('keeps the settled page for a paid payer when no shop address was stored', async () => {
+    const transaction = makeTransaction()
+    transaction.gatewayMetadata.returnTargets = {}
+    findMock.mockResolvedValue([transaction] as never)
+    paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+    const html = await response.text()
+
+    expect(response.status).toBe(200)
+    expect(html).toContain('Payment status updated')
+  })
+
   it('rejects a return that is not signed with the tenant shared key, without any status call', async () => {
     findMock.mockResolvedValue([makeTransaction()] as never)
 
