@@ -25,6 +25,7 @@ export const KERNEL_EXCLUDED_CORE_DIRECTORIES: Readonly<Record<string, string>> 
   sales_invoices_gl_posting: 'Sales and ledger integration; its business-module dependencies are not part of the kernel.',
   wms_customers: 'Optional WMS connector for Customers; the kernel ships neither business module.',
   wms_sales: 'Optional WMS connector for Sales and Catalog; the kernel ships none of those business modules.',
+  journal_entry_line_dimensions: 'Ledger line dimensions; requires ledger, which is not part of the kernel.',
 }
 
 export const SEPARATE_BUSINESS_PACKAGES = [
