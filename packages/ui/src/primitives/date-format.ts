@@ -72,10 +72,10 @@ export function formatWithPublicDateFormat(date: Date, format: string, locale?: 
  * ISO stays the contract for machine-facing values — `toDateInputValue`, storage, serialization —
  * never for a label.
  *
- * A pattern is a deliberate operator pin: it wins over the locale's ordering, while month and
- * weekday tokens render in the formatting locale (the configured one, else the app locale) for
- * the locales with a bundled date-fns locale — `d MMM yyyy` gives `1 lip 2026` to a `pl` tenant.
- * Other locales fall back to English names on that path.
+ * A pattern is a deliberate operator pin: it wins over the locale's ordering, while localized
+ * tokens (months, weekdays, day periods, quarters, ordinals, and eras) render in the formatting
+ * locale (the configured one, else the app locale) — via the bundled `date-fns` locale when
+ * available, or via native `Intl` for every other BCP-47 locale without bundling extra locale data.
  */
 export function resolveDisplayDateFormat(settings: DisplaySettings = getActiveDateLocaleSettings()): string | null {
   return settings.dateFormat
@@ -339,36 +339,189 @@ function hourCycleOfPattern(pattern: string | null | undefined): Intl.DateTimeFo
   return undefined
 }
 
-const patternMonthFormatters = new Map<string, Intl.DateTimeFormat>()
+const patternLocaleCache = new Map<string, Locale>()
+const patternPartFormatters = new Map<string, Intl.DateTimeFormat>()
+const patternQuarterNames = new Map<string, string | null>()
+
+const BC_ERA_ANCHOR = (() => {
+  const date = new Date(Date.UTC(2000, 0, 1))
+  date.setUTCFullYear(-100)
+  return date
+})()
+const AD_ERA_ANCHOR = Date.UTC(2000, 0, 1)
+
+const DAY_PERIOD_HOURS: Record<string, number> = {
+  midnight: 0,
+  morning: 9,
+  noon: 12,
+  afternoon: 15,
+  evening: 19,
+  night: 23,
+}
+
+const DOTTED_ORDINAL_LANGUAGES = new Set([
+  'cs', 'da', 'de', 'et', 'fi', 'hr', 'hu', 'is', 'lv', 'nb', 'nn', 'no', 'pl', 'sk', 'sl', 'sr', 'tr',
+])
+
+function getCachedPatternFormatter(key: string, create: () => Intl.DateTimeFormat): Intl.DateTimeFormat {
+  const cached = patternPartFormatters.get(key)
+  if (cached) return cached
+  const formatter = create()
+  if (patternPartFormatters.size >= 256) patternPartFormatters.clear()
+  patternPartFormatters.set(key, formatter)
+  return formatter
+}
+
+function formatIntlPart(
+  key: string,
+  create: () => Intl.DateTimeFormat,
+  value: number | Date,
+  partType: Intl.DateTimeFormatPartTypes,
+): string | null {
+  try {
+    const formatter = getCachedPatternFormatter(key, create)
+    return formatter.formatToParts(value).find((part) => part.type === partType)?.value ?? null
+  } catch {
+    return null
+  }
+}
+
+function getQuarterFieldName(locale: string, style: 'short' | 'long'): string | null {
+  const key = `${locale}|${style}`
+  if (patternQuarterNames.has(key)) return patternQuarterNames.get(key) ?? null
+  let label: string | null = null
+  try {
+    if (typeof Intl.DisplayNames === 'function') {
+      label = new Intl.DisplayNames(locale, { type: 'dateTimeField', style }).of('quarter') ?? null
+    }
+  } catch {
+    label = null
+  }
+  if (patternQuarterNames.size >= 128) patternQuarterNames.clear()
+  patternQuarterNames.set(key, label)
+  return label
+}
+
+function localizeNonBundledOrdinal(
+  locale: string,
+  dirtyNumber: number,
+  options?: { unit?: string },
+): string {
+  const num = Number(dirtyNumber)
+  const base = locale.split('-')[0]?.toLowerCase() ?? ''
+  if (base === 'en') return enUS.localize.ordinalNumber(dirtyNumber, options as Parameters<typeof enUS.localize.ordinalNumber>[1])
+  if (base === 'fr') return num === 1 ? '1er' : `${num}e`
+  if (base === 'it' || base === 'pt' || base === 'es') return `${num}º`
+  if (base === 'nl') return `${num}e`
+  if (base === 'ru' || base === 'uk') {
+    if (options?.unit === 'date') return `${num}-е`
+    return `${num}-й`
+  }
+  if (base === 'ja' || base === 'zh') {
+    if (options?.unit === 'date') return `${num}日`
+    if (options?.unit === 'month') return `${num}月`
+    return `第${num}`
+  }
+  if (DOTTED_ORDINAL_LANGUAGES.has(base)) return `${num}.`
+  return String(num)
+}
+
+function toIntlWidth(width: string | undefined): 'narrow' | 'short' | 'long' {
+  if (width === 'narrow') return 'narrow'
+  if (width === 'short' || width === 'abbreviated') return 'short'
+  return 'long'
+}
 
 function resolvePatternLocale(locale: string | undefined): Locale | undefined {
   const bundled = resolveDateFnsLocale(locale)
   if (bundled || !locale) return bundled
 
-  return {
+  const cached = patternLocaleCache.get(locale)
+  if (cached) return cached
+
+  try {
+    if (!Intl.DateTimeFormat.supportedLocalesOf(locale).length) return enUS
+  } catch {
+    return enUS
+  }
+
+  const base = locale.split('-')[0]?.toLowerCase() ?? ''
+  const isCjk = base === 'ja' || base === 'zh' || base === 'ko'
+
+  const resolved: Locale = {
     ...enUS,
+    code: locale,
     localize: {
       ...enUS.localize,
+      ordinalNumber(dirtyNumber, options) {
+        return localizeNonBundledOrdinal(locale, dirtyNumber, options)
+      },
+      era(era, options) {
+        const width = toIntlWidth(options?.width)
+        const value = formatIntlPart(
+          `era|${locale}|${width}`,
+          () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', era: width }),
+          era === 0 ? BC_ERA_ANCHOR : AD_ERA_ANCHOR,
+          'era',
+        )
+        return value ?? enUS.localize.era(era, options)
+      },
+      quarter(quarter, options) {
+        if (options?.width === 'narrow') return String(quarter)
+        const style = options?.width === 'abbreviated' ? 'short' : 'long'
+        const label = getQuarterFieldName(locale, style)
+        if (!label) return String(quarter)
+        if (isCjk) return `第${quarter}${label}`
+        return `${localizeNonBundledOrdinal(locale, quarter, { unit: 'quarter' })} ${label}`
+      },
       month(month, options) {
-        const width = options?.width === 'narrow' ? 'narrow' : options?.width === 'abbreviated' ? 'short' : 'long'
+        const width = toIntlWidth(options?.width)
         const day = options?.context === 'formatting' ? 'numeric' : undefined
-        const key = `${locale}|${width}|${day ?? ''}`
-        try {
-          let formatter = patternMonthFormatters.get(key)
-          if (!formatter) {
-            if (!Intl.DateTimeFormat.supportedLocalesOf(locale).length) return enUS.localize.month(month, options)
-            formatter = new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', month: width, day })
-            if (patternMonthFormatters.size >= 128) patternMonthFormatters.clear()
-            patternMonthFormatters.set(key, formatter)
-          }
-          const parts = formatter.formatToParts(Date.UTC(2000, month, 1))
-          return parts.find((part) => part.type === 'month')?.value ?? enUS.localize.month(month, options)
-        } catch {
-          return enUS.localize.month(month, options)
+        const value = formatIntlPart(
+          `month|${locale}|${width}|${day ?? ''}`,
+          () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', month: width, day }),
+          Date.UTC(2000, month, 1),
+          'month',
+        )
+        return value ?? enUS.localize.month(month, options)
+      },
+      day(day, options) {
+        const width = toIntlWidth(options?.width)
+        const value = formatIntlPart(
+          `day|${locale}|${width}`,
+          () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', weekday: width }),
+          Date.UTC(2000, 0, 2 + day),
+          'weekday',
+        )
+        return value ?? enUS.localize.day(day, options)
+      },
+      dayPeriod(dayPeriod, options) {
+        if (dayPeriod === 'am' || dayPeriod === 'pm') {
+          const hour = dayPeriod === 'am' ? 9 : 21
+          const value = formatIntlPart(
+            `ampm|${locale}`,
+            () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', hour: 'numeric', hour12: true }),
+            Date.UTC(2000, 0, 1, hour, 0),
+            'dayPeriod',
+          )
+          return value ?? enUS.localize.dayPeriod(dayPeriod, options)
         }
+        const width = toIntlWidth(options?.width)
+        const hour = DAY_PERIOD_HOURS[dayPeriod] ?? 12
+        const value = formatIntlPart(
+          `dp|${locale}|${width}`,
+          () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', dayPeriod: width }),
+          Date.UTC(2000, 0, 1, hour, 0),
+          'dayPeriod',
+        )
+        return value ?? enUS.localize.dayPeriod(dayPeriod, options)
       },
     },
   }
+
+  if (patternLocaleCache.size >= 128) patternLocaleCache.clear()
+  patternLocaleCache.set(locale, resolved)
+  return resolved
 }
 
 function formatDisplay(
