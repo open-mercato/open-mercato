@@ -139,6 +139,8 @@ With an explicit driver a key-store outage fails protected writes instead of usi
 
 `@open-mercato/kms-driver-openbao` is an OSS driver backed by OpenBao Transit (`aes256-gcm96`, non-exportable) and KV v2 (`cas: 0` create-only wrapped DEK slots). Only Transit ciphertext (`vault:vN:...`) is stored in OpenBao KV v2, authenticated with a versioned scope context (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`).
 
+For the full step-by-step setup (OpenBao Transit + KV v2 provisioning, least-privilege ACL policy, Docker Compose replacement for Vault, token-file rotation, KEK rotation, Vault-to-OpenBao migration, and live QA scripts), see [Running OpenBao instead of Vault](./encryption-openbao.mdx).
+
 1. Install the package and add its registration to `src/providers/kms.ts`:
 
 ```ts
