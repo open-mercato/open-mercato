@@ -27,7 +27,11 @@ import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolic
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
-import { findEntityIdsBySearchTokensCompat, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import {
+  findEntityIdsBySearchTokensCompat,
+  type SearchTokenDatabase,
+  type SearchTokenScope,
+} from '@open-mercato/shared/lib/search/tokenLookup'
 import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import {
@@ -312,6 +316,12 @@ export async function GET(req: Request) {
   // hasOrganizationAccess(scope.organizationId, message.organizationId); scoping the
   // suggestions to the same org keeps a picked recipient able to open what they were sent.
   if (scopeToActiveOrganization) filters.push({ organizationId: auth.orgId ?? null })
+  const searchTokenOrganizationScope = resolveAuthorizedSearchTokenOrganizationScope({
+    effectiveOrganizationIds,
+    organizationId,
+    scopeToActiveOrganization,
+    activeOrganizationId: auth.orgId ?? null,
+  })
   const trimmedName = typeof name === 'string' ? name.trim() : ''
   if (trimmedName) {
     const searchPattern = `%${escapeLikePattern(trimmedName)}%`
@@ -321,7 +331,7 @@ export async function GET(req: Request) {
       em,
       E.auth.user,
       trimmedName,
-      nameTokenScope,
+      { tenantId: nameTokenScope, ...searchTokenOrganizationScope },
       'name',
       resolveSearchTokenKeyDepsFromContainer(container),
     )
@@ -366,7 +376,7 @@ export async function GET(req: Request) {
       em,
       E.auth.user,
       trimmedSearch,
-      tenantScope,
+      { tenantId: tenantScope, ...searchTokenOrganizationScope },
       undefined,
       resolveSearchTokenKeyDepsFromContainer(container),
     )
@@ -442,7 +452,7 @@ export async function GET(req: Request) {
     em,
     User,
     where,
-    { limit: pageSize, offset: (page - 1) * pageSize },
+    { limit: pageSize, offset: (page - 1) * pageSize, orderBy: { id: 'ASC' } },
     { tenantId: effectiveTenantId, organizationId: scopeOrganizationId },
   )
   const userIds = rows.map((u: any) => u.id)
@@ -584,11 +594,42 @@ export const DELETE = async (req: Request) => {
   return crud.DELETE(req)
 }
 
+function resolveAuthorizedSearchTokenOrganizationScope(params: {
+  effectiveOrganizationIds: string[] | null
+  organizationId: string | undefined
+  scopeToActiveOrganization: boolean | undefined
+  activeOrganizationId: string | null
+}): Pick<SearchTokenScope, 'organizationId' | 'organizationIds'> {
+  const { effectiveOrganizationIds, organizationId, scopeToActiveOrganization, activeOrganizationId } = params
+  let exactOrg: string | null | undefined
+  if (organizationId) {
+    exactOrg = organizationId
+  }
+  if (scopeToActiveOrganization) {
+    if (exactOrg !== undefined && exactOrg !== activeOrganizationId) {
+      return { organizationIds: [] }
+    }
+    exactOrg = activeOrganizationId
+  }
+  if (exactOrg !== undefined) {
+    if (effectiveOrganizationIds) {
+      if (exactOrg === null || !effectiveOrganizationIds.includes(exactOrg)) {
+        return { organizationIds: [] }
+      }
+    }
+    return { organizationId: exactOrg }
+  }
+  if (effectiveOrganizationIds) {
+    return { organizationIds: effectiveOrganizationIds }
+  }
+  return {}
+}
+
 async function findUserIdsBySearchTokens(
   em: EntityManager,
   entityType: string,
   search: string,
-  tenantScope: string | null | undefined,
+  scope: SearchTokenScope,
   field?: string,
   keyDeps?: SearchTokenKeyDeps,
 ): Promise<string[] | null> {
@@ -597,7 +638,7 @@ async function findUserIdsBySearchTokens(
     entityType,
     query: search,
     fields: field ? [field] : undefined,
-    scope: { tenantId: tenantScope },
+    scope,
     keyDeps,
   })
 }

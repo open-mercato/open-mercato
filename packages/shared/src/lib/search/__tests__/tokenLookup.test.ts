@@ -540,13 +540,38 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
     expect(unionQuery!.sql.toLowerCase()).not.toContain('"m"."id"::text = st.entity_id')
   })
 
-  it('supports superadmin cross-tenant lookup (tenantId === undefined) via VALUES + IS NULL arm bounded by OM_SEARCH_MAX_CROSS_TENANT_SCOPES', async () => {
-    const { db, executed } = createCompactCapturingDb((sqlText) => {
-      if (sqlText.includes('search_token_entity_types')) return [{ id: 3, name: 'auth:user' }]
-      if (sqlText.toLowerCase().includes('select distinct tenant_id')) {
-        return [{ tenant_id: '00000000-0000-4000-8000-000000000010' }, { tenant_id: null }]
+  it('keyset-pages all non-null tenants with pageSize=2, queries null-tenant once, and deduplicates ids (single-source)', async () => {
+    const T1 = '00000000-0000-4000-8000-000000000001'
+    const T2 = '00000000-0000-4000-8000-000000000002'
+    const T3 = '00000000-0000-4000-8000-000000000003'
+    const T4 = '00000000-0000-4000-8000-000000000004'
+    const allTenants = [T1, T2, T3, T4]
+    const DUPLICATE_ID = '00000000-0000-4000-8000-0000000000aa'
+    const PAGE2_ID = '00000000-0000-4000-8000-0000000000bb'
+    const NULL_TENANT_ID = '00000000-0000-4000-8000-0000000000cc'
+
+    let unnestCall = 0
+    const { db, executed } = createCompactCapturingDb((sqlText, params) => {
+      const lower = sqlText.toLowerCase()
+      if (lower.includes('search_token_entity_types')) return [{ id: 3, name: 'auth:user' }]
+      if (lower.includes('select distinct tenant_id')) {
+        const limit = Number(params[params.length - 1])
+        const cursor = lower.includes('tenant_id >') ? String(params[params.length - 2]) : null
+        const remaining = cursor ? allTenants.filter((t) => t > cursor) : allTenants
+        return remaining.slice(0, limit).map((tenant_id) => ({ tenant_id }))
       }
-      return [{ entity_id: '00000000-0000-4000-8000-000000000099' }]
+      if (lower.includes('select 1') && lower.includes('tenant_id is null')) {
+        return [{ '?column?': 1 }]
+      }
+      if (lower.includes('unnest(')) {
+        unnestCall += 1
+        if (unnestCall === 1) return [{ entity_id: DUPLICATE_ID }]
+        return [{ entity_id: DUPLICATE_ID }, { entity_id: PAGE2_ID }]
+      }
+      if (lower.includes('st.tenant_id is null')) {
+        return [{ entity_id: DUPLICATE_ID }, { entity_id: NULL_TENANT_ID }]
+      }
+      return []
     })
 
     const res = await findEntityIdsBySearchTokens({
@@ -554,11 +579,174 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
       entityType: 'auth:user',
       query: 'admin',
       scope: { tenantId: undefined },
+      config: { ...resolveSearchConfig(), maxCrossTenantScopes: 2 },
     })
 
-    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000099'] })
-    const lookupQuery = executed.find((entry) => entry.sql.toLowerCase().includes('unnest('))
-    expect(lookupQuery).toBeDefined()
-    expect(lookupQuery!.sql.toLowerCase()).toContain('tenant_id is null')
+    expect(res).toEqual({
+      matched: true,
+      ids: [DUPLICATE_ID, PAGE2_ID, NULL_TENANT_ID],
+    })
+
+    const discoveryQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('select distinct tenant_id'))
+    expect(discoveryQueries).toHaveLength(3)
+    expect(discoveryQueries[0].sql.toLowerCase()).toContain('tenant_id is not null')
+    expect(discoveryQueries[0].sql.toLowerCase()).toContain('order by tenant_id asc')
+    expect(discoveryQueries[0].sql.toLowerCase()).not.toContain('tenant_id >')
+    expect(discoveryQueries[1].sql.toLowerCase()).toContain('tenant_id >')
+    expect(discoveryQueries[1].parameters).toContain(T2)
+    expect(discoveryQueries[2].parameters).toContain(T4)
+
+    const unnestQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('unnest('))
+    expect(unnestQueries).toHaveLength(2)
+    expect(unnestQueries[0].parameters[0]).toEqual([T1, T2])
+    expect(unnestQueries[1].parameters[0]).toEqual([T3, T4])
+
+    const nullProbes = executed.filter(
+      (entry) => entry.sql.toLowerCase().includes('select 1') && entry.sql.toLowerCase().includes('tenant_id is null'),
+    )
+    expect(nullProbes).toHaveLength(1)
+    const nullLookups = executed.filter((entry) => entry.sql.toLowerCase().includes('st.tenant_id is null'))
+    expect(nullLookups).toHaveLength(1)
+  })
+
+  it('keyset-pages all non-null tenants and queries null-tenant once for multi-source cross-tenant lookup', async () => {
+    const T1 = '00000000-0000-4000-8000-000000000001'
+    const T2 = '00000000-0000-4000-8000-000000000002'
+    const T3 = '00000000-0000-4000-8000-000000000003'
+    const allTenants = [T1, T2, T3]
+    const ID_1 = '00000000-0000-4000-8000-000000000101'
+    const ID_3 = '00000000-0000-4000-8000-000000000103'
+    const ID_NULL = '00000000-0000-4000-8000-000000000199'
+
+    let unnestCall = 0
+    const { db, executed } = createCompactCapturingDb((sqlText, params) => {
+      const lower = sqlText.toLowerCase()
+      if (lower.includes('search_token_entity_types')) {
+        return [
+          { id: 1, name: 'auth:user' },
+          { id: 2, name: 'auth:user_alias' },
+        ]
+      }
+      if (lower.includes('select distinct tenant_id')) {
+        const limit = Number(params[params.length - 1])
+        const cursor = lower.includes('tenant_id >') ? String(params[params.length - 2]) : null
+        const remaining = cursor ? allTenants.filter((t) => t > cursor) : allTenants
+        return remaining.slice(0, limit).map((tenant_id) => ({ tenant_id }))
+      }
+      if (lower.includes('select 1') && lower.includes('tenant_id is null')) {
+        return [{ '?column?': 1 }]
+      }
+      if (lower.includes('unnest(')) {
+        unnestCall += 1
+        return unnestCall === 1 ? [{ entity_id: ID_1 }] : [{ entity_id: ID_1 }, { entity_id: ID_3 }]
+      }
+      if (lower.includes('st.tenant_id is null')) {
+        return [{ entity_id: ID_NULL }, { entity_id: ID_3 }]
+      }
+      return []
+    })
+
+    const res = await findEntityIdsBySearchTokensAcrossSources({
+      db,
+      sources: [
+        { entityType: 'auth:user' },
+        {
+          entityType: 'auth:user_alias',
+          mapToEntityIds: { table: 'user_aliases', targetColumn: 'user_id' },
+        },
+      ],
+      query: 'alpha beta',
+      scope: { tenantId: undefined },
+      config: { ...resolveSearchConfig(), maxCrossTenantScopes: 2 },
+    })
+
+    expect(res).toEqual({ matched: true, ids: [ID_1, ID_3, ID_NULL] })
+
+    const discoveryQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('select distinct tenant_id'))
+    expect(discoveryQueries).toHaveLength(2)
+    expect(discoveryQueries[1].parameters).toContain(T2)
+
+    const unnestQueries = executed.filter((entry) => entry.sql.toLowerCase().includes('unnest('))
+    expect(unnestQueries).toHaveLength(2)
+    expect(unnestQueries[0].sql.toLowerCase()).toContain('group by combined.tenant_id, combined.resolved_entity_id')
+
+    const nullProbes = executed.filter(
+      (entry) => entry.sql.toLowerCase().includes('select 1') && entry.sql.toLowerCase().includes('tenant_id is null'),
+    )
+    expect(nullProbes).toHaveLength(1)
+    const nullLookups = executed.filter((entry) => entry.sql.toLowerCase().includes('st.tenant_id is null'))
+    expect(nullLookups).toHaveLength(1)
+  })
+
+  it('propagates key resolution errors fail-closed on a later keyset page (single-source and multi-source)', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const T1 = '00000000-0000-4000-8000-000000000001'
+    const T2 = '00000000-0000-4000-8000-000000000002'
+    const T3 = '00000000-0000-4000-8000-000000000003'
+    const allTenants = [T1, T2, T3]
+
+    const failingEncryptionService = {
+      isEnabled: () => true,
+      getReadDeks: jest.fn(async (tenantId: string) => {
+        if (tenantId === T3) {
+          throw new Error('KMS outage on page 2 tenant')
+        }
+        return [{ tenantId, key: Buffer.alloc(32, tenantId === T1 ? 1 : 2).toString('base64') }]
+      }),
+    }
+
+    const createDb = () =>
+      createCompactCapturingDb((sqlText, params) => {
+        const lower = sqlText.toLowerCase()
+        if (lower.includes('search_token_entity_types')) {
+          return [
+            { id: 1, name: 'auth:user' },
+            { id: 2, name: 'auth:user_alias' },
+          ]
+        }
+        if (lower.includes('select distinct tenant_id')) {
+          const limit = Number(params[params.length - 1])
+          const cursor = lower.includes('tenant_id >') ? String(params[params.length - 2]) : null
+          const remaining = cursor ? allTenants.filter((t) => t > cursor) : allTenants
+          return remaining.slice(0, limit).map((tenant_id) => ({ tenant_id }))
+        }
+        if (lower.includes('unnest(')) {
+          return [{ entity_id: '00000000-0000-4000-8000-000000000099' }]
+        }
+        return []
+      })
+
+    const single = createDb()
+    await expect(
+      findEntityIdsBySearchTokens({
+        db: single.db,
+        entityType: 'auth:user',
+        query: 'admin',
+        scope: { tenantId: undefined },
+        config: { ...resolveSearchConfig(), maxCrossTenantScopes: 2 },
+        keyDeps: { encryptionService: failingEncryptionService as never },
+      }),
+    ).rejects.toThrow()
+    expect(failingEncryptionService.getReadDeks).toHaveBeenCalledWith(T3)
+
+    failingEncryptionService.getReadDeks.mockClear()
+    const multi = createDb()
+    await expect(
+      findEntityIdsBySearchTokensAcrossSources({
+        db: multi.db,
+        sources: [
+          { entityType: 'auth:user' },
+          {
+            entityType: 'auth:user_alias',
+            mapToEntityIds: { table: 'user_aliases', targetColumn: 'user_id' },
+          },
+        ],
+        query: 'admin',
+        scope: { tenantId: undefined },
+        config: { ...resolveSearchConfig(), maxCrossTenantScopes: 2 },
+        keyDeps: { encryptionService: failingEncryptionService as never },
+      }),
+    ).rejects.toThrow()
+    expect(failingEncryptionService.getReadDeks).toHaveBeenCalledWith(T3)
   })
 })

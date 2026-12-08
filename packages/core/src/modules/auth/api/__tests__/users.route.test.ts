@@ -236,7 +236,7 @@ describe('GET /api/auth/users', () => {
       mockEm,
       User,
       expect.any(Object),
-      { limit: 20, offset: 20 },
+      { limit: 20, offset: 20, orderBy: { id: 'ASC' } },
       { tenantId, organizationId },
     )
     expect(storedUser.email).toBe('encrypted-email:v1')
@@ -765,6 +765,63 @@ describe('GET /api/auth/users', () => {
       { id: { $in: [matchedUserId] } },
     ]))
     expect(body.items).toHaveLength(1)
+  })
+
+  test('passes authorized organization scope (organizationIds / organizationId) into search_tokens lookups', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    const matchedUserId = '423e4567-e89b-12d3-a456-426614174011'
+    mockSearchTokenExecute.mockResolvedValueOnce([{ entity_id: matchedUserId }])
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: matchedUserId, email: 'org-scoped@example.com', name: 'Org Scoped', tenantId, organizationId: secondaryOrganizationId }],
+      1,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?search=orgscoped'))
+    expect(response.status).toBe(200)
+    expect(mockSearchTokenWhere).toHaveBeenCalledWith(
+      'organization_id',
+      'in',
+      [secondaryOrganizationId, descendantOrganizationId],
+    )
+
+    mockSearchTokenWhere.mockClear()
+    mockSearchTokenExecute.mockReset()
+    mockSearchTokenExecute.mockResolvedValueOnce([{ entity_id: matchedUserId }])
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: matchedUserId, email: 'org-scoped@example.com', name: 'Org Scoped', tenantId, organizationId: descendantOrganizationId }],
+      1,
+    ])
+
+    const narrowedResponse = await GET(makeRequest(`/api/auth/users?search=orgscoped&organizationId=${descendantOrganizationId}`))
+    expect(narrowedResponse.status).toBe(200)
+    expect(mockSearchTokenWhere).toHaveBeenCalledWith('organization_id', '=', descendantOrganizationId)
+
+    // Explicit organizationId outside effectiveOrganizationIds fails closed with zero search_tokens SQL
+    mockSelectFrom.mockClear()
+    mockSearchTokenWhere.mockClear()
+    mockSearchTokenExecute.mockReset()
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+
+    const disallowedResponse = await GET(makeRequest(`/api/auth/users?search=orgscoped&organizationId=${organizationId}`))
+    expect(disallowedResponse.status).toBe(200)
+    expect(await disallowedResponse.json()).toEqual({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
+    expect(mockSelectFrom).not.toHaveBeenCalled()
   })
 
   test('intersects search matches with an existing role-based id filter', async () => {

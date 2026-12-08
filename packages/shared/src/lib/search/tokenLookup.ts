@@ -1,5 +1,4 @@
 import { type Kysely, sql, type RawBuilder } from 'kysely'
-import { createLogger } from '../logger'
 import {
   resolveSearchConfig,
   resolveSearchMaxCrossTenantScopes,
@@ -24,8 +23,6 @@ import {
 } from './tokenKey'
 import { tokenizeQueryForField } from './tokenize'
 
-const logger = createLogger('search').child({ component: 'tokenLookup' })
-
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
 const AGGREGATE_SEARCH_FIELD = 'search_text'
 
@@ -44,7 +41,9 @@ export type SearchTokenDatabase = {
  * Tenant/organization scoping for a `search_tokens` lookup.
  *
  * `undefined` and `null` are NOT interchangeable:
- * - `undefined` performs a bounded cross-tenant superadmin lookup across active tenants (+ global rows).
+ * - `undefined` performs a complete keyset-paged cross-tenant superadmin lookup across all
+ *   authorized active tenants (in deterministic `tenant_id` pages sized by
+ *   `OM_SEARCH_MAX_CROSS_TENANT_SCOPES`) plus one authorized global (`tenant_id IS NULL`) pass.
  * - `null` emits `IS NULL` matching only globally scoped rows (hashed with the instance key).
  * - `organizationIds: []` (with `organizationId === undefined`) fails closed and returns empty matches.
  */
@@ -177,6 +176,77 @@ async function resolveCompactFieldFilterIds(
   return { mode: 'ids', ids }
 }
 
+async function fetchNextCrossTenantPage(params: {
+  db: Kysely<any>
+  entityTypePredicate: RawBuilder<boolean>
+  scope: SearchTokenScope | undefined
+  orgIds: string[] | null
+  cursor: string | null
+  pageSize: number
+}): Promise<string[]> {
+  const predicates: RawBuilder<boolean>[] = [
+    params.entityTypePredicate,
+    sql<boolean>`tenant_id is not null`,
+  ]
+  appendOrganizationPredicates(predicates, sql.ref('organization_id'), params.scope, params.orgIds)
+  if (params.cursor !== null) {
+    predicates.push(sql<boolean>`tenant_id > ${params.cursor}::uuid`)
+  }
+  const tenantRows = await sql<{ tenant_id: string | null }>`
+    select distinct tenant_id
+    from search_tokens
+    where ${sql.join(predicates, sql` and `)}
+    order by tenant_id asc
+    limit ${params.pageSize}
+  `.execute(params.db)
+
+  return tenantRows.rows
+    .map((row) => (typeof row.tenant_id === 'string' && row.tenant_id.length > 0 ? row.tenant_id : null))
+    .filter((id): id is string => id !== null)
+}
+
+async function hasAuthorizedNullTenantTokens(params: {
+  db: Kysely<any>
+  entityTypePredicate: RawBuilder<boolean>
+  scope: SearchTokenScope | undefined
+  orgIds: string[] | null
+}): Promise<boolean> {
+  const predicates: RawBuilder<boolean>[] = [
+    params.entityTypePredicate,
+    sql<boolean>`tenant_id is null`,
+  ]
+  appendOrganizationPredicates(predicates, sql.ref('organization_id'), params.scope, params.orgIds)
+  const probe = await sql`
+    select 1
+    from search_tokens
+    where ${sql.join(predicates, sql` and `)}
+    limit 1
+  `.execute(params.db)
+  return probe.rows.length > 0
+}
+
+async function buildCrossTenantUnnestVectors(
+  tenantIds: readonly string[],
+  tokens: readonly string[],
+  keyDeps: SearchTokenKeyDeps | undefined,
+): Promise<{ vTenantIds: string[]; vTokenHashes: string[]; vWordSlots: number[] }> {
+  const vTenantIds: string[] = []
+  const vTokenHashes: string[] = []
+  const vWordSlots: number[] = []
+  for (const tenantId of tenantIds) {
+    const readKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps)
+    const { hashesByWord } = hashSearchTokenCandidates(tokens, readKeys)
+    for (let wordSlot = 0; wordSlot < hashesByWord.length; wordSlot += 1) {
+      for (const hash of hashesByWord[wordSlot]) {
+        vTenantIds.push(tenantId)
+        vTokenHashes.push(hash)
+        vWordSlots.push(wordSlot)
+      }
+    }
+  }
+  return { vTenantIds, vTokenHashes, vWordSlots }
+}
+
 async function findCompactEntityIdsCrossTenant(params: {
   db: Kysely<any>
   entityType: string
@@ -187,33 +257,10 @@ async function findCompactEntityIdsCrossTenant(params: {
   config: SearchConfig
   keyDeps?: SearchTokenKeyDeps
 }): Promise<string[]> {
-  const maxScopes = resolveSearchMaxCrossTenantScopes(params.config)
-  const tenantRows = await sql<{ tenant_id: string | null }>`
-    select distinct tenant_id
-    from search_tokens
-    where entity_type = ${params.entityTypeId}
-    limit ${maxScopes + 1}
-  `.execute(params.db)
-
-  let distinctTenants = tenantRows.rows
-  if (distinctTenants.length > maxScopes) {
-    logger.warn('Cross-tenant search_tokens lookup truncated at OM_SEARCH_MAX_CROSS_TENANT_SCOPES', {
-      entityType: params.entityType,
-      maxScopes,
-    })
-    distinctTenants = distinctTenants.slice(0, maxScopes)
-  }
-  if (!distinctTenants.length) return []
-
-  const nonNullTenants: string[] = []
-  let hasNullTenant = false
-  for (const row of distinctTenants) {
-    if (row.tenant_id == null) hasNullTenant = true
-    else nonNullTenants.push(row.tenant_id)
-  }
-
+  const pageSize = resolveSearchMaxCrossTenantScopes(params.config)
+  const entityTypePredicate = sql<boolean>`entity_type = ${params.entityTypeId}`
   const orgIds = resolveOrganizationIds(params.scope)
-  const arms: RawBuilder<unknown>[] = []
+  const matchedIds = new Set<string>()
 
   const buildFieldPredicates = (): RawBuilder<boolean>[] => {
     if (params.fieldFilter.mode === 'all') return []
@@ -223,21 +270,23 @@ async function findCompactEntityIdsCrossTenant(params: {
     return [sql<boolean>`st.field = any(${sql.val(params.fieldFilter.ids)}::smallint[])`]
   }
 
-  if (nonNullTenants.length > 0) {
-    const vTenantIds: string[] = []
-    const vTokenHashes: string[] = []
-    const vWordSlots: number[] = []
-    for (const tenantId of nonNullTenants) {
-      const readKeys = await resolveSearchTokenReadKeys({ tenantId }, params.keyDeps)
-      const { hashesByWord } = hashSearchTokenCandidates(params.tokens, readKeys)
-      for (let wordSlot = 0; wordSlot < hashesByWord.length; wordSlot += 1) {
-        for (const hash of hashesByWord[wordSlot]) {
-          vTenantIds.push(tenantId)
-          vTokenHashes.push(hash)
-          vWordSlots.push(wordSlot)
-        }
-      }
-    }
+  let cursor: string | null = null
+  while (true) {
+    const pageTenants = await fetchNextCrossTenantPage({
+      db: params.db,
+      entityTypePredicate,
+      scope: params.scope,
+      orgIds,
+      cursor,
+      pageSize,
+    })
+    if (!pageTenants.length) break
+
+    const { vTenantIds, vTokenHashes, vWordSlots } = await buildCrossTenantUnnestVectors(
+      pageTenants,
+      params.tokens,
+      params.keyDeps,
+    )
 
     if (vTenantIds.length > 0) {
       const predicates: RawBuilder<boolean>[] = [
@@ -245,20 +294,51 @@ async function findCompactEntityIdsCrossTenant(params: {
         ...buildFieldPredicates(),
       ]
       appendOrganizationPredicates(predicates, sql.ref('st.organization_id'), params.scope, orgIds)
-      arms.push(sql`
-        select st.tenant_id, st.entity_id::text as entity_id, v.word_slot
-        from search_tokens st
-        inner join unnest(
-          ${sql.val(vTenantIds)}::uuid[],
-          ${sql.val(vTokenHashes)}::bigint[],
-          ${sql.val(vWordSlots)}::smallint[]
-        ) as v(tenant_id, token_hash, word_slot)
-          on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
-        where ${sql.join(predicates, sql` and `)}
-      `)
+      const pageSql = params.tokens.length === 1
+        ? sql<{ entity_id: unknown }>`
+            select distinct st.entity_id::text as entity_id
+            from search_tokens st
+            inner join unnest(
+              ${sql.val(vTenantIds)}::uuid[],
+              ${sql.val(vTokenHashes)}::bigint[],
+              ${sql.val(vWordSlots)}::smallint[]
+            ) as v(tenant_id, token_hash, word_slot)
+              on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
+            where ${sql.join(predicates, sql` and `)}
+          `
+        : sql<{ entity_id: unknown }>`
+            select distinct st.entity_id::text as entity_id
+            from search_tokens st
+            inner join unnest(
+              ${sql.val(vTenantIds)}::uuid[],
+              ${sql.val(vTokenHashes)}::bigint[],
+              ${sql.val(vWordSlots)}::smallint[]
+            ) as v(tenant_id, token_hash, word_slot)
+              on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
+            where ${sql.join(predicates, sql` and `)}
+            group by st.tenant_id, st.entity_id
+            having count(distinct v.word_slot) >= ${params.tokens.length}
+          `
+      const pageResult = await pageSql.execute(params.db)
+      for (const row of pageResult.rows) {
+        if (typeof row.entity_id === 'string' && row.entity_id.length > 0) {
+          matchedIds.add(row.entity_id)
+        }
+      }
     }
+
+    if (pageTenants.length < pageSize) break
+    const nextCursor = pageTenants[pageTenants.length - 1]
+    if (nextCursor === cursor) break
+    cursor = nextCursor
   }
 
+  const hasNullTenant = await hasAuthorizedNullTenantTokens({
+    db: params.db,
+    entityTypePredicate,
+    scope: params.scope,
+    orgIds,
+  })
   if (hasNullTenant) {
     const readKeys = await resolveSearchTokenReadKeys({ tenantId: null }, params.keyDeps)
     const { allHashes, hashesByWord } = hashSearchTokenCandidates(params.tokens, readKeys)
@@ -270,32 +350,30 @@ async function findCompactEntityIdsCrossTenant(params: {
         ...buildFieldPredicates(),
       ]
       appendOrganizationPredicates(predicates, sql.ref('st.organization_id'), params.scope, orgIds)
-      const wordSlotExpr = params.tokens.length === 1
-        ? sql<number>`0::smallint`
-        : buildCompactWordSlotCaseSql(sql.ref('st.token_hash'), hashesByWord)
-      arms.push(sql`
-        select st.tenant_id, st.entity_id::text as entity_id, (${wordSlotExpr})::smallint as word_slot
-        from search_tokens st
-        where ${sql.join(predicates, sql` and `)}
-      `)
+      const isMultiKey = readKeys.length > 1
+      const nullSql = params.tokens.length === 1
+        ? sql<{ entity_id: unknown }>`
+            select distinct st.entity_id::text as entity_id
+            from search_tokens st
+            where ${sql.join(predicates, sql` and `)}
+          `
+        : sql<{ entity_id: unknown }>`
+            select st.entity_id::text as entity_id
+            from search_tokens st
+            where ${sql.join(predicates, sql` and `)}
+            group by st.entity_id
+            having ${buildCompactMultiWordHavingSql(sql.ref('st.token_hash'), hashesByWord, isMultiKey)}
+          `
+      const nullResult = await nullSql.execute(params.db)
+      for (const row of nullResult.rows) {
+        if (typeof row.entity_id === 'string' && row.entity_id.length > 0) {
+          matchedIds.add(row.entity_id)
+        }
+      }
     }
   }
 
-  if (!arms.length) return []
-
-  const unionSql = sql.join(arms, sql` union all `)
-  const outerSql = params.tokens.length === 1
-    ? sql<{ entity_id: unknown }>`select distinct combined.entity_id from (${unionSql}) as combined`
-    : sql<{ entity_id: unknown }>`
-        select distinct combined.entity_id
-        from (${unionSql}) as combined
-        group by combined.tenant_id, combined.entity_id
-        having count(distinct combined.word_slot) >= ${params.tokens.length}
-      `
-  const result = await outerSql.execute(params.db)
-  return result.rows
-    .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-    .filter((id): id is string => typeof id === 'string' && id.length > 0)
+  return Array.from(matchedIds)
 }
 
 /**
@@ -589,53 +667,12 @@ export async function findEntityIdsBySearchTokensAcrossSources({
     if (!activeSources.length) return []
 
     if (scope?.tenantId === undefined) {
-      const maxScopes = resolveSearchMaxCrossTenantScopes(searchConfig)
+      const pageSize = resolveSearchMaxCrossTenantScopes(searchConfig)
       const activeEntityTypeIds = Array.from(new Set(activeSources.map((entry) => entry.entityTypeId)))
-      const tenantRows = await sql<{ tenant_id: string | null }>`
-        select distinct tenant_id
-        from search_tokens
-        where entity_type = any(${sql.val(activeEntityTypeIds)}::smallint[])
-        limit ${maxScopes + 1}
-      `.execute(db as Kysely<any>)
+      const entityTypePredicate = sql<boolean>`entity_type = any(${sql.val(activeEntityTypeIds)}::smallint[])`
+      const matchedIds = new Set<string>()
 
-      let distinctTenants = tenantRows.rows
-      if (distinctTenants.length > maxScopes) {
-        logger.warn('Cross-tenant multi-source search_tokens lookup truncated at OM_SEARCH_MAX_CROSS_TENANT_SCOPES', {
-          entityTypes: activeSources.map((entry) => entry.source.entityType),
-          maxScopes,
-        })
-        distinctTenants = distinctTenants.slice(0, maxScopes)
-      }
-      if (!distinctTenants.length) return []
-
-      const nonNullTenants: string[] = []
-      let hasNullTenant = false
-      for (const row of distinctTenants) {
-        if (row.tenant_id == null) hasNullTenant = true
-        else nonNullTenants.push(row.tenant_id)
-      }
-
-      const vTenantIds: string[] = []
-      const vTokenHashes: string[] = []
-      const vWordSlots: number[] = []
-      for (const tenantId of nonNullTenants) {
-        const tenantReadKeys = await resolveSearchTokenReadKeys({ tenantId }, keyDeps)
-        const { hashesByWord: tenantHashesByWord } = hashSearchTokenCandidates(tokens, tenantReadKeys)
-        for (let wordSlot = 0; wordSlot < tenantHashesByWord.length; wordSlot += 1) {
-          for (const hash of tenantHashesByWord[wordSlot]) {
-            vTenantIds.push(tenantId)
-            vTokenHashes.push(hash)
-            vWordSlots.push(wordSlot)
-          }
-        }
-      }
-
-      const nullTenantRead = hasNullTenant
-        ? hashSearchTokenCandidates(tokens, await resolveSearchTokenReadKeys({ tenantId: null }, keyDeps))
-        : null
-
-      const crossBranches: RawBuilder<unknown>[] = []
-      for (const { source, entityTypeId, fieldIds } of activeSources) {
+      const preparedSources = activeSources.map(({ source, entityTypeId, fieldIds }) => {
         const basePredicates: RawBuilder<boolean>[] = [sql<boolean>`st.entity_type = ${entityTypeId}`]
         if (fieldIds) {
           basePredicates.push(
@@ -659,24 +696,46 @@ export async function findEntityIdsBySearchTokensAcrossSources({
             }
           : null
 
+        return { basePredicates, mapped }
+      })
+
+      let cursor: string | null = null
+      while (true) {
+        const pageTenants = await fetchNextCrossTenantPage({
+          db: db as Kysely<any>,
+          entityTypePredicate,
+          scope,
+          orgIds,
+          cursor,
+          pageSize,
+        })
+        if (!pageTenants.length) break
+
+        const { vTenantIds, vTokenHashes, vWordSlots } = await buildCrossTenantUnnestVectors(
+          pageTenants,
+          tokens,
+          keyDeps,
+        )
+
         if (vTenantIds.length > 0) {
-          const predicates = [...basePredicates]
-          if (!mapped) {
-            crossBranches.push(sql`
-              select st.tenant_id, st.entity_id::text as resolved_entity_id, v.word_slot
-              from search_tokens st
-              inner join unnest(
-                ${sql.val(vTenantIds)}::uuid[],
-                ${sql.val(vTokenHashes)}::bigint[],
-                ${sql.val(vWordSlots)}::smallint[]
-              ) as v(tenant_id, token_hash, word_slot)
-                on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
-              where ${sql.join(predicates, sql` and `)}
-            `)
-          } else {
+          const pageBranches: RawBuilder<unknown>[] = preparedSources.map(({ basePredicates, mapped }) => {
+            const predicates = [...basePredicates]
+            if (!mapped) {
+              return sql`
+                select st.tenant_id, st.entity_id::text as resolved_entity_id, v.word_slot
+                from search_tokens st
+                inner join unnest(
+                  ${sql.val(vTenantIds)}::uuid[],
+                  ${sql.val(vTokenHashes)}::bigint[],
+                  ${sql.val(vWordSlots)}::smallint[]
+                ) as v(tenant_id, token_hash, word_slot)
+                  on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
+                where ${sql.join(predicates, sql` and `)}
+              `
+            }
             predicates.push(sql<boolean>`${sql.ref(`m.${mapped.tenantColumn}`)} = st.tenant_id`)
             appendOrganizationPredicates(predicates, sql.ref(`m.${mapped.organizationColumn}`), scope, orgIds)
-            crossBranches.push(sql`
+            return sql`
               select st.tenant_id, ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, v.word_slot
               from search_tokens st
               inner join unnest(
@@ -687,52 +746,87 @@ export async function findEntityIdsBySearchTokensAcrossSources({
                 on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
               inner join ${sql.table(mapped.table)} as m on ${sql.ref(`m.${mapped.sourceColumn}`)} = st.entity_id
               where ${sql.join(predicates, sql` and `)}
-            `)
+            `
+          })
+
+          const pageUnionSql = sql.join(pageBranches, sql` union all `)
+          const pageOuterSql = tokens.length === 1
+            ? sql<{ entity_id: unknown }>`select distinct combined.resolved_entity_id as entity_id from (${pageUnionSql}) as combined`
+            : sql<{ entity_id: unknown }>`
+                select distinct combined.resolved_entity_id as entity_id
+                from (${pageUnionSql}) as combined
+                group by combined.tenant_id, combined.resolved_entity_id
+                having count(distinct combined.word_slot) >= ${tokens.length}
+              `
+          const pageResult = await pageOuterSql.execute(db as Kysely<any>)
+          for (const row of pageResult.rows) {
+            if (typeof row.entity_id === 'string' && row.entity_id.length > 0) {
+              matchedIds.add(row.entity_id)
+            }
           }
         }
 
-        if (nullTenantRead && nullTenantRead.allHashes.length > 0) {
-          const predicates: RawBuilder<boolean>[] = [
-            sql<boolean>`st.tenant_id is null`,
-            sql<boolean>`st.token_hash = any(${sql.val(nullTenantRead.allHashes)}::bigint[])`,
-            ...basePredicates,
-          ]
-          const wordSlotExpr = tokens.length === 1
-            ? sql<number>`0::smallint`
-            : buildCompactWordSlotCaseSql(sql.ref('st.token_hash'), nullTenantRead.hashesByWord)
-          if (!mapped) {
-            crossBranches.push(sql`
-              select st.tenant_id, st.entity_id::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
-              from search_tokens st
-              where ${sql.join(predicates, sql` and `)}
-            `)
-          } else {
+        if (pageTenants.length < pageSize) break
+        const nextCursor = pageTenants[pageTenants.length - 1]
+        if (nextCursor === cursor) break
+        cursor = nextCursor
+      }
+
+      const hasNullTenant = await hasAuthorizedNullTenantTokens({
+        db: db as Kysely<any>,
+        entityTypePredicate,
+        scope,
+        orgIds,
+      })
+      if (hasNullTenant) {
+        const nullReadKeys = await resolveSearchTokenReadKeys({ tenantId: null }, keyDeps)
+        const nullTenantRead = hashSearchTokenCandidates(tokens, nullReadKeys)
+        if (nullTenantRead.allHashes.length > 0) {
+          const nullBranches: RawBuilder<unknown>[] = preparedSources.map(({ basePredicates, mapped }) => {
+            const predicates: RawBuilder<boolean>[] = [
+              sql<boolean>`st.tenant_id is null`,
+              sql<boolean>`st.token_hash = any(${sql.val(nullTenantRead.allHashes)}::bigint[])`,
+              ...basePredicates,
+            ]
+            const wordSlotExpr = tokens.length === 1
+              ? sql<number>`0::smallint`
+              : buildCompactWordSlotCaseSql(sql.ref('st.token_hash'), nullTenantRead.hashesByWord)
+            if (!mapped) {
+              return sql`
+                select st.entity_id::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
+                from search_tokens st
+                where ${sql.join(predicates, sql` and `)}
+              `
+            }
             predicates.push(sql<boolean>`${sql.ref(`m.${mapped.tenantColumn}`)} is null`)
             appendOrganizationPredicates(predicates, sql.ref(`m.${mapped.organizationColumn}`), scope, orgIds)
-            crossBranches.push(sql`
-              select st.tenant_id, ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
+            return sql`
+              select ${sql.ref(`m.${mapped.targetColumn}`)}::text as resolved_entity_id, (${wordSlotExpr})::smallint as word_slot
               from search_tokens st
               inner join ${sql.table(mapped.table)} as m on ${sql.ref(`m.${mapped.sourceColumn}`)} = st.entity_id
               where ${sql.join(predicates, sql` and `)}
-            `)
+            `
+          })
+
+          const nullUnionSql = sql.join(nullBranches, sql` union all `)
+          const nullOuterSql = tokens.length === 1
+            ? sql<{ entity_id: unknown }>`select distinct combined.resolved_entity_id as entity_id from (${nullUnionSql}) as combined`
+            : sql<{ entity_id: unknown }>`
+                select combined.resolved_entity_id as entity_id
+                from (${nullUnionSql}) as combined
+                group by combined.resolved_entity_id
+                having count(distinct combined.word_slot) >= ${tokens.length}
+              `
+          const nullResult = await nullOuterSql.execute(db as Kysely<any>)
+          for (const row of nullResult.rows) {
+            if (typeof row.entity_id === 'string' && row.entity_id.length > 0) {
+              matchedIds.add(row.entity_id)
+            }
           }
         }
       }
 
-      if (!crossBranches.length) return []
-      const crossUnionSql = sql.join(crossBranches, sql` union all `)
-      const crossOuterSql = tokens.length === 1
-        ? sql<{ entity_id: unknown }>`select distinct combined.resolved_entity_id as entity_id from (${crossUnionSql}) as combined`
-        : sql<{ entity_id: unknown }>`
-            select distinct combined.resolved_entity_id as entity_id
-            from (${crossUnionSql}) as combined
-            group by combined.tenant_id, combined.resolved_entity_id
-            having count(distinct combined.word_slot) >= ${tokens.length}
-          `
-      const crossResult = await crossOuterSql.execute(db as Kysely<any>)
-      return crossResult.rows
-        .map((row) => (typeof row.entity_id === 'string' ? row.entity_id : null))
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      return Array.from(matchedIds)
     }
 
     const readKeys = await resolveSearchTokenReadKeys({ tenantId: scope.tenantId }, keyDeps)

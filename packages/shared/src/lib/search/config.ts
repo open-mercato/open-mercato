@@ -99,8 +99,10 @@ export type SearchConfig = {
    */
   maxQueryTerms?: number
   /**
-   * Upper bound on distinct tenants expanded during superadmin cross-tenant token
-   * lookups (`scope.tenantId === undefined`, `OM_SEARCH_MAX_CROSS_TENANT_SCOPES`, default `500`).
+   * Keyset page size (maximum distinct tenant scopes queried per SQL batch) during complete
+   * superadmin cross-tenant token lookups (`scope.tenantId === undefined`,
+   * `OM_SEARCH_MAX_CROSS_TENANT_SCOPES`, default `500`). All authorized tenant pages are
+   * exhausted rather than truncated.
    */
   maxCrossTenantScopes?: number
 }
