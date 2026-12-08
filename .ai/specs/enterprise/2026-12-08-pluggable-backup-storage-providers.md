@@ -260,9 +260,9 @@ No breaking schema changes are required. `backup_runs` (introduced in PR #11884)
 **One additive column (nullable, zero backfill):**
 - `storage_provider_id` (`text`, nullable) on `backup_runs` — records the resolved `providerId` at run creation time.
 - **Legacy null-row & foreign-target handling:**
-  - If `run.storageProviderId` is `null` (pre-upgrade row) AND `run.storageTargetFingerprint` matches the currently configured legacy `open-mercato/s3` or `open-mercato/directory` fingerprint, the serializer derives that legacy provider ID; otherwise it marks `matchesActiveTarget: false` and displays `"Previous target"` with **no** misleading `--storage-provider` CLI restore command.
+  - Compute `matchesActiveTarget` from the fingerprints independently of `storageProviderId`. For a null provider ID (pre-upgrade row), derive a legacy ID only when the fingerprint matches the active legacy target. Display rows with a nonmatching fingerprint as `"Previous target"` and omit the restore command.
   - `GET /api/backups/status` computes `freshnessState` against completed runs matching the active `storageTargetFingerprint` (excluding foreign-target runs from freshness, and reporting an additive `foreignArchiveCount` when older-target archives remain in the ledger).
-  - Operator cleanup of stranded prior-target archives is documented via CLI (`OM_BACKUP_STORAGE_PROVIDER=<old-id> mercato-backup delete --artifact-id ...` or restoring the old provider env during a maintenance window).
+  - Use the maintenance procedure below to delete prior-target archives through the authenticated Backups API.
 
 **Target fingerprint canonicalization & backward compatibility:**
 - Built-in `open-mercato/directory` and `open-mercato/s3` (whether selected implicitly via legacy env vars or explicitly via `OM_BACKUP_STORAGE_PROVIDER`) MUST produce the **exact same** legacy fingerprint as PR #11884's `backupTargetFingerprint()` (`['directory', resolve(outputDir)]` / `['s3', bucket, region, endpoint, prefix, forcePathStyle]`).
@@ -272,6 +272,14 @@ No breaking schema changes are required. `backup_runs` (introduced in PR #11884)
   - `azure-blob`: `['open-mercato/azure-blob', accountName.toLowerCase(), container, normalizedPrefix, normalizedEndpointHost ?? 'default']`
   - `ssh`: `['open-mercato/ssh', host.toLowerCase(), String(port), normalizedRemoteDir]`
 - Rotatable credentials (access keys, SAS tokens, private keys, service-account key files) are **never** hashed into `storage_target_fingerprint`.
+
+### Maintenance procedure for prior-target archives
+
+1. Record the current target configuration and the ledger run UUIDs selected for cleanup. Pause backup schedules and manual create, resume, and verify operations. Let in-flight backup work settle before switching targets.
+2. On every Backups API instance and relevant backup worker, restore the original provider selection and target identity settings, including the original directory or bucket/container, endpoint, and prefix as applicable. Restore access to the original recovery workspace for worker-owned deletion and use valid credentials for that target. Reload or restart these processes so they all resolve the same configuration. Keep the deletion worker available to process the queue.
+3. For each selected run, use authenticated `GET /api/backups/runs/:id` with `backups.view` to confirm `run.matchesActiveTarget === true`. This confirms the API's resolved fingerprint matches the fingerprint recorded on the run. Stop if the field is absent or false. Keep any run marked `isNewestCompleted`; the deletion API independently enforces the ledger-wide newest-completed protection and returns `409 cannot_delete_newest_completed` if it applies.
+4. Using an authenticated identity with `backups.manage`, send `DELETE /api/backups/runs/:id` with the ledger run UUID. A `200` with `status: 'deleted'` confirms completion. After a `202` with `status: 'deletion_queued'`, poll the authenticated run detail until `run.status === 'deleted'`. Keep the original target active while deletion jobs are queued or running. If a request is refused, leave the protected archive in place. If deletion fails or stalls, inspect the API or worker result and reconcile the job before switching targets.
+5. After all queued deletions settle and successful deletions are confirmed in the ledger, reapply the current target configuration across the API instances and workers. Confirm the expected destination with `GET /api/backups/status`, then resume normal backup operations.
 
 ## 📝 API Contracts & Provider SDK Contract
 
@@ -570,7 +578,7 @@ destination: z
 foreignArchiveCount: z.number().int().optional(),
 ```
 
-`backupRunDtoSchema` adds `storageProviderId: z.string().nullable().optional()` and `matchesActiveTarget: z.boolean().optional()`.
+`backupRunDtoSchema` adds `storageProviderId: z.string().nullable().optional()` and `matchesActiveTarget: z.boolean().optional()`. Populate `matchesActiveTarget` on both run list and detail from the recorded and resolved fingerprints.
 
 ### 6. Standalone CLI Contract (`mercato-backup`)
 
@@ -709,7 +717,7 @@ All optional driver dependencies are scoped strictly to their respective `privat
 ### Phase 5: Admin UI, Integration Tests, Official Docs & Delta Archive (PR 5)
 
 12. **5.1 Admin UI updates & 5-locale i18n:** Update `BackupKpiRow.tsx`, `BackupDestinationCard.tsx` (handling all `BackupStorageKind` variants + `container`/`host`), `BackupsPageClient.tsx` (static `requiredEnv` hints with third-party `defaultHint` fallback), `BackupHistoryTable.tsx` (foreign-target badge + accurate per-row restore hint), `types.ts`, and `i18n/{en,de,es,ko,pl}.json`. Verify `yarn i18n:check-sync`, `yarn i18n:check-usage`, and DS compliance.
-13. **5.2 Integration tests (`TC-BACKUPS-PROVIDERS-001..003`):** Add unit/API tests covering provider switching, foreign-target freshness exclusion, and fingerprint protection plus Playwright integration specs run against an isolated configured-provider fixture server verifying: (a) Target KPI & `BackupDestinationCard` provider badge + dynamic CLI restore hint, (b) unconfigured external provider dynamic missing-env checklist without secrets, and (c) legacy `directory` backward compatibility.
+13. **5.2 Integration tests (`TC-BACKUPS-PROVIDERS-001..003`):** Add unit/API tests covering provider switching, foreign-target freshness exclusion, and fingerprint protection (delete is refused with the new target, succeeds after restoring the matching target, and still refuses the newest completed run) plus Playwright integration specs run against an isolated configured-provider fixture server verifying: (a) Target KPI & `BackupDestinationCard` provider badge + dynamic CLI restore hint, (b) unconfigured external provider dynamic missing-env checklist without secrets, and (c) legacy `directory` backward compatibility.
 14. **5.3 Official operator docs for creating & restoring across all providers:** Expand `apps/docs/docs/deployment/enterprise-backup-recovery.mdx` with provider registration instructions (`apps/mercato/src/providers/backup-storage.ts` + `yarn generate`), env-var tables, live-cloud verification status matrix, foreign-target cleanup runbook, and step-by-step create/verify/restore runbooks for Directory, AWS S3, Cloudflare R2, Google Cloud Storage, Azure Blob Storage, and SSH/SFTP (both Admin UI and standalone `mercato-backup` CLI).
 15. **5.4 Full validation gate, extended-spec changelogs & Delta archive:** Run full `validation.commands` with `OM_ENABLE_ENTERPRISE_MODULES=true OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=true`, verify `yarn template:sync` + `bootstrap-common.ts` parity, append changelog notes to `.ai/specs/enterprise/2026-11-06-cli-backup-restore.md` and `.ai/specs/enterprise/2026-11-25-admin-panel-backups.md`, and archive the Delta section into `.ai/specs/enterprise/capabilities/backup-storage-providers.md`.
 
@@ -718,3 +726,4 @@ All optional driver dependencies are scoped strictly to their respective `privat
 - **2026-12-08:** Initial autonomous specification authored via `om-auto-write-spec` extending `2026-11-06-cli-backup-restore.md` and `2026-11-25-admin-panel-backups.md`.
 - **2026-12-08:** Addressed fresh-context adversarial spec review (OSS contract split, env-var RCE removal, explicit `Blocked by: PR #11884`, 3-flag Enterprise CLI gating, `downloadFile` + `--max-download-bytes`, SFTP-only `posix-rename@openssh.com` + `@revoked` `known_hosts`, Azure connection-string redaction, 5-PR phasing, container conformance).
 - **2026-12-08:** Addressed independent Claude Code architectural review (13 findings): removed `Manifest` import from OSS contract (moved `readManifest` to Enterprise host); made `configure` strictly static via `package.json`/registration `requiredEnv` (zero `import()`); anchored standalone recovery lookup to `createRequire(import.meta.url)` inside `@open-mercato/enterprise` with closed first-party ID map and package-dir custody checks; added complete `BackupStorageDriverDefinition`/`Registration`/`ErrorCode` types; widened `target.kind` & `destination.kind` as an ADDITIVE-ONLY enum + `container`/`host` + `BackupDestinationCard`; added `mode` to `BackupArtifactStorage` & protected local `downloadArtifact` from temp cleanup; listed all direct deps (`@google-cloud/storage`, `@azure/storage-blob`, `@azure/identity`, `ssh2`) for `Ask First` sign-off; aligned `template-sync.ts` coverage; fixed foreign-target freshness & restore-hint handling; added `endpointHost` to R2 fingerprint; aligned `BACKUP_ENTERPRISE_RIGHTS_REQUIRED`, concrete `--max-download-bytes` default + `reserveBytes`, and explicit-over-legacy provider precedence.
+- **2026-12-08:** Resolved PR #11945 review feedback by documenting the authenticated maintenance procedure for prior-target archive deletion, including fingerprint verification, newest-completed protection, and queued deletion completion.
