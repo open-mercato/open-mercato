@@ -222,9 +222,48 @@ export function readChangedLineRanges(baseRef, runGit = defaultRunGit, paths = n
   if (Array.isArray(paths) && paths.length === 0) return new Map()
   const gitArgs = ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]
   if (Array.isArray(paths)) {
-    gitArgs.push('--', ...paths.map((filePath) => `:(top,literal)${filePath}`))
+    const uniquePaths = [...new Set(paths)]
+    gitArgs.push('--', ...uniquePaths.map((filePath) => `:(top,literal)${filePath}`))
   }
   return parseChangedLineRanges(runGit(gitArgs))
+}
+
+/**
+ * Reads non-deleted changed files together with rename/copy source paths from `git diff`.
+ * Passing both source and destination paths to a pathspec-scoped `git diff` preserves
+ * Git's rename detection so pure renames emit no added lines and edited renames emit
+ * only the modified lines.
+ *
+ * @returns {{ files: string[], renameSources: Map<string, string> }}
+ */
+export function readChangedEntries(baseRef, runGit = defaultRunGit) {
+  const output = runGit(['diff', '--name-status', '-z', '--diff-filter=d', `${baseRef}...HEAD`])
+  const tokens = String(output ?? '').split('\0')
+  const files = []
+  const renameSources = new Map()
+
+  for (let index = 0; index < tokens.length; ) {
+    const status = tokens[index]
+    if (status === '' || status === undefined) {
+      index += 1
+      continue
+    }
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const oldPath = tokens[index + 1]
+      const newPath = tokens[index + 2]
+      index += 3
+      if (newPath) {
+        files.push(newPath)
+        if (oldPath) renameSources.set(newPath, oldPath)
+      }
+      continue
+    }
+    const filePath = tokens[index + 1]
+    index += 2
+    if (filePath) files.push(filePath)
+  }
+
+  return { files, renameSources }
 }
 
 export function readChangedFiles(baseRef, runGit = defaultRunGit) {
@@ -287,10 +326,15 @@ export function explicitChangedFiles(packageName, mutateList) {
 function main() {
   const args = parseArgs(process.argv.slice(2))
   const isDiff = args.package === null && args.mutate === null
-  const changedFiles = isDiff ? readChangedFiles(args.base) : explicitChangedFiles(args.package, args.mutate)
+  const diffEntries = isDiff ? readChangedEntries(args.base) : null
+  const changedFiles = isDiff ? diffEntries.files : explicitChangedFiles(args.package, args.mutate)
   const candidatePaths = isDiff
     ? selectScopedFiles(changedFiles).flatMap(({ packageName, kept }) =>
-        kept.map((file) => `packages/${packageName}/${file}`),
+        kept.flatMap((file) => {
+          const fullPath = `packages/${packageName}/${file}`
+          const sourcePath = diffEntries.renameSources.get(fullPath)
+          return sourcePath ? [sourcePath, fullPath] : [fullPath]
+        }),
       )
     : null
   const changedLines = isDiff ? readChangedLineRanges(args.base, defaultRunGit, candidatePaths) : null

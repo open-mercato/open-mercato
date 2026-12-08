@@ -14,6 +14,7 @@ import {
   isInScopePath,
   parseArgs,
   parseChangedLineRanges,
+  readChangedEntries,
   readChangedFiles,
   readChangedLineRanges,
   selectScopedFiles,
@@ -431,8 +432,46 @@ test('selectScopedFiles returns kept and truncated files deterministically per a
   ])
 })
 
+test('readChangedEntries parses modified, renamed, and copied entries from NUL-delimited status output', () => {
+  const calls = []
+  const runGit = (args) => {
+    calls.push(args)
+    return [
+      'M',
+      'packages/shared/src/lib/boolean.ts',
+      'R100',
+      'packages/shared/src/lib/old.ts',
+      'packages/shared/src/lib/renamed.ts',
+      'R082',
+      'packages/shared/src/lib/old-edited.ts',
+      'packages/shared/src/lib/edited.ts',
+      'C100',
+      'packages/shared/src/lib/src.ts',
+      'packages/shared/src/lib/copied.ts',
+      '',
+    ].join('\0')
+  }
+
+  const { files, renameSources } = readChangedEntries('origin/main', runGit)
+
+  assert.deepEqual(calls, [['diff', '--name-status', '-z', '--diff-filter=d', 'origin/main...HEAD']])
+  assert.deepEqual(files, [
+    'packages/shared/src/lib/boolean.ts',
+    'packages/shared/src/lib/renamed.ts',
+    'packages/shared/src/lib/edited.ts',
+    'packages/shared/src/lib/copied.ts',
+  ])
+  assert.deepEqual(
+    [...renameSources.entries()],
+    [
+      ['packages/shared/src/lib/renamed.ts', 'packages/shared/src/lib/old.ts'],
+      ['packages/shared/src/lib/edited.ts', 'packages/shared/src/lib/old-edited.ts'],
+      ['packages/shared/src/lib/copied.ts', 'packages/shared/src/lib/src.ts'],
+    ],
+  )
+})
+
 test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths in a real git repo', () => {
-  const scopeScriptPath = fileURLToPath(new URL('../stryker/scope.mjs', import.meta.url))
   const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-pathspec-'))
   const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
 
@@ -457,7 +496,7 @@ test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths 
     runGit(['add', '.'])
     runGit(['commit', '--quiet', '-m', 'huge docs change'])
 
-    const emptyOutput = execFileSync(process.execPath, [scopeScriptPath, '--base', baseSha], {
+    const emptyOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
       cwd: repository,
       encoding: 'utf8',
       timeout: 10_000,
@@ -472,7 +511,7 @@ test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths 
     runGit(['add', '.'])
     runGit(['commit', '--quiet', '-m', 'edit dynamic route meta'])
 
-    const scopedOutput = execFileSync(process.execPath, [scopeScriptPath, '--base', baseSha], {
+    const scopedOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
       cwd: repository,
       encoding: 'utf8',
       timeout: 10_000,
@@ -482,6 +521,68 @@ test('CLI skips out-of-scope large diffs and handles literal [id] bracket paths 
         {
           package: 'shared',
           mutate: 'src/modules/auth/backend/roles/[id]/edit/page.meta.ts:1-2',
+        },
+      ],
+    })
+  } finally {
+    fs.rmSync(repository, { recursive: true, force: true })
+  }
+})
+
+test('CLI preserves Git rename detection under pathspec narrowing for pure renames and edited renames', () => {
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-rename-'))
+  const runGit = (args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8', timeout: 10_000 })
+
+  try {
+    runGit(['init', '--quiet'])
+    runGit(['config', 'user.name', 'Scope test'])
+    runGit(['config', 'user.email', 'scope@example.test'])
+    runGit(['config', 'commit.gpgsign', 'false'])
+
+    const libDir = path.join(repository, 'packages/shared/src/lib')
+    fs.mkdirSync(libDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(libDir, 'pure-old.ts'),
+      'export const a = 1\nexport const b = 2\nexport const c = 3\n',
+    )
+    fs.writeFileSync(
+      path.join(libDir, 'edit-old.ts'),
+      'export const x = 1\nexport const y = 2\nexport const z = 3\nexport const w = 4\nexport const v = 5\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'base'])
+    const baseSha = runGit(['rev-parse', 'HEAD']).trim()
+
+    // Pure rename: zero added lines, so nothing should be mutated.
+    runGit(['mv', 'packages/shared/src/lib/pure-old.ts', 'packages/shared/src/lib/pure-new.ts'])
+    runGit(['commit', '--quiet', '-m', 'pure rename'])
+
+    const pureRenameOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(pureRenameOutput), { include: [] })
+
+    // Rename with single-line edit: only the edited line should be mutated, not the whole file.
+    runGit(['mv', 'packages/shared/src/lib/edit-old.ts', 'packages/shared/src/lib/edit-new.ts'])
+    fs.writeFileSync(
+      path.join(libDir, 'edit-new.ts'),
+      'export const x = 1\nexport const y = 2\nexport const z = 99\nexport const w = 4\nexport const v = 5\n',
+    )
+    runGit(['add', '.'])
+    runGit(['commit', '--quiet', '-m', 'rename with edit'])
+
+    const editedRenameOutput = execFileSync(process.execPath, [scopeScript, '--base', baseSha], {
+      cwd: repository,
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.deepEqual(JSON.parse(editedRenameOutput), {
+      include: [
+        {
+          package: 'shared',
+          mutate: 'src/lib/edit-new.ts:3-3',
         },
       ],
     })
