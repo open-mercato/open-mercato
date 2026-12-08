@@ -1,0 +1,49 @@
+# Execution plan — invitation company-scope browser coverage (PR #11883)
+
+**Origin:** adopted by `om-auto-continue-pr` on 2026-12-08 from PR #11883 and issue #11918.
+**PR:** #11883 · **Base:** `main`
+
+## Goal
+
+Complete issue #11918's durable browser regression coverage alongside the existing invitation company-scope correction in PR #11883.
+
+## Scope
+
+Customer Accounts integration fixtures and browser scenarios: genuine person-card invitations and captured mail, stale company links and whole-record preservation, valid/replayed/unlinked/pending-signup acceptance, staff permissions and concurrent writes, locale/accessibility/mobile states, and persistent worker delivery.
+
+## Non-goals
+
+No duplicate source fix, public-contract change, release adaptation, QA waiver, or base-branch merge.
+
+## Evidence
+
+| Conclusion | Evidence | Confidence |
+|---|---|---|
+| Company revalidation already exists on this PR | PR #11883, commit `59bd683e80b2f5bdc3c9907fd0ab039afcb3390c` | high |
+| Durable browser coverage remains required | Issue #11918 and PR #11883's partial QA report | high |
+| Tests belong alongside their source prerequisite | Source fix is absent from current main; original PR is unclaimed | high |
+
+## Assumptions
+
+The operator's instruction to continue autonomously authorizes completing the unclaimed existing source PR with its requested follow-up tests. Preserve its source correction and earlier review evidence, then obtain review of the final change. Use the repository-owned disposable integration runner.
+
+## Risks
+
+Native preparation previously exceeded 300 seconds. Diagnose preparation from its logs rather than weakening readiness or assertions. Test fixtures must isolate tenants and clean every owned row, including invitations without public delete endpoints. No successful test or QA result is inferred from source inspection.
+
+## Progress
+
+### Phase 1: Already landed on this PR
+
+- [x] 1.1 Revalidate the invitation company before token consumption — 59bd683e80
+
+### Phase 2: Browser regression coverage
+
+- [ ] 2.1 Prepare and explore the native disposable environment, diagnosing the preparation timeout.
+- [ ] 2.2 Add self-contained invitation scope, lifecycle, authorization, concurrency, and browser state regressions.
+- [ ] 2.3 Run the new scenarios and relevant existing coverage; record exact results and artifacts.
+
+### Phase 3: Verification and publication
+
+- [ ] 3.1 Complete configured validation and review the final diff.
+- [ ] 3.2 Update the existing PR and issue linkage, report evidence, and release owned claims.
