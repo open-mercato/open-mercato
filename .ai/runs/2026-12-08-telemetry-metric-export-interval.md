@@ -50,6 +50,8 @@ Read and validate the standard OpenTelemetry `OTEL_METRIC_EXPORT_INTERVAL` and `
 
 ## Progress
 
+PR: #11975
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Parse metric export env vars and wire `OtlpProvider`
@@ -69,4 +71,4 @@ Read and validate the standard OpenTelemetry `OTEL_METRIC_EXPORT_INTERVAL` and `
 
 ### Phase 4: Full validation gate
 
-- [ ] 4.1 Run full validation gate and confirm all checks pass
+- [x] 4.1 Run full validation gate and confirm all checks pass — local gate passed (`build:packages` 74/74, `generate`, `i18n:check-sync`, `i18n:check-values --baseline`, `i18n:check-usage`, `template:sync`, `typecheck` 72/72, `build:app`, `@open-mercato/telemetry` tests 24/24, `create-mercato-app` tests 1376/1376 active; `yarn test` failed only on pre-existing local-host gap in `@open-mercato/enterprise` `engine-distributed-cli.test.ts` due to absent Postgres client binaries on host PATH)
