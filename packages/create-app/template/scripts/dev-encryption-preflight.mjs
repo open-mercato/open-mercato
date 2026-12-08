@@ -325,9 +325,9 @@ if (isEntryPoint() && process.argv[2] === '--encryption-probe') {
 }
 
 
-export async function runEncryptionGuardedSetupCommand(command, { projectDir = process.cwd(), verify = assertEncryptionCompatible, spawnCommand = spawn } = {}) {
+export async function runEncryptionGuardedSetupCommand(command, { projectDir = process.cwd(), verify = assertEncryptionCompatible, spawnCommand = spawn, loginShell = true } = {}) {
   const compatibility = await verify({ projectDir })
-  const child = spawnCommand('sh', ['-lc', command], { cwd: projectDir, env: compatibility.settings, stdio: 'inherit' })
+  const child = spawnCommand('sh', [loginShell ? '-lc' : '-c', command], { cwd: projectDir, env: compatibility.settings, stdio: 'inherit' })
   const interrupt = () => child.kill('SIGINT')
   const terminate = () => child.kill('SIGTERM')
   process.once('SIGINT', interrupt)
@@ -344,7 +344,10 @@ export async function runEncryptionGuardedSetupCommand(command, { projectDir = p
 }
 
 if (isEntryPoint() && process.argv[2] === '--run-setup-command') {
-  try { process.exit(await runEncryptionGuardedSetupCommand(process.argv[3])) }
+  try {
+    const loginShell = process.argv[4] !== '--non-login-shell'
+    process.exit(await runEncryptionGuardedSetupCommand(process.argv[3], { loginShell }))
+  }
   catch (error) {
     console.error(error instanceof EncryptionCompatibilityError ? error.message : FAILURE)
     process.exit(78)

@@ -90,23 +90,38 @@ function orgScopeKey(scope: OrganizationScope | null | undefined): string {
 
 const PRESENCE_CACHE_DEFAULT_TTL_MS = 30_000
 const PRESENCE_CACHE_MAX_ENTRIES = 10_000
+const SEARCH_TOKEN_PRESENCE_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-presence-cache')
 
-// Process-level TTL cache for the token-presence answer. Module-level (process-global) on
-// purpose: `createRequestContainer` builds fresh engines — and with them fresh resolver
-// instances — per request, so an instance-scoped memo alone re-pays the probe on every
-// request. On a large `search_tokens` one probe can be pathologically expensive (#4723),
-// so the answer is amortized across requests here and only re-checked once per TTL.
+type GlobalSearchTokenPresenceState = {
+  presenceCache: Map<string, { value: boolean; expiresAt: number }>
+  presentTables: Set<string>
+}
+
+// Process-level TTL cache for the token-presence answer stored on `globalThis` so
+// standalone Next.js bundles, workers, and CLI commands share a single cache instance.
 // Staleness contract: a stale `false` keeps like/ilike on the plain-column fallback for up
 // to the TTL after an entity's first tokens are written; a stale `true` routes search
 // through an emptied token set for up to the TTL after a purge. Both converge within the
 // TTL; set OM_SEARCH_TOKEN_PRESENCE_CACHE_MS=0 to disable and probe per request again.
-const presenceCache = new Map<string, { value: boolean; expiresAt: number }>()
+function getGlobalPresenceState(): GlobalSearchTokenPresenceState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_TOKEN_PRESENCE_CACHE_KEY] as GlobalSearchTokenPresenceState | undefined
+  if (!state) {
+    state = {
+      presenceCache: new Map<string, { value: boolean; expiresAt: number }>(),
+      presentTables: new Set<string>(),
+    }
+    g[SEARCH_TOKEN_PRESENCE_CACHE_KEY] = state
+  }
+  return state
+}
 
 function resolvePresenceCacheTtlMs(): number {
   return parseNumberWithDefault(process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS, PRESENCE_CACHE_DEFAULT_TTL_MS, { integer: true, min: 0 })
 }
 
 function storePresence(key: string, value: boolean, ttlMs: number): void {
+  const { presenceCache } = getGlobalPresenceState()
   if (presenceCache.size >= PRESENCE_CACHE_MAX_ENTRIES) {
     const now = Date.now()
     for (const [entryKey, entry] of presenceCache) {
@@ -117,13 +132,8 @@ function storePresence(key: string, value: boolean, ttlMs: number): void {
   presenceCache.set(key, { value, expiresAt: Date.now() + ttlMs })
 }
 
-// Tables proven to exist, shared by every request of the process: engines (and with them this
-// resolver) are built per request, so a per-instance memo alone sent one `information_schema`
-// probe per searched request (#8991). Only presence is kept. A missing table is probed again on
-// the next request, so a migration that creates it takes effect without a restart.
-const presentTables = new Set<string>()
-
 export function clearSearchTokenPresenceCache(): void {
+  const { presenceCache, presentTables } = getGlobalPresenceState()
   presenceCache.clear()
   presentTables.clear()
 }
@@ -206,6 +216,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
   const tokenPresence = new Map<string, Promise<boolean>>()
 
   const tableExists = (table: string): Promise<boolean> => {
+    const { presentTables } = getGlobalPresenceState()
     if (presentTables.has(table)) return Promise.resolve(true)
     const cached = tablePresence.get(table)
     if (cached) return cached
@@ -216,7 +227,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
         .where('table_name', '=', table)
         .limit(1)
         .executeTakeFirst()
-      if (row) presentTables.add(table)
+      if (row) getGlobalPresenceState().presentTables.add(table)
       return !!row
     })()
     tablePresence.set(table, probe)
@@ -257,7 +268,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     const key = `${entity}|${tenantId ?? '__null__'}|${orgScopeKey(orgScope)}`
     const ttlMs = resolvePresenceCacheTtlMs()
     if (ttlMs > 0) {
-      const entry = presenceCache.get(key)
+      const entry = getGlobalPresenceState().presenceCache.get(key)
       if (entry && entry.expiresAt > Date.now()) return Promise.resolve(entry.value)
     }
     const cached = tokenPresence.get(key)

@@ -32,7 +32,7 @@ env:
   # integration suite can exercise the self-service verification flow.
   SELF_SERVICE_ONBOARDING_ENABLED: 'true'
   # ── Enterprise modules: MUST be set at BUILD time, not just at test time ────
-  # `apps/mercato/src/modules.ts` reads these four flags to decide which
+  # `apps/mercato/src/modules.ts` reads these six flags to decide which
   # enterprise modules enter `enabledModules`. That decision is consumed by
   # `yarn generate` in the `prepare` job, which bakes the module registry into
   # `.mercato/generated/` — and `yarn build:app` compiles that registry into the
@@ -49,12 +49,17 @@ env:
   #
   # Set workflow-wide so `prepare` (generate + build:app) and
   # `ephemeral-integration` (runtime) can never diverge. Do NOT move these back
-  # to a single job. All four are required — the umbrella flag alone does not
-  # enable sso/security/agent_orchestrator.
+  # to a single job. All six are required — the umbrella flag alone does not
+  # enable sso/security/agent_orchestrator/backups/data_exit.
+  #
+  # BACKUPS is also the only CI check of its code against the app's tsconfig
+  # (#11703): the enterprise package typecheck passes on errors that fail
+  # `next build`.
   OM_ENABLE_ENTERPRISE_MODULES: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
@@ -1778,7 +1783,7 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
     env:
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_DATA_EXIT} are set at the
+      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
       # these shards boot was built without any enterprise module while this job

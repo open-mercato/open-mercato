@@ -1,3 +1,4 @@
+import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -1315,6 +1316,7 @@ export class TenantDataEncryptionService {
     this.inflightStrictWriteDeks.delete(`lookup:${tenantId}`)
     this.inflightStrictWriteDeks.delete(`create:${tenantId}`)
     this.kms.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 
   /**
