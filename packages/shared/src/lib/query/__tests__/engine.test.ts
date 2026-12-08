@@ -793,6 +793,51 @@ describe('BasicQueryEngine (Kysely)', () => {
     expect(result).toEqual({ items: [{ id: 'scoped' }], page: 2, pageSize: 1, total: 1 })
   })
 
+  test('queries a facade that hides internal engine properties without reflecting on it', async () => {
+    const fakeDb = createFakeKysely({ users: [{ id: 'visible' }] })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb)
+    const query = jest.fn(engine.query.bind(engine))
+    const getOwnPropertyDescriptor = jest.fn((target: BasicQueryEngine, property: PropertyKey) =>
+      typeof property === 'symbol' ? undefined : Reflect.getOwnPropertyDescriptor(target, property),
+    )
+    const facade = new Proxy(engine, {
+      get: (target, property, receiver) => property === 'query' ? query : Reflect.get(target, property, receiver),
+      getOwnPropertyDescriptor,
+    })
+    const opts = { tenantId: 't1', fields: ['id'], page: { page: 2, pageSize: 1 } }
+
+    const expected = await facade.query('auth:user', opts)
+    expect(expected).toEqual({ items: [{ id: 'visible' }], page: 2, pageSize: 1, total: 1 })
+    expect(await queryExportContinuation(facade, 'auth:user', opts)).toEqual(expected)
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(getOwnPropertyDescriptor).not.toHaveBeenCalled()
+  })
+
+  test('keeps a replacement query on a registered built-in engine', async () => {
+    const fakeDb = createFakeKysely()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb)
+    const expected = { items: [], page: 2, pageSize: 1, total: 99 }
+    const query = jest.spyOn(engine, 'query').mockResolvedValue(expected)
+    const opts = { tenantId: 't1', page: { page: 2, pageSize: 1 } }
+
+    expect(await queryExportContinuation(engine, 'auth:user', opts)).toEqual(expected)
+    expect(query).toHaveBeenCalledWith('auth:user', opts)
+  })
+
+  test('reads a built-in continuation across copies of the shared module', async () => {
+    const fakeDb = createFakeKysely({ users: [{ id: 'visible' }] })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb)
+    const opts = { tenantId: 't1', fields: ['id'], page: { page: 2, pageSize: 1 } }
+
+    await jest.isolateModulesAsync(async () => {
+      const duplicate = await import('../export-continuation')
+      expect(duplicate.queryExportContinuation).not.toBe(queryExportContinuation)
+      const result = await duplicate.queryExportContinuation(engine, 'auth:user', opts)
+      expect(result).toMatchObject({ items: [{ id: 'visible' }] })
+      expect(result).not.toHaveProperty('total')
+    })
+  })
+
   test('exposed customFieldDefinitions index drops soft-deleted and foreign-org defs', async () => {
     const fakeDb = createFakeKysely({
       custom_field_defs: [

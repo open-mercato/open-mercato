@@ -5,15 +5,18 @@ import type { QueryEngine, QueryOptions, QueryResult } from './types'
 export type ExportPage<T> = Pick<QueryResult<T>, 'items' | 'customFieldDefinitions'>
 
 type ReadExportPage = <T>(entity: EntityId, options: QueryOptions) => Promise<ExportPage<T>>
+type ExportContinuation = { query: QueryEngine['query']; read: ReadExportPage }
 
-const exportContinuation = Symbol.for('openMercato.query.exportContinuation')
-type EngineWithExportContinuation = QueryEngine & {
-  [exportContinuation]?: { owner: QueryEngine; query: QueryEngine['query']; read: ReadExportPage }
+// Standalone builds can load multiple copies of the shared package in one process.
+const registryKey = Symbol.for('@open-mercato/shared.queryExportContinuations.v1')
+const globals = globalThis as typeof globalThis & {
+  [registryKey]?: WeakMap<QueryEngine, ExportContinuation>
 }
+const continuations = globals[registryKey] ??= new WeakMap<QueryEngine, ExportContinuation>()
 
 /** @internal Registered by built-in engines whose row execution can run independently. */
 export function registerExportContinuation(engine: QueryEngine, read: ReadExportPage): void {
-  Object.defineProperty(engine, exportContinuation, { value: { owner: engine, query: engine.query, read } })
+  continuations.set(engine, { query: engine.query, read })
 }
 
 /** @internal Keep page one and extension pipelines on the ordinary query contract. */
@@ -22,15 +25,13 @@ export function queryExportContinuation<T = unknown>(
   entity: EntityId,
   options: QueryOptions,
 ): Promise<ExportPage<T>> {
-  const capability = Object.hasOwn(engine, exportContinuation)
-    ? (engine as EngineWithExportContinuation)[exportContinuation]
-    : undefined
-  // A proxy can forward both the registration and query method while still needing its own receiver.
+  const capability = continuations.get(engine)
+  const query = engine.query<T>
   if (
-    capability?.owner === engine && capability.query === engine.query &&
+    capability?.query === query &&
     (options.page?.page ?? 1) > 1 && !options.extensions && options.omitAutomaticTenantOrgScope !== true
   ) {
     return capability.read<T>(entity, options)
   }
-  return engine.query<T>(entity, options)
+  return Reflect.apply(query, engine, [entity, options])
 }
