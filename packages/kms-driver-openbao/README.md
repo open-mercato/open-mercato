@@ -8,6 +8,7 @@ Opt-in OSS KMS driver (`open-mercato/openbao`) for Open Mercato tenant data encr
 - Every wrap and unwrap binds a canonical versioned scope context (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`) via Transit `associated_data` and verifies the stored metadata digest before unwrapping.
 - Only wrapped Transit ciphertext (`vault:vN:...`) is written to OpenBao KV v2 using create-only compare-and-set (`cas: 0`). Plaintext DEKs never leave memory.
 - Soft-deleted, destroyed, corrupted, or scope-mismatched KV slots fail closed and never trigger replacement provisioning.
+- The KV mount must be KV version 2; a KV v1 mount (no check-and-set) is refused at the first slot read or write. A slot whose KV metadata was permanently removed (`kv metadata delete`) is indistinguishable from a never-issued scope, so deny `delete` on the `metadata/` path to every runtime identity and restore KV together with the database.
 
 ## Installation & registration
 

@@ -25,6 +25,12 @@ export type OpenBaoKmsErrorCode =
   | 'transit_error'
   | 'closed'
 
+function isKvV2WriteResponse(json: unknown): boolean {
+  if (!isRecord(json) || !isRecord(json.data)) return false
+  const version = json.data.version
+  return typeof version === 'number' && Number.isSafeInteger(version) && version >= 1
+}
+
 export class OpenBaoKmsError extends Error {
   readonly code: OpenBaoKmsErrorCode
   readonly status?: number
@@ -238,6 +244,9 @@ export class OpenBaoKmsClient {
     let lastError: unknown
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (init.signal?.aborted) {
+        throw new OpenBaoKmsError('timeout', '[internal] OpenBao request deadline was already exceeded.', { cause: lastError })
+      }
       const token = await this.resolveToken()
       const headers: Record<string, string> = {
         'X-Vault-Token': token,
@@ -257,6 +266,7 @@ export class OpenBaoKmsClient {
           headers,
           body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
           signal: controller.signal,
+          redirect: 'error',
         })
         let json: unknown = null
         try {
@@ -383,6 +393,12 @@ export class OpenBaoKmsClient {
     }
     const outer = json.data
     const metadata = isRecord(outer.metadata) ? outer.metadata : null
+    if (!metadata || !Number.isSafeInteger(metadata.version) || Number(metadata.version) < 1) {
+      throw new OpenBaoKmsError(
+        'invalid_config',
+        '[internal] OpenBao slot response carries no KV v2 version metadata; the configured KV mount must be KV version 2.',
+      )
+    }
     const deletionTime = typeof metadata?.deletion_time === 'string' ? metadata.deletion_time.trim() : ''
     const destroyed = metadata?.destroyed === true
     if (destroyed || deletionTime.length > 0) {
@@ -525,7 +541,13 @@ export class OpenBaoKmsClient {
       throw error
     }
 
-    if (status === 200 || status === 204) {
+    if (status === 204 || (status === 200 && !isKvV2WriteResponse(json))) {
+      throw new OpenBaoKmsError(
+        'invalid_config',
+        '[internal] OpenBao slot write did not return KV v2 version metadata; the configured KV mount must be KV version 2 so check-and-set applies.',
+      )
+    }
+    if (status === 200) {
       const dek: OpenBaoTenantDek = { tenantId: logicalKeyId, key: dekBase64, fetchedAt: Date.now() }
       this.putCache(logicalKeyId, dek)
       this.logger?.debug('OpenBao DEK provisioned', { logicalKeyId })

@@ -25,6 +25,8 @@ function createFakeOpenBaoServer(options: { token: string; transitKeyName: strin
   const kv = new Map<string, KvRecord>()
   const state = {
     failNextKvPostAfterWrite: false,
+    kvVersion1Mount: false,
+    redirectTo: null as string | null,
     denyAll: false,
     transitDown: false,
     kvRequests: 0,
@@ -47,6 +49,11 @@ function createFakeOpenBaoServer(options: { token: string; transitKeyName: strin
     }
     if (state.denyAll) {
       return send(403, { errors: ['permission denied'] })
+    }
+    if (state.redirectTo) {
+      res.writeHead(307, { Location: `${state.redirectTo}${req.url ?? '/'}` })
+      res.end()
+      return
     }
 
     const url = req.url || '/'
@@ -95,6 +102,7 @@ function createFakeOpenBaoServer(options: { token: string; transitKeyName: strin
       if (req.method === 'GET') {
         const record = kv.get(slot)
         if (!record) return send(404, { errors: [] })
+        if (state.kvVersion1Mount) return send(200, { data: record.data })
         if (record.destroyed || record.deletion_time) {
           return send(404, {
             data: {
@@ -115,6 +123,12 @@ function createFakeOpenBaoServer(options: { token: string; transitKeyName: strin
         })
       }
 
+      if (req.method === 'POST' && state.kvVersion1Mount) {
+        kv.set(slot, { version: 0, data: body, deletion_time: '', destroyed: false })
+        res.writeHead(204)
+        res.end()
+        return
+      }
       if (req.method === 'POST') {
         const cas = (body.options as { cas?: number } | undefined)?.cas
         const existing = kv.get(slot)
@@ -279,6 +293,32 @@ describe('OpenBaoKmsClient and kmsDriver', () => {
 
     instance.close()
     await expect(instance.service.getTenantDek(tenantScope)).rejects.toMatchObject({ code: 'closed' })
+  })
+
+  it('refuses a KV version 1 mount instead of silently losing check-and-set protection', async () => {
+    state.kvVersion1Mount = true
+    const client = makeClient()
+    await expect(client.createTenantDek('tenant-kv1')).rejects.toMatchObject({ code: 'invalid_config' })
+    expect(kv.size).toBe(1)
+    await expect(makeClient().getTenantDek('tenant-kv1')).rejects.toMatchObject({ code: 'invalid_config' })
+  })
+
+  it('never follows redirects that could forward the token or a DEK to another origin', async () => {
+    const forwardedTokens: Array<string | undefined> = []
+    const capture = http.createServer((req, res) => {
+      forwardedTokens.push(req.headers['x-vault-token'] as string | undefined)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ data: { ciphertext: 'vault:v1:captured' } }))
+    })
+    await new Promise<void>((resolve) => capture.listen(0, '127.0.0.1', resolve))
+    try {
+      state.redirectTo = `http://127.0.0.1:${(capture.address() as { port: number }).port}`
+      await expect(makeClient().createTenantDek('tenant-redirect')).rejects.toMatchObject({ code: 'unavailable' })
+      expect(forwardedTokens).toEqual([])
+      expect(kv.size).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => capture.close(() => resolve()))
+    }
   })
 
   it('converges two concurrent processes via KV v2 create-only CAS', async () => {
