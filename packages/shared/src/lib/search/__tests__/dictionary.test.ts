@@ -18,7 +18,7 @@ function createFakeDictionaryDb(options?: {
   const entityTypes = new Map<string, number>(Object.entries(options?.initialEntityTypes ?? {}))
   const fields = new Map<string, number>(Object.entries(options?.initialFields ?? {}))
   let nextId = options?.nextIdStart ?? 1
-  const queries: Array<{ op: 'select' | 'insert'; table: string }> = []
+  const queries: Array<{ op: 'select' | 'insert'; table: string; names?: string[] }> = []
 
   const mapForTable = (table: string) => (table === 'search_token_entity_types' ? entityTypes : fields)
 
@@ -50,7 +50,7 @@ function createFakeDictionaryDb(options?: {
         },
         onConflict: () => chain,
         execute: async () => {
-          queries.push({ op: 'insert', table })
+          queries.push({ op: 'insert', table, names: values.map((row) => row.name) })
           if (options?.throwRangeOverflow) {
             const err = Object.assign(new Error('smallint out of range'), { code: '22003' })
             throw err
@@ -195,5 +195,17 @@ describe('search token dictionary cache & upsert', () => {
     const third = await lookupSearchTokenFieldIds(db, ['unindexed_col'])
     expect(third.get('unindexed_col')).toBe(1)
     expect(queries.filter((q) => q.op === 'select')).toHaveLength(selectsBeforePositiveHit)
+  })
+
+  it('sorts missing dictionary names lexicographically before multi-row INSERT to prevent 40P01 deadlocks', async () => {
+    const { db, queries } = createFakeDictionaryDb()
+    const map = await ensureSearchTokenFieldIds(db, ['zeta_field', 'alpha_field', 'middle_field', 'alpha_field'])
+    expect(map.get('alpha_field')).toBe(1)
+    expect(map.get('middle_field')).toBe(2)
+    expect(map.get('zeta_field')).toBe(3)
+
+    const insertQueries = queries.filter((q) => q.op === 'insert')
+    expect(insertQueries).toHaveLength(1)
+    expect(insertQueries[0]?.names).toEqual(['alpha_field', 'middle_field', 'zeta_field'])
   })
 })

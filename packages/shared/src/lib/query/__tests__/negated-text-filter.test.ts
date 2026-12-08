@@ -246,8 +246,13 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     expect(compiled.parameters).toEqual(expect.arrayContaining([7, 12, 'tenant-1', 'org-1']))
   })
 
-  test('single-org non-UUID path casts recordId and entity_id to text', async () => {
+  test('single-org non-UUID path uses regex-guarded UUID cast in EXISTS and casts recordId/entity_id to text in NOT IN', async () => {
     const compiled = await compileCompact('%Daniel%', { recordIdIsUuid: false })
+    expect(compiled.sql).toMatch(
+      /entity_id = \(case when "base"\."id"::text ~ \$\d+ then "base"\."id"::text::uuid else null::uuid end\)/,
+    )
+    expect(compiled.sql).not.toContain('entity_id::text = "base"."id"::text')
+    expect(compiled.parameters).toContain('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
     expect(compiled.sql).toMatch(/and not \("base"\."id"::text in \(\s*select entity_id::text from search_tokens/)
     expect(compiled.sql).not.toContain("|| '|'")
   })

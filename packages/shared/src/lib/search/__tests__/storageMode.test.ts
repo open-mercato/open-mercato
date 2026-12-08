@@ -81,10 +81,13 @@ describe('search token storageMode detection and live-swap retry', () => {
     expect(getProbeCount()).toBe(2)
   })
 
-  it('identifies PostgreSQL schema-mismatch error codes (42883, 42703, 22P02)', () => {
+  it('identifies PostgreSQL schema-mismatch error codes (42883, 42703) and gates 22P02 on non-compact_v2 mode', () => {
     expect(isSearchTokenSchemaMismatchError({ code: '42883' })).toBe(true)
     expect(isSearchTokenSchemaMismatchError({ cause: { code: '42703' } })).toBe(true)
     expect(isSearchTokenSchemaMismatchError({ code: '22P02' })).toBe(true)
+    expect(isSearchTokenSchemaMismatchError({ code: '22P02' }, 'legacy_v1')).toBe(true)
+    expect(isSearchTokenSchemaMismatchError({ code: '22P02' }, 'legacy_v1_with_shadow')).toBe(true)
+    expect(isSearchTokenSchemaMismatchError({ code: '22P02' }, 'compact_v2')).toBe(false)
     expect(isSearchTokenSchemaMismatchError({ code: '23505' })).toBe(false)
     expect(isSearchTokenSchemaMismatchError(new Error('other'))).toBe(false)
   })
@@ -149,5 +152,62 @@ describe('search token storageMode detection and live-swap retry', () => {
       }),
     ).rejects.toThrow('other_table')
     expect(compactAttempts).toBe(1)
+  })
+
+  it('does not retry when re-detected mode equals the cached mode and does not retry 22P02 in compact_v2', async () => {
+    const compactDb = createProbeDb(() => [{ token_hash_type: 'bigint', has_shadow: false }])
+    let sameModeAttempts = 0
+    await expect(
+      withSearchTokenStorageModeRetry(compactDb.db, async () => {
+        sameModeAttempts += 1
+        throw Object.assign(new Error('operator does not exist: text = integer'), { code: '42883' })
+      }),
+    ).rejects.toThrow('operator does not exist')
+    expect(sameModeAttempts).toBe(1)
+    expect(compactDb.getProbeCount()).toBe(2)
+
+    invalidateAllSearchTokenSchemaCaches()
+    const compact22p02Db = createProbeDb(() => [{ token_hash_type: 'bigint', has_shadow: false }])
+    let invalidInputAttempts = 0
+    await expect(
+      withSearchTokenStorageModeRetry(compact22p02Db.db, async () => {
+        invalidInputAttempts += 1
+        throw Object.assign(new Error('invalid input syntax for type uuid'), { code: '22P02' })
+      }),
+    ).rejects.toThrow('invalid input syntax for type uuid')
+    expect(invalidInputAttempts).toBe(1)
+    expect(compact22p02Db.getProbeCount()).toBe(1)
+  })
+
+  it('includes partitioned tables (relkind r and p) in storage mode probe SQL and rethrows probe errors inside transactions', async () => {
+    const executedSql: string[] = []
+    const db = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (compiled) => {
+      executedSql.push(compiled.sql)
+      return { rows: [{ token_hash_type: 'bigint', has_shadow: false }] }
+    })
+
+    await expect(detectSearchTokenStorageMode(db)).resolves.toBe('compact_v2')
+    expect(executedSql).toHaveLength(1)
+    expect(executedSql[0].match(/c\.relkind in \('r', 'p'\)/g)).toHaveLength(2)
+
+    invalidateAllSearchTokenSchemaCaches()
+    const failingTx = createProbeDb(() => {
+      throw Object.assign(new Error('current transaction is aborted'), { code: '25P02' })
+    }, { isTransaction: true })
+    await expect(detectSearchTokenStorageMode(failingTx.db)).rejects.toThrow('current transaction is aborted')
+
+    invalidateAllSearchTokenSchemaCaches()
+    const failingNonTx = createProbeDb(() => {
+      throw new Error('transient probe failure')
+    })
+    await expect(detectSearchTokenStorageMode(failingNonTx.db)).resolves.toBe('compact_v2')
   })
 })

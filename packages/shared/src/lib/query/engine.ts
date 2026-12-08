@@ -27,8 +27,10 @@ import {
   type CompactSearchTokenReadContext,
 } from '../search/tokenLookup'
 import {
+  detectSearchTokenStorageMode,
   invalidateAllSearchTokenSchemaCaches,
   isSearchTokenSchemaMismatchError,
+  type SearchTokenStorageMode,
 } from '../search/storageMode'
 import { tokenizeQueryForField } from '../search/tokenize'
 import {
@@ -502,6 +504,7 @@ export class BasicQueryEngine implements QueryEngine {
     const table = resolveEntityTableName(this.em, entity)
     const db = this.getDb()
     let usedSearchTokens = false
+    let cachedSearchTokenMode: SearchTokenStorageMode | undefined
     try {
 
     const qualify = (col: string) => `${table}.${col}`
@@ -564,7 +567,6 @@ export class BasicQueryEngine implements QueryEngine {
     let sharedNotIlikeCompactContext: CompactSearchTokenReadContext | null | undefined
     const getNotIlikeCompactContext = async (): Promise<CompactSearchTokenReadContext | null> => {
       if (sharedNotIlikeCompactContext !== undefined) return sharedNotIlikeCompactContext
-      usedSearchTokens = true
       sharedNotIlikeCompactContext = await prepareCompactSearchTokenReadContext({
         db,
         tenantId: opts.tenantId ?? null,
@@ -572,6 +574,8 @@ export class BasicQueryEngine implements QueryEngine {
         fields: notIlikeFields,
         keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
+      usedSearchTokens = true
+      cachedSearchTokenMode = sharedNotIlikeCompactContext.storageMode
       return sharedNotIlikeCompactContext
     }
 
@@ -740,22 +744,22 @@ export class BasicQueryEngine implements QueryEngine {
       return tokenizeQueryForField(filter.value, searchConfig, { isLongText: isLongTextField(fieldName) }).tokens.length > 0
     })
     let baseIdIsUuid = false
+    let compactTokenContext: CompactSearchTokenReadContext | null = null
     if (needsBaseOrCfTokenRead) {
-      usedSearchTokens = true
       baseIdIsUuid = await getBaseIdIsUuid()
+      compactTokenContext = await prepareCompactSearchTokenReadContext({
+        db,
+        tenantId: opts.tenantId ?? null,
+        entityTypes: Array.from(new Set([
+          String(entity),
+          ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
+        ])),
+        fields: searchFilters.map((filter) => String(filter.field)),
+        keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
+      })
+      usedSearchTokens = true
+      cachedSearchTokenMode = compactTokenContext.storageMode
     }
-    const compactTokenContext: CompactSearchTokenReadContext | null = needsBaseOrCfTokenRead
-      ? await prepareCompactSearchTokenReadContext({
-          db,
-          tenantId: opts.tenantId ?? null,
-          entityTypes: Array.from(new Set([
-            String(entity),
-            ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
-          ])),
-          fields: searchFilters.map((filter) => String(filter.field)),
-          keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
-        })
-      : null
     const ciphertextSearchWarnings: CiphertextSearchWarning[] = []
     if (searchFilters.length) {
       const fields = searchFilters.map((filter) => String(filter.field))
@@ -945,7 +949,6 @@ export class BasicQueryEngine implements QueryEngine {
           : { applied: false, builder }
       }
 
-      usedSearchTokens = true
       const joinedCompactContext = await prepareCompactSearchTokenReadContext({
         db,
         tenantId: opts.tenantId ?? null,
@@ -953,6 +956,8 @@ export class BasicQueryEngine implements QueryEngine {
         fields: [filter.column],
         keyDeps: { encryptionService: this.getEncryptionService() as WriteKeyService | null },
       })
+      usedSearchTokens = true
+      cachedSearchTokenMode = joinedCompactContext.storageMode
       const joinedIdIsUuid = (await this.getColumnType(join.table, 'id')) === 'uuid'
       const result = this.applySearchTokens(builder, {
         entity: join.entityId,
@@ -1930,11 +1935,15 @@ export class BasicQueryEngine implements QueryEngine {
       if (
         !retriedSearchTokenMode
         && usedSearchTokens
-        && isSearchTokenSchemaMismatchError(err)
+        && cachedSearchTokenMode !== undefined
+        && isSearchTokenSchemaMismatchError(err, cachedSearchTokenMode)
         && (db as { isTransaction?: boolean }).isTransaction !== true
       ) {
         invalidateAllSearchTokenSchemaCaches()
-        return this.queryCore<T>(entity, opts, true)
+        const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+        if (nextMode !== cachedSearchTokenMode) {
+          return this.queryCore<T>(entity, opts, true)
+        }
       }
       throw err
     }

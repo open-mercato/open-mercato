@@ -356,7 +356,22 @@ describe('presence probe planner settings (#11482)', () => {
       'commit',
     ])
     expect(txStatements[1].parameters).toEqual(['1000ms'])
+    expect(txStatements[2].sql).toContain('entity_type = $1::smallint')
     expect(txStatements[2].parameters).toEqual([1, 't1', 'o1', 1])
+  })
+
+  test('in legacy_v1 mode entity_type is bound without ::smallint cast', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+    const { db, statements } = createRecordingKysely({
+      respond: (statement) => (isProbe(statement) ? [{ one: 1 }] : []),
+    })
+    await expect(availabilityOver(db).hasTokens('example:todo', 't1', null)).resolves.toBe(true)
+
+    const probeStatement = statements.find(isProbe)
+    expect(probeStatement).toBeDefined()
+    expect(probeStatement!.sql).toContain('"entity_type" = $1')
+    expect(probeStatement!.sql).not.toContain('::smallint')
+    expect(probeStatement!.parameters).toEqual(['example:todo', 't1', 1])
   })
 
   test('a failing probe outside a transaction rolls back its own transaction and resolves false', async () => {
@@ -414,7 +429,7 @@ describe('presence probe planner settings (#11482)', () => {
     expect(enableSeqscan).toBe('on')
   })
 
-  test('inside a caller transaction a failing probe still attempts the restore and resolves false', async () => {
+  test('inside a caller transaction a failing probe still attempts the restore and rethrows instead of returning false', async () => {
     const { db, statements } = createRecordingKysely({
       respond: (statement) => respondWithDefaultDict(statement, (s) => {
         if (s.sql.includes('current_setting')) return [{ previous: 'off' }]
@@ -422,10 +437,12 @@ describe('presence probe planner settings (#11482)', () => {
         return []
       }),
     })
-    const found = await db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', 't1', null))
+    await expect(
+      db.transaction().execute((trx) => availabilityOver(trx).hasTokens('example:todo', 't1', null)),
+    ).rejects.toThrow('probe failed')
 
-    expect(found).toBe(false)
     const restore = statements.find((statement) => statement.sql === `select set_config('enable_seqscan', $1, true)`)
     expect(restore?.parameters).toEqual(['off'])
+    expect(statements.at(-1)?.sql).toBe('rollback')
   })
 })

@@ -763,4 +763,112 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, d
     expect(res).toEqual({ matched: true, ids: ['legacy-1'] })
     expect(executed[0]!.sql.toLowerCase()).not.toContain('"field"')
   })
+
+  it('applies maxQueryTerms to long-text lookups in single-source and cross-source queries', async () => {
+    const config = { ...resolveSearchConfig(), maxQueryTerms: 2 }
+    const tenantId = '00000000-0000-4000-8000-0000000000aa'
+    const singleDb = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 1, name: 'customers:customer_entity' }]
+      if (sqlText.includes('search_token_fields')) return [{ id: 2, name: 'description' }]
+      return [{ entity_id: '00000000-0000-4000-8000-000000000001' }]
+    })
+
+    await findEntityIdsBySearchTokens({
+      db: singleDb.db,
+      entityType: 'customers:customer_entity',
+      query: 'alpha bravo charlie delta',
+      fields: ['description'],
+      scope: { tenantId },
+      config,
+    })
+
+    const singleQuery = singleDb.executed.find((entry) => entry.sql.toLowerCase().includes('from search_tokens'))
+    expect(singleQuery).toBeDefined()
+    const singleHashesParam = singleQuery!.parameters.find((param) => Array.isArray(param)) as string[]
+    expect(singleHashesParam).toHaveLength(2)
+    expect(singleQuery!.parameters).toContain(2)
+
+    const crossDb = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) {
+        return [
+          { id: 1, name: 'customers:customer_entity' },
+          { id: 2, name: 'customers:customer_person_profile' },
+        ]
+      }
+      if (sqlText.includes('search_token_fields')) {
+        return [
+          { id: 10, name: 'description' },
+          { id: 11, name: 'first_name' },
+        ]
+      }
+      return [{ entity_id: '00000000-0000-4000-8000-000000000001' }]
+    })
+
+    await findEntityIdsBySearchTokensAcrossSources({
+      db: crossDb.db,
+      sources: [
+        { entityType: 'customers:customer_entity', fields: ['description'] },
+        {
+          entityType: 'customers:customer_person_profile',
+          fields: ['first_name'],
+          mapToEntityIds: { table: 'customer_people', targetColumn: 'entity_id' },
+        },
+      ],
+      query: 'alpha bravo charlie delta',
+      scope: { tenantId },
+      config,
+    })
+
+    const crossQuery = crossDb.executed.find((entry) => entry.sql.toLowerCase().includes('union all'))
+    expect(crossQuery).toBeDefined()
+    const crossHashesParam = crossQuery!.parameters.find((param) => Array.isArray(param)) as string[]
+    expect(crossHashesParam).toHaveLength(2)
+  })
+
+  it('resolves cross-tenant read keys with bounded concurrency (16) and deterministic unnest vector ordering', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const tenantIds = Array.from({ length: 24 }, (_, idx) =>
+      `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+    )
+
+    let active = 0
+    let peak = 0
+    const encryptionService = {
+      isEnabled: () => true,
+      getReadDeks: jest.fn(async (tenantId: string) => {
+        active += 1
+        peak = Math.max(peak, active)
+        const idx = tenantIds.indexOf(tenantId)
+        // Earlier tenants delay longer to prove output ordering stays deterministic
+        await new Promise((resolve) => setTimeout(resolve, (tenantIds.length - idx) % 5))
+        active -= 1
+        return [{ tenantId, key: Buffer.alloc(32, (idx % 200) + 1).toString('base64') }]
+      }),
+    }
+
+    const { db, executed } = createCompactCapturingDb((sqlText) => {
+      const lower = sqlText.toLowerCase()
+      if (lower.includes('search_token_entity_types')) return [{ id: 3, name: 'auth:user' }]
+      if (lower.includes('select distinct tenant_id')) {
+        return tenantIds.map((tenant_id) => ({ tenant_id }))
+      }
+      if (lower.includes('unnest(')) return [{ entity_id: '00000000-0000-4000-8000-000000000999' }]
+      return []
+    })
+
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'auth:user',
+      query: 'admin',
+      scope: { tenantId: undefined },
+      config: { ...resolveSearchConfig(), maxCrossTenantScopes: 50 },
+      keyDeps: { encryptionService: encryptionService as never },
+    })
+
+    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000999'] })
+    expect(peak).toBe(16)
+    const unnestQuery = executed.find((entry) => entry.sql.toLowerCase().includes('unnest('))
+    expect(unnestQuery).toBeDefined()
+    expect(unnestQuery!.parameters[0]).toEqual(tenantIds)
+  })
 })
