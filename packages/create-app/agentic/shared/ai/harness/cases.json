@@ -2431,7 +2431,7 @@
     ],
     "maxContextFiles": 6,
     "maxInitialContextBytes": 49152,
-    "maxTotalContextBytes": 102669,
+    "maxTotalContextBytes": 103693,
     "relatedCases": [
       "OMH-031"
     ]
@@ -22128,7 +22128,7 @@
     ],
     "maxContextFiles": 16,
     "maxInitialContextBytes": 74752,
-    "maxTotalContextBytes": 345285,
+    "maxTotalContextBytes": 346309,
     "relatedCases": [
       "OMH-030",
       "OMH-088",

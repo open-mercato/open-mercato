@@ -379,6 +379,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
+- [Sales Invoice Import Write Path (2026-11-15)](UPGRADE_NOTES.md#sales-invoice-import-write-path-2026-11-15)
 
 ---
 
