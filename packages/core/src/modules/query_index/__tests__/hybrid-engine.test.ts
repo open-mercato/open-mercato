@@ -14,11 +14,15 @@ import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encry
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
+import phoneCallsSearchConfig from '../../phone_calls/search'
 
 // The token-presence, base-table-existence and column answers are cached process-wide (TTL); without
 // clearing them, probe-count assertions would observe hits from earlier tests in this file.
 beforeEach(() => {
   clearSearchTokenPresenceCache()
+  clearSearchFieldPolicyCache()
   clearBaseTableExistsCache()
   clearBaseColumnsCache()
 })
@@ -1309,6 +1313,184 @@ describe('HybridQueryEngine', () => {
     })
   })
 
+  describe('phase-1 encrypted sort join pruning (#11486)', () => {
+    const personProfileSource = {
+      entityId: 'customers:customer_person_profile' as const,
+      table: 'customer_people',
+      alias: 'person_profile',
+      recordIdColumn: 'id',
+      join: { fromField: 'id', toField: 'entity_id', type: 'left' as const },
+    }
+
+    function buildPeopleFixture(options?: { withCfSortValues?: boolean }) {
+      const rows = options?.withCfSortValues
+        ? [
+            { id: '1', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-dup-1', cf_sector: 'beta' },
+            { id: '2', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-dup-2', cf_sector: 'alpha' },
+            { id: '3', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-z', cf_sector: 'gamma' },
+          ]
+        : [
+            { id: '1', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-1' },
+            { id: '2', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-2' },
+            { id: '3', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-3' },
+            { id: '4', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-4' },
+            { id: '5', tenant_id: 't1', organization_id: 'org1', kind: 'person', display_name: 'cipher-5' },
+          ]
+      const namesById: Record<string, string | null> = options?.withCfSortValues
+        ? { '1': 'Same Name', '2': 'Same Name', '3': 'Zeta' }
+        : { '1': 'item 10', '2': 'item 2', '3': 'Alpha', '4': 'alpha', '5': null }
+      const db = createFakeKysely({
+        baseTable: 'customer_entities',
+        hasIndexAny: true,
+        baseCount: rows.length,
+        indexCount: rows.length,
+        columns: [
+          { table_name: 'customer_entities', column_name: 'id' },
+          { table_name: 'customer_entities', column_name: 'tenant_id' },
+          { table_name: 'customer_entities', column_name: 'organization_id' },
+          { table_name: 'customer_entities', column_name: 'deleted_at' },
+          { table_name: 'customer_entities', column_name: 'kind' },
+          { table_name: 'customer_entities', column_name: 'display_name' },
+        ],
+        rows: { customer_entities: rows },
+      })
+      const engine = new HybridQueryEngine(
+        buildEm(db),
+        { query: jest.fn() } as any,
+        () => ({ emitEvent: jest.fn().mockResolvedValue(undefined) }),
+        undefined,
+        () => ({
+          isEnabled: () => true,
+          getEncryptedFieldNames: async () => ['display_name'],
+          decryptEntityPayload: async (_entityId, payload) => ({
+            display_name: namesById[String(payload.id)],
+          }),
+        }),
+      )
+      return { db, engine }
+    }
+
+    test('emits no unneeded index or profile joins on phase 1 for plain encrypted sorts while preserving phase 2 joins and page boundaries', async () => {
+      const { db, engine } = buildPeopleFixture()
+
+      const page1 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name', 'cf:sector'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 2 },
+      })
+
+      expect(page1.items.map((item: any) => item.id)).toEqual(['3', '4'])
+      const customerChains = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      expect(customerChains).toHaveLength(3)
+      const [countChain, phase1Chain, phase2Chain] = customerChains
+      // Neither count nor phase 1 should carry the unused index/profile LEFT JOINs.
+      expect(countChain.joins).toEqual([])
+      expect(phase1Chain.joins).toEqual([])
+      // No correlated rowset EXISTS should be emitted when filters touch only base columns.
+      expect(db._chains.filter((chain: ChainLog) => chain.table.includes('om_count_seed'))).toEqual([])
+      // Phase 2 still joins entity_indexes and the profile source to decorate the page rows.
+      expect(phase2Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: 'left', table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+
+      const page2 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 2, pageSize: 2 },
+      })
+      const page3 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        includeCustomFields: ['sector', 'birthday'],
+        customFieldSources: [personProfileSource],
+        filters: { kind: { $eq: 'person' } },
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 3, pageSize: 2 },
+      })
+      expect(page2.items.map((item: any) => item.id)).toEqual(['2', '1'])
+      expect(page3.items.map((item: any) => item.id)).toEqual(['5'])
+    })
+
+    test('keeps index and profile joins on phase 1 when an encrypted sort also sorts by a cf: field', async () => {
+      const { db, engine } = buildPeopleFixture({ withCfSortValues: true })
+
+      const result = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        customFieldSources: [personProfileSource],
+        sort: [
+          { field: 'display_name', dir: SortDir.Asc },
+          { field: 'cf:sector', dir: SortDir.Asc },
+        ],
+        page: { page: 1, pageSize: 3 },
+      })
+
+      expect(result.items.map((item: any) => item.id)).toEqual(['2', '1', '3'])
+      const [, phase1Chain, phase2Chain] = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      expect(phase1Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: 'left', table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+      expect(phase2Chain.joins).toEqual(phase1Chain.joins)
+    })
+
+    test.each([
+      ['cf: filter', { cf_sector: { $eq: 'tech' } }, 'left' as const],
+      ['doc filter', { non_base_doc_field: { $eq: 'vip' } }, 'left' as const],
+      ['$or containing a cf: leaf', { $or: [{ kind: { $eq: 'person' } }, { cf_sector: { $eq: 'tech' } }] }, 'left' as const],
+      ['inner-joined customFieldSources', { kind: { $eq: 'person' } }, 'inner' as const],
+    ])('keeps %s inside phase-1 EXISTS without outer LEFT JOINs', async (_label, filters, joinType) => {
+      const { db, engine } = buildPeopleFixture()
+      const source = { ...personProfileSource, join: { ...personProfileSource.join, type: joinType } }
+
+      await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        customFieldSources: [source],
+        filters,
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 2 },
+      })
+
+      const [countChain, phase1Chain, phase2Chain] = db._chains.filter((chain: ChainLog) => chain.table === 'customer_entities')
+      // Both count and phase 1 avoid outer joins and confine rowset joins inside EXISTS.
+      expect(countChain.joins).toEqual([])
+      expect(phase1Chain.joins).toEqual([])
+      expect(phase1Chain.wheres.some((args: any[]) => typeof args[0] === 'function')).toBe(true)
+      // Two seed subqueries: one for count, one for phase 1; each joins the rowset.
+      const seedChains = db._chains.filter((chain: ChainLog) => chain.joins.some((j) => j.table === 'ei') && chain.table !== 'customer_entities')
+      expect(seedChains).toHaveLength(2)
+      for (const seed of seedChains) {
+        expect(seed.joins).toEqual([
+          { kind: 'left', table: 'ei' },
+          { kind: joinType, table: 'person_profile' },
+          { kind: 'left', table: 'ei_person_profile' },
+        ])
+      }
+      expect(phase2Chain.joins).toEqual([
+        { kind: 'left', table: 'ei' },
+        { kind: joinType, table: 'person_profile' },
+        { kind: 'left', table: 'ei_person_profile' },
+      ])
+    })
+  })
+
   // #4552 Phase 2: the count query is rebuilt (scope + filters only) and bounded
   // by a LIMIT cap+1 probe on a row-producing inner query. No GROUP BY or
   // DISTINCT may sit between the probe LIMIT and the base table, and the index
@@ -2073,7 +2255,10 @@ describe('doc-field null equality (issue #4841)', () => {
 
   // Custom-field values are doc-backed too, so the cf: filter builders need the
   // same null handling — an unset cf must be findable with `$eq: null`.
-  const runCfFilters = async (filters: Record<string, unknown>) => {
+  const runCfFilters = async (
+    filters: Record<string, unknown>,
+    authorizedCustomFields?: Readonly<Record<string, readonly string[]>>,
+  ) => {
     const db = createFakeKysely({
       baseTable: 'todos',
       hasIndexAny: true,
@@ -2090,6 +2275,7 @@ describe('doc-field null equality (issue #4841)', () => {
       organizationId: 'org1',
       tenantId: 't1',
       filters,
+      authorizedCustomFields,
     })
 
     // Since #5039 every cf leaf is applied as an expression callback so that OR groups
@@ -2122,6 +2308,15 @@ describe('doc-field null equality (issue #4841)', () => {
     // `@> '[null]'::jsonb` cannot match an absent value, so the eq-null branch
     // must not fall back to the array-contains form.
     expect(combined).not.toContain('@>')
+  })
+
+  test('registered custom filters read only the custom-field namespace', async () => {
+    const predicates = await runCfFilters({ 'cf:priority': 'standard' }, { 'example:todo': ['priority'] })
+    const combined = predicates.join('\n')
+
+    expect(combined).toContain('"value":"cf:priority"')
+    expect(combined).toContain('"value":"standard"')
+    expect(combined).not.toContain('"value":"priority"')
   })
 
   test('a set custom field is matched with is not null rather than <> null', async () => {
@@ -2634,25 +2829,32 @@ describe('HybridQueryEngine like/ilike routing default (#5383, #5803)', () => {
   })
 
   test('phone list data and count use literal ILIKE for plaintext IDs with the global flag unset', async () => {
-    const { db, engine } = buildEngine('phone_calls')
-    const pattern = '%provider\\_ref%'
-    const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
+    const previousConfigs = getSearchModuleConfigs()
+    registerSearchModuleConfigs([phoneCallsSearchConfig])
+    try {
+      const { db, engine } = buildEngine('phone_calls')
+      const pattern = '%provider\\_ref%'
+      const fields = ['external_call_id', 'external_conversation_id', 'provider_key']
 
-    await engine.query('phone_calls:phone_call', {
-      fields: ['id'],
-      organizationId: 'org1',
-      tenantId: 't1',
-      filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
-    })
+      await engine.query('phone_calls:phone_call', {
+        fields: ['id'],
+        organizationId: 'org1',
+        tenantId: 't1',
+        filters: { $or: fields.map((field) => ({ [field]: { $ilike: pattern } })) },
+      })
 
-    const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
-    const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
-    const predicates: OperationNode[] = (db._chains as ChainLog[])
-      .filter((chain) => chain.table === 'phone_calls')
-      .flatMap((chain) => chain.wheres)
-      .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
+      const builder = expressionBuilder<{ b: Record<string, string> }, 'b'>()
+      const expected = builder.or(fields.map((field) => builder(`b.${field}`, 'ilike', pattern))).toOperationNode()
+      const predicates: OperationNode[] = (db._chains as ChainLog[])
+        .filter((chain) => chain.table === 'phone_calls')
+        .flatMap((chain) => chain.wheres)
+        .flatMap(([predicate]) => typeof predicate === 'function' ? [predicate(builder).toOperationNode()] : [])
 
-    expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+      expect(predicates.filter((predicate) => predicate.kind === 'ParensNode')).toEqual([expected, expected])
+    } finally {
+      registerSearchModuleConfigs(previousConfigs)
+      clearSearchFieldPolicyCache()
+    }
   })
 })
 
