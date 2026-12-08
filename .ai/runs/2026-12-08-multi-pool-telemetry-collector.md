@@ -46,7 +46,7 @@ Prevent `instrumentPrimaryPool()` in `packages/shared/src/lib/db/mikro.ts` from 
 
 ### Phase 1: Multi-pool primary telemetry store and aggregation
 
-- [ ] 1.1 Refactor `instrumentPrimaryPool` to track multiple active pools and aggregate gauges
+- [x] 1.1 Refactor `instrumentPrimaryPool` to track multiple active pools and aggregate gauges — 7843320d5c
 
 ### Phase 2: Unit test coverage
 
