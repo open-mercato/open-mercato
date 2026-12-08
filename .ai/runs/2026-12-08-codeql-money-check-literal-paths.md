@@ -21,6 +21,12 @@ Compare literal file paths in the Money checker's CLI output tests. CodeQL flagg
 
 The assertions must still check the expected file, line, and rule. Fixture names with brackets test that the paths are interpreted literally.
 
+## Verification
+
+- Local runner with Yarn 4.17.1. All nine configured commands passed in order, including both package builds, generation, the three translation checks, typechecking, workspace tests, and the app build.
+- Both bracketed fixture cases failed under the old assertions. All 33 focused tests, fixture syntax and lint, and template parity passed after the change.
+- GitHub CodeQL reported two matching results in the fixture on the base commit (analysis `2345981848`) and zero on the fixed PR head `265c0a728c` (analysis `2346711290`).
+
 ## Progress
 
 PR: #11980
@@ -34,4 +40,4 @@ PR: #11980
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Run the configured validation gate
+- [x] 2.1 Run the configured validation gate — 265c0a728c
