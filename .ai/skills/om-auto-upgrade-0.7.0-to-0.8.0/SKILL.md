@@ -5,7 +5,7 @@ description: Migrate downstream Open Mercato code from 0.7.0 to 0.8.0 — audit 
 
 # Auto upgrade 0.7.0 to 0.8.0
 
-Apply the mechanical parts of the Open Mercato `0.7.0 → 0.8.0` upgrade to a downstream app. Treat the matching section of `UPGRADE_NOTES.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
+Apply the mechanical parts of the Open Mercato `0.7.0 → 0.8.0` upgrade to a downstream app. Treat `upgrade-notes/versions/0.7.0-to-0.8.0.md` as the source of truth and leave every intent-sensitive change as an explicit manual finding.
 
 ## Scope
 
@@ -82,7 +82,7 @@ Report:
 - validation commands and outcomes;
 - unresolved operational work: the `entry.overrides` re-review (and `seed-encryption` re-run if `overrides.encryption.maps` is declared), `yarn mercato auth sync-role-acls`, the sales line `discountAmount: 0` audit, the search reindex, the outbound-email provider package/module registration, and the phone_calls encryption-map heal path if the app runs that module.
 
-If no code changes were required, still report that all fifteen upgrade categories ran. Recommend reviewing the complete `0.7.0 → 0.8.0` section of `UPGRADE_NOTES.md` before deployment.
+If no code changes were required, still report that all fifteen upgrade categories ran. Recommend reviewing `upgrade-notes/versions/0.7.0-to-0.8.0.md` before deployment.
 
 ## Rules
 
