@@ -10,13 +10,21 @@ Retain the encrypted sort contract, including scope resolution, fallback order, 
 
 Run focused encryption and query-engine suites, check equivalence in the supported scoped and unscoped cases, and measure candidate CPU and the relevant PostgreSQL plan on synthetic fixtures. Refer to #11486 for collected production-like numbers.
 
+## Measurements
+
+The 75,253-row PostgreSQL fixture returned the same candidate multiset with both query shapes. In ten alternating warm executions per shape, the median was 456.0 ms with the index joins and 70.3 ms with the unused joins removed. The scoped profile table join remained in both plans.
+
+In seven warmed decrypt batches of 75,000 rows per version, median process CPU was 1,370 ms before and 1,163 ms after. Both versions returned the same plaintext digest. The fixture used a derived test key and request-scoped policy memo, with the existing eight-way candidate concurrency.
+
 ## Progress
+
+PR: #11930
 
 ### Phase 1: Implementation
 
-- [ ] 1.1 Remove redundant encryption field lookups.
-- [ ] 1.2 Skip unreferenced cardinality-preserving index joins in the candidate scan.
+- [x] 1.1 Remove redundant encryption field lookups. — a31962eed
+- [x] 1.2 Skip unreferenced cardinality-preserving index joins in the candidate scan. — a31962eed
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Verify parity and record before/after timings.
+- [x] 2.1 Verify parity and record before/after timings.
