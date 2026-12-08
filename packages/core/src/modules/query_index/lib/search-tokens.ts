@@ -155,6 +155,22 @@ export async function acquireSearchTokenShadowLock(
   await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`.execute(trx)
 }
 
+/**
+ * Acquires the shared transaction-scoped shadow advisory locks for a batch of entity IDs
+ * in deterministic ascending order so concurrent writers, deleters, and backfill batches
+ * cannot deadlock on lock ordering.
+ */
+export async function acquireSearchTokenShadowLocks(
+  trx: SearchTokenExecutor,
+  entityTypeId: number,
+  entityIds: Iterable<string>,
+): Promise<void> {
+  const sortedIds = Array.from(new Set(entityIds)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  for (const entityId of sortedIds) {
+    await acquireSearchTokenShadowLock(trx, entityTypeId, entityId)
+  }
+}
+
 function chunk<T>(items: T[], size: number): T[][] {
   if (size <= 0) return [items]
   const out: T[][] = []
@@ -651,6 +667,42 @@ async function writeCompactRecordToTable(
   })
 
   if (!normalized.length) {
+    if (options.useShadowLock) {
+      // Allocate entityTypeId on non-transactional `db` before entering the lock transaction
+      // so a zero-token live rewrite never early-returns before serializing with backfill.
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
+      const runDelete = async (executor: SearchTokenExecutor): Promise<void> => {
+        await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
+        let deleteFieldIds: number[] | null = null
+        if (options.ciphertextFields.size > 0) {
+          if (!options.fieldPairs.length) return
+          deleteFieldIds = Array.from(
+            (await lookupSearchTokenFieldIds(executor, options.fieldPairs.map(([, f]) => f))).values(),
+          )
+          if (!deleteFieldIds.length) return
+        }
+        let deleteQuery = applyNullableScope(
+          applyNullableScope(
+            executor
+              .deleteFrom(targetTable as any)
+              .where('entity_type' as any, '=', entityTypeId),
+            'organization_id',
+            organizationId,
+          ),
+          'tenant_id',
+          tenantId,
+        ).where('entity_id' as any, '=', recordId)
+        if (deleteFieldIds?.length) {
+          deleteQuery = deleteQuery.where('field' as any, 'in', deleteFieldIds)
+        }
+        await deleteQuery.execute()
+      }
+
+      if (options.trx) await runDelete(options.trx)
+      else await db.transaction().execute(runDelete)
+      return
+    }
+
     const existingTypeId = await lookupSearchTokenEntityTypeId(reader, params.entityType)
     if (existingTypeId === null) return
 
@@ -681,9 +733,6 @@ async function writeCompactRecordToTable(
     }
 
     const runDelete = async (executor: SearchTokenExecutor): Promise<void> => {
-      if (options.useShadowLock) {
-        await acquireSearchTokenShadowLock(executor, existingTypeId, recordId)
-      }
       let deleteQuery = applyNullableScope(
         applyNullableScope(
           executor
@@ -735,7 +784,7 @@ async function writeCompactRecordToTable(
     })
   }
 
-  const deleteFieldIds = options.fieldPairs.length
+  const precomputedDeleteFieldIds = !options.skipUnchangedCompare && options.fieldPairs.length
     ? Array.from((await lookupSearchTokenFieldIds(reader, options.fieldPairs.map(([, f]) => f))).values())
     : []
 
@@ -750,8 +799,8 @@ async function writeCompactRecordToTable(
         'tenant_id',
         tenantId,
       ).where('entity_id' as any, '=', recordId)
-      if (deleteFieldIds.length) {
-        scoped = scoped.where('field' as any, 'in', deleteFieldIds)
+      if (precomputedDeleteFieldIds.length) {
+        scoped = scoped.where('field' as any, 'in', precomputedDeleteFieldIds)
       }
       return scoped
     }
@@ -782,6 +831,11 @@ async function writeCompactRecordToTable(
     if (options.useShadowLock) {
       await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
     }
+    const deleteFieldIds = options.skipUnchangedCompare
+      ? (options.fieldPairs.length
+          ? Array.from((await lookupSearchTokenFieldIds(executor, options.fieldPairs.map(([, f]) => f))).values())
+          : [])
+      : precomputedDeleteFieldIds
     let deleteQuery = applyNullableScope(
       applyNullableScope(
         executor
@@ -963,17 +1017,23 @@ export async function replaceSearchTokensForRecord(
 }
 
 async function deleteCompactRecordFromTable(
+  db: Kysely<any>,
   executor: SearchTokenExecutor,
   targetTable: 'search_tokens' | 'search_tokens_v2',
   params: { entityType: string; recordId: string; organizationId?: string | null; tenantId?: string | null },
   useShadowLock: boolean,
+  preResolvedEntityTypeId?: number,
 ): Promise<void> {
   const recordId = String(params.recordId)
   if (!isSearchTokenUuid(recordId)) {
     logNonUuidSearchTokenSkip(params.entityType)
     return
   }
-  const entityTypeId = await lookupSearchTokenEntityTypeId(executor, params.entityType)
+  const entityTypeId = preResolvedEntityTypeId !== undefined
+    ? preResolvedEntityTypeId
+    : useShadowLock
+      ? await ensureSearchTokenEntityTypeId(db, params.entityType)
+      : await lookupSearchTokenEntityTypeId(executor, params.entityType)
   if (entityTypeId === null) return
   if (useShadowLock) {
     await acquireSearchTokenShadowLock(executor, entityTypeId, recordId)
@@ -1006,7 +1066,7 @@ export async function deleteSearchTokensForRecord(
 
   await withSearchTokenStorageModeRetry(executor, async (mode: SearchTokenStorageMode) => {
     if (mode === 'compact_v2') {
-      await deleteCompactRecordFromTable(executor, 'search_tokens', params, false)
+      await deleteCompactRecordFromTable(db, executor, 'search_tokens', params, false)
       return
     }
 
@@ -1025,10 +1085,20 @@ export async function deleteSearchTokensForRecord(
     await deleteQuery.execute()
 
     if (mode === 'legacy_v1_with_shadow') {
+      const recordId = String(params.recordId)
+      if (!isSearchTokenUuid(recordId)) {
+        logNonUuidSearchTokenSkip(params.entityType)
+        return
+      }
+      // Allocate entityTypeId on non-transactional `db` before acquiring the shadow lock so
+      // deletes always serialize with concurrent shadow backfill even for newly seen entities.
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, params.entityType)
       if (options?.trx) {
-        await deleteCompactRecordFromTable(options.trx, 'search_tokens_v2', params, true)
+        await deleteCompactRecordFromTable(db, options.trx, 'search_tokens_v2', params, true, entityTypeId)
       } else {
-        await db.transaction().execute((trx) => deleteCompactRecordFromTable(trx, 'search_tokens_v2', params, true))
+        await db.transaction().execute((trx) =>
+          deleteCompactRecordFromTable(db, trx, 'search_tokens_v2', params, true, entityTypeId),
+        )
       }
     }
   })
@@ -1065,7 +1135,9 @@ async function writeCompactBatchToTable(
 
   const hasAnyTokens = normalizedByPayload.some((entry) => entry.tokens.length > 0)
   if (!hasAnyTokens) {
-    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
+    const entityTypeId = options.useShadowLock
+      ? await ensureSearchTokenEntityTypeId(db, entityType)
+      : await lookupSearchTokenEntityTypeId(db, entityType)
     if (entityTypeId === null) return
     const emptyBuckets = new Map<string, { organizationId: string | null; tenantId: string | null; ids: string[] }>()
     for (const payload of validPayloads) {
@@ -1082,8 +1154,7 @@ async function writeCompactBatchToTable(
     const allIds = validPayloads.map((p) => String(p.recordId))
     const runEmptyDelete = async (executor: SearchTokenExecutor): Promise<void> => {
       if (options.useShadowLock) {
-        const sortedIds = Array.from(new Set(allIds)).sort((a, b) => a.localeCompare(b))
-        for (const id of sortedIds) await acquireSearchTokenShadowLock(executor, entityTypeId, id)
+        await acquireSearchTokenShadowLocks(executor, entityTypeId, allIds)
       }
       for (const bucket of emptyBuckets.values()) {
         if (!bucket.ids.length) continue
@@ -1265,8 +1336,7 @@ async function writeCompactBatchToTable(
 
   await db.transaction().execute(async (trx) => {
     if (options.useShadowLock) {
-      const sortedIds = Array.from(allChangedEntityIds).sort((a, b) => a.localeCompare(b))
-      for (const id of sortedIds) await acquireSearchTokenShadowLock(trx, entityTypeId, id)
+      await acquireSearchTokenShadowLocks(trx, entityTypeId, allChangedEntityIds)
     }
     for (const [key, bucket] of scopeBuckets.entries()) {
       const changed = changedIdsByBucket.get(key)
@@ -1465,6 +1535,11 @@ export async function replaceSearchTokensForBatch(
   await withSearchTokenStorageModeRetry(db, async (mode: SearchTokenStorageMode) => {
     if (excludedBuckets.size) {
       await db.transaction().execute(async (trx) => {
+        const shadowByEntityType = new Map<string, {
+          entityTypeId: number
+          allUuidIds: Set<string>
+          buckets: Array<{ organizationId: string | null; tenantId: string | null; uuidIds: string[] }>
+        }>()
         for (const bucket of excludedBuckets.values()) {
           if (mode === 'compact_v2') {
             const entityTypeId = await lookupSearchTokenEntityTypeId(trx, bucket.entityType)
@@ -1506,19 +1581,41 @@ export async function replaceSearchTokensForBatch(
             if (entityTypeId === null) continue
             const uuidIds = Array.from(bucket.ids).filter((id) => isSearchTokenUuid(id))
             if (!uuidIds.length) continue
-            await applyNullableScope(
-              applyNullableScope(
-                trx
-                  .deleteFrom('search_tokens_v2' as any)
-                  .where('entity_type' as any, '=', entityTypeId),
-                'organization_id',
-                bucket.organizationId,
-              ),
-              'tenant_id',
-              bucket.tenantId,
-            )
-              .where('entity_id' as any, 'in', uuidIds)
-              .execute()
+            let entry = shadowByEntityType.get(bucket.entityType)
+            if (!entry) {
+              entry = { entityTypeId, allUuidIds: new Set(), buckets: [] }
+              shadowByEntityType.set(bucket.entityType, entry)
+            }
+            for (const id of uuidIds) entry.allUuidIds.add(id)
+            entry.buckets.push({
+              organizationId: bucket.organizationId,
+              tenantId: bucket.tenantId,
+              uuidIds,
+            })
+          }
+        }
+
+        if (shadowByEntityType.size > 0) {
+          const orderedEntries = Array.from(shadowByEntityType.values()).sort(
+            (a, b) => a.entityTypeId - b.entityTypeId,
+          )
+          for (const entry of orderedEntries) {
+            await acquireSearchTokenShadowLocks(trx, entry.entityTypeId, entry.allUuidIds)
+            for (const bucket of entry.buckets) {
+              await applyNullableScope(
+                applyNullableScope(
+                  trx
+                    .deleteFrom('search_tokens_v2' as any)
+                    .where('entity_type' as any, '=', entry.entityTypeId),
+                  'organization_id',
+                  bucket.organizationId,
+                ),
+                'tenant_id',
+                bucket.tenantId,
+              )
+                .where('entity_id' as any, 'in', bucket.uuidIds)
+                .execute()
+            }
           }
         }
       })

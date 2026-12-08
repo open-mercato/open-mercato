@@ -585,15 +585,20 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
 
     const deleteFromTable = async (
+      executor: Kysely<any>,
       tableName: 'search_tokens' | 'search_tokens_v2',
       entityTypeValue: string | number,
+      entityIds?: readonly string[],
     ): Promise<void> => {
-      let query = this.db
+      let query = executor
         .deleteFrom(tableName as any)
         .where('entity_type' as any, '=', entityTypeValue)
         .where('tenant_id' as any, '=', tenantId)
       if (normalizedOrganizationId !== null) {
         query = query.where('organization_id' as any, '=', normalizedOrganizationId)
+      }
+      if (entityIds?.length) {
+        query = query.where('entity_id' as any, 'in', Array.from(entityIds))
       }
       await query.execute()
     }
@@ -602,15 +607,52 @@ export class TokenSearchStrategy implements SearchStrategy {
       if (mode === 'compact_v2') {
         const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
         if (entityTypeId === null) return
-        await deleteFromTable('search_tokens', entityTypeId)
+        await deleteFromTable(this.db, 'search_tokens', entityTypeId)
         return
       }
 
-      await deleteFromTable('search_tokens', entityId)
+      await deleteFromTable(this.db, 'search_tokens', entityId)
       if (mode === 'legacy_v1_with_shadow') {
         const entityTypeId = await lookupSearchTokenEntityTypeId(this.db, entityId)
         if (entityTypeId !== null) {
-          await deleteFromTable('search_tokens_v2', entityTypeId)
+          const { acquireSearchTokenShadowLocks, isSearchTokenUuid } = await import(
+            '@open-mercato/core/modules/query_index/lib/search-tokens'
+          )
+          const SHADOW_PURGE_LOCK_BATCH_SIZE = 500
+          let cursorId: string | null = null
+          while (true) {
+            let idQuery = this.db
+              .selectFrom('search_tokens_v2' as any)
+              .select('entity_id' as any)
+              .distinct()
+              .where('entity_type' as any, '=', entityTypeId)
+              .where('tenant_id' as any, '=', tenantId)
+            if (normalizedOrganizationId !== null) {
+              idQuery = idQuery.where('organization_id' as any, '=', normalizedOrganizationId)
+            }
+            if (cursorId !== null) {
+              idQuery = idQuery.where('entity_id' as any, '>', cursorId)
+            }
+            const idRows = await idQuery
+              .orderBy('entity_id' as any, 'asc')
+              .limit(SHADOW_PURGE_LOCK_BATCH_SIZE)
+              .execute() as Array<{ entity_id: string }>
+            if (!idRows.length) break
+
+            cursorId = String(idRows[idRows.length - 1]!.entity_id)
+            const candidateIds = idRows
+              .map((row) => String(row.entity_id))
+              .filter((id) => isSearchTokenUuid(id))
+
+            if (candidateIds.length > 0) {
+              await this.db.transaction().execute(async (trx) => {
+                await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+                await deleteFromTable(trx, 'search_tokens_v2', entityTypeId, candidateIds)
+              })
+            }
+
+            if (idRows.length < SHADOW_PURGE_LOCK_BATCH_SIZE) break
+          }
         }
       }
     })

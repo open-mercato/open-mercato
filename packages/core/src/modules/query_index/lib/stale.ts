@@ -5,7 +5,9 @@ import {
   withSearchTokenStorageModeRetry,
   type SearchTokenStorageMode,
 } from '@open-mercato/shared/lib/search/storageMode'
-import { isSearchTokenUuid } from './search-tokens'
+import { acquireSearchTokenShadowLocks, isSearchTokenUuid } from './search-tokens'
+
+const SHADOW_DELETE_LOCK_BATCH_SIZE = 500
 
 type PurgeOrphansOptions = {
   entityType: string
@@ -34,21 +36,15 @@ async function searchTokensTableExists(db: Kysely<any>): Promise<boolean> {
   return !!row
 }
 
-async function purgeOrphanTokensFromTable(
-  db: Kysely<any>,
+function applyPurgeOrphanPredicates<Q extends { where: (...args: any[]) => Q }>(
+  query: Q,
   targetTable: 'search_tokens' | 'search_tokens_v2',
+  entityTypeValue: string | number,
   isCompact: boolean,
   options: PurgeOrphansOptions,
-): Promise<void> {
+): Q {
   const { entityType, tenantId, partitionIndex, partitionCount, startedAt } = options
-  let entityTypeValue: string | number = entityType
-  if (isCompact) {
-    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
-    if (entityTypeId === null) return
-    entityTypeValue = entityTypeId
-  }
-
-  let tokens = db.deleteFrom(targetTable as any).where('entity_type' as any, '=', entityTypeValue)
+  let tokens = query.where('entity_type' as any, '=', entityTypeValue)
   if (tenantId !== undefined) {
     tokens = tenantId === null
       ? tokens.where('tenant_id' as any, 'is', null)
@@ -78,14 +74,81 @@ async function purgeOrphanTokensFromTable(
     ? sql<boolean>`surviving.entity_id = ${entityIdRef}::text`
     : sql<boolean>`surviving.entity_id = ${entityIdRef}`
 
-  tokens = tokens.where(sql<boolean>`not exists (
+  return tokens.where(sql<boolean>`not exists (
     select 1 from entity_indexes as surviving
     where surviving.entity_type = ${entityType}
       and ${entityIdMatch}
       and surviving.tenant_id is not distinct from ${tenantIdRef}
       and surviving.organization_id is not distinct from ${organizationIdRef}
   )`)
-  await tokens.execute()
+}
+
+async function purgeOrphanTokensFromTable(
+  db: Kysely<any>,
+  targetTable: 'search_tokens' | 'search_tokens_v2',
+  isCompact: boolean,
+  options: PurgeOrphansOptions,
+): Promise<void> {
+  const { entityType } = options
+  let entityTypeValue: string | number = entityType
+  if (isCompact) {
+    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
+    if (entityTypeId === null) return
+    entityTypeValue = entityTypeId
+  }
+
+  if (targetTable !== 'search_tokens_v2') {
+    await applyPurgeOrphanPredicates(
+      db.deleteFrom(targetTable as any),
+      targetTable,
+      entityTypeValue,
+      isCompact,
+      options,
+    ).execute()
+    return
+  }
+
+  const entityTypeId = entityTypeValue as number
+  let cursorId: string | null = null
+  while (true) {
+    let idQuery = applyPurgeOrphanPredicates(
+      db.selectFrom(targetTable as any).select('entity_id' as any).distinct(),
+      targetTable,
+      entityTypeId,
+      true,
+      options,
+    )
+    if (cursorId !== null) {
+      idQuery = idQuery.where('entity_id' as any, '>', cursorId)
+    }
+    const idRows = await idQuery
+      .orderBy('entity_id' as any, 'asc')
+      .limit(SHADOW_DELETE_LOCK_BATCH_SIZE)
+      .execute() as Array<{ entity_id: string }>
+    if (!idRows.length) break
+
+    cursorId = String(idRows[idRows.length - 1]!.entity_id)
+    const candidateIds = idRows
+      .map((row) => String(row.entity_id))
+      .filter((id) => isSearchTokenUuid(id))
+
+    if (candidateIds.length > 0) {
+      await db.transaction().execute(async (trx) => {
+        await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+        await applyPurgeOrphanPredicates(
+          trx.deleteFrom(targetTable as any),
+          targetTable,
+          entityTypeId,
+          true,
+          options,
+        )
+          .where('entity_id' as any, 'in', candidateIds)
+          .execute()
+      })
+    }
+
+    if (idRows.length < SHADOW_DELETE_LOCK_BATCH_SIZE) break
+  }
 }
 
 export async function purgeOrphans(
@@ -151,26 +214,20 @@ export type CatalogueRetirementDatabase = {
   search_tokens_v2?: { entity_type: number; entity_id: string; tenant_id: string | null; organization_id: string | null }
 }
 
-async function retireScopedTokensFromTable(
-  db: Kysely<any>,
+function applyRetireScopedPredicates<Q extends { where: (...args: any[]) => Q }>(
+  query: Q,
   targetTable: 'search_tokens' | 'search_tokens_v2',
+  entityTypeValue: string | number,
   isCompact: boolean,
   options: RetireScopedCatalogueRowsOptions,
-): Promise<void> {
+): Q {
   const { entityType, partitionIndex, partitionCount } = options
-  let entityTypeValue: string | number = entityType
-  if (isCompact) {
-    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
-    if (entityTypeId === null) return
-    entityTypeValue = entityTypeId
-  }
-
   const scoped = sql<boolean>`(tenant_id is not null or organization_id is not null)`
   const inPartition = partitionIndex != null && partitionCount != null
     ? sql<boolean>`mod(abs(hashtext(entity_id::text)::bigint), ${partitionCount}) = ${partitionIndex}`
     : null
 
-  let tokens = db.deleteFrom(targetTable as any).where('entity_type' as any, '=', entityTypeValue).where(scoped)
+  let tokens = query.where('entity_type' as any, '=', entityTypeValue).where(scoped)
   if (inPartition) tokens = tokens.where(inPartition)
   if (options.excludeRecordIds?.length) {
     const excludeIds = isCompact
@@ -187,14 +244,81 @@ async function retireScopedTokensFromTable(
     ? sql<boolean>`surviving.entity_id = ${entityIdRef}::text`
     : sql<boolean>`surviving.entity_id = ${entityIdRef}`
 
-  tokens = tokens.where(sql<boolean>`not exists (
+  return tokens.where(sql<boolean>`not exists (
     select 1 from entity_indexes as surviving
     where surviving.entity_type = ${entityType}
       and ${entityIdMatch}
       and surviving.tenant_id is not distinct from ${tenantIdRef}
       and surviving.organization_id is not distinct from ${organizationIdRef}
   )`)
-  await tokens.execute()
+}
+
+async function retireScopedTokensFromTable(
+  db: Kysely<any>,
+  targetTable: 'search_tokens' | 'search_tokens_v2',
+  isCompact: boolean,
+  options: RetireScopedCatalogueRowsOptions,
+): Promise<void> {
+  const { entityType } = options
+  let entityTypeValue: string | number = entityType
+  if (isCompact) {
+    const entityTypeId = await lookupSearchTokenEntityTypeId(db, entityType)
+    if (entityTypeId === null) return
+    entityTypeValue = entityTypeId
+  }
+
+  if (targetTable !== 'search_tokens_v2') {
+    await applyRetireScopedPredicates(
+      db.deleteFrom(targetTable as any),
+      targetTable,
+      entityTypeValue,
+      isCompact,
+      options,
+    ).execute()
+    return
+  }
+
+  const entityTypeId = entityTypeValue as number
+  let cursorId: string | null = null
+  while (true) {
+    let idQuery = applyRetireScopedPredicates(
+      db.selectFrom(targetTable as any).select('entity_id' as any).distinct(),
+      targetTable,
+      entityTypeId,
+      true,
+      options,
+    )
+    if (cursorId !== null) {
+      idQuery = idQuery.where('entity_id' as any, '>', cursorId)
+    }
+    const idRows = await idQuery
+      .orderBy('entity_id' as any, 'asc')
+      .limit(SHADOW_DELETE_LOCK_BATCH_SIZE)
+      .execute() as Array<{ entity_id: string }>
+    if (!idRows.length) break
+
+    cursorId = String(idRows[idRows.length - 1]!.entity_id)
+    const candidateIds = idRows
+      .map((row) => String(row.entity_id))
+      .filter((id) => isSearchTokenUuid(id))
+
+    if (candidateIds.length > 0) {
+      await db.transaction().execute(async (trx) => {
+        await acquireSearchTokenShadowLocks(trx, entityTypeId, candidateIds)
+        await applyRetireScopedPredicates(
+          trx.deleteFrom(targetTable as any),
+          targetTable,
+          entityTypeId,
+          true,
+          options,
+        )
+          .where('entity_id' as any, 'in', candidateIds)
+          .execute()
+      })
+    }
+
+    if (idRows.length < SHADOW_DELETE_LOCK_BATCH_SIZE) break
+  }
 }
 
 export async function retireScopedCatalogueRows(

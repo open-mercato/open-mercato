@@ -12,17 +12,19 @@
  */
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
-import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
+import { MikroORM } from '@mikro-orm/postgresql'
+import { type Kysely, sql } from 'kysely'
 import { Pool } from 'pg'
 import { generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import {
   clearSearchTokenKeyCache,
+  hashSearchToken,
   resolveSearchTokenReadKeys,
   resolveSearchTokenWriteKey,
 } from '@open-mercato/shared/lib/search/tokenKey'
+import { clearSearchTokenDictionaryCache, ensureSearchTokenEntityTypeId } from '@open-mercato/shared/lib/search/dictionary'
 import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
   detectSearchTokenStorageMode,
@@ -36,7 +38,11 @@ import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entiti
 import customersSearchConfig from '@open-mercato/core/modules/customers/search'
 import * as queryIndexEntities from '../data/entities'
 import { Migration20261208000000_query_index_compact_search_tokens } from '../migrations/Migration20261208000000_query_index_compact_search_tokens'
-import { replaceSearchTokensForRecord } from '../lib/search-tokens'
+import {
+  acquireSearchTokenShadowLock,
+  deleteSearchTokensForRecord,
+  replaceSearchTokensForRecord,
+} from '../lib/search-tokens'
 import {
   backfillSearchTokens,
   buildSearchTokenIndexes,
@@ -77,7 +83,7 @@ function createLegacySearchTokensDdl(): string[] {
   ]
 }
 
-async function runCompactMigration(db: ReturnType<MikroORM<PostgreSqlDriver>['em']['getKysely']>) {
+async function runCompactMigration(db: Kysely<any>) {
   const migration = new Migration20261208000000_query_index_compact_search_tokens(
     null as any,
     null as any,
@@ -185,10 +191,11 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
     clearSearchTokenKeyCache()
+    clearSearchTokenDictionaryCache()
     invalidateAllSearchTokenSchemaCaches()
   })
 
-  async function initSchemaOrm(prefix: string): Promise<{ orm: MikroORM<PostgreSqlDriver>; schemaName: string }> {
+  async function initSchemaOrm(prefix: string) {
     const schemaName = `${prefix}_${randomUUID().replaceAll('-', '')}`
     createdSchemas.push(schemaName)
     const admin = new Pool({ connectionString: PG_URL })
@@ -556,4 +563,420 @@ describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey o
       await orm.close(true)
     }
   }, 120_000)
+
+  async function initDualWriteCustomerFixture(prefix: string) {
+    const { orm, schemaName } = await initSchemaOrm(prefix)
+    const db = orm.em.getKysely<any>()
+    const kmsHarness = createRotatableKms()
+    for (const stmt of createLegacySearchTokensDdl()) {
+      await sql.raw(stmt).execute(db)
+    }
+
+    const tenantId = randomUUID()
+    const orgId = randomUUID()
+    await kmsHarness.kms.createTenantDek!(tenantId)
+
+    // Seed one legacy search_tokens row so the compact migration enters `legacy_v1_with_shadow`.
+    await sql`
+      insert into search_tokens (entity_type, entity_id, organization_id, tenant_id, field, token_hash, token)
+      values (${CUSTOMER_ENTITY}, ${randomUUID()}, ${orgId}::uuid, ${tenantId}::uuid, 'display_name', 'legacy-seed-hash', 'legacy')
+    `.execute(db)
+
+    await runCompactMigration(db)
+    expect(await detectSearchTokenStorageMode(db, { forceRefresh: true })).toBe('legacy_v1_with_shadow')
+
+    const writeKey = await resolveSearchTokenWriteKey({ tenantId }, { kmsService: kmsHarness.kms })
+    return { orm, db, schemaName, kmsHarness, tenantId, orgId, writeKey }
+  }
+
+  async function readShadowHashesForRecord(
+    db: Kysely<any>,
+    recordId: string,
+  ): Promise<Set<string>> {
+    const rows = await sql<{ token_hash: string }>`
+      select token_hash::text as token_hash
+      from search_tokens_v2
+      where entity_id = ${recordId}::uuid
+    `.execute(db)
+    return new Set(rows.rows.map((r) => r.token_hash))
+  }
+
+  test('lock-before-read interleaving (a): concurrent edit after candidate enumeration writes fresh tokens without restoring stale pre-edit tokens', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId, writeKey } = await initDualWriteCustomerFixture('st_interleave_edit')
+    try {
+      const custEdit = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custEdit,
+        kind: 'person',
+        displayName: 'BeforeEdit Alpha',
+        primaryEmail: 'before@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      let interleaved = false
+      const result = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+        onCandidatesEnumerated: async ({ phase, candidateIds }) => {
+          if (phase !== 'partition' || interleaved || !candidateIds.includes(custEdit)) return
+          interleaved = true
+          await sql`
+            update customer_entities
+            set display_name = 'AfterEdit Omega',
+                primary_email = 'after@acme.example',
+                updated_at = now()
+            where id = ${custEdit}::uuid
+          `.execute(db)
+          await replaceSearchTokensForRecord(db, {
+            entityType: CUSTOMER_ENTITY,
+            recordId: custEdit,
+            tenantId,
+            organizationId: orgId,
+            doc: {
+              display_name: 'AfterEdit Omega',
+              primary_email: 'after@acme.example',
+              status: 'active',
+            },
+            guardCiphertext: false,
+            keyDeps: { kmsService: kmsHarness.kms },
+          })
+        },
+      })
+
+      expect(interleaved).toBe(true)
+      expect(result.rowsScanned).toBe(1)
+      expect(result.rowsCleared).toBe(0)
+
+      const hashes = await readShadowHashesForRecord(db, custEdit)
+      expect(hashes.has(hashSearchToken('afteredit', writeKey).hash)).toBe(true)
+      expect(hashes.has(hashSearchToken('omega', writeKey).hash)).toBe(true)
+      expect(hashes.has(hashSearchToken('beforeedit', writeKey).hash)).toBe(false)
+      expect(hashes.has(hashSearchToken('alpha', writeKey).hash)).toBe(false)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  test('lock-before-read interleaving (b): concurrent hard deletes (after live deleteSearchTokensForRecord and with pre-existing shadow rows) leave zero shadow tokens', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId, writeKey } = await initDualWriteCustomerFixture('st_interleave_del')
+    try {
+      const custAfterLiveDelete = randomUUID()
+      const custWithPreexistingShadow = randomUUID()
+      const custSurvivor = randomUUID()
+
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custAfterLiveDelete,
+        kind: 'person',
+        displayName: 'DoomedAfterLiveDelete',
+        primaryEmail: 'doomed1@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custWithPreexistingShadow,
+        kind: 'person',
+        displayName: 'DoomedWithStaleShadow',
+        primaryEmail: 'doomed2@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custSurvivor,
+        kind: 'person',
+        displayName: 'SurvivingContact',
+        primaryEmail: 'survivor@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      // Seed shadow tokens for both records that will be hard-deleted mid-backfill.
+      await replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custAfterLiveDelete,
+        tenantId,
+        organizationId: orgId,
+        doc: { display_name: 'DoomedAfterLiveDelete', primary_email: 'doomed1@acme.example' },
+        guardCiphertext: false,
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      await replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custWithPreexistingShadow,
+        tenantId,
+        organizationId: orgId,
+        doc: { display_name: 'DoomedWithStaleShadow', primary_email: 'doomed2@acme.example' },
+        guardCiphertext: false,
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect((await readShadowHashesForRecord(db, custAfterLiveDelete)).size).toBeGreaterThan(0)
+      expect((await readShadowHashesForRecord(db, custWithPreexistingShadow)).size).toBeGreaterThan(0)
+
+      let deletedWithLiveHook = false
+      let deletedWithStaleShadow = false
+      const result = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+        onCandidatesEnumerated: async ({ phase, candidateIds }) => {
+          if (phase !== 'partition') return
+          if (!deletedWithLiveHook && candidateIds.includes(custAfterLiveDelete)) {
+            deletedWithLiveHook = true
+            await sql`delete from customer_entities where id = ${custAfterLiveDelete}::uuid`.execute(db)
+            await deleteSearchTokensForRecord(db, {
+              entityType: CUSTOMER_ENTITY,
+              recordId: custAfterLiveDelete,
+              tenantId,
+              organizationId: orgId,
+            })
+            expect((await readShadowHashesForRecord(db, custAfterLiveDelete)).size).toBe(0)
+          }
+          if (!deletedWithStaleShadow && candidateIds.includes(custWithPreexistingShadow)) {
+            deletedWithStaleShadow = true
+            // Hard-delete base row without deleting shadow rows; backfill must clear them.
+            await sql`delete from customer_entities where id = ${custWithPreexistingShadow}::uuid`.execute(db)
+            expect((await readShadowHashesForRecord(db, custWithPreexistingShadow)).size).toBeGreaterThan(0)
+          }
+        },
+      })
+
+      expect(deletedWithLiveHook).toBe(true)
+      expect(deletedWithStaleShadow).toBe(true)
+      expect(result.rowsScanned).toBe(3)
+      expect(result.rowsWritten).toBe(1)
+      expect(result.rowsCleared).toBe(2)
+
+      expect((await readShadowHashesForRecord(db, custAfterLiveDelete)).size).toBe(0)
+      expect((await readShadowHashesForRecord(db, custWithPreexistingShadow)).size).toBe(0)
+      const survivorHashes = await readShadowHashesForRecord(db, custSurvivor)
+      expect(survivorHashes.has(hashSearchToken('survivingcontact', writeKey).hash)).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  test('lock-before-read interleaving (c): concurrent rewrite yielding zero tokens clears shadow tokens and never reinserts stale ones', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId } = await initDualWriteCustomerFixture('st_interleave_zero')
+    try {
+      const custZeroWithLive = randomUUID()
+      const custZeroWithoutLive = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custZeroWithLive,
+        kind: 'person',
+        displayName: 'OriginalZeroLive',
+        primaryEmail: 'zero1@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custZeroWithoutLive,
+        kind: 'person',
+        displayName: 'OriginalZeroBackfill',
+        primaryEmail: 'zero2@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      // Pre-populate shadow rows for both records.
+      await replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custZeroWithLive,
+        tenantId,
+        organizationId: orgId,
+        doc: { display_name: 'OriginalZeroLive', primary_email: 'zero1@acme.example', status: 'active' },
+        guardCiphertext: false,
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      await replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custZeroWithoutLive,
+        tenantId,
+        organizationId: orgId,
+        doc: { display_name: 'OriginalZeroBackfill', primary_email: 'zero2@acme.example', status: 'active' },
+        guardCiphertext: false,
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect((await readShadowHashesForRecord(db, custZeroWithLive)).size).toBeGreaterThan(0)
+      expect((await readShadowHashesForRecord(db, custZeroWithoutLive)).size).toBeGreaterThan(0)
+
+      let rewroteLive = false
+      let rewroteDirect = false
+      const result = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+        onCandidatesEnumerated: async ({ phase, candidateIds }) => {
+          if (phase !== 'partition') return
+          if (!rewroteLive && candidateIds.includes(custZeroWithLive)) {
+            rewroteLive = true
+            await sql`
+              update customer_entities
+              set display_name = '',
+                  primary_email = null,
+                  status = 'active',
+                  updated_at = now()
+              where id = ${custZeroWithLive}::uuid
+            `.execute(db)
+            await replaceSearchTokensForRecord(db, {
+              entityType: CUSTOMER_ENTITY,
+              recordId: custZeroWithLive,
+              tenantId,
+              organizationId: orgId,
+              doc: { display_name: '', primary_email: null, status: 'active' },
+              guardCiphertext: false,
+              keyDeps: { kmsService: kmsHarness.kms },
+            })
+            expect((await readShadowHashesForRecord(db, custZeroWithLive)).size).toBe(0)
+          }
+          if (!rewroteDirect && candidateIds.includes(custZeroWithoutLive)) {
+            rewroteDirect = true
+            // Update base row to yield zero tokens while pre-existing shadow rows still exist.
+            await sql`
+              update customer_entities
+              set display_name = '',
+                  primary_email = null,
+                  status = 'active',
+                  updated_at = now()
+              where id = ${custZeroWithoutLive}::uuid
+            `.execute(db)
+            expect((await readShadowHashesForRecord(db, custZeroWithoutLive)).size).toBeGreaterThan(0)
+          }
+        },
+      })
+
+      expect(rewroteLive).toBe(true)
+      expect(rewroteDirect).toBe(true)
+      expect(result.rowsCleared).toBeGreaterThanOrEqual(2)
+      expect((await readShadowHashesForRecord(db, custZeroWithLive)).size).toBe(0)
+      expect((await readShadowHashesForRecord(db, custZeroWithoutLive)).size).toBe(0)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  test('lock-before-read interleaving (d): live tx holding acquireSearchTokenShadowLock blocks backfill until commit, and backfill reads post-commit state', async () => {
+    const { orm, db, kmsHarness, tenantId, orgId, writeKey } = await initDualWriteCustomerFixture('st_interleave_lock')
+    let releaseLiveTx = () => {}
+    try {
+      const custLocked = randomUUID()
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custLocked,
+        kind: 'person',
+        displayName: 'PreLockStaleName',
+        primaryEmail: 'prelock@acme.example',
+        status: 'active',
+        tenantId,
+        organizationId: orgId,
+        isActive: true,
+      })
+      await em.flush()
+
+      const entityTypeId = await ensureSearchTokenEntityTypeId(db, CUSTOMER_ENTITY)
+      const lockKey = `om:st:${entityTypeId}:${custLocked}`
+
+      let markLockHeld!: () => void
+      const lockHeld = new Promise<void>((resolve) => {
+        markLockHeld = resolve
+      })
+      const liveCommitGate = new Promise<void>((resolve) => {
+        releaseLiveTx = resolve
+      })
+      let markCandidatesReached!: () => void
+      const candidatesReached = new Promise<void>((resolve) => {
+        markCandidatesReached = resolve
+      })
+
+      // Live transaction acquires the shared advisory lock and holds it until backfill is
+      // visibly blocked on pg_locks; it then updates ONLY customer_entities (not search_tokens_v2)
+      // and commits so only a post-lock READ COMMITTED read by backfill can observe the new name.
+      const liveTxPromise = db.transaction().execute(async (liveTrx) => {
+        await acquireSearchTokenShadowLock(liveTrx, entityTypeId, custLocked)
+        markLockHeld()
+        await liveCommitGate
+        await sql`
+          update customer_entities
+          set display_name = 'PostLockCommittedName',
+              primary_email = 'postlock@acme.example',
+              updated_at = now()
+          where id = ${custLocked}::uuid
+        `.execute(liveTrx)
+      })
+
+      await lockHeld
+
+      const backfillPromise = backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        partitions: 1,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+        onCandidatesEnumerated: async ({ phase, candidateIds }) => {
+          if (phase === 'partition' && candidateIds.includes(custLocked)) {
+            markCandidatesReached()
+          }
+        },
+      })
+
+      await candidatesReached
+
+      // Poll pg_locks until backfill is actually waiting on the exact 64-bit advisory lock.
+      let blockedOnAdvisoryLock = false
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const waitRes = await sql<{ waiting: number }>`
+          select count(*)::int as waiting
+          from pg_locks l
+          where l.locktype = 'advisory'
+            and l.granted = false
+            and l.objsubid = 1
+            and ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended(${lockKey}, 0)
+        `.execute(db)
+        if (Number(waitRes.rows[0]?.waiting ?? 0) >= 1) {
+          blockedOnAdvisoryLock = true
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+
+      releaseLiveTx()
+
+      const [, backfillResult] = await Promise.all([liveTxPromise, backfillPromise])
+
+      expect(blockedOnAdvisoryLock).toBe(true)
+      expect(backfillResult.rowsWritten).toBeGreaterThanOrEqual(1)
+
+      const hashes = await readShadowHashesForRecord(db, custLocked)
+      expect(hashes.has(hashSearchToken('postlockcommittedname', writeKey).hash)).toBe(true)
+      expect(hashes.has(hashSearchToken('prelockstalename', writeKey).hash)).toBe(false)
+    } finally {
+      releaseLiveTx()
+      await orm.close(true)
+    }
+  }, 60_000)
 })

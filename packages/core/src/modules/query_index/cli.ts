@@ -1348,7 +1348,7 @@ const searchTokensBackfill: ModuleCli = {
       console.log(
         `Search tokens backfill complete (target=${result.targetTable}, entities=${result.entitiesProcessed}, ` +
         `scanned=${result.rowsScanned}, written=${result.rowsWritten}, ` +
-        `liveWriteWinnersSkipped=${result.rowsSkippedLiveWrite}, catchUpScanned=${result.catchUpRowsScanned}, ` +
+        `cleared=${result.rowsCleared}, catchUpScanned=${result.catchUpRowsScanned}, ` +
         `indexesBuilt=${result.indexesBuilt})`,
       )
     } catch (error) {

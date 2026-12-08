@@ -1,4 +1,10 @@
-import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+} from 'kysely'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { clearSearchTokenKeyCache, deriveSearchTokenKey, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
@@ -23,19 +29,30 @@ function createCapturingDb(
   responder: (sqlText: string, parameters: readonly unknown[]) => Array<Record<string, unknown>>,
 ) {
   const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
+  const transactions: string[] = []
   const db = new Kysely<any>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
-      createDriver: () => new DummyDriver(),
+      createDriver: () => ({
+        init: async () => undefined,
+        acquireConnection: async () => ({
+          executeQuery: async <R>(compiled: CompiledQuery) => {
+            executed.push({ sql: compiled.sql, parameters: compiled.parameters })
+            return { rows: responder(compiled.sql, compiled.parameters) as R[] }
+          },
+          streamQuery: async function* () { /* not used */ },
+        }),
+        beginTransaction: async () => { transactions.push('begin') },
+        commitTransaction: async () => { transactions.push('commit') },
+        rollbackTransaction: async () => { transactions.push('rollback') },
+        releaseConnection: async () => undefined,
+        destroy: async () => undefined,
+      }),
       createIntrospector: (instance) => new PostgresIntrospector(instance),
       createQueryCompiler: () => new PostgresQueryCompiler(),
     },
   })
-  jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (compiled) => {
-    executed.push({ sql: compiled.sql, parameters: compiled.parameters })
-    return { rows: responder(compiled.sql, compiled.parameters) }
-  })
-  return { db, executed }
+  return { db, executed, transactions }
 }
 
 describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, and purge', () => {
@@ -175,12 +192,25 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
 
     clearSearchTokenDictionaryCache()
     setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const idHigh = '00000000-0000-4000-8000-00000000000b'
+    const idLow = '00000000-0000-4000-8000-00000000000a'
     const dual = createCapturingDb((sqlText) => {
       if (sqlText.includes('search_token_entity_types')) return [{ id: 17, name: 'demo:item' }]
+      if (sqlText.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens_v2"')) {
+        return [{ entity_id: idHigh }, { entity_id: idLow }]
+      }
       return []
     })
     await new TokenSearchStrategy(dual.db).purge('demo:item', 'tenant-1')
+    expect(dual.transactions).toEqual(['begin', 'commit'])
     expect(dual.executed.some((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))).toBe(true)
-    expect(dual.executed.some((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens_v2"'))).toBe(true)
+    const lockQueries = dual.executed.filter((q) => q.sql.includes('pg_advisory_xact_lock'))
+    expect(lockQueries.map((q) => q.parameters[0])).toEqual([
+      `om:st:17:${idLow}`,
+      `om:st:17:${idHigh}`,
+    ])
+    const shadowDelIdx = dual.executed.findIndex((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens_v2"'))
+    const lastLockIdx = dual.executed.indexOf(lockQueries[lockQueries.length - 1]!)
+    expect(shadowDelIdx).toBeGreaterThan(lastLockIdx)
   })
 })
