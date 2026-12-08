@@ -21,17 +21,19 @@ Replace direct per-PR edits to `UPGRADE_NOTES.md` with per-PR fragment files und
 
 ## Progress
 
+PR: #12005
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core Split, Release Tooling & Contract Tests
 
-- [ ] 1.1 Extract shipped windows, compatibility records, and unreleased bootstrap
-- [ ] 1.2 Slim UPGRADE_NOTES.md to index and update BACKWARD_COMPATIBILITY.md links
-- [ ] 1.3 Update release-line.mts and release-line.test.mts
-- [ ] 1.4 Update om-auto-update-changelog and contract/guard tests
+- [x] 1.1 Extract shipped windows, compatibility records, and unreleased bootstrap — 5561ed6e3a
+- [x] 1.2 Slim UPGRADE_NOTES.md to index and update BACKWARD_COMPATIBILITY.md links — 5561ed6e3a
+- [x] 1.3 Update release-line.mts and release-line.test.mts — 5561ed6e3a
+- [x] 1.4 Update om-auto-update-changelog and contract/guard tests — 5561ed6e3a
 
 ### Phase 2: CI Fragment Guard & Full Skill/Doc Audit
 
-- [ ] 2.1 Add check-upgrade-notes-fragments.mjs, tests, and CI workflow step
-- [ ] 2.2 Audit and update local skills, docs, AGENTS.md, and .env.example
-- [ ] 2.3 Run full validation gate and verify all checks pass
+- [x] 2.1 Add check-upgrade-notes-fragments.mjs, tests, and CI workflow step — 0c547c53c2
+- [x] 2.2 Audit and update local skills, docs, AGENTS.md, and .env.example — 0c547c53c2
+- [x] 2.3 Run full validation gate and verify all checks pass — 0c547c53c2
