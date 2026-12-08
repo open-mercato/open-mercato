@@ -1568,7 +1568,7 @@ test('resolveJobScope widens to the packages and modules of ci-area:* labels', (
 
   const crm = directJobScope({ changedFiles: ['README.md'], areaModules: ['messages'], areaPackages: ['@open-mercato/core'] })
   assert.equal(crm['core-timezone'].run, true)
-  assert.equal(crm['documents-multi-instance'].run, false, 'messages has no Postgres suite there')
+  assert.deepEqual(crm['documents-multi-instance'].packages, ['@open-mercato/core'])
 })
 
 test('resolveJobScope falls back to turbo affected packages when workspaces are unknown', () => {
@@ -1668,7 +1668,7 @@ test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host th
 
   const crm = runJobScopeStep({ areaModules: ['messages'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(crm.values.run_core_timezone, 'true')
-  assert.equal(crm.values.run_documents_multi_instance, 'false', 'messages is not in the core Postgres suite')
+  assert.equal(crm.values.documents_multi_instance_packages, '@open-mercato/core')
 
   const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
   assert.equal(unhosted.values.run_core_timezone, 'false')

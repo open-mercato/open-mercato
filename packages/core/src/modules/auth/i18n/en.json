@@ -458,6 +458,7 @@
   "auth.acl.features.workflows.definitions.test_run": "Test workflow definition steps",
   "auth.acl.features.workflows.definitions.view": "View workflow definitions",
   "auth.acl.features.workflows.events.view": "View workflow events",
+  "auth.acl.features.workflows.instances.advance": "Manually advance workflow instances",
   "auth.acl.features.workflows.instances.bulk_ops": "Bulk retry or cancel workflow instances",
   "auth.acl.features.workflows.instances.cancel": "Cancel workflow instances",
   "auth.acl.features.workflows.instances.create": "Start workflow instances",
