@@ -84,7 +84,7 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 ### Phase 4: Lag gate and real-database verification
 
 - [x] 4.1 Optional replica lag probe — 9e56c68b4c
-- [ ] 4.2 Real-PostgreSQL integration test
+- [x] 4.2 Real-PostgreSQL integration test — 952aec5163
 
 ### Phase 5: Docs
 
