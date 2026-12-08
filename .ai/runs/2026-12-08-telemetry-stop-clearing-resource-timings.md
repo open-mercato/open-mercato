@@ -37,6 +37,8 @@ Remove `clearTimingResources: true` from `FetchInstrumentation` in `packages/tel
 
 ## Progress
 
+PR: #11953
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Remove `clearTimingResources: true` and add regression test
@@ -46,4 +48,4 @@ Remove `clearTimingResources: true` from `FetchInstrumentation` in `packages/tel
 
 ### Phase 2: Validation and verification
 
-- [ ] 2.1 Run full validation gate and confirm all checks pass
+- [x] 2.1 Run full validation gate and confirm all checks pass — local gate passed (`build:packages`, `generate`, `i18n:check-sync`, `i18n:check-values --baseline`, `i18n:check-usage`, `typecheck` 72/72, `build:app`, `@open-mercato/telemetry` tests 23/23, `yarn test` 68/70 with pre-existing local env failure in `@open-mercato/enterprise` `engine-distributed-cli.test.ts` due to absent `psql`/`pg_restore`/`pg_dump` on host PATH)
