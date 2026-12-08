@@ -750,6 +750,7 @@ export function clearSearchTokenKeyCache(tenantId?: string | null): void {
 function ensureDekInvalidationHookRegistered(): void {
   const g = globalThis as Record<symbol, unknown>
   if (g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY]) return
+  if (typeof registerDekInvalidationListener !== 'function') return
   g[SEARCH_TOKEN_KEY_INVALIDATION_REGISTERED_KEY] = true
   registerDekInvalidationListener((tenantId) => {
     clearSearchTokenKeyCache(tenantId === SEARCH_TOKEN_SYSTEM_KEY_ID ? null : tenantId)

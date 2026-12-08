@@ -8,6 +8,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import handleDeleteOne from '../subscribers/delete_one'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
@@ -48,6 +49,7 @@ type TableData = {
 }
 
 function createFakeKysely(data: TableData) {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const inserts: any[] = []
   const updates: any[] = []
   const deletes: any[] = []

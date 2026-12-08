@@ -467,6 +467,15 @@ export async function findEntityIdsBySearchTokensAcrossSources({
     mapToEntityIds: source.mapToEntityIds,
   }))
 
+  for (const source of normalizedSources) {
+    if (!source.mapToEntityIds) continue
+    assertValidSqlIdentifier(source.mapToEntityIds.table, 'table')
+    assertValidSqlIdentifier(source.mapToEntityIds.sourceColumn ?? 'id', 'sourceColumn')
+    assertValidSqlIdentifier(source.mapToEntityIds.targetColumn, 'targetColumn')
+    assertValidSqlIdentifier(source.mapToEntityIds.tenantColumn ?? 'tenant_id', 'tenantColumn')
+    assertValidSqlIdentifier(source.mapToEntityIds.organizationColumn ?? 'organization_id', 'organizationColumn')
+  }
+
   const isLongText = normalizedSources.some((source) =>
     includesLongTextField(source.entityType, source.fields, searchConfig),
   )
@@ -687,32 +696,35 @@ export async function prepareCompactSearchTokenReadContext(params: {
   }
 }
 
-export function buildSearchTokensInPredicate(params: {
+export type BuildSearchTokensSubqueryResult =
+  | { kind: 'never' }
+  | { kind: 'subquery'; subquery: any; recordIdIsUuid: boolean }
+
+export function buildSearchTokensSubquery(params: {
   eb: any
   alias: string
   entity: string
   field: string
   tokens?: readonly string[]
   legacyHashes: readonly string[]
-  recordIdColumn: string
   recordIdIsUuid?: boolean
   tenantId?: string | null
   organizationScope?: { ids: string[]; includeNull: boolean } | null
   applyOrganizationScope: (query: any, column: string, scope: { ids: string[]; includeNull: boolean }) => any
   compactContext?: CompactSearchTokenReadContext | null
-}): RawBuilder<boolean> {
-  const { eb, alias, entity, field, recordIdColumn, tenantId, organizationScope, applyOrganizationScope, compactContext } = params
+}): BuildSearchTokensSubqueryResult {
+  const { eb, alias, entity, field, tenantId, organizationScope, applyOrganizationScope, compactContext } = params
 
   if (compactContext?.storageMode === 'compact_v2') {
     const entityTypeId = compactContext.entityTypeIds.get(entity)
-    if (entityTypeId === undefined) return sql<boolean>`false`
+    if (entityTypeId === undefined) return { kind: 'never' }
     const isAggregateField = field === AGGREGATE_SEARCH_FIELD
     const fieldId = isAggregateField ? null : compactContext.fieldIds.get(field)
-    if (!isAggregateField && fieldId === undefined) return sql<boolean>`false`
+    if (!isAggregateField && fieldId === undefined) return { kind: 'never' }
     const normalizedTokens = params.tokens ?? []
-    if (!normalizedTokens.length || !compactContext.readKeys.length) return sql<boolean>`false`
+    if (!normalizedTokens.length || !compactContext.readKeys.length) return { kind: 'never' }
     const { allHashes, hashesByWord } = hashSearchTokenCandidates(normalizedTokens, compactContext.readKeys)
-    if (!allHashes.length) return sql<boolean>`false`
+    if (!allHashes.length) return { kind: 'never' }
 
     const recordIdIsUuid = params.recordIdIsUuid === true
     let sub = eb
@@ -748,9 +760,7 @@ export function buildSearchTokensInPredicate(params: {
         )
     }
 
-    return recordIdIsUuid
-      ? sql<boolean>`${sql.ref(recordIdColumn)} in ${sub}`
-      : sql<boolean>`${sql.ref(recordIdColumn)}::text in ${sub}`
+    return { kind: 'subquery', subquery: sub, recordIdIsUuid }
   }
 
   let sub = eb
@@ -769,7 +779,28 @@ export function buildSearchTokensInPredicate(params: {
   if (organizationScope) {
     sub = applyOrganizationScope(sub, `${alias}.organization_id`, organizationScope)
   }
-  return sql<boolean>`${sql.ref(recordIdColumn)}::text in ${sub}`
+  return { kind: 'subquery', subquery: sub, recordIdIsUuid: false }
+}
+
+export function buildSearchTokensInPredicate(params: {
+  eb: any
+  alias: string
+  entity: string
+  field: string
+  tokens?: readonly string[]
+  legacyHashes: readonly string[]
+  recordIdColumn: string
+  recordIdIsUuid?: boolean
+  tenantId?: string | null
+  organizationScope?: { ids: string[]; includeNull: boolean } | null
+  applyOrganizationScope: (query: any, column: string, scope: { ids: string[]; includeNull: boolean }) => any
+  compactContext?: CompactSearchTokenReadContext | null
+}): RawBuilder<boolean> {
+  const built = buildSearchTokensSubquery(params)
+  if (built.kind === 'never') return sql<boolean>`false`
+  return built.recordIdIsUuid
+    ? sql<boolean>`${sql.ref(params.recordIdColumn)} in ${built.subquery}`
+    : sql<boolean>`${sql.ref(params.recordIdColumn)}::text in ${built.subquery}`
 }
 
 /**

@@ -277,7 +277,7 @@ export class SearchToken {
 
 @Entity({ tableName: 'search_token_entity_types' })
 export class SearchTokenEntityType {
-  @PrimaryKey({ type: 'smallint', autoincrement: true })
+  @PrimaryKey({ type: 'smallint', generated: 'by default as identity' })
   id!: number
 
   @Property({ name: 'name', type: 'text' })
@@ -290,7 +290,7 @@ export class SearchTokenEntityType {
 
 @Entity({ tableName: 'search_token_fields' })
 export class SearchTokenField {
-  @PrimaryKey({ type: 'smallint', autoincrement: true })
+  @PrimaryKey({ type: 'smallint', generated: 'by default as identity' })
   id!: number
 
   @Property({ name: 'name', type: 'text' })

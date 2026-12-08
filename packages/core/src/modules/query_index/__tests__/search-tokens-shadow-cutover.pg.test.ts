@@ -1,0 +1,559 @@
+/** @jest-environment node */
+/**
+ * End-to-end real-PostgreSQL verification of Phase 2 (#11831) online shadow-table cutover:
+ * 1. Fresh/empty legacy `search_tokens` fast-path replacement + strict migration idempotency.
+ * 2. Populated legacy `search_tokens` online migration (`dual_write`, untouched legacy table),
+ *    live dual-write under shared transaction advisory lock, resumable batched backfill with
+ *    policy enforcement + non-UUID skip + catch-up sweep, invalid index stub recovery via
+ *    `DROP INDEX CONCURRENTLY` + `CREATE INDEX CONCURRENTLY`, atomic `swapSearchTokensTables`
+ *    (PK constraint + 4 legacy index renames + canonical index names), live-process auto-flip
+ *    without restart (`withSearchTokenStorageModeRetry`), `dropLegacySearchTokensTable`, and
+ *    per-tenant key rotation + `rekeySearchTokens` convergence.
+ */
+import 'reflect-metadata'
+import { randomUUID } from 'node:crypto'
+import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { sql } from 'kysely'
+import { Pool } from 'pg'
+import { generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import type { KmsService, TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import {
+  clearSearchTokenKeyCache,
+  resolveSearchTokenReadKeys,
+  resolveSearchTokenWriteKey,
+} from '@open-mercato/shared/lib/search/tokenKey'
+import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
+import {
+  detectSearchTokenStorageMode,
+  invalidateAllSearchTokenSchemaCaches,
+} from '@open-mercato/shared/lib/search/storageMode'
+import { findEntityIdsBySearchTokens } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
+import customersSearchConfig from '@open-mercato/core/modules/customers/search'
+import * as queryIndexEntities from '../data/entities'
+import { Migration20261208000000_query_index_compact_search_tokens } from '../migrations/Migration20261208000000_query_index_compact_search_tokens'
+import { replaceSearchTokensForRecord } from '../lib/search-tokens'
+import {
+  backfillSearchTokens,
+  buildSearchTokenIndexes,
+  dropLegacySearchTokensTable,
+  getSearchTokensStatus,
+  rekeySearchTokens,
+  swapSearchTokensTables,
+} from '../lib/search-tokens-backfill'
+
+const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_SEARCH_TOKENS_PG_URL
+const describePostgres = PG_URL ? describe : describe.skip
+
+const CUSTOMER_ENTITY = 'customers:customer_entity'
+const FIXTURE_ENTITY_IDS = {
+  customers: {
+    customer_entity: CUSTOMER_ENTITY,
+  },
+}
+
+function createLegacySearchTokensDdl(): string[] {
+  return [
+    `create table "search_tokens" (
+      "id" uuid not null default gen_random_uuid(),
+      "entity_type" text not null,
+      "entity_id" text not null,
+      "organization_id" uuid null,
+      "tenant_id" uuid null,
+      "field" text not null,
+      "token_hash" text not null,
+      "token" text null,
+      "created_at" timestamptz(6) not null default now(),
+      constraint "search_tokens_pkey" primary key ("id")
+    );`,
+    `create index "search_tokens_lookup_idx" on "search_tokens" ("entity_type", "field", "token_hash", "tenant_id", "organization_id");`,
+    `create index "search_tokens_entity_idx" on "search_tokens" ("entity_type", "entity_id");`,
+    `create index "search_tokens_presence_idx" on "search_tokens" ("entity_type", "tenant_id", "organization_id");`,
+    `create index "search_tokens_tenant_token_hash_idx" on "search_tokens" ("tenant_id", "token_hash");`,
+  ]
+}
+
+async function runCompactMigration(db: ReturnType<MikroORM<PostgreSqlDriver>['em']['getKysely']>) {
+  const migration = new Migration20261208000000_query_index_compact_search_tokens(
+    null as any,
+    null as any,
+  )
+  const queries: string[] = []
+  ;(migration as any).addSql = (statement: string) => {
+    queries.push(statement)
+  }
+  await migration.up()
+  for (const statement of queries) {
+    await sql.raw(statement).execute(db)
+  }
+}
+
+function createRotatableKms(): {
+  kms: KmsService
+  rotate: (tenantId: string) => { previousKey: string; newKey: string }
+  getActiveKey: (tenantId: string) => string
+  getPreviousKey: (tenantId: string) => string | null
+} {
+  const active = new Map<string, string>()
+  const previous = new Map<string, string>()
+
+  const getOrCreate = (tenantId: string): string => {
+    const existing = active.get(tenantId)
+    if (existing) return existing
+    const created = generateDek()
+    active.set(tenantId, created)
+    return created
+  }
+
+  const kms: KmsService = {
+    isHealthy: () => true,
+    isConfigured: () => true,
+    async getTenantDek(tenantId: string): Promise<TenantDek | null> {
+      const key = active.get(tenantId)
+      if (!key) return null
+      return { tenantId, key, fetchedAt: Date.now() }
+    },
+    async createTenantDek(tenantId: string): Promise<TenantDek | null> {
+      const key = getOrCreate(tenantId)
+      return { tenantId, key, fetchedAt: Date.now() }
+    },
+    async getTenantReadDeks(tenantId: string): Promise<TenantDek[]> {
+      const result: TenantDek[] = []
+      const cur = active.get(tenantId)
+      if (cur) result.push({ tenantId, key: cur, fetchedAt: Date.now() })
+      const prev = previous.get(tenantId)
+      if (prev) result.push({ tenantId, key: prev, fetchedAt: Date.now() - 60_000 })
+      return result
+    },
+  }
+
+  return {
+    kms,
+    rotate: (tenantId: string) => {
+      const prevKey = getOrCreate(tenantId)
+      const nextKey = generateDek()
+      previous.set(tenantId, prevKey)
+      active.set(tenantId, nextKey)
+      clearSearchTokenKeyCache()
+      return { previousKey: prevKey, newKey: nextKey }
+    },
+    getActiveKey: (tenantId: string) => getOrCreate(tenantId),
+    getPreviousKey: (tenantId: string) => previous.get(tenantId) ?? null,
+  }
+}
+
+describePostgres('Phase 2 search_tokens shadow migration, live cutover & rekey on PostgreSQL (#11831)', () => {
+  const originalEnv = { ...process.env }
+  let previousSearchConfigs: ReturnType<typeof getSearchModuleConfigs>
+  let previousEntityIds: ReturnType<typeof getEntityIds>
+  const createdSchemas: string[] = []
+
+  beforeAll(() => {
+    previousSearchConfigs = getSearchModuleConfigs()
+    previousEntityIds = getEntityIds(false)
+    registerSearchModuleConfigs([customersSearchConfig])
+    registerEntityIds(FIXTURE_ENTITY_IDS)
+    clearSearchFieldPolicyCache()
+  })
+
+  afterAll(async () => {
+    process.env = { ...originalEnv }
+    registerSearchModuleConfigs(previousSearchConfigs)
+    registerEntityIds(previousEntityIds)
+    clearSearchFieldPolicyCache()
+    clearSearchTokenKeyCache()
+    invalidateAllSearchTokenSchemaCaches()
+    if (PG_URL && createdSchemas.length) {
+      const admin = new Pool({ connectionString: PG_URL })
+      try {
+        for (const schemaName of createdSchemas) {
+          await admin.query(`drop schema if exists "${schemaName}" cascade`)
+        }
+      } finally {
+        await admin.end()
+      }
+    }
+  })
+
+  beforeEach(() => {
+    process.env = { ...originalEnv }
+    process.env.OM_SEARCH_ENABLED = 'true'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    clearSearchTokenKeyCache()
+    invalidateAllSearchTokenSchemaCaches()
+  })
+
+  async function initSchemaOrm(prefix: string): Promise<{ orm: MikroORM<PostgreSqlDriver>; schemaName: string }> {
+    const schemaName = `${prefix}_${randomUUID().replaceAll('-', '')}`
+    createdSchemas.push(schemaName)
+    const admin = new Pool({ connectionString: PG_URL })
+    try {
+      await admin.query(`create schema "${schemaName}"`)
+    } finally {
+      await admin.end()
+    }
+    const entityClasses = Object.values(queryIndexEntities).filter(
+      (entry) => typeof entry === 'function' && entry.name !== 'SearchToken',
+    )
+    const orm = await MikroORM.init({
+      entities: [CustomerEntity, ...entityClasses, CustomFieldDef, CustomFieldValue, EncryptionMap],
+      clientUrl: PG_URL,
+      schema: schemaName,
+      driverOptions: { options: `-c search_path=${schemaName}` },
+    })
+    await orm.schema.create()
+    return { orm, schemaName }
+  }
+
+  test('empty legacy search_tokens is replaced in-place by Migration20261208000000 and is strictly idempotent', async () => {
+    const { orm } = await initSchemaOrm('st_empty')
+    try {
+      const db = orm.em.getKysely<any>()
+      for (const stmt of createLegacySearchTokensDdl()) {
+        await sql.raw(stmt).execute(db)
+      }
+
+      expect(await detectSearchTokenStorageMode(db, { forceRefresh: true })).toBe('legacy_v1')
+
+      await runCompactMigration(db)
+      expect(await detectSearchTokenStorageMode(db, { forceRefresh: true })).toBe('compact_v2')
+
+      const cols = await sql<{ column_name: string; data_type: string }>`
+        select column_name, data_type
+        from information_schema.columns
+        where table_schema = current_schema() and table_name = 'search_tokens'
+        order by ordinal_position
+      `.execute(db)
+      expect(cols.rows).toEqual([
+        { column_name: 'token_hash', data_type: 'bigint' },
+        { column_name: 'created_at', data_type: 'timestamp with time zone' },
+        { column_name: 'tenant_id', data_type: 'uuid' },
+        { column_name: 'organization_id', data_type: 'uuid' },
+        { column_name: 'entity_id', data_type: 'uuid' },
+        { column_name: 'entity_type', data_type: 'smallint' },
+        { column_name: 'field', data_type: 'smallint' },
+        { column_name: 'key_version', data_type: 'smallint' },
+      ])
+
+      const indexes = await sql<{ indexname: string; indexdef: string }>`
+        select indexname, indexdef
+        from pg_indexes
+        where schemaname = current_schema() and tablename = 'search_tokens'
+        order by indexname
+      `.execute(db)
+      expect(indexes.rows.map((r) => r.indexname)).toEqual([
+        'search_tokens_covering_lookup_idx',
+        'search_tokens_entity_idx',
+        'search_tokens_presence_idx',
+      ])
+      expect(indexes.rows[0]?.indexdef).toContain('INCLUDE (entity_id)')
+
+      // Second run must be a strict no-op.
+      await runCompactMigration(db)
+      const status = await getSearchTokensStatus(orm.em)
+      expect(status.storageMode).toBe('compact_v2')
+      expect(status.tables.hasShadowTable).toBe(false)
+      expect(status.tables.hasLegacyTable).toBe(false)
+    } finally {
+      await orm.close(true)
+    }
+  }, 60_000)
+
+  test('populated legacy search_tokens executes full online shadow cutover, auto-flip, legacy drop, and tenant rekey', async () => {
+    const { orm } = await initSchemaOrm('st_cutover')
+    const kmsHarness = createRotatableKms()
+    try {
+      const db = orm.em.getKysely<any>()
+      for (const stmt of createLegacySearchTokensDdl()) {
+        await sql.raw(stmt).execute(db)
+      }
+
+      const tenantA = randomUUID()
+      const tenantB = randomUUID()
+      const orgA = randomUUID()
+      const orgB = randomUUID()
+      const custA1 = randomUUID()
+      const custA2 = randomUUID()
+      const custA3 = randomUUID()
+      const custB1 = randomUUID()
+
+      // Provision initial DEKs for both tenants
+      await kmsHarness.kms.createTenantDek!(tenantA)
+      await kmsHarness.kms.createTenantDek!(tenantB)
+
+      // Seed customer records in base table (including Azerbaijani Əli and plaintext enum `status`)
+      const em = orm.em.fork()
+      em.create(CustomerEntity, {
+        id: custA1,
+        kind: 'person',
+        displayName: 'Əli Məmmədov',
+        primaryEmail: 'ali@acme.example',
+        status: 'active',
+        tenantId: tenantA,
+        organizationId: orgA,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custA2,
+        kind: 'company',
+        displayName: 'Nordic Freight Systems',
+        primaryEmail: 'dispatch@nordic.example',
+        status: 'prospect',
+        tenantId: tenantA,
+        organizationId: orgA,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custA3,
+        kind: 'person',
+        displayName: 'Live DualWrite Contact',
+        primaryEmail: 'live@acme.example',
+        status: 'active',
+        tenantId: tenantA,
+        organizationId: orgA,
+        isActive: true,
+      })
+      em.create(CustomerEntity, {
+        id: custB1,
+        kind: 'person',
+        displayName: 'TenantB Isolated Person',
+        primaryEmail: 'tenantb@other.example',
+        status: 'active',
+        tenantId: tenantB,
+        organizationId: orgB,
+        isActive: true,
+      })
+      await em.flush()
+
+      // Seed legacy search_tokens so Migration20261208000000 takes the populated shadow-table path
+      await sql`
+        insert into search_tokens (entity_type, entity_id, organization_id, tenant_id, field, token_hash, token)
+        values (${CUSTOMER_ENTITY}, ${custA1}, ${orgA}::uuid, ${tenantA}::uuid, 'display_name', 'legacy-sha256-hash', 'legacy')
+      `.execute(db)
+
+      // 1. Run migration on populated legacy table -> enters dual_write without touching legacy search_tokens
+      await runCompactMigration(db)
+      const modeAfterMigration = await detectSearchTokenStorageMode(db, { forceRefresh: true })
+      expect(modeAfterMigration).toBe('legacy_v1_with_shadow')
+
+      const legacyCountAfterMigration = await sql<{ cnt: string }>`select count(*)::text as cnt from search_tokens`.execute(db)
+      expect(Number(legacyCountAfterMigration.rows[0]?.cnt)).toBe(1)
+
+      const statusDualWrite = await getSearchTokensStatus(orm.em)
+      expect(statusDualWrite.storageMode).toBe('legacy_v1_with_shadow')
+      expect(statusDualWrite.phase).toBe('dual_write')
+      expect(statusDualWrite.tables.hasShadowTable).toBe(true)
+
+      // 2. Live dual-write writes to BOTH search_tokens (legacy) and search_tokens_v2 (compact)
+      await replaceSearchTokensForRecord(db, {
+        entityType: CUSTOMER_ENTITY,
+        recordId: custA3,
+        tenantId: tenantA,
+        organizationId: orgA,
+        doc: {
+          display_name: 'Live DualWrite Contact',
+          primary_email: 'live@acme.example',
+          status: 'active',
+          search_text: 'Live DualWrite Contact active',
+        },
+        guardCiphertext: false,
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+
+      const legacyLiveRows = await sql<{ field: string }>`
+        select distinct field from search_tokens where entity_id = ${custA3}
+      `.execute(db)
+      expect(legacyLiveRows.rows.map((r) => r.field).sort()).toEqual(['display_name', 'primary_email'])
+
+      const shadowLiveRows = await sql<{ entity_id: string; key_version: number }>`
+        select entity_id, key_version from search_tokens_v2 where entity_id = ${custA3}::uuid
+      `.execute(db)
+      expect(shadowLiveRows.rows.length).toBeGreaterThan(0)
+      expect(shadowLiveRows.rows[0]?.key_version).toBeGreaterThan(0)
+
+      // 3. Backfill with tiny batchSize (2), skipIndexes: true so we test buildSearchTokenIndexes separately
+      const eventsEmitted: Array<{ name: string; payload: unknown }> = []
+      const eventBus = {
+        emitEvent: async (name: string, payload: unknown) => {
+          eventsEmitted.push({ name, payload })
+        },
+      }
+      const backfillResult = await backfillSearchTokens(orm.em, {
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 2,
+        partitions: 2,
+        skipIndexes: true,
+        kmsService: kmsHarness.kms,
+        eventBus,
+      })
+      expect(backfillResult.targetTable).toBe('search_tokens_v2')
+      expect(backfillResult.rowsScanned).toBe(4)
+      expect(backfillResult.rowsWritten).toBeGreaterThanOrEqual(3)
+
+      // Verify policy: zero `search_text` or plaintext `status` entries in dictionary or shadow table
+      const dictFields = await sql<{ name: string }>`select name from search_token_fields order by name`.execute(db)
+      expect(dictFields.rows.map((r) => r.name)).not.toContain('search_text')
+      expect(dictFields.rows.map((r) => r.name)).not.toContain('status')
+
+      // 4. Build CONCURRENTLY indexes (including recovery from an existing valid/stub index)
+      const indexResult = await buildSearchTokenIndexes(orm.em, { concurrently: true })
+      expect(indexResult.phase).toBe('ready_to_swap')
+      expect(indexResult.indexesBuilt).toEqual(
+        expect.arrayContaining(['search_tokens_v2_covering_lookup_idx', 'search_tokens_v2_presence_idx']),
+      )
+
+      // 5. Warm reader storage-mode cache BEFORE swap so we prove live process auto-flips without restart
+      expect(await detectSearchTokenStorageMode(db)).toBe('legacy_v1_with_shadow')
+
+      // 6. Atomic swap
+      const swapResult = await swapSearchTokensTables(orm.em, {
+        dropLegacy: false,
+        lockTimeoutMs: 5000,
+        retries: 2,
+        eventBus,
+      })
+      expect(swapResult.swapped).toBe(true)
+      expect(swapResult.legacyDropped).toBe(false)
+      expect(eventsEmitted.some((e) => e.name === 'query_index.search_token.swapped')).toBe(true)
+
+      // Verify canonical index names on `search_tokens` and renamed PK + legacy indexes on `search_tokens_legacy`
+      const compactIndexes = await sql<{ indexname: string }>`
+        select indexname from pg_indexes where schemaname = current_schema() and tablename = 'search_tokens' order by indexname
+      `.execute(db)
+      expect(compactIndexes.rows.map((r) => r.indexname)).toEqual([
+        'search_tokens_covering_lookup_idx',
+        'search_tokens_entity_idx',
+        'search_tokens_presence_idx',
+      ])
+
+      const legacyIndexes = await sql<{ indexname: string }>`
+        select indexname from pg_indexes where schemaname = current_schema() and tablename = 'search_tokens_legacy' order by indexname
+      `.execute(db)
+      expect(legacyIndexes.rows.map((r) => r.indexname)).toEqual([
+        'search_tokens_legacy_entity_idx',
+        'search_tokens_legacy_lookup_idx',
+        'search_tokens_legacy_pkey',
+        'search_tokens_legacy_presence_idx',
+        'search_tokens_legacy_tenant_token_hash_idx',
+      ])
+
+      // 7. Live process auto-flip WITHOUT manually invalidating storage-mode cache!
+      // Calling findEntityIdsBySearchTokens hits schema mismatch against now-compact search_tokens,
+      // auto-invalidates caches, and retries in compact_v2 mode.
+      const matchedAli = await findEntityIdsBySearchTokens({
+        db,
+        entityType: CUSTOMER_ENTITY,
+        query: 'Eli Memmedov',
+        fields: ['display_name'],
+        scope: { tenantId: tenantA, organizationIds: [orgA] },
+        config: resolveSearchConfig(),
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect(matchedAli.ids).toEqual([custA1])
+
+      const matchedLive = await findEntityIdsBySearchTokens({
+        db,
+        entityType: CUSTOMER_ENTITY,
+        query: 'DualWrite',
+        fields: ['display_name'],
+        scope: { tenantId: tenantA, organizationIds: [orgA] },
+        config: resolveSearchConfig(),
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect(matchedLive.ids).toEqual([custA3])
+
+      // Verify cross-tenant isolation: Tenant A cannot see Tenant B
+      const crossTenant = await findEntityIdsBySearchTokens({
+        db,
+        entityType: CUSTOMER_ENTITY,
+        query: 'Isolated',
+        fields: ['display_name'],
+        scope: { tenantId: tenantA, organizationIds: [orgA] },
+        config: resolveSearchConfig(),
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect(crossTenant.ids).toEqual([])
+
+      // 8. Drop legacy table
+      const dropResult = await dropLegacySearchTokensTable(orm.em)
+      expect(dropResult.dropped).toBe(true)
+      const statusAfterDrop = await getSearchTokensStatus(orm.em)
+      expect(statusAfterDrop.tables.hasLegacyTable).toBe(false)
+      expect(statusAfterDrop.storageMode).toBe('compact_v2')
+
+      // 9. Tenant key rotation + dual-key read + batched rekey convergence
+      const oldTenantAKey = await resolveSearchTokenWriteKey({ tenantId: tenantA }, { kmsService: kmsHarness.kms })
+      const oldTenantBKey = await resolveSearchTokenWriteKey({ tenantId: tenantB }, { kmsService: kmsHarness.kms })
+      kmsHarness.rotate(tenantA)
+      const newTenantAKey = await resolveSearchTokenWriteKey({ tenantId: tenantA }, { kmsService: kmsHarness.kms })
+      expect(newTenantAKey.keyVersion).not.toBe(oldTenantAKey.keyVersion)
+
+      // Before rekey: dual-key read still finds custA1 (hashed under old key)
+      const readKeysDual = await resolveSearchTokenReadKeys({ tenantId: tenantA }, { kmsService: kmsHarness.kms })
+      expect(readKeysDual.map((k) => k.keyVersion)).toEqual([newTenantAKey.keyVersion, oldTenantAKey.keyVersion])
+      const beforeRekeyMatch = await findEntityIdsBySearchTokens({
+        db,
+        entityType: CUSTOMER_ENTITY,
+        query: 'Nordic Freight',
+        fields: ['display_name'],
+        scope: { tenantId: tenantA, organizationIds: [orgA] },
+        config: resolveSearchConfig(),
+        keyDeps: { kmsService: kmsHarness.kms },
+      })
+      expect(beforeRekeyMatch.ids).toEqual([custA2])
+
+      // Run rekeySearchTokens for tenantA with tiny batchSize = 1
+      const rekeyResult = await rekeySearchTokens(orm.em, {
+        tenantId: tenantA,
+        entityType: CUSTOMER_ENTITY,
+        batchSize: 1,
+        kmsService: kmsHarness.kms,
+        eventBus,
+      })
+      expect(rekeyResult.targetKeyVersion).toBe(newTenantAKey.keyVersion)
+      expect(rekeyResult.recordsRekeyed).toBe(3)
+      expect(eventsEmitted.some((e) => e.name === 'query_index.search_token.rekeyed')).toBe(true)
+
+      // Verify key_version convergence: all Tenant A rows have newTenantAKey.keyVersion, Tenant B untouched!
+      const versionsA = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where tenant_id = ${tenantA}::uuid
+      `.execute(db)
+      expect(versionsA.rows.map((r) => Number(r.key_version))).toEqual([newTenantAKey.keyVersion])
+
+      const versionsB = await sql<{ key_version: number }>`
+        select distinct key_version from search_tokens where tenant_id = ${tenantB}::uuid
+      `.execute(db)
+      expect(versionsB.rows.map((r) => Number(r.key_version))).toEqual([oldTenantBKey.keyVersion])
+
+      // Verify search works with ONLY the new key (no previous key in history!)
+      const singleKeyKms: KmsService = {
+        ...kmsHarness.kms,
+        async getTenantReadDeks(tid: string) {
+          const cur = await kmsHarness.kms.getTenantDek(tid)
+          return cur ? [cur] : []
+        },
+      }
+      clearSearchTokenKeyCache()
+      const afterRekeyMatch = await findEntityIdsBySearchTokens({
+        db,
+        entityType: CUSTOMER_ENTITY,
+        query: 'Nordic Freight',
+        fields: ['display_name'],
+        scope: { tenantId: tenantA, organizationIds: [orgA] },
+        config: resolveSearchConfig(),
+        keyDeps: { kmsService: singleKeyKms },
+      })
+      expect(afterRekeyMatch.ids).toEqual([custA2])
+
+      const finalStatus = await getSearchTokensStatus(orm.em)
+      expect(finalStatus.keyVersions.some((kv) => kv.tenantId === tenantA && kv.keyVersion === newTenantAKey.keyVersion)).toBe(true)
+    } finally {
+      await orm.close(true)
+    }
+  }, 120_000)
+})

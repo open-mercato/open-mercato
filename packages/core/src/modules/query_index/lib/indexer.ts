@@ -620,6 +620,7 @@ export async function reindexSearchTokensForRecord(
     tenantId: args.tenantId ?? null,
     encryption,
     encryptedCustomFields,
+    candidateDoc: searchDoc,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,

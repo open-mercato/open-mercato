@@ -94,7 +94,9 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     assert.equal((await run()).status, 'plaintext-only')
     await assert.rejects(run({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }), /writes are blocked/)
     await assert.rejects(run({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', VAULT_ADDR: 'http://127.0.0.1:1', VAULT_TOKEN: 'unavailable-fixture-token' }), /writes are blocked/)
-    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' })).status, 'plaintext-only')
+    await assert.rejects(run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }), /OM_SEARCH_TOKEN_INSTANCE_KEY|writes are blocked/)
+    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', OM_SEARCH_ENABLED: 'false' })).status, 'plaintext-only')
+    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', OM_SEARCH_TOKEN_INSTANCE_KEY: 'fixture-search-token-instance-key' })).status, 'plaintext-only')
     process.env = { ...env }
     const kms = createKmsService()
     const dek = await kms.getTenantDek(tenant)

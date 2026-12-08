@@ -1,0 +1,142 @@
+import {
+  clearSearchTokenDictionaryCache,
+  ensureSearchTokenEntityTypeId,
+  ensureSearchTokenFieldIds,
+  lookupSearchTokenEntityTypeId,
+  lookupSearchTokenFieldIds,
+  SEARCH_TOKEN_DICTIONARY_MAX_ID,
+  SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD,
+  SearchTokenDictionaryOverflowError,
+} from '../dictionary'
+
+function createFakeDictionaryDb(options?: {
+  initialEntityTypes?: Record<string, number>
+  initialFields?: Record<string, number>
+  nextIdStart?: number
+  throwRangeOverflow?: boolean
+}) {
+  const entityTypes = new Map<string, number>(Object.entries(options?.initialEntityTypes ?? {}))
+  const fields = new Map<string, number>(Object.entries(options?.initialFields ?? {}))
+  let nextId = options?.nextIdStart ?? 1
+  const queries: Array<{ op: 'select' | 'insert'; table: string }> = []
+
+  const mapForTable = (table: string) => (table === 'search_token_entity_types' ? entityTypes : fields)
+
+  const db = {
+    selectFrom(table: string) {
+      let requestedNames: string[] = []
+      const chain = {
+        select: () => chain,
+        where: (_col: string, _op: string, val: unknown) => {
+          requestedNames = Array.isArray(val) ? (val as string[]) : [String(val)]
+          return chain
+        },
+        execute: async () => {
+          queries.push({ op: 'select', table })
+          const store = mapForTable(table)
+          return requestedNames
+            .filter((name) => store.has(name))
+            .map((name) => ({ id: store.get(name)!, name }))
+        },
+      }
+      return chain
+    },
+    insertInto(table: string) {
+      let values: Array<{ name: string }> = []
+      const chain = {
+        values: (rows: Array<{ name: string }>) => {
+          values = rows
+          return chain
+        },
+        onConflict: () => chain,
+        execute: async () => {
+          queries.push({ op: 'insert', table })
+          if (options?.throwRangeOverflow) {
+            const err = Object.assign(new Error('smallint out of range'), { code: '22003' })
+            throw err
+          }
+          const store = mapForTable(table)
+          for (const row of values) {
+            if (!store.has(row.name)) {
+              store.set(row.name, nextId++)
+            }
+          }
+          return []
+        },
+      }
+      return chain
+    },
+  }
+
+  return { db: db as never, queries, entityTypes, fields }
+}
+
+describe('search token dictionary cache & upsert', () => {
+  beforeEach(() => {
+    clearSearchTokenDictionaryCache()
+  })
+
+  it('upserts missing entries idempotently and serves subsequent lookups from cache', async () => {
+    const { db, queries } = createFakeDictionaryDb()
+    const id1 = await ensureSearchTokenEntityTypeId(db, 'customers:customer_entity')
+    const id2 = await ensureSearchTokenEntityTypeId(db, 'customers:customer_entity')
+    expect(id1).toBe(1)
+    expect(id2).toBe(1)
+    expect(queries.filter((q) => q.op === 'insert')).toHaveLength(1)
+
+    const lookedUp = await lookupSearchTokenEntityTypeId(db, 'customers:customer_entity')
+    expect(lookedUp).toBe(1)
+    expect(queries.filter((q) => q.op === 'select')).toHaveLength(2)
+  })
+
+  it('returns null / empty map for absent dictionary entries on read-only lookup', async () => {
+    const { db, queries } = createFakeDictionaryDb()
+    await expect(lookupSearchTokenEntityTypeId(db, 'unknown:entity')).resolves.toBeNull()
+    const fieldMap = await lookupSearchTokenFieldIds(db, ['missing_field'])
+    expect(fieldMap.size).toBe(0)
+    expect(queries.filter((q) => q.op === 'insert')).toHaveLength(0)
+  })
+
+  it('shares the bidirectional dictionary cache across isolated module instances via globalThis', async () => {
+    const { db } = createFakeDictionaryDb({ initialFields: { display_name: 42 } })
+    const map1 = await lookupSearchTokenFieldIds(db, ['display_name'])
+    expect(map1.get('display_name')).toBe(42)
+
+    let isolatedHit: number | undefined
+    let isolatedClear: (() => void) | undefined
+    jest.isolateModules(() => {
+      const dict = require('../dictionary') as typeof import('../dictionary')
+      isolatedClear = dict.clearSearchTokenDictionaryCache
+      // Read from cache without touching DB
+      const emptyDb = createFakeDictionaryDb().db
+      void dict.lookupSearchTokenFieldIds(emptyDb, ['display_name']).then((res) => {
+        isolatedHit = res.get('display_name')
+      })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(isolatedHit).toBe(42)
+
+    isolatedClear!()
+    const emptyDb = createFakeDictionaryDb().db
+    const afterClear = await lookupSearchTokenFieldIds(emptyDb, ['display_name'])
+    expect(afterClear.size).toBe(0)
+  })
+
+  it('throws SearchTokenDictionaryOverflowError when smallint capacity is exceeded (22003 or > 32767)', async () => {
+    const overflowOnInsert = createFakeDictionaryDb({ throwRangeOverflow: true })
+    await expect(ensureSearchTokenEntityTypeId(overflowOnInsert.db, 'mod:overflow')).rejects.toBeInstanceOf(
+      SearchTokenDictionaryOverflowError,
+    )
+
+    const beyondMax = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_MAX_ID + 1 })
+    await expect(ensureSearchTokenFieldIds(beyondMax.db, ['over_max_field'])).rejects.toBeInstanceOf(
+      SearchTokenDictionaryOverflowError,
+    )
+  })
+
+  it('allows IDs at warning threshold (>= 25000) without failing', async () => {
+    const nearCap = createFakeDictionaryDb({ nextIdStart: SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD })
+    const map = await ensureSearchTokenFieldIds(nearCap.db, ['near_cap_field'])
+    expect(map.get('near_cap_field')).toBe(SEARCH_TOKEN_DICTIONARY_WARN_THRESHOLD)
+  })
+})

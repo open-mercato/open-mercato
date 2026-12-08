@@ -6,6 +6,9 @@ import {
 } from '../tokenLookup'
 import { resolveSearchConfig } from '../config'
 import { hashToken, tokenizeQuery } from '../tokenize'
+import { clearSearchTokenDictionaryCache } from '../dictionary'
+import { setSearchTokenStorageModeForTests } from '../storageMode'
+import { clearSearchTokenKeyCache, deriveSearchTokenKey, hashSearchToken } from '../tokenKey'
 
 type KyselyCall = {
   method: string
@@ -58,6 +61,15 @@ function rawWhereFragments(calls: KyselyCall[]): string[] {
 }
 
 describe('findEntityIdsBySearchTokens', () => {
+  beforeEach(() => {
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
   const baseInput = {
     entityType: 'customers:customer_entity',
     query: 'Hello',
@@ -249,6 +261,15 @@ describe('findEntityIdsBySearchTokens', () => {
 })
 
 describe('findEntityIdsBySearchTokensCompat', () => {
+  beforeEach(() => {
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
   it('returns null only for a blank query', async () => {
     const { db } = createKyselyMock([])
     await expect(findEntityIdsBySearchTokensCompat({
@@ -286,6 +307,16 @@ describe('findEntityIdsBySearchTokensCompat', () => {
 })
 
 describe('findEntityIdsBySearchTokensAcrossSources', () => {
+  beforeEach(() => {
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
   function createCapturingKysely(rows: Array<{ entity_id: unknown }>) {
     const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
     const db = new Kysely<any>({
@@ -330,7 +361,7 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
     expect(sqlText).toContain('inner join "customer_people" as m on "m"."id"::text = st.entity_id')
     expect(sqlText).toContain('st.tenant_id =')
     expect(sqlText).toContain('"m"."tenant_id" =')
-    expect(sqlText).toContain('st.organization_id = any(')
+    expect(sqlText).toContain('"st"."organization_id" = any(')
     expect(sqlText).toContain('"m"."organization_id" = any(')
     expect(sqlText).toContain('group by combined.resolved_entity_id having count(distinct combined.token_hash) >=')
     expect(sqlText).not.toContain('is not distinct from')
@@ -376,5 +407,158 @@ describe('findEntityIdsBySearchTokensAcrossSources', () => {
         query: 'Discuss',
       }),
     ).rejects.toThrow('[internal] Invalid SQL identifier')
+  })
+})
+
+describe('compact_v2 tokenLookup (keyed int8 HMAC, smallint dicts, uuid joins, dual-read, superadmin)', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-instance-key-v1'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'test-tenant-fallback-key'
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    setSearchTokenStorageModeForTests(null)
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+  })
+
+  function createCompactCapturingDb(responder: (sqlText: string, params: readonly unknown[]) => Array<Record<string, unknown>>) {
+    const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
+    const db = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (compiledQuery) => {
+      executed.push({ sql: compiledQuery.sql, parameters: compiledQuery.parameters })
+      return { rows: responder(compiledQuery.sql, compiledQuery.parameters) }
+    })
+    return { db, executed }
+  }
+
+  it('uses int8 bigint[] HMAC hashes and smallint dict IDs for single-source lookup', async () => {
+    const { db, executed } = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 11, name: 'customers:customer_entity' }]
+      if (sqlText.includes('search_token_fields')) return [{ id: 22, name: 'display_name' }]
+      return [{ entity_id: '00000000-0000-4000-8000-000000000001' }]
+    })
+
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'customers:customer_entity',
+      query: 'Acme Corp',
+      fields: ['display_name'],
+      scope: { tenantId: '00000000-0000-4000-8000-0000000000aa', organizationIds: ['00000000-0000-4000-8000-0000000000bb'] },
+    })
+
+    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000001'] })
+    const tokenQuery = executed.find((entry) => entry.sql.includes('from "search_tokens"') || entry.sql.includes('from search_tokens'))
+    expect(tokenQuery).toBeDefined()
+    expect(tokenQuery!.sql.toLowerCase()).toContain('::bigint[]')
+    expect(tokenQuery!.parameters).toContain(11)
+    expect(tokenQuery!.parameters).toContain(22)
+  })
+
+  it('uses word-slot CASE HAVING during dual-read key rotation so rotated keys never double-count', async () => {
+    const key1 = deriveSearchTokenKey(Buffer.alloc(32, 1), { tenantId: 't-rot' })
+    const key2 = deriveSearchTokenKey(Buffer.alloc(32, 2), { tenantId: 't-rot' })
+    const encryptionService = {
+      isEnabled: () => true,
+      getReadDeks: async () => [
+        { tenantId: 't-rot', key: Buffer.alloc(32, 1).toString('base64') },
+        { tenantId: 't-rot', key: Buffer.alloc(32, 2).toString('base64') },
+      ],
+    }
+
+    const { db, executed } = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 5, name: 'customers:customer_entity' }]
+      return [{ entity_id: '00000000-0000-4000-8000-000000000009' }]
+    })
+
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'customers:customer_entity',
+      query: 'alpha beta',
+      scope: { tenantId: 't-rot' },
+      keyDeps: { encryptionService: encryptionService as never },
+    })
+
+    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000009'] })
+    const tokenQuery = executed.find((entry) => entry.sql.toLowerCase().includes('from search_tokens') || entry.sql.toLowerCase().includes('from "search_tokens"'))
+    expect(tokenQuery).toBeDefined()
+    expect(tokenQuery!.sql.toLowerCase()).toContain('case when')
+    const expectedAlphaHash1 = hashSearchToken('alpha', key1).hash
+    const expectedAlphaHash2 = hashSearchToken('alpha', key2).hash
+    expect(JSON.stringify(tokenQuery!.parameters)).toContain(expectedAlphaHash1)
+    expect(JSON.stringify(tokenQuery!.parameters)).toContain(expectedAlphaHash2)
+  })
+
+  it('joins mapping tables directly on uuid without ::text cast in compact_v2 cross-source UNION ALL', async () => {
+    const { db, executed } = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) {
+        return [
+          { id: 1, name: 'customers:customer_entity' },
+          { id: 2, name: 'customers:customer_person_profile' },
+        ]
+      }
+      if (sqlText.includes('search_token_fields')) {
+        return [
+          { id: 10, name: 'display_name' },
+          { id: 11, name: 'first_name' },
+        ]
+      }
+      return [{ entity_id: '00000000-0000-4000-8000-000000000005' }]
+    })
+
+    const res = await findEntityIdsBySearchTokensAcrossSources({
+      db,
+      sources: [
+        { entityType: 'customers:customer_entity', fields: ['display_name'] },
+        {
+          entityType: 'customers:customer_person_profile',
+          fields: ['first_name'],
+          mapToEntityIds: { table: 'customer_people', targetColumn: 'entity_id' },
+        },
+      ],
+      query: 'Discuss pricing',
+      scope: { tenantId: '00000000-0000-4000-8000-0000000000aa' },
+    })
+
+    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000005'] })
+    const unionQuery = executed.find((entry) => entry.sql.toLowerCase().includes('union all'))
+    expect(unionQuery).toBeDefined()
+    expect(unionQuery!.sql.toLowerCase()).toContain('inner join "customer_people" as m on "m"."id" = st.entity_id')
+    expect(unionQuery!.sql.toLowerCase()).not.toContain('"m"."id"::text = st.entity_id')
+  })
+
+  it('supports superadmin cross-tenant lookup (tenantId === undefined) via VALUES + IS NULL arm bounded by OM_SEARCH_MAX_CROSS_TENANT_SCOPES', async () => {
+    const { db, executed } = createCompactCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 3, name: 'auth:user' }]
+      if (sqlText.toLowerCase().includes('select distinct tenant_id')) {
+        return [{ tenant_id: '00000000-0000-4000-8000-000000000010' }, { tenant_id: null }]
+      }
+      return [{ entity_id: '00000000-0000-4000-8000-000000000099' }]
+    })
+
+    const res = await findEntityIdsBySearchTokens({
+      db,
+      entityType: 'auth:user',
+      query: 'admin',
+      scope: { tenantId: undefined },
+    })
+
+    expect(res).toEqual({ matched: true, ids: ['00000000-0000-4000-8000-000000000099'] })
+    const lookupQuery = executed.find((entry) => entry.sql.toLowerCase().includes('values'))
+    expect(lookupQuery).toBeDefined()
+    expect(lookupQuery!.sql.toLowerCase()).toContain('tenant_id is null')
   })
 })

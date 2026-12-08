@@ -1,0 +1,275 @@
+import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
+import {
+  hashSearchToken,
+  resolveSearchTokenWriteKey,
+} from '@open-mercato/shared/lib/search/tokenKey'
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import customersSearchConfig from '../../customers/search'
+import {
+  buildCompactSearchTokenRows,
+  collectNormalizedSearchTokens,
+  isSearchTokenUuid,
+  isTokenExcludedEntityType,
+  resolveEncryptedFieldsForTokenPolicy,
+} from '../lib/search-tokens'
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const RECORD_UUID = '33333333-3333-4333-8333-333333333333'
+
+describe('Phase 2 search token compact policy & HMAC writer', () => {
+  const originalEnv = { ...process.env }
+  let previousConfigs: ReturnType<typeof getSearchModuleConfigs>
+
+  beforeAll(() => {
+    previousConfigs = getSearchModuleConfigs()
+    registerSearchModuleConfigs([customersSearchConfig])
+    clearSearchFieldPolicyCache()
+  })
+
+  beforeEach(() => {
+    process.env = { ...originalEnv }
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+  })
+
+  afterAll(() => {
+    process.env = originalEnv
+    registerSearchModuleConfigs(previousConfigs)
+    clearSearchFieldPolicyCache()
+  })
+
+  it('drops search_text unconditionally even when doc provides it', () => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_entity',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc: {
+        display_name: 'Ada Lovelace',
+        search_text: 'Ada Lovelace extra aggregate token',
+      },
+      guardCiphertext: false,
+    })
+
+    expect(tokens.some((row) => row.field === 'search_text')).toBe(false)
+    expect(tokens.some((row) => row.field === 'display_name' && row.token === 'lovelace')).toBe(true)
+  })
+
+  it('omits plaintext enumFields and nonSearchableMetadataFields, but retains them when encrypted or fail-closed', () => {
+    const doc = {
+      display_name: 'Acme Corp',
+      status: 'active',
+      currency_code: 'USD',
+      color: '#ff00aa',
+      icon: 'building',
+    }
+
+    const plaintextTokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_entity',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc,
+      encryptedFields: new Set(),
+      guardCiphertext: false,
+    })
+    const plaintextFields = new Set(plaintextTokens.map((row) => row.field))
+    expect(plaintextFields.has('display_name')).toBe(true)
+    expect(plaintextFields.has('status')).toBe(false)
+    expect(plaintextFields.has('currency_code')).toBe(false)
+    expect(plaintextFields.has('color')).toBe(false)
+    expect(plaintextFields.has('icon')).toBe(false)
+
+    const encryptedStatusTokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_entity',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc,
+      encryptedFields: new Set(['status']),
+      guardCiphertext: false,
+    })
+    const encryptedFields = new Set(encryptedStatusTokens.map((row) => row.field))
+    expect(encryptedFields.has('status')).toBe(true)
+    expect(encryptedFields.has('color')).toBe(false)
+
+    // Fail-closed sentinel (encryptedFields === null): keep enum/metadata tokens rather than dropping encrypted ones.
+    const failClosedTokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_entity',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc,
+      encryptedFields: null,
+      guardCiphertext: false,
+    })
+    expect(new Set(failClosedTokens.map((row) => row.field)).has('status')).toBe(true)
+  })
+
+  it('fails closed in resolveEncryptedFieldsForTokenPolicy when encryption lookup throws or encryptedCustomFields is null', async () => {
+    expect(
+      await resolveEncryptedFieldsForTokenPolicy({
+        entityType: 'customers:customer_entity',
+        tenantId: TENANT_ID,
+        encryptedCustomFields: null,
+      }),
+    ).toBeNull()
+
+    const failingEncryption = {
+      getEncryptedFieldNames: jest.fn(async () => {
+        throw new Error('db unreachable')
+      }),
+    }
+    expect(
+      await resolveEncryptedFieldsForTokenPolicy({
+        entityType: 'customers:customer_entity',
+        tenantId: TENANT_ID,
+        encryption: failingEncryption,
+        candidateDoc: { status: 'open' },
+      }),
+    ).toBeNull()
+
+    // Custom fields marked encrypted are normalized to `cf:<key>`.
+    const resolved = await resolveEncryptedFieldsForTokenPolicy({
+      entityType: 'customers:customer_entity',
+      tenantId: TENANT_ID,
+      encryptedCustomFields: new Set(['secret_code']),
+    })
+    expect(resolved?.has('cf:secret_code')).toBe(true)
+  })
+
+  it('tokenizes longTextFields and multiline custom fields whole-word by default and allows OM_SEARCH_LONG_TEXT_PARTIALS opt-in', () => {
+    const doc = {
+      title: 'Quarterly',
+      description: 'Architecture',
+      'cf:bio': 'Engineering',
+    }
+
+    const defaultTokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_deal',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc,
+      multilineCustomFields: new Set(['cf:bio']),
+      guardCiphertext: false,
+    })
+
+    const titleTokens = defaultTokens.filter((row) => row.field === 'title').map((row) => row.token)
+    const descTokens = defaultTokens.filter((row) => row.field === 'description').map((row) => row.token)
+    const bioTokens = defaultTokens.filter((row) => row.field === 'cf:bio').map((row) => row.token)
+
+    expect(titleTokens).toContain('qua')
+    expect(titleTokens).toContain('quarterly')
+    expect(descTokens).toEqual(['architecture'])
+    expect(bioTokens).toEqual(['engineering'])
+
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'true'
+    const partialTokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_deal',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc,
+      multilineCustomFields: new Set(['cf:bio']),
+      guardCiphertext: false,
+    })
+    expect(partialTokens.filter((row) => row.field === 'description').map((row) => row.token)).toContain('arc')
+    expect(partialTokens.filter((row) => row.field === 'cf:bio').map((row) => row.token)).toContain('eng')
+  })
+
+  it('omits parent-copied fields on child profile entities', () => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType: 'customers:customer_person_profile',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc: {
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        display_name: 'Ada Lovelace',
+        primary_email: 'ada@example.com',
+        primary_phone: '+48123456789',
+      },
+      guardCiphertext: false,
+    })
+
+    const fields = new Set(tokens.map((row) => row.field))
+    expect(fields.has('first_name')).toBe(true)
+    expect(fields.has('last_name')).toBe(true)
+    expect(fields.has('display_name')).toBe(false)
+    expect(fields.has('primary_email')).toBe(false)
+    expect(fields.has('primary_phone')).toBe(false)
+  })
+
+  it('excludes reserved system entity types and audit logs from tokenization', () => {
+    expect(isTokenExcludedEntityType('query_index:search_token')).toBe(true)
+    expect(isTokenExcludedEntityType('query_index:search_token_entity_type')).toBe(true)
+    expect(isTokenExcludedEntityType('query_index:search_token_field')).toBe(true)
+    expect(isTokenExcludedEntityType('query_index:search_token_backfill_state')).toBe(true)
+    expect(isTokenExcludedEntityType('query_index:entity_index_row')).toBe(true)
+    expect(isTokenExcludedEntityType('audit_logs:action_log')).toBe(true)
+    expect(isTokenExcludedEntityType('customers:customer_entity')).toBe(false)
+
+    const rows = collectNormalizedSearchTokens({
+      entityType: 'query_index:search_token',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc: { title: 'should never index' },
+      guardCiphertext: false,
+    })
+    expect(rows).toEqual([])
+  })
+
+  it('builds compact int8 HMAC rows with key_version and skips non-UUID recordIds', async () => {
+    expect(isSearchTokenUuid(RECORD_UUID)).toBe(true)
+    expect(isSearchTokenUuid('not-a-uuid')).toBe(false)
+
+    const key = await resolveSearchTokenWriteKey({ tenantId: null }, { env: process.env })
+    expect(key).not.toBeNull()
+
+    const fieldIds = new Map<string, number>([['display_name', 7]])
+    const compactRows = buildCompactSearchTokenRows(
+      {
+        entityType: 'customers:customer_entity',
+        recordId: RECORD_UUID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        doc: { display_name: 'Əli' },
+        guardCiphertext: false,
+      },
+      key,
+      3,
+      fieldIds,
+    )
+
+    expect(compactRows.length).toBeGreaterThan(0)
+    const expected = hashSearchToken('eli', key)
+    expect(compactRows).toContainEqual({
+      entity_type: 3,
+      entity_id: RECORD_UUID,
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      field: 7,
+      token_hash: expected.hash,
+      key_version: expected.keyVersion,
+    })
+
+    const skippedNonUuid = buildCompactSearchTokenRows(
+      {
+        entityType: 'customers:customer_entity',
+        recordId: 'legacy-slug-id',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        doc: { display_name: 'Ada' },
+        guardCiphertext: false,
+      },
+      key,
+      3,
+      fieldIds,
+    )
+    expect(skippedNonUuid).toEqual([])
+  })
+})

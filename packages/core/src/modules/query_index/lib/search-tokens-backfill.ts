@@ -29,6 +29,7 @@ import {
 } from '@open-mercato/shared/lib/search/storageMode'
 import {
   assertSearchTokenKeyConfigured,
+  hashSearchToken,
   resolveSearchTokenWriteKey,
   SEARCH_TOKEN_SYSTEM_KEY_ID,
   type SearchTokenKeyDeps,
@@ -39,7 +40,6 @@ import { buildIndexDocument, type IndexCustomFieldValue } from './document'
 import { createSearchTokenGateQueryEngine, passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import {
   acquireSearchTokenShadowLock,
-  buildCompactSearchTokenRows,
   collectNormalizedSearchTokens,
   isSearchTokenUuid,
   isTokenExcludedEntityType,
@@ -65,12 +65,12 @@ const SHADOW_INDEX_SPECS = [
   {
     shadowName: 'search_tokens_v2_covering_lookup_idx',
     canonicalName: 'search_tokens_covering_lookup_idx',
-    definition: '("tenant_id", "token_hash", "entity_type") INCLUDE ("entity_id")',
+    definition: '("tenant_id", "token_hash", "entity_type", "field", "organization_id") INCLUDE ("entity_id")',
   },
   {
     shadowName: 'search_tokens_v2_entity_idx',
     canonicalName: 'search_tokens_entity_idx',
-    definition: '("entity_type", "entity_id", "tenant_id")',
+    definition: '("entity_type", "entity_id")',
   },
   {
     shadowName: 'search_tokens_v2_presence_idx',
@@ -336,30 +336,44 @@ async function resolveTargetEntities(
   return targets
 }
 
+function buildBackfillScopeKey(entityType: string, partitionIndex: number, partitionCount = 1, tenantId?: string | null): string {
+  if (entityType === SEARCH_TOKENS_MIGRATION_SENTINEL) return SEARCH_TOKENS_MIGRATION_SENTINEL
+  const tenantPart = tenantId ? `#t:${tenantId}` : ''
+  return `${entityType}#p${partitionIndex}/${partitionCount}${tenantPart}`
+}
+
 async function upsertBackfillStateRow(
   db: Kysely<any>,
   params: {
     entityType: string
     partitionIndex: number
+    partitionCount?: number
+    tenantId?: string | null
     phase?: string
     lastEntityId?: string | null
     processedRows?: number
+    tokensWritten?: number
     status?: string
     startedAt?: Date | 'now' | null
     completedAt?: Date | 'now' | null
     lastError?: string | null
   },
 ): Promise<void> {
-  const phase = params.phase ?? 'backfilling'
-  const status = params.status ?? 'running'
-  const processedRows = params.processedRows ?? 0
+  const isSentinel = params.entityType === SEARCH_TOKENS_MIGRATION_SENTINEL
+  const partitionCount = params.partitionCount ?? 1
+  const scopeKey = buildBackfillScopeKey(params.entityType, params.partitionIndex, partitionCount, params.tenantId)
+  const phase = isSentinel
+    ? (params.phase ?? 'backfilling')
+    : (params.status ?? params.phase ?? 'running')
+  const recordsProcessed = params.processedRows ?? 0
+  const tokensWritten = params.tokensWritten ?? 0
   const lastEntityId = params.lastEntityId ?? null
-  const lastError = params.lastError ?? null
+  const errorMessage = params.lastError ?? null
   const startedExpr = params.startedAt === 'now'
     ? sql`now()`
     : params.startedAt instanceof Date
       ? sql`${params.startedAt}`
-      : sql`null`
+      : sql`now()`
   const completedExpr = params.completedAt === 'now'
     ? sql`now()`
     : params.completedAt instanceof Date
@@ -368,38 +382,43 @@ async function upsertBackfillStateRow(
 
   await sql`
     insert into "search_token_backfill_state" (
-      "entity_type",
-      "partition_index",
+      "scope_key",
       "phase",
+      "entity_type",
+      "tenant_id",
+      "partition_index",
+      "partition_count",
       "last_entity_id",
-      "processed_rows",
-      "status",
+      "records_processed",
+      "tokens_written",
+      "error_message",
       "started_at",
       "updated_at",
-      "completed_at",
-      "last_error"
+      "completed_at"
     )
     values (
-      ${params.entityType},
-      ${params.partitionIndex},
+      ${scopeKey},
       ${phase},
+      ${isSentinel ? null : params.entityType},
+      ${params.tenantId ?? null}::uuid,
+      ${params.partitionIndex},
+      ${partitionCount},
       ${lastEntityId}::uuid,
-      ${processedRows},
-      ${status},
+      ${recordsProcessed},
+      ${tokensWritten},
+      ${errorMessage},
       ${startedExpr},
       now(),
-      ${completedExpr},
-      ${lastError}
+      ${completedExpr}
     )
-    on conflict ("entity_type", "partition_index") do update set
+    on conflict ("scope_key") do update set
       "phase" = excluded."phase",
       "last_entity_id" = coalesce(excluded."last_entity_id", "search_token_backfill_state"."last_entity_id"),
-      "processed_rows" = excluded."processed_rows",
-      "status" = excluded."status",
-      "started_at" = coalesce(excluded."started_at", "search_token_backfill_state"."started_at"),
+      "records_processed" = excluded."records_processed",
+      "tokens_written" = excluded."tokens_written",
+      "error_message" = excluded."error_message",
       "updated_at" = now(),
-      "completed_at" = excluded."completed_at",
-      "last_error" = excluded."last_error"
+      "completed_at" = excluded."completed_at"
   `.execute(db)
 }
 
@@ -474,8 +493,19 @@ async function loadBackfillDocsForChunk(params: {
     } else {
       defQuery = defQuery.where('tenant_id' as any, 'is', null as any)
     }
-    const defRows = await defQuery.execute() as CustomFieldDefinitionRow[]
-    defIndex = buildCustomFieldDefinitionIndexFromRows(defRows)
+    const defRows = await defQuery.execute() as Array<Record<string, any>>
+    defIndex = buildCustomFieldDefinitionIndexFromRows(
+      defRows.map((row): CustomFieldDefinitionRow => ({
+        key: String(row.key ?? ''),
+        entityId: target.entityType,
+        kind: typeof row.kind === 'string' ? row.kind : null,
+        configJson: row.config_json,
+        organizationId: row.organization_id ?? null,
+        tenantId: row.tenant_id ?? null,
+        deletedAt: null,
+        updatedAt: row.updated_at ?? null,
+      })),
+    )
   } catch (error) {
     cfDefsFailed = true
     logger.warn('Failed to load custom_field_defs during search-tokens backfill; failing closed', {
@@ -564,12 +594,11 @@ async function loadBackfillDocsForChunk(params: {
     }
 
     if (indexGates.length > 0 && gateQueryEngine) {
-      const allowed = await passesSearchTokenIndexGates(indexGates, {
-        entityType: target.entityType,
+      const allowed = await passesSearchTokenIndexGates(target.entityType, indexGates, {
         recordId,
+        record: decryptedDoc,
         tenantId,
         organizationId,
-        doc: decryptedDoc,
         queryEngine: gateQueryEngine,
       })
       if (!allowed) continue
@@ -581,10 +610,12 @@ async function loadBackfillDocsForChunk(params: {
       for (const key of Object.keys(decryptedDoc)) {
         if (!key.startsWith('cf:')) continue
         const bare = key.slice(3)
-        const def = selectDefinitionForRecord(defIndex, normalizeDefinitionKey(bare), organizationId, tenantId)
+        const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
+        const def = selectDefinitionForRecord(definitions, organizationId, tenantId)
         if (!def) continue
-        if (def.encrypted) encryptedCustomFields!.add(bare)
-        if (def.kind === 'multiline') multilineCustomFields.add(bare)
+        const normalizedCf = `cf:${bare.toLowerCase()}`
+        if (def.encrypted) encryptedCustomFields!.add(normalizedCf)
+        if (def.kind === 'multiline') multilineCustomFields.add(normalizedCf)
       }
     }
 
@@ -736,21 +767,30 @@ async function writeBackfillBatchToShadowTable(params: {
       writtenRecords += 1
       if (!item.tokens.length) continue
       const keyMaterial = keyByTenant.get(item.tenantId ?? '__null__')!
-      const compactRows = buildCompactSearchTokenRows({
-        entityTypeId,
-        recordId: item.recordId,
-        tenantId: item.tenantId,
-        organizationId: item.organizationId,
-        normalizedTokens: item.tokens,
-        fieldIdMap,
-        keyMaterial,
-      })
-      rowsToInsert.push(...compactRows)
+      const seen = new Set<string>()
+      for (const { field, token } of item.tokens) {
+        const fieldId = fieldIdMap.get(field)
+        if (fieldId === undefined) continue
+        const { hash, keyVersion } = hashSearchToken(token, keyMaterial)
+        const dedupeKey = `${fieldId}|${hash}`
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        rowsToInsert.push({
+          token_hash: hash,
+          tenant_id: item.tenantId,
+          organization_id: item.organizationId,
+          entity_id: item.recordId,
+          entity_type: entityTypeId,
+          field: fieldId,
+          key_version: keyVersion,
+        })
+      }
     }
 
     for (const batch of chunkArray(rowsToInsert, INSERT_CHUNK_SIZE)) {
       if (!batch.length) continue
-      await trx.insertInto(targetTable as any).values(batch as any).execute()
+      const payloads = batch.map((row) => ({ ...row, created_at: sql`now()` }))
+      await trx.insertInto(targetTable as any).values(payloads as any).execute()
     }
 
     return {
@@ -785,14 +825,14 @@ export async function getSearchTokensStatus(
 
   const stateRows = await db
     .selectFrom('search_token_backfill_state' as any)
-    .select(['entity_type' as any, 'partition_index' as any, 'phase' as any, 'status' as any, 'processed_rows' as any])
+    .select(['scope_key' as any, 'entity_type' as any, 'partition_index' as any, 'phase' as any, 'records_processed' as any])
     .execute()
     .catch(() => []) as Array<{
-      entity_type: string
+      scope_key: string
+      entity_type: string | null
       partition_index: number
       phase: string
-      status: string
-      processed_rows: string | number
+      records_processed: string | number
     }>
 
   let phase: SearchTokensBackfillPhase = storageMode === 'compact_v2' ? 'completed' : 'unknown'
@@ -804,7 +844,7 @@ export async function getSearchTokensStatus(
   let processedRows = 0
 
   for (const row of stateRows) {
-    if (row.entity_type === SEARCH_TOKENS_MIGRATION_SENTINEL) {
+    if (row.scope_key === SEARCH_TOKENS_MIGRATION_SENTINEL) {
       if (
         row.phase === 'dual_write'
         || row.phase === 'backfilling'
@@ -816,10 +856,10 @@ export async function getSearchTokensStatus(
       continue
     }
     totalPartitions += 1
-    processedRows += Number(row.processed_rows ?? 0)
-    if (row.status === 'completed') completedPartitions += 1
-    else if (row.status === 'running') runningPartitions += 1
-    else if (row.status === 'failed') failedPartitions += 1
+    processedRows += Number(row.records_processed ?? 0)
+    if (row.phase === 'completed') completedPartitions += 1
+    else if (row.phase === 'running') runningPartitions += 1
+    else if (row.phase === 'failed') failedPartitions += 1
     else pendingPartitions += 1
   }
 
@@ -927,7 +967,9 @@ export async function backfillSearchTokens(
   }
 
   const encryption = resolveTenantEncryptionService(em as any)
-  const keyDeps: SearchTokenKeyDeps = { encryptionService: encryption, kmsService }
+  const keyDeps: SearchTokenKeyDeps = options.kmsService
+    ? { kmsService: options.kmsService }
+    : { encryptionService: encryption, kmsService }
 
   // Ensure the system search-token key is provisioned on Vault / strict explicit KMS drivers
   // before scanning platform-wide global entities (`tenant_id IS NULL`).
@@ -974,18 +1016,18 @@ export async function backfillSearchTokens(
     const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
 
     for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
+      const scopeKey = buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)
       const existingState = await db
         .selectFrom('search_token_backfill_state' as any)
-        .select(['last_entity_id' as any, 'processed_rows' as any, 'status' as any])
-        .where('entity_type' as any, '=', target.entityType)
-        .where('partition_index' as any, '=', partitionIndex)
+        .select(['last_entity_id' as any, 'records_processed' as any, 'phase' as any])
+        .where('scope_key' as any, '=', scopeKey)
         .executeTakeFirst() as {
           last_entity_id: string | null
-          processed_rows: string | number
-          status: string
+          records_processed: string | number
+          phase: string
         } | undefined
 
-      if (existingState?.status === 'completed' && !options.force) {
+      if (existingState?.phase === 'completed' && !options.force) {
         continue
       }
 
@@ -994,13 +1036,15 @@ export async function backfillSearchTokens(
           ? String(existingState.last_entity_id)
           : null
       let partitionProcessed =
-        options.resume !== false && !options.force && existingState?.processed_rows
-          ? Number(existingState.processed_rows)
+        options.resume !== false && !options.force && existingState?.records_processed
+          ? Number(existingState.records_processed)
           : 0
 
       await upsertBackfillStateRow(db, {
         entityType: target.entityType,
         partitionIndex,
+        partitionCount: partitions,
+        tenantId: options.tenantId ?? null,
         phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
         lastEntityId: cursorId,
         processedRows: partitionProcessed,
@@ -1067,6 +1111,8 @@ export async function backfillSearchTokens(
           await upsertBackfillStateRow(db, {
             entityType: target.entityType,
             partitionIndex,
+            partitionCount: partitions,
+            tenantId: options.tenantId ?? null,
             phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
             lastEntityId: cursorId,
             processedRows: partitionProcessed,
@@ -1087,6 +1133,8 @@ export async function backfillSearchTokens(
         await upsertBackfillStateRow(db, {
           entityType: target.entityType,
           partitionIndex,
+          partitionCount: partitions,
+          tenantId: options.tenantId ?? null,
           phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
           lastEntityId: cursorId,
           processedRows: partitionProcessed,
@@ -1099,6 +1147,8 @@ export async function backfillSearchTokens(
         await upsertBackfillStateRow(db, {
           entityType: target.entityType,
           partitionIndex,
+          partitionCount: partitions,
+          tenantId: options.tenantId ?? null,
           phase: targetTable === 'search_tokens_v2' ? 'backfilling' : 'completed',
           lastEntityId: cursorId,
           processedRows: partitionProcessed,
@@ -1265,8 +1315,7 @@ export async function swapSearchTokensTables(
   const sentinel = await db
     .selectFrom('search_token_backfill_state' as any)
     .select(['phase' as any])
-    .where('entity_type' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
-    .where('partition_index' as any, '=', 0)
+    .where('scope_key' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
     .executeTakeFirst() as { phase: string } | undefined
   if (sentinel?.phase !== 'ready_to_swap') {
     throw new Error(
@@ -1398,8 +1447,7 @@ export async function dropLegacySearchTokensTable(
   const sentinel = await db
     .selectFrom('search_token_backfill_state' as any)
     .select(['phase' as any])
-    .where('entity_type' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
-    .where('partition_index' as any, '=', 0)
+    .where('scope_key' as any, '=', SEARCH_TOKENS_MIGRATION_SENTINEL)
     .executeTakeFirst() as { phase: string } | undefined
   if (sentinel && sentinel.phase !== 'completed') {
     throw new Error(
@@ -1430,7 +1478,9 @@ export async function rekeySearchTokens(
   }
 
   const encryption = resolveTenantEncryptionService(em as any)
-  const keyDeps: SearchTokenKeyDeps = { encryptionService: encryption, kmsService }
+  const keyDeps: SearchTokenKeyDeps = options.kmsService
+    ? { kmsService: options.kmsService }
+    : { encryptionService: encryption, kmsService }
   const writeKey = await resolveSearchTokenWriteKey({ tenantId: options.tenantId }, keyDeps)
   const targetKeyVersion = writeKey.keyVersion
 

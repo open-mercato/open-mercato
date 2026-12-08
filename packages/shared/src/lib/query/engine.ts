@@ -541,7 +541,13 @@ export class BasicQueryEngine implements QueryEngine {
       if (!targetTable) return null
       return this.getColumnType(targetTable, column)
     })
-    const baseIdIsUuid = (await this.getColumnType(table, 'id')) === 'uuid'
+    let resolvedBaseIdIsUuid: boolean | undefined
+    const getBaseIdIsUuid = async (): Promise<boolean> => {
+      if (resolvedBaseIdIsUuid === undefined) {
+        resolvedBaseIdIsUuid = (await this.getColumnType(table, 'id')) === 'uuid'
+      }
+      return resolvedBaseIdIsUuid
+    }
     const notIlikeCandidateEntities = Array.from(new Set([
       String(entity),
       ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
@@ -592,7 +598,7 @@ export class BasicQueryEngine implements QueryEngine {
       const compactContext = negationSearchEnabled && !isPlaintextTarget
         ? await getNotIlikeCompactContext()
         : null
-      const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : baseIdIsUuid
+      const recordIdIsUuid = join ? (await this.getColumnType(join.table, 'id')) === 'uuid' : await getBaseIdIsUuid()
       return {
         entity: String(targetEntity), field: targetField,
         recordIdColumn: join ? `${join.alias}.id` : qualify('id'),
@@ -721,7 +727,11 @@ export class BasicQueryEngine implements QueryEngine {
       }
       return tokenizeQueryForField(filter.value, searchConfig, { isLongText: isLongTextField(fieldName) }).tokens.length > 0
     })
-    if (needsBaseOrCfTokenRead) usedSearchTokens = true
+    let baseIdIsUuid = false
+    if (needsBaseOrCfTokenRead) {
+      usedSearchTokens = true
+      baseIdIsUuid = await getBaseIdIsUuid()
+    }
     const compactTokenContext: CompactSearchTokenReadContext | null = needsBaseOrCfTokenRead
       ? await prepareCompactSearchTokenReadContext({
           db,

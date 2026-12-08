@@ -3,6 +3,8 @@ import { SortDir } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
+import { clearSearchTokenDictionaryCache } from '../../search/dictionary'
+import { setSearchTokenStorageModeForTests } from '../../search/storageMode'
 import { clearEncryptedLikeFieldsCache, clearColumnExistsCache, columnExistsCacheSize } from '../engine'
 import { registerLoggerExtension, type LoggerExtensionRecord } from '../../logger'
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
@@ -13,8 +15,14 @@ import { hashToken } from '../../search/tokenize'
 // probe-count assertions would observe hits from earlier tests in this file.
 beforeEach(() => {
   clearSearchTokenPresenceCache()
+  clearSearchTokenDictionaryCache()
+  setSearchTokenStorageModeForTests('legacy_v1')
   clearEncryptedLikeFieldsCache()
   clearColumnExistsCache()
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
 })
 
 // Mock modules with one entity extension

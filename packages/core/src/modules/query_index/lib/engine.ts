@@ -55,7 +55,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { buildArrayBoundListPredicate } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
-  buildSearchTokensInPredicate,
+  buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
   type CompactSearchTokenReadContext,
 } from '@open-mercato/shared/lib/search/tokenLookup'
@@ -2160,7 +2160,7 @@ export class HybridQueryEngine implements QueryEngine {
       compactContext?: CompactSearchTokenReadContext | null
     }
   ): { applied: boolean; builder: AnyBuilder } {
-    if (!opts.hashes.length) {
+    if (!opts.hashes.length && !(opts.tokens?.length)) {
       this.logSearchDebug('search:skip-no-hashes', {
         entity: opts.entity, field: opts.field,
         tenantId: opts.tenantId ?? null, organizationScope: opts.organizationScope,
@@ -2243,7 +2243,7 @@ export class HybridQueryEngine implements QueryEngine {
         // nothing rather than drop the leaf and return every row (#11748).
         if (!isKnownPlaintextCustomField(search, key)) return sql<boolean>`false`
       } else {
-        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, tokens.tokens, search)
+        const expression = this.buildMultiSourceSearchExists(eb, sources, key, hashes, search, tokens.tokens)
         this.logSearchDebug('search:cf-filter-across', {
           entity: sources.map((src) => src.entityId),
           field: key, tokens: tokens.tokens, hashes, applied: expression !== null,
@@ -2377,8 +2377,8 @@ export class HybridQueryEngine implements QueryEngine {
     sources: IndexDocSource[],
     key: string,
     hashes: string[],
-    tokens: readonly string[],
     search: SearchRuntime,
+    tokens?: readonly string[],
   ): any | null {
     if (!sources.length || !hashes.length) return null
     return eb.or(
@@ -2415,20 +2415,44 @@ export class HybridQueryEngine implements QueryEngine {
       compactContext?: CompactSearchTokenReadContext | null
     }
   ): RawBuilder<boolean> {
-    return buildSearchTokensInPredicate({
+    const sub = this.buildSearchTokensSub(eb, opts)
+    if (sub === null) return sql<boolean>`false`
+    const isUuid = opts.compactContext?.storageMode === 'compact_v2' && opts.recordIdIsUuid === true
+    return isUuid
+      ? sql<boolean>`${sql.ref(opts.recordIdColumn)} in ${sub}`
+      : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
+  }
+
+  /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
+  private buildSearchTokensSub(
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
+    opts: {
+      entity: string
+      field: string
+      hashes: string[]
+      tokens?: readonly string[]
+      recordIdColumn?: string
+      recordIdIsUuid?: boolean
+      tenantId?: string | null
+      organizationScope?: { ids: string[]; includeNull: boolean } | null
+      mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
+    }
+  ) {
+    const built = buildSearchTokensSubquery({
       eb,
       alias: opts.mintAlias(),
       entity: opts.entity,
       field: opts.field,
       legacyHashes: opts.hashes,
       tokens: opts.tokens,
-      recordIdColumn: opts.recordIdColumn,
       recordIdIsUuid: opts.recordIdIsUuid,
       tenantId: opts.tenantId,
       organizationScope: opts.organizationScope,
       compactContext: opts.compactContext,
       applyOrganizationScope: (sub, column, scope) => this.applyOrganizationScope(sub, column, scope),
     })
+    return built.kind === 'subquery' ? built.subquery : null
   }
 
   private applyCfFilterFromAlias(

@@ -1,0 +1,186 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { clearSearchTokenKeyCache, deriveSearchTokenKey, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import { TokenSearchStrategy } from '../strategies/token.strategy'
+
+jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
+  buildQueryIndexSearchScopePredicate: () => jest.requireActual('kysely').sql`true`,
+  filterQueryIndexSearchRecords: async (_database: unknown, _scope: unknown, records: unknown[]) => records,
+  resolveQueryIndexSearchScope: async () => ({
+    searchableEntityTypes: [
+      'customers:customer_person_profile',
+      'customers:customer_company_profile',
+      'feature_toggles:feature_toggle',
+    ],
+    blockedEntityTypes: [],
+    tenantGlobalEntityTypes: ['feature_toggles:feature_toggle'],
+  }),
+}))
+
+function createCapturingDb(
+  responder: (sqlText: string, parameters: readonly unknown[]) => Array<Record<string, unknown>>,
+) {
+  const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
+  const db = new Kysely<any>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+  jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (compiled) => {
+    executed.push({ sql: compiled.sql, parameters: compiled.parameters })
+    return { rows: responder(compiled.sql, compiled.parameters) }
+  })
+  return { db, executed }
+}
+
+describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, and purge', () => {
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    registerSearchModuleConfigs([])
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+    delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'tenant-fallback-secret'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'instance-global-secret'
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    registerSearchModuleConfigs([])
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests(null)
+    jest.restoreAllMocks()
+  })
+
+  it('builds 3-arm UNION ALL (tenant direct + declarative tokenParentSource + global catalogue) even for superadmin (entityTypes undefined)', async () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'customers:customer_person_profile',
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+            tokenParentSource: {
+              entityId: 'customers:customer_entity',
+              joinTable: 'customer_people',
+              profileIdColumn: 'id',
+              parentIdColumn: 'entity_id',
+            },
+          },
+        ],
+      },
+    ])
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [
+          { id: 1, name: 'customers:customer_entity' },
+          { id: 2, name: 'customers:customer_person_profile' },
+          { id: 3, name: 'feature_toggles:feature_toggle' },
+        ]
+      }
+      return [
+        {
+          entity_type: 'customers:customer_person_profile',
+          entity_id: '00000000-0000-4000-8000-000000000001',
+          organization_id: '00000000-0000-4000-8000-0000000000aa',
+          match_count: '2',
+        },
+      ]
+    })
+
+    const strategy = new TokenSearchStrategy(db)
+    const results = await strategy.search('Discuss pricing', {
+      tenantId: '00000000-0000-4000-8000-000000000099',
+      organizationId: '00000000-0000-4000-8000-0000000000aa',
+    })
+
+    expect(results).toEqual([
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId: '00000000-0000-4000-8000-000000000001',
+        score: 1,
+        source: 'tokens',
+        organizationId: '00000000-0000-4000-8000-0000000000aa',
+      },
+    ])
+
+    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('union all'))
+    expect(mainQuery).toBeDefined()
+    const sqlLower = mainQuery!.sql.toLowerCase()
+    // Arm 1 (tenant direct) + Arm 2 (customer_people tokenParentSource) + Arm 3 (global catalogue tenant_id IS NULL)
+    expect(sqlLower.split('union all')).toHaveLength(3)
+    expect(sqlLower).toContain('inner join "customer_people" as p')
+    expect(sqlLower).toContain('st.tenant_id is null')
+    expect(sqlLower).toContain('count(distinct combined.word_slot)')
+  })
+
+  it('uses word_slot CASE expression during dual-key rotation so score never exceeds 1.0', async () => {
+    const k1 = deriveSearchTokenKey(Buffer.alloc(32, 1), { tenantId: 't-rot' })
+    const k2 = deriveSearchTokenKey(Buffer.alloc(32, 2), { tenantId: 't-rot' })
+    const encryptionService = {
+      isEnabled: () => true,
+      getReadDeks: async () => [
+        { tenantId: 't-rot', key: Buffer.alloc(32, 1).toString('base64') },
+        { tenantId: 't-rot', key: Buffer.alloc(32, 2).toString('base64') },
+      ],
+    }
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [{ id: 2, name: 'customers:customer_person_profile' }]
+      }
+      return [
+        {
+          entity_type: 'customers:customer_person_profile',
+          entity_id: '00000000-0000-4000-8000-000000000002',
+          organization_id: null,
+          match_count: '1',
+        },
+      ]
+    })
+
+    const strategy = new TokenSearchStrategy(db, { encryptionService: encryptionService as never })
+    const results = await strategy.search('alpha beta', {
+      tenantId: 't-rot',
+      entityTypes: ['customers:customer_person_profile'],
+    })
+
+    expect(results[0]?.score).toBe(0.5)
+    expect(results[0]?.partialMatch).toBe(true)
+
+    const mainQuery = executed.find((q) => q.sql.toLowerCase().includes('count(distinct combined.word_slot)'))
+    expect(mainQuery).toBeDefined()
+    expect(mainQuery!.sql.toLowerCase()).toContain('case when')
+    expect(JSON.stringify(mainQuery!.parameters)).toContain(hashSearchToken('alpha', k1).hash)
+    expect(JSON.stringify(mainQuery!.parameters)).toContain(hashSearchToken('alpha', k2).hash)
+  })
+
+  it('purge resolves smallint dict ID in compact_v2 and dual-deletes search_tokens_v2 in legacy_v1_with_shadow', async () => {
+    const compact = createCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 17, name: 'demo:item' }]
+      return []
+    })
+    await new TokenSearchStrategy(compact.db).purge('demo:item', 'tenant-1', 'org-1')
+    const compactDel = compact.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(compactDel?.parameters).toEqual([17, 'tenant-1', 'org-1'])
+
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const dual = createCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) return [{ id: 17, name: 'demo:item' }]
+      return []
+    })
+    await new TokenSearchStrategy(dual.db).purge('demo:item', 'tenant-1')
+    expect(dual.executed.some((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))).toBe(true)
+    expect(dual.executed.some((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens_v2"'))).toBe(true)
+  })
+})

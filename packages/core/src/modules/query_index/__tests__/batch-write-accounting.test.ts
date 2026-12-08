@@ -21,6 +21,7 @@ jest.mock('../lib/search-tokens', () => ({
   deleteSearchTokensForRecord: jest.fn(async () => undefined),
   isSearchDebugEnabled: () => false,
   resolveCiphertextGuard: jest.requireActual('../lib/search-tokens').resolveCiphertextGuard,
+  resolveEncryptedFieldsForTokenPolicy: jest.fn(async () => new Set()),
 }))
 
 const mockRecordIndexerError = recordIndexerError as jest.MockedFunction<typeof recordIndexerError>

@@ -76,6 +76,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   encryption?: EncryptionFieldNameLookup
   encryptedCustomFields?: ReadonlySet<string> | null
   policy?: ResolvedEntitySearchFieldPolicy
+  candidateDoc?: Record<string, unknown> | null
 }): Promise<Set<string> | null> {
   if (params.encryptedCustomFields === null) return null
   const result = new Set<string>()
@@ -90,6 +91,18 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     return result
   }
   const policy = params.policy ?? resolveEntitySearchFieldPolicy(params.entityType)
+  if (params.candidateDoc) {
+    const hasPolicyOmitCandidate = Object.keys(params.candidateDoc).some((key) => {
+      if (key.startsWith('cf:')) return false
+      const normalized = normalizeSearchPolicyFieldName(key)
+      return normalized.length > 0 && (
+        policy.enumFields.has(normalized) || policy.nonSearchableMetadataFields.has(normalized)
+      )
+    })
+    if (!hasPolicyOmitCandidate) {
+      return result
+    }
+  }
   try {
     const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, null, {
       ignoreRuntimeHealth: true,

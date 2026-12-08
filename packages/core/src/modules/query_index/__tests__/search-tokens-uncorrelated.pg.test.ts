@@ -9,19 +9,24 @@
 import 'reflect-metadata'
 import { randomUUID } from 'node:crypto'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
-import { CompiledQuery } from 'kysely'
+import { CompiledQuery, sql } from 'kysely'
+import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
-import { tokenizeStrictQuery, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
+import { prepareCompactSearchTokenReadContext } from '@open-mercato/shared/lib/search/tokenLookup'
+import { tokenizeQuery, tokenizeStrictQuery, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerEntity, CustomerPersonProfile } from '@open-mercato/core/modules/customers/data/entities'
 import * as queryIndexEntities from '../data/entities'
-import { EntityIndexRow, SearchToken } from '../data/entities'
+import { EntityIndexRow } from '../data/entities'
+import { replaceSearchTokensForRecord } from '../lib/search-tokens'
 import { HybridQueryEngine } from '../lib/engine'
 
-const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+const PG_URL = process.env.OM_QUERY_INDEX_PG_URL ?? process.env.OM_SEARCH_TOKENS_PG_URL
+const describeWithPostgres = PG_URL || process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 const CUSTOMER_ENTITY = 'customers:customer_entity'
 const PERSON_PROFILE = 'customers:customer_person_profile'
@@ -42,8 +47,10 @@ function collectPlanNodes(node: ExplainNode, acc: ExplainNode[] = []): ExplainNo
 }
 
 describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#11862)', () => {
+  const originalEnv = { ...process.env }
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver>
+  let schemaName: string | undefined
 
   const tenantA = randomUUID()
   const tenantB = randomUUID()
@@ -61,56 +68,111 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   const profileMatchId = randomUUID()
 
   async function seedTokens(
-    em: ReturnType<MikroORM<PostgreSqlDriver>['em']['fork']>,
+    db: ReturnType<MikroORM<PostgreSqlDriver>['em']['getKysely']>,
     entityType: string,
     entityId: string,
-    field: string,
-    text: string,
+    doc: Record<string, unknown>,
     tenantId: string | null,
     organizationId: string | null,
   ) {
-    const { hashes, tokens } = tokenizeText(text, resolveSearchConfig())
-    for (let i = 0; i < hashes.length; i++) {
-      em.create(SearchToken, {
-        entityType,
-        entityId,
-        field,
-        tokenHash: hashes[i],
-        token: tokens[i] ?? null,
-        tenantId,
-        organizationId,
-      })
-    }
+    await replaceSearchTokensForRecord(db as any, {
+      entityType,
+      recordId: entityId,
+      tenantId,
+      organizationId,
+      doc,
+      guardCiphertext: false,
+      encryptedFields: new Set(Object.keys(doc)),
+    })
   }
 
   beforeAll(async () => {
-    const { GenericContainer, Wait } = await import('testcontainers')
-    postgres = await new GenericContainer('postgres:16-alpine')
-      .withEnvironment({
-        POSTGRES_DB: 'query_index_test',
-        POSTGRES_USER: 'query_index_test',
-        POSTGRES_PASSWORD: 'query_index_test',
-      })
-      .withExposedPorts(5432)
-      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
-      .start()
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.TENANT_DATA_ENCRYPTION_KEY = 'test-uncorrelated-encryption-secret'
+    invalidateAllSearchTokenSchemaCaches()
 
-    orm = await MikroORM.init({
-      entities: [
-        CustomerEntity,
-        CustomerPersonProfile,
-        ...Object.values(queryIndexEntities),
-        CustomFieldDef,
-        CustomFieldValue,
-        EncryptionMap,
-      ],
-      host: postgres.getHost(),
-      port: postgres.getMappedPort(5432),
-      dbName: 'query_index_test',
-      user: 'query_index_test',
-      password: 'query_index_test',
-    })
+    const entityClasses = Object.values(queryIndexEntities).filter(
+      (entry) => typeof entry === 'function' && entry.name !== 'SearchToken',
+    )
+
+    if (PG_URL) {
+      schemaName = `uncorr_${randomUUID().replaceAll('-', '')}`
+      const admin = new Pool({ connectionString: PG_URL })
+      await admin.query(`create schema "${schemaName}"`)
+      await admin.end()
+      orm = await MikroORM.init({
+        entities: [
+          CustomerEntity,
+          CustomerPersonProfile,
+          ...entityClasses,
+          CustomFieldDef,
+          CustomFieldValue,
+          EncryptionMap,
+        ],
+        clientUrl: PG_URL,
+        schema: schemaName,
+        driverOptions: {
+          options: `-c search_path=${schemaName}`,
+        },
+      })
+    } else {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      postgres = await new GenericContainer('postgres:16-alpine')
+        .withEnvironment({
+          POSTGRES_DB: 'query_index_test',
+          POSTGRES_USER: 'query_index_test',
+          POSTGRES_PASSWORD: 'query_index_test',
+        })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+        .start()
+
+      orm = await MikroORM.init({
+        entities: [
+          CustomerEntity,
+          CustomerPersonProfile,
+          ...entityClasses,
+          CustomFieldDef,
+          CustomFieldValue,
+          EncryptionMap,
+        ],
+        host: postgres.getHost(),
+        port: postgres.getMappedPort(5432),
+        dbName: 'query_index_test',
+        user: 'query_index_test',
+        password: 'query_index_test',
+      })
+    }
     await orm.schema.create()
+
+    // Create compact search_tokens table (non-ORM raw DDL table under Phase 2)
+    const ddlDb = orm.em.getKysely<any>()
+    await sql`
+      create table if not exists search_tokens (
+        token_hash bigint not null,
+        created_at timestamptz(6) not null default now(),
+        tenant_id uuid,
+        organization_id uuid,
+        entity_id uuid not null,
+        entity_type smallint not null,
+        field smallint not null,
+        key_version smallint not null default 0
+      )
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_covering_lookup_idx
+        on search_tokens (tenant_id, token_hash, entity_type, field, organization_id)
+        include (entity_id)
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_entity_idx
+        on search_tokens (entity_type, entity_id)
+    `.execute(ddlDb)
+    await sql`
+      create index if not exists search_tokens_presence_idx
+        on search_tokens (entity_type, tenant_id, organization_id)
+    `.execute(ddlDb)
 
     const em = orm.em.fork()
     // Mark primary_email as encrypted for tenantA so plaintext narrowing stays off and
@@ -193,27 +255,49 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
       doc: { id: idNullTenant },
     })
 
-    // Seed search_tokens
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'primary_email', 'elar.dell@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'display_name', 'Elar Vance', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idMatch, 'cf:notes', 'quantum ledger note', tenantA, orgA)
-    await seedTokens(em, PERSON_PROFILE, profileMatchId, 'job_title', 'Principal Architect', tenantA, orgA)
-
-    await seedTokens(em, CUSTOMER_ENTITY, idOneWord, 'primary_email', 'elar@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idSplitFields, 'primary_email', 'elar@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idSplitFields, 'display_name', 'Dell Carter', tenantA, orgA)
-
-    await seedTokens(em, CUSTOMER_ENTITY, idOtherOrg, 'primary_email', 'elar.dell@example.com', tenantA, orgB)
-    await seedTokens(em, CUSTOMER_ENTITY, idOtherTenant, 'primary_email', 'elar.dell@example.com', tenantB, orgC)
-    await seedTokens(em, CUSTOMER_ENTITY, idNoIndexRow, 'primary_email', 'elar.dell@example.com', tenantA, orgA)
-    await seedTokens(em, CUSTOMER_ENTITY, idNullTenant, 'primary_email', 'elar.dell@example.com', null, null)
-
     await em.flush()
+
+    // Seed compact search_tokens
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idMatch, {
+      primary_email: 'elar.dell@example.com',
+      display_name: 'Elar Vance',
+      'cf:notes': 'quantum ledger note',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, PERSON_PROFILE, profileMatchId, {
+      job_title: 'Principal Architect',
+    }, tenantA, orgA)
+
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOneWord, {
+      primary_email: 'elar@example.com',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idSplitFields, {
+      primary_email: 'elar@example.com',
+      display_name: 'Dell Carter',
+    }, tenantA, orgA)
+
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOtherOrg, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantA, orgB)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idOtherTenant, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantB, orgC)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idNoIndexRow, {
+      primary_email: 'elar.dell@example.com',
+    }, tenantA, orgA)
+    await seedTokens(ddlDb, CUSTOMER_ENTITY, idNullTenant, {
+      primary_email: 'elar.dell@example.com',
+    }, null, null)
+
     clearSearchTokenPresenceCache()
   }, 120_000)
 
   afterAll(async () => {
+    process.env = { ...originalEnv }
+    invalidateAllSearchTokenSchemaCaches()
     try {
+      if (schemaName && orm) {
+        await sql.raw(`drop schema if exists "${schemaName}" cascade`).execute(orm.em.getKysely<any>())
+      }
       await orm?.close(true)
     } finally {
       await postgres?.stop()
@@ -325,7 +409,13 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('null tenantId scoping isolates null-tenant tokens using IS NULL', async () => {
     const { em, hybrid, basic } = makeEngines()
     const db = em.getKysely<any>()
-    const hashes = tokenizeText('elar dell', resolveSearchConfig()).hashes
+    const { tokens } = tokenizeQuery('elar dell', resolveSearchConfig())
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email'],
+      tenantId: null,
+    })
 
     const probeHybrid = db
       .selectFrom('entity_indexes as b')
@@ -334,7 +424,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
     const hybridResult = (hybrid as any).applySearchTokens(probeHybrid, {
       entity: CUSTOMER_ENTITY,
       field: 'primary_email',
-      hashes,
+      hashes: [],
+      tokens,
+      compactContext,
+      recordIdIsUuid: false,
       recordIdColumn: 'b.entity_id',
       tenantId: null,
       organizationScope: null,
@@ -350,7 +443,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
     const basicResult = (basic as any).applySearchTokens(probeBasic, {
       entity: CUSTOMER_ENTITY,
       field: 'primary_email',
-      hashes,
+      hashes: [],
+      tokens,
+      compactContext,
+      recordIdIsUuid: false,
       recordIdColumn: 'b.entity_id',
       tenantId: null,
       organizationScope: null,
@@ -362,7 +458,13 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('EXPLAIN (FORMAT JSON) shows no correlated SubPlan for both HybridQueryEngine and BasicQueryEngine', async () => {
     const { em, basic, hybrid } = makeEngines()
     const db = em.getKysely<any>()
-    const hashes = tokenizeText('elar dell', resolveSearchConfig()).hashes
+    const { tokens } = tokenizeQuery('elar dell', resolveSearchConfig())
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email'],
+      tenantId: tenantA,
+    })
 
     const hybridQuery = (hybrid as any)
       .applySearchTokens(
@@ -370,7 +472,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         {
           entity: CUSTOMER_ENTITY,
           field: 'primary_email',
-          hashes,
+          hashes: [],
+          tokens,
+          compactContext,
+          recordIdIsUuid: true,
           recordIdColumn: 'b.id',
           tenantId: tenantA,
           organizationScope: { ids: [orgA], includeNull: false },
@@ -385,7 +490,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         {
           entity: CUSTOMER_ENTITY,
           field: 'primary_email',
-          hashes,
+          hashes: [],
+          tokens,
+          compactContext,
+          recordIdIsUuid: true,
           recordIdColumn: 'customer_entities.id',
           tenantId: tenantA,
           organizationScope: { ids: [orgA], includeNull: false },
@@ -410,6 +518,12 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
   test('tokenizeStrictQuery and tokenizeText return identical results on Postgres for prefix-closed search_tokens', async () => {
     const { em, basic, hybrid } = makeEngines()
     const db = em.getKysely<any>()
+    const compactContext = await prepareCompactSearchTokenReadContext({
+      db,
+      entityTypes: [CUSTOMER_ENTITY],
+      fields: ['primary_email', 'display_name'],
+      tenantId: tenantA,
+    })
     const queries = [
       { field: 'primary_email', term: 'elar' },
       { field: 'primary_email', term: 'ela elar' },
@@ -425,21 +539,24 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
 
     for (const cfg of configs) {
       for (const { field, term } of queries) {
-        const strictHashes = tokenizeStrictQuery(term, cfg).hashes
-        const legacyHashes = tokenizeText(term, cfg).hashes
-        expect(strictHashes.length).toBeGreaterThan(0)
+        const strictTokens = tokenizeStrictQuery(term, cfg).tokens
+        const legacyTokens = tokenizeText(term, cfg).tokens
+        expect(strictTokens.length).toBeGreaterThan(0)
         if (cfg.enablePartials) {
-          expect(strictHashes.length).toBeLessThanOrEqual(legacyHashes.length)
+          expect(strictTokens.length).toBeLessThanOrEqual(legacyTokens.length)
         }
 
-        const runHybrid = async (hashes: string[]) => {
+        const runHybrid = async (tokens: string[]) => {
           const rows = await (hybrid as any)
             .applySearchTokens(
               db.selectFrom('customer_entities as b').select('b.id').where('b.tenant_id', '=', tenantA),
               {
                 entity: CUSTOMER_ENTITY,
                 field,
-                hashes,
+                hashes: [],
+                tokens,
+                compactContext,
+                recordIdIsUuid: true,
                 recordIdColumn: 'b.id',
                 tenantId: tenantA,
                 organizationScope: { ids: [orgA], includeNull: false },
@@ -450,14 +567,17 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
           return rows.map((r: any) => r.id).sort()
         }
 
-        const runBasic = async (hashes: string[]) => {
+        const runBasic = async (tokens: string[]) => {
           const rows = await (basic as any)
             .applySearchTokens(
               db.selectFrom('customer_entities').select('customer_entities.id').where('customer_entities.tenant_id', '=', tenantA),
               {
                 entity: CUSTOMER_ENTITY,
                 field,
-                hashes,
+                hashes: [],
+                tokens,
+                compactContext,
+                recordIdIsUuid: true,
                 recordIdColumn: 'customer_entities.id',
                 tenantId: tenantA,
                 organizationScope: { ids: [orgA], includeNull: false },
@@ -468,10 +588,10 @@ describeWithPostgres('search_tokens uncorrelated IN execution on Postgres (#1186
         }
 
         const [hybridStrict, hybridLegacy, basicStrict, basicLegacy] = await Promise.all([
-          runHybrid(strictHashes),
-          runHybrid(legacyHashes),
-          runBasic(strictHashes),
-          runBasic(legacyHashes),
+          runHybrid(strictTokens),
+          runHybrid(legacyTokens),
+          runBasic(strictTokens),
+          runBasic(legacyTokens),
         ])
         expect(hybridStrict).toEqual(hybridLegacy)
         expect(basicStrict).toEqual(basicLegacy)

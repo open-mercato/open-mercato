@@ -17,6 +17,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { purgeOrphans } from '../lib/stale'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
@@ -34,6 +35,7 @@ type Recorder = {
 }
 
 function makeDb(options?: { failOn?: RegExp; tokensTableMissing?: boolean }): Recorder {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const statements: CompiledQuery[] = []
   const transactions: string[] = []
 
@@ -113,9 +115,9 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     const sql = tokenDelete(statements)!.sql
     expect(sql).toContain('not exists')
     expect(sql).toContain('from entity_indexes')
-    expect(sql).toContain('surviving.entity_id = search_tokens.entity_id')
-    expect(sql).toContain('surviving.tenant_id is not distinct from search_tokens.tenant_id')
-    expect(sql).toContain('surviving.organization_id is not distinct from search_tokens.organization_id')
+    expect(sql).toContain('surviving.entity_id = "search_tokens"."entity_id"')
+    expect(sql).toContain('surviving.tenant_id is not distinct from "search_tokens"."tenant_id"')
+    expect(sql).toContain('surviving.organization_id is not distinct from "search_tokens"."organization_id"')
   })
 
   it('still bounds the sweep to tokens written before the run started', async () => {
@@ -152,8 +154,8 @@ describe('purgeOrphans sweeps orphaned search tokens', () => {
     await purgeOrphans(db, { ...BASE, tenantId: 't1', organizationId: 'o1' })
 
     const sql = tokenDelete(statements)!.sql
-    expect(sql).toContain('surviving.tenant_id is not distinct from search_tokens.tenant_id')
-    expect(sql).toContain('surviving.organization_id is not distinct from search_tokens.organization_id')
+    expect(sql).toContain('surviving.tenant_id is not distinct from "search_tokens"."tenant_id"')
+    expect(sql).toContain('surviving.organization_id is not distinct from "search_tokens"."organization_id"')
   })
 
   // An explicit `null` scope means "the global/unscoped rows"; an omitted scope means "every

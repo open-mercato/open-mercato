@@ -174,6 +174,8 @@ describe('tokenizeQuery', () => {
 
   test('shares normalization, minimum length and folding with the index tokenizer', () => {
     expect(tokenizeQuery('Łukasz Żółć ab x', baseConfig).tokens).toEqual(['lukasz', 'zolc'])
+    expect(tokenizeQuery('Əhməd ədəbiyyat', baseConfig).tokens).toEqual(['ehmed', 'edebiyyat'])
+    expect(tokenizeText('Əhməd', { ...baseConfig, enablePartials: false }).tokens).toEqual(['ehmed'])
     expect(tokenizeQuery('ab', baseConfig).hashes).toEqual([])
   })
 
