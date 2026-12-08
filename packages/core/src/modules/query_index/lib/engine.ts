@@ -16,7 +16,8 @@ import {
 } from '@open-mercato/shared/lib/query/overlap'
 import { type Kysely, sql, type RawBuilder, type ExpressionBuilder } from 'kysely'
 import type { EventBus } from '@open-mercato/events'
-import { readCoverageSnapshot, refreshCoverageSnapshot } from './coverage'
+import { isCoverageSnapshotFresh, readCoverageSnapshot, refreshCoverageSnapshotForRead } from './coverage'
+import { markCoverageReadHint } from './coverage-refresh-hint'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
@@ -3253,7 +3254,7 @@ export class HybridQueryEngine implements QueryEngine {
         entityType: entity, tenantId, organizationId, withDeleted,
       }
       const row = await readCoverageSnapshot(db as any, scope)
-      if (row && this.isCoverageSnapshotFresh(row)) {
+      if (row && isCoverageSnapshotFresh(row, this.coverageStatsTtlMs)) {
         return { baseCount: row.baseCount, indexedCount: row.indexedCount }
       }
 
@@ -3263,7 +3264,7 @@ export class HybridQueryEngine implements QueryEngine {
         return { baseCount: row.baseCount, indexedCount: row.indexedCount }
       }
 
-      await refreshCoverageSnapshot(this.em, scope)
+      await refreshCoverageSnapshotForRead(this.em, scope, this.coverageStatsTtlMs)
       const refreshed = await readCoverageSnapshot(db as any, scope)
       if (!refreshed) return null
       return { baseCount: refreshed.baseCount, indexedCount: refreshed.indexedCount }
@@ -3276,21 +3277,6 @@ export class HybridQueryEngine implements QueryEngine {
       }
       return null
     }
-  }
-
-  private isCoverageSnapshotFresh(
-    row: Awaited<ReturnType<typeof readCoverageSnapshot>>
-  ): boolean {
-    if (this.coverageStatsTtlMs <= 0) return false
-    if (!row) return false
-    const refreshedAt = row.refreshed_at instanceof Date
-      ? row.refreshed_at
-      : row.refreshed_at
-        ? new Date(row.refreshed_at)
-        : null
-    const refreshedAtMs = refreshedAt?.getTime()
-    if (!refreshedAtMs || !Number.isFinite(refreshedAtMs)) return false
-    return Date.now() - refreshedAtMs <= this.coverageStatsTtlMs
   }
 
   private async scheduleAutoReindex(
@@ -3333,7 +3319,7 @@ export class HybridQueryEngine implements QueryEngine {
     entity: string,
     tenantId: string | null | undefined,
     organizationId: string | null | undefined,
-    withDeleted: boolean
+    withDeleted: boolean,
   ): Promise<void> {
     const bus = this.resolveEventBus()
     if (!bus) return
@@ -3342,12 +3328,24 @@ export class HybridQueryEngine implements QueryEngine {
     if (existing) return existing
     const completion = Promise.resolve()
       .then(async () => {
+        const payload = {
+          entityType: entity,
+          tenantId: tenantId ?? null, organizationId: organizationId ?? null,
+          withDeleted, delayMs: 0,
+        }
+        let clearReadHint: (() => void) | undefined
+        if (this.coverageStatsTtlMs > 0) {
+          try {
+            const db = this.getDb()
+            if (db.isTransaction === false) {
+              clearReadHint = markCoverageReadHint(payload, { executor: db, ttlMs: this.coverageStatsTtlMs })
+            }
+          } catch {
+            // The event is also the existing fallback when the caller cannot access its database.
+          }
+        }
         try {
-          await bus.emitEvent('query_index.coverage.refresh', {
-            entityType: entity,
-            tenantId: tenantId ?? null, organizationId: organizationId ?? null,
-            withDeleted, delayMs: 0,
-          })
+          await bus.emitEvent('query_index.coverage.refresh', payload)
           if (this.isDebugVerbosity()) {
             this.debug('coverage:refresh:scheduled', {
               entity, tenantId: tenantId ?? null, organizationId: organizationId ?? null, withDeleted,
@@ -3360,6 +3358,8 @@ export class HybridQueryEngine implements QueryEngine {
               error: err instanceof Error ? err.message : err,
             })
           }
+        } finally {
+          clearReadHint?.()
         }
       })
       .finally(() => { this.pendingCoverageRefreshKeys.delete(key) })

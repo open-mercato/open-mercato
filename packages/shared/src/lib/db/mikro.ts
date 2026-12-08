@@ -5,7 +5,7 @@ import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { performance } from 'node:perf_hooks'
 import { getSslConfig } from './ssl'
-import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
+import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
 import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
@@ -516,6 +516,9 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
       if (!databasePoolLifecycle) throw new Error('[internal] Database driver did not register its runtime pool')
     }
     await databasePoolLifecycle?.ready()
+    if (createdPool && purpose === 'runtime') {
+      registerDatabasePoolExecutor(createdPool, initialized.em.getConnection().getClient())
+    }
   } catch (error) {
     try {
       await initialized.close(true)

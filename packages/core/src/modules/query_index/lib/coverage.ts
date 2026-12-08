@@ -2,6 +2,7 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type Transaction, sql } from 'kysely'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import { currentDatabaseReadVisibilityKey } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 function resolveEntityTableName(em: EntityManager, entity: string): string {
@@ -31,6 +32,10 @@ export type CoverageSnapshot = CoverageRow & {
   indexedCount: number
   vectorIndexedCount: number
 }
+
+type CoverageCounts = { baseCount: number; indexedCount: number }
+
+const pendingReadRefreshes = new WeakMap<CoverageExecutor, Map<string, Promise<void>>>()
 
 export type CoverageBatchScope = {
   entityTypes: readonly string[]
@@ -584,18 +589,76 @@ export async function primeColumnCache(db: Kysely<any>, checks: ColumnCheck[]): 
   }
 }
 
+export function isCoverageSnapshotFresh(row: CoverageSnapshot | null, ttlMs: number): boolean {
+  if (ttlMs <= 0 || !row?.refreshed_at) return false
+  const refreshedAt = new Date(row.refreshed_at).getTime()
+  return refreshedAt !== 0 && Number.isFinite(refreshedAt) && Date.now() - refreshedAt <= ttlMs
+}
+
+export async function refreshCoverageSnapshotForRead(
+  em: EntityManager,
+  scope: CoverageScope,
+  ttlMs: number,
+  expectedExecutor?: CoverageExecutor,
+): Promise<void> {
+  const db = em.getKysely()
+  // Only the registered pool-backed client is eligible. MikroORM forks share
+  // that client, while transactions and custom executors keep their own reads.
+  const visibility = ttlMs > 0 && db.isTransaction === false && (!expectedExecutor || db === expectedExecutor)
+    ? currentDatabaseReadVisibilityKey(db)
+    : undefined
+  if (visibility === undefined) {
+    await refreshCoverageSnapshot(em, scope)
+    return
+  }
+
+  const baseTable = resolveEntityTableName(em, scope.entityType)
+  const key = JSON.stringify([
+    visibility, baseTable, scope.entityType, scope.tenantId ?? null, scope.organizationId ?? null,
+    scope.withDeleted === true, ttlMs,
+  ])
+  let pending = pendingReadRefreshes.get(db)
+  if (!pending) {
+    pending = new Map()
+    pendingReadRefreshes.set(db, pending)
+  }
+  const current = pending.get(key)
+  if (current) return current
+
+  const flight = (async () => {
+    // A caller's stale read may have completed just after another owner settled.
+    const stored = await readCoverageSnapshot(db, scope)
+    if (!isCoverageSnapshotFresh(stored, ttlMs)) await refreshCoverageCounts(em, db, scope, baseTable)
+  })()
+  pending.set(key, flight)
+  try {
+    await flight
+  } finally {
+    pending.delete(key)
+  }
+}
+
 export async function refreshCoverageSnapshot(
   em: EntityManager,
   scope: CoverageScope,
-): Promise<{ baseCount: number; indexedCount: number } | null> {
+): Promise<CoverageCounts | null> {
+  const entityType = String(scope.entityType || '')
+  if (!entityType) return null
+  const db = em.getKysely()
+  return refreshCoverageCounts(em, db, scope, resolveEntityTableName(em, entityType))
+}
+
+async function refreshCoverageCounts(
+  em: EntityManager,
+  db: CoverageExecutor,
+  scope: CoverageScope,
+  baseTable: string,
+): Promise<CoverageCounts | null> {
   const entityType = String(scope.entityType || '')
   if (!entityType) return null
   const tenantId = scope.tenantId ?? null
   const organizationId = scope.organizationId ?? null
   const withDeleted = scope.withDeleted === true
-
-  const db = (em as any).getKysely() as Kysely<any>
-  const baseTable = resolveEntityTableName(em, entityType)
 
   const hasOrg = await tableHasColumn(db, baseTable, 'organization_id')
   const hasTenant = await tableHasColumn(db, baseTable, 'tenant_id')
