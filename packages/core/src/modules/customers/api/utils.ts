@@ -305,6 +305,7 @@ export async function findMatchingEntityIdsWithQueryEngine({
       tenantId: ctx.auth?.tenantId ?? undefined,
       organizationId: ctx.selectedOrganizationId ?? undefined,
       organizationIds: ctx.organizationIds ?? undefined,
+      authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
       customFieldSources,
       joins,
     })
