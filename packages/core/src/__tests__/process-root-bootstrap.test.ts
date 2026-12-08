@@ -117,13 +117,14 @@ it('probes the deployment KMS binding once per process and refuses a fenced data
   await kmsDriver.resetKmsDriverStateForTests()
   try {
     await expect(bootstrapProcessRoot(createContainer())).rejects.toMatchObject({ code: 'maintenance_fenced' })
-    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledTimes(2)
     expect(String(execute.mock.calls[0]?.[0])).toContain('enterprise_kms_bindings')
+    expect(String(execute.mock.calls[1]?.[0])).toContain("to_regclass('module_configs')")
 
     execute.mockResolvedValue([])
     await prepareProcessRoot(createContainer())
     await prepareProcessRoot(createContainer())
-    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledTimes(4)
   } finally {
     if (previousUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = previousUrl
