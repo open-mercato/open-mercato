@@ -41,8 +41,8 @@ Narrow `scripts/stryker/scope.mjs` so `readChangedLineRanges` only diffs files t
 
 ### Phase 1: Pathspec-scoped diffing and tests
 
-- [ ] 1.1 Narrow `readChangedLineRanges` to selected in-scope files with literal pathspecs
-- [ ] 1.2 Add unit and real-git tests for pathspec scoping and empty-scope skip
+- [x] 1.1 Narrow `readChangedLineRanges` to selected in-scope files with literal pathspecs — `02a9da7402`
+- [x] 1.2 Add unit and real-git tests for pathspec scoping and empty-scope skip — `e41c69e8bf`
 
 ### Phase 2: Verification
 
