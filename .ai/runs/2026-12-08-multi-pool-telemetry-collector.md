@@ -41,6 +41,7 @@ Prevent `instrumentPrimaryPool()` in `packages/shared/src/lib/db/mikro.ts` from 
 - Calling `resetTelemetryMetricCollectors()` in tests clears the telemetry runtime's collector `Set`; re-registering the stable store-owned collector function on each `instrumentPrimaryPool()` call guarantees the collector is present without creating duplicates.
 
 ## Progress
+PR: #11976
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
