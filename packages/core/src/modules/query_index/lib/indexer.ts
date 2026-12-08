@@ -18,8 +18,8 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
-import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
+import { resolveSearchConfig, stripBlocklistedDocFields } from '@open-mercato/shared/lib/search/config'
+import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, deleteSearchTokensForFields, resolveCiphertextGuard } from './search-tokens'
 import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
@@ -79,6 +79,14 @@ async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocP
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
+  const built = await buildIndexDocWithStrippedFields(em, params)
+  return built ? built.doc : null
+}
+
+async function buildIndexDocWithStrippedFields(
+  em: EntityManager,
+  params: BuildDocParams,
+): Promise<{ doc: Record<string, any>; strippedFields: string[] } | null> {
   const db = (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
@@ -116,6 +124,10 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     for (const [k, v] of Object.entries(source)) doc[k] = v
   }
   omitCustomerPhoneLookupField(doc, params.entityType)
+  const searchConfig = resolveSearchConfig()
+  // The event path builds its own document, so it strips here as well: otherwise a reindex
+  // would remove the column and the next ordinary write would put it straight back.
+  const strippedFields = stripBlocklistedDocFields(doc, searchConfig)
 
   // Attach custom fields under flat keys 'cf:<key>'
   let cfQuery = db
@@ -295,7 +307,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   // Kept outside the guard below: a failure while building the aggregate search field is a
   // bug in the aggregation or its configuration, and must surface instead of being mistaken
   // for an encryption failure and silently skipping encryption.
-  doc = attachAggregateSearchField(omitCustomerLookupHashes(doc, params.entityType), { entityType: params.entityType })
+  doc = attachAggregateSearchField(omitCustomerLookupHashes(doc, params.entityType), { entityType: params.entityType, config: searchConfig })
 
   try {
     const encryption = resolveTenantEncryptionService(em as any)
@@ -323,7 +335,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return omitCustomerLookupHashes(doc, params.entityType)
+  return { doc: omitCustomerLookupHashes(doc, params.entityType), strippedFields }
 }
 
 export type UpsertIndexResult = {
@@ -362,7 +374,8 @@ export async function upsertIndexRow(
   const existed = !!existing
   const wasDeleted = !!existing && existing.deleted_at != null
 
-  const doc = await buildIndexDoc(em, args)
+  const built = await buildIndexDocWithStrippedFields(em, args)
+  const doc = built?.doc ?? null
   if (!doc) {
     // When the caller defers token work it owns the matching token cleanup; the
     // projection-row removal below stays synchronous so list reads converge immediately.
@@ -431,6 +444,23 @@ export async function upsertIndexRow(
       } catch (error) {
         if (args.trx) throw error
       }
+    }
+  }
+
+  // The token rewrite deletes only the fields the document carries, so tokens stored for a
+  // column before it was blocklisted would outlive the strip. Cleared here, deferred or not.
+  if (built?.strippedFields.length) {
+    try {
+      await deleteSearchTokensForFields(db, {
+        entityType: args.entityType,
+        recordId: args.recordId,
+        organizationId: args.organizationId ?? null,
+        tenantId: args.tenantId ?? null,
+        fields: built.strippedFields,
+      }, { trx: args.trx })
+    } catch (error) {
+      if (args.trx) throw error
+      await recordTokenMaintenanceFailure(em, args, error)
     }
   }
 

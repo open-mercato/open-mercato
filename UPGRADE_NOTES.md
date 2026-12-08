@@ -1725,6 +1725,29 @@ operators whose entities previously reached an excluded writer should purge thos
 entities from that index using the existing cleanup operations. Existing vectors
 and embedding-provider retention are not removed automatically.
 
+## Blocklisted fields are no longer stored in the index document (#5759)
+
+The search field blocklist (`OM_SEARCH_FIELD_BLOCKLIST`, default `password`, `token`,
+`secret`, `hash`) kept those fields out of `search_text` and `search_tokens`, but both
+document builders copied the base row into `entity_indexes.doc` verbatim:
+`doc->>'password_hash'` held the bcrypt verifier. `buildIndexDocument()` and
+`buildIndexDoc()` now strip globally blocklisted keys before the document is encrypted
+and written. The query engine is unaffected, because it reads base columns from the base
+table. `cf:`/`l10n:` keys and per-entity entries (`<entityType>@<field>`) are not stripped.
+
+Check when upgrading:
+
+1. A `formatResult` / `buildSource` / `resolveUrl` in your own `search.ts` that reads a
+   field whose name contains `password`, `token`, `secret` or `hash` now gets `undefined`
+   for it in global-search enrichment. That includes an encryption rule's `hashField`
+   column; encrypted exact-match lookup still works through the base table. Rename the
+   field, or read it only in `checksumSource`.
+2. Existing rows keep their stored values until the record is next indexed. Run
+   `mercato query_index rebuild-all` (or `rebuild --entity <type>`) to remove them now,
+   and treat any credential that was in `entity_indexes` as disclosed.
+
+[Specification](.ai/specs/2026-08-28-blocklisted-fields-in-the-stored-index-document.md).
+
 ## Archive limits for imported apps in create-mercato-app
 
 `create-mercato-app --app` and `--app-url` now import through the same safe archive path as the new `--template`
@@ -8523,3 +8546,9 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+
+<a id="blocklisted-fields-in-the-stored-index-document-2026-08-28"></a>
+
+### Blocklisted Fields in the Stored Index Document (2026-08-28)
+
+ADDITIVE `stripBlocklistedDocFields` (`@open-mercato/shared/lib/search/config`); deliberate narrowing: `buildIndexDocument`/`buildIndexDoc` no longer store keys on the global search blocklist in `entity_indexes.doc`. Signatures, `search_text`/`search_tokens`, entity-scoped entries and `cf:`/`l10n:` keys unchanged. No bridge: it would mean keeping the credential stored. [Contract table, commitments and migration](.ai/specs/2026-08-28-blocklisted-fields-in-the-stored-index-document.md#migration--backward-compatibility) · [upgrade note](#blocklisted-fields-are-no-longer-stored-in-the-index-document-5759).
