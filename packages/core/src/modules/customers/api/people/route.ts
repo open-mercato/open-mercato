@@ -24,7 +24,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
   createCustomersCrudOpenApi,
@@ -83,6 +83,45 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+const personListFields = [
+  'id',
+  'display_name',
+  'description',
+  'owner_user_id',
+  'created_by_user_id',
+  'primary_email',
+  'primary_phone',
+  'status',
+  'lifecycle_stage',
+  'source',
+  'next_interaction_at',
+  'next_interaction_name',
+  'next_interaction_ref_id',
+  'next_interaction_icon',
+  'next_interaction_color',
+  'organization_id',
+  'tenant_id',
+  'kind',
+  'created_at',
+  'updated_at',
+]
+const personAdvancedFilterFields = [
+  'person_profile.first_name',
+  'person_profile.last_name',
+  'person_profile.preferred_name',
+  'person_profile.job_title',
+  'person_profile.department',
+  'person_profile.seniority',
+  'person_profile.timezone',
+  'person_profile.linked_in_url',
+  'person_profile.twitter_url',
+  'tag_assignments.tag_id',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  personListFields, personAdvancedFilterFields,
+  { allowCustomFields: true },
+)
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -97,28 +136,8 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.customers.customer_entity,
-    fields: [
-      'id',
-      'display_name',
-      'description',
-      'owner_user_id',
-      'created_by_user_id',
-      'primary_email',
-      'primary_phone',
-      'status',
-      'lifecycle_stage',
-      'source',
-      'next_interaction_at',
-      'next_interaction_name',
-      'next_interaction_ref_id',
-      'next_interaction_icon',
-      'next_interaction_color',
-      'organization_id',
-      'tenant_id',
-      'kind',
-      'created_at',
-      'updated_at',
-    ],
+    fields: personListFields,
+    advancedFilterFields: personAdvancedFilterFields,
     sortFieldMap: {
       name: 'display_name',
       displayName: 'display_name',
@@ -133,7 +152,7 @@ const crud = makeCrudRoute({
       updatedAt: 'updated_at',
     },
     buildFilters: async (query, ctx) => {
-      const advancedFilterTree = expandCreatedAtDayRules(consumeAdvancedFilterState(query), 'UTC')
+      const advancedFilterTree = expandCreatedAtDayRules(await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed), 'UTC')
       const filters: Record<string, unknown> = { kind: { $eq: 'person' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {
@@ -317,6 +336,7 @@ const crud = makeCrudRoute({
             query,
             em,
             tenantId: ctx.auth?.tenantId ?? null,
+            allowsField: ctx.listFieldPolicy?.allows,
           })
           Object.assign(filters, cfFilters)
         } catch (err) {
