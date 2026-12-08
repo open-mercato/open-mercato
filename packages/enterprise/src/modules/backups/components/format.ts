@@ -88,7 +88,7 @@ export function buildCronFromPresetAndTime(
   }
   if (preset === 'twice_daily') {
     const secondHour = (hour + 12) % 24
-    const sorted = [hour, secondHour].sort((a, b) => a - b)
+    const sorted = [hour, secondHour].sort((leftHour, rightHour) => leftHour - rightHour)
     return `${minute} ${sorted[0]},${sorted[1]} * * *`
   }
   // weekly (Sunday)

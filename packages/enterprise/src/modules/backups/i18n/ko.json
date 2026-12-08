@@ -233,5 +233,6 @@
   "backups.ui.verifyStatus.failed": "실패",
   "backups.ui.verifyStatus.none": "미검증",
   "backups.ui.verifyStatus.passed": "통과",
-  "backups.ui.verifyStatus.running": "검증 중"
+  "backups.ui.verifyStatus.running": "검증 중",
+  "notifications.categories.backups": "백업"
 }

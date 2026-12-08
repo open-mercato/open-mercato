@@ -604,10 +604,11 @@ async function notifyManualOutcome(
   }
 }
 
-function resolveSafeBackupEntityLabels(): Record<string, string> {
+function resolveSafeBackupEntityLabels(runId: string): Record<string, string> {
   try {
     return backupEntityLabels()
-  } catch {
+  } catch (error) {
+    reportBackupSideEffect('entity_label_discovery_failed', runId)(error)
     return {}
   }
 }
@@ -894,7 +895,7 @@ export async function executeBackupRun(
         output: engineOutputDir,
         workspace: config.workspaceDir,
         recipients: config.recipients,
-        labels: resolveSafeBackupEntityLabels(),
+        labels: resolveSafeBackupEntityLabels(runId),
         jobs: config.jobs,
         requireEncryption: true,
         noEncryption: false,

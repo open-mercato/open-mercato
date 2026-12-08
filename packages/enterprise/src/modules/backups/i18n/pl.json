@@ -233,5 +233,6 @@
   "backups.ui.verifyStatus.failed": "Nieudana",
   "backups.ui.verifyStatus.none": "Niezweryfikowana",
   "backups.ui.verifyStatus.passed": "Pozytywna",
-  "backups.ui.verifyStatus.running": "Weryfikacja"
+  "backups.ui.verifyStatus.running": "Weryfikacja",
+  "notifications.categories.backups": "Kopie zapasowe"
 }
