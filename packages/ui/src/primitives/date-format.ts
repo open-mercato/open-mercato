@@ -476,6 +476,17 @@ function resolvePatternLocale(locale: string | undefined): Locale | undefined {
       },
       month(month, options) {
         const width = toIntlWidth(options?.width)
+        if (isCjk) {
+          try {
+            const formatter = getCachedPatternFormatter(
+              `month-cjk|${locale}|${width}`,
+              () => new Intl.DateTimeFormat(locale, { calendar: 'gregory', timeZone: 'UTC', month: width }),
+            )
+            return formatter.format(Date.UTC(2000, month, 1))
+          } catch {
+            return enUS.localize.month(month, options)
+          }
+        }
         const day = options?.context === 'formatting' ? 'numeric' : undefined
         const value = formatIntlPart(
           `month|${locale}|${width}|${day ?? ''}`,

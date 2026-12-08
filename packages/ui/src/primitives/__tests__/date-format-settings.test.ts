@@ -37,13 +37,13 @@ describe('settings-aware display helpers', () => {
   })
 
   it.each([
-    ['fr-FR', { weekday: 'mercredi', shortWeekday: 'mer.', ordinal: '1er', quarter: '3e trimestre', era: 'après Jésus-Christ' }],
-    ['it-IT', { weekday: 'mercoledì', shortWeekday: 'mer', ordinal: '1º', quarter: '3º trimestre', era: 'dopo Cristo' }],
-    ['ru-RU', { weekday: 'среда', shortWeekday: 'ср', ordinal: '1-е', quarter: '3-й квартал', era: 'от Рождества Христова' }],
-    ['ja-JP', { weekday: '水曜日', shortWeekday: '水', ordinal: '1日', quarter: '第3四半期', era: '西暦', pm: '午後' }],
-    ['pt-BR', { weekday: 'quarta-feira', shortWeekday: 'qua.', ordinal: '1º', quarter: '3º trimestre', era: 'depois de Cristo' }],
-    ['nl-NL', { weekday: 'woensdag', shortWeekday: 'wo', ordinal: '1e', quarter: '3e kwartaal', era: 'na Christus', pm: 'p.m.' }],
-    ['zh-CN', { weekday: '星期三', shortWeekday: '周三', ordinal: '1日', quarter: '第3季度', era: '公元', pm: '下午' }],
+    ['fr-FR', { weekday: 'mercredi', shortWeekday: 'mer.', month: 'juillet', ordinal: '1er', quarter: '3e trimestre', era: 'après Jésus-Christ' }],
+    ['it-IT', { weekday: 'mercoledì', shortWeekday: 'mer', month: 'luglio', ordinal: '1º', quarter: '3º trimestre', era: 'dopo Cristo' }],
+    ['ru-RU', { weekday: 'среда', shortWeekday: 'ср', month: 'июля', ordinal: '1-е', quarter: '3-й квартал', era: 'от Рождества Христова' }],
+    ['ja-JP', { weekday: '水曜日', shortWeekday: '水', month: '7月', ordinal: '1日', quarter: '第3四半期', era: '西暦', pm: '午後' }],
+    ['pt-BR', { weekday: 'quarta-feira', shortWeekday: 'qua.', month: 'julho', ordinal: '1º', quarter: '3º trimestre', era: 'depois de Cristo' }],
+    ['nl-NL', { weekday: 'woensdag', shortWeekday: 'wo', month: 'juli', ordinal: '1e', quarter: '3e kwartaal', era: 'na Christus', pm: 'p.m.' }],
+    ['zh-CN', { weekday: '星期三', shortWeekday: '周三', month: '七月', ordinal: '1日', quarter: '第3季度', era: '公元', pm: '下午' }],
   ])('localizes weekday, ordinal, dayPeriod, quarter, and era tokens for non-bundled locale %s', (locale, expected) => {
     const instant = '2026-07-01T15:30:00.000Z'
     const rendered = formatDisplayDateTime(
@@ -53,11 +53,12 @@ describe('settings-aware display helpers', () => {
     )
     expect(rendered).toContain(expected.weekday)
     expect(rendered).toContain(expected.shortWeekday)
+    expect(rendered).toContain(expected.month)
     expect(rendered).toContain(expected.ordinal)
     expect(rendered).toContain(expected.quarter)
     expect(rendered).toContain(expected.era)
     if (expected.pm) expect(rendered).toContain(`3:30 ${expected.pm}`)
-    expect(rendered).not.toMatch(/Wednesday|Wed|1st|3rd quarter|Anno Domini/)
+    expect(rendered).not.toMatch(/Wednesday|Wed|July|1st|3rd quarter|Anno Domini/)
   })
 
   it('renders an instant in the configured timezone', () => {
