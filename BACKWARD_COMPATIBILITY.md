@@ -1,6 +1,6 @@
 # Backward Compatibility Contract
 
-Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
+Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge.
 
 [up]: UPGRADE_NOTES.md
 [p2]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04
@@ -8,19 +8,19 @@ Every listed surface is a **public contract**. Changes MUST follow the deprecati
 
 ## Deprecation Protocol
 
-1. **Never remove or rename** a public contract surface in a single release.
+1. **Never remove or rename** a public contract in one release.
 2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
-3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
-4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
-5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
+3. **Bridge for at least one minor version**: re-export the old name/path, accept the old signature, or retain the old behavior alongside the new.
+4. **Document every deprecation and removal** with migration instructions in `UPGRADE_NOTES.md`.
+5. **Spec requirement**: contract-changing PRs MUST cite a spec in `.ai/specs/` with a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
 
-**Only steps 1–3** are waived when the removed contract surface *is itself* the vulnerability: retaining it alongside its replacement leaves the flaw exploitable throughout deprecation. Merely enabling insecure usage does not qualify; continued acceptance of the old shape must **be** the exploit.
+**Only steps 1–3** may be waived. The removed surface must itself be the vulnerability: accepting the old shape keeps the flaw exploitable during deprecation. Merely enabling insecure use does not qualify.
 
-All conditions below MUST hold; otherwise use the ordinary protocol. Only a core team member (`.github/core-team.json`) can grant it, even on their own PR.
+All conditions MUST hold. Otherwise use the ordinary protocol. Only a member of `.github/core-team.json` may grant a waiver, including on their own PR.
 
-1. **The qualifying condition is argued, not asserted.** The PR names the surface, the vulnerability, and why a bridge release would keep it reachable.
+1. **Justify the exception.** The PR names the surface and vulnerability and explains why a bridge would keep it reachable.
 2. **Remove only what closes the hole.** No unrelated tightening, and **no vulnerable branch retained** through a partial bridge, flag, config toggle or opt-in.
 3. **Steps 4 and 5 still apply in full.** An `UPGRADE_NOTES.md` entry with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
 4. **A dated entry is added at the end of this document**, recording the surface, its classification, the qualifying argument, and the migration path.
@@ -34,7 +34,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-The following file names, their expected export names, and their role in module auto-discovery MUST NOT change. New convention files may be added, but existing ones are immutable.
+These file names, export names and auto-discovery roles MUST NOT change. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -617,4 +617,4 @@ STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up]
 
 ## 2026-12-04 — #9158
 
-STABLE `/api/customers/activities`. Bridging keeps the bypass. [Canonical API][up]. Waiver pending.
+STABLE `/api/customers/activities`. A bridge preserves unauthorized writes. [Canonical API][up]. Named waiver pending.
