@@ -19,7 +19,12 @@ import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
+import {
+  replaceSearchTokensForRecord,
+  deleteSearchTokensForRecord,
+  resolveCiphertextGuard,
+  resolveEncryptedFieldsForTokenPolicy,
+} from './search-tokens'
 import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import {
@@ -528,6 +533,94 @@ export async function reindexSearchTokensForRecord(
     config: searchConfig,
     guardCiphertext,
   })
+  const cfDocKeys = Object.keys(searchDoc)
+    .filter((key) => key.startsWith('cf:'))
+    .map((key) => key.slice(3))
+    .filter((key) => key.length > 0)
+  let encryptedCustomFields: Set<string> | null = new Set<string>()
+  const multilineCustomFields = new Set<string>()
+  if (cfDocKeys.length > 0) {
+    try {
+      const reader = args.trx ?? db
+      let defQuery = reader
+        .selectFrom('custom_field_defs' as any)
+        .select([
+          'key' as any,
+          'kind' as any,
+          'config_json' as any,
+          'organization_id' as any,
+          'tenant_id' as any,
+          'deleted_at' as any,
+          'updated_at' as any,
+        ])
+        .where('entity_id' as any, '=', args.entityType)
+        .where('key' as any, 'in', cfDocKeys)
+        .where('is_active' as any, '=', true)
+        .where('deleted_at' as any, 'is', null)
+      if (args.organizationId != null) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id' as any, '=', args.organizationId),
+          eb('organization_id' as any, 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null)
+      }
+      if (args.tenantId != null) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('tenant_id' as any, '=', args.tenantId),
+          eb('tenant_id' as any, 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('tenant_id' as any, 'is', null)
+      }
+      const defRows = await defQuery.execute() as Array<Record<string, any>>
+      const definitionIndex = buildCustomFieldDefinitionIndexFromRows(
+        defRows.map((row): CustomFieldDefinitionRow => ({
+          key: String(row.key ?? ''),
+          entityId: args.entityType,
+          kind: typeof row.kind === 'string' ? row.kind : null,
+          configJson: row.config_json,
+          organizationId: row.organization_id ?? null,
+          tenantId: row.tenant_id ?? null,
+          deletedAt: row.deleted_at ?? null,
+          updatedAt: row.updated_at ?? null,
+        })),
+        { organizationIds: args.organizationId ? [args.organizationId] : [] },
+      )
+      for (const cfKey of cfDocKeys) {
+        const definitions = definitionIndex.get(normalizeDefinitionKey(cfKey)) ?? []
+        const definition = selectDefinitionForRecord(
+          definitions,
+          args.organizationId ?? null,
+          args.tenantId ?? null,
+        )
+        const normalizedCf = `cf:${cfKey.toLowerCase()}`
+        if (definition?.kind === 'multiline') {
+          multilineCustomFields.add(normalizedCf)
+        }
+        if (definition?.encrypted === true) {
+          encryptedCustomFields.add(normalizedCf)
+        }
+      }
+    } catch (cfDefError) {
+      logger.warn('Failed to load custom_field_defs for search-token policy; failing closed', {
+        entityType: args.entityType,
+        err: cfDefError,
+      })
+      reportTelemetryError(cfDefError, {
+        module: 'query_index',
+        code: 'query_index.custom_field_defs_lookup_failed',
+        attributes: { entityType: args.entityType },
+      })
+      encryptedCustomFields = null
+    }
+  }
+  const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
+    entityType: args.entityType,
+    tenantId: args.tenantId ?? null,
+    encryption,
+    encryptedCustomFields,
+  })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
     recordId: args.recordId,
@@ -536,6 +629,8 @@ export async function reindexSearchTokensForRecord(
     doc: searchDoc,
     config: searchConfig,
     guardCiphertext,
+    encryptedFields,
+    multilineCustomFields,
   }, { trx: args.trx })
 }
 

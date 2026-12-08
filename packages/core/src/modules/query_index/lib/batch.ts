@@ -1,8 +1,20 @@
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import {
+  buildCustomFieldDefinitionIndexFromRows,
+  normalizeDefinitionKey,
+  selectDefinitionForRecord,
+  type CustomFieldDefinitionRow,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { buildIndexDocument, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
-import { replaceSearchTokensForBatch, deleteSearchTokensForRecord, isSearchDebugEnabled } from './search-tokens'
+import {
+  replaceSearchTokensForBatch,
+  deleteSearchTokensForRecord,
+  isSearchDebugEnabled,
+  resolveEncryptedFieldsForTokenPolicy,
+  type EncryptionFieldNameLookup,
+} from './search-tokens'
 import { applyIndexDocEnrichers, type IndexDocEnrichmentTarget } from './doc-enrichers'
 import { passesSearchTokenIndexGates, resolveSearchTokenIndexGates } from './search-entity-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -104,6 +116,8 @@ export type IndexBatchOptions = {
     doc: Record<string, unknown>,
     scope: { organizationId: string | null; tenantId: string | null },
   ) => Promise<Record<string, unknown> | null | undefined>
+  /** Optional encryption service for resolving runtime `encryption_maps` when applying token field policy. */
+  encryptionService?: EncryptionFieldNameLookup
   /** Query engine handed to the entity's `shouldIndex` gates before its search tokens are written. */
   searchTokenGateQueryEngine?: QueryEngine
   /**
@@ -234,11 +248,68 @@ export async function upsertIndexBatch(
     .execute() as CustomFieldRow[]
 
   const customFieldMap = new Map<string, CustomFieldRow[]>()
+  const cfFieldKeysSet = new Set<string>()
+  const recordMultilineCfKeys = new Map<string, Set<string>>()
   for (const fieldRow of customFieldRows) {
     const key = normalizeId(fieldRow.record_id)
     const bucket = customFieldMap.get(key)
     if (bucket) bucket.push(fieldRow)
     else customFieldMap.set(key, [fieldRow])
+    if (fieldRow.field_key) cfFieldKeysSet.add(fieldRow.field_key)
+    if (fieldRow.value_multiline != null && fieldRow.value_multiline !== '') {
+      let multiSet = recordMultilineCfKeys.get(key)
+      if (!multiSet) {
+        multiSet = new Set<string>()
+        recordMultilineCfKeys.set(key, multiSet)
+      }
+      multiSet.add(`cf:${String(fieldRow.field_key).toLowerCase()}`)
+    }
+  }
+
+  let cfDefinitionIndex: ReturnType<typeof buildCustomFieldDefinitionIndexFromRows> | null = null
+  let cfDefinitionLookupFailed = false
+  if (cfFieldKeysSet.size > 0) {
+    try {
+      const defRows = await db
+        .selectFrom('custom_field_defs' as any)
+        .select([
+          'key' as any,
+          'kind' as any,
+          'config_json' as any,
+          'organization_id' as any,
+          'tenant_id' as any,
+          'deleted_at' as any,
+          'updated_at' as any,
+        ])
+        .where('entity_id' as any, '=', entityType)
+        .where('key' as any, 'in', Array.from(cfFieldKeysSet))
+        .where('is_active' as any, '=', true)
+        .where('deleted_at' as any, 'is', null)
+        .execute() as Array<Record<string, any>>
+      cfDefinitionIndex = buildCustomFieldDefinitionIndexFromRows(
+        defRows.map((row): CustomFieldDefinitionRow => ({
+          key: String(row.key ?? ''),
+          entityId: entityType,
+          kind: typeof row.kind === 'string' ? row.kind : null,
+          configJson: row.config_json,
+          organizationId: row.organization_id ?? null,
+          tenantId: row.tenant_id ?? null,
+          deletedAt: row.deleted_at ?? null,
+          updatedAt: row.updated_at ?? null,
+        })),
+      )
+    } catch (cfDefError) {
+      cfDefinitionLookupFailed = true
+      logger.warn('Failed to load custom_field_defs for batch search-token policy; failing closed', {
+        entityType,
+        err: cfDefError,
+      })
+      reportTelemetryError(cfDefError, {
+        module: 'query_index',
+        code: 'query_index.custom_field_defs_lookup_failed',
+        attributes: { entityType },
+      })
+    }
   }
 
   const basePayloads: IndexRowPayload[] = []
@@ -424,13 +495,51 @@ export async function upsertIndexBatch(
     else gateRejectedPayloads.push(payload)
   }
 
-  const tokenPayloads = tokenSourcePayloads.map((payload) => ({
-    entityType: payload.entity_type,
-    recordId: payload.entity_id,
-    organizationId: payload.organization_id,
-    tenantId: payload.tenant_id,
-    doc: payload.tokenDoc,
-    ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
+  const tenantEncryptedFieldsCache = new Map<string, Set<string> | null>()
+  const resolveBaseEncryptedFields = async (tenantId: string | null): Promise<Set<string> | null> => {
+    const cacheKey = tenantId ?? '__null__'
+    if (tenantEncryptedFieldsCache.has(cacheKey)) {
+      return tenantEncryptedFieldsCache.get(cacheKey) ?? null
+    }
+    const resolved = await resolveEncryptedFieldsForTokenPolicy({
+      entityType,
+      tenantId,
+      encryption: options.encryptionService,
+    })
+    tenantEncryptedFieldsCache.set(cacheKey, resolved)
+    return resolved
+  }
+
+  const tokenPayloads = await Promise.all(tokenSourcePayloads.map(async (payload) => {
+    const baseEncrypted = await resolveBaseEncryptedFields(payload.tenant_id)
+    const multilineCustomFields = new Set<string>(recordMultilineCfKeys.get(payload.entity_id) ?? [])
+    let encryptedFields: Set<string> | null = cfDefinitionLookupFailed || baseEncrypted === null
+      ? null
+      : new Set<string>(baseEncrypted)
+    const recordCfRows = customFieldMap.get(payload.entity_id) ?? []
+    if (cfDefinitionIndex && recordCfRows.length > 0) {
+      for (const cfRow of recordCfRows) {
+        const defs = cfDefinitionIndex.get(normalizeDefinitionKey(cfRow.field_key)) ?? []
+        const def = selectDefinitionForRecord(defs, payload.organization_id, payload.tenant_id)
+        const normalizedCf = `cf:${String(cfRow.field_key).toLowerCase()}`
+        if (def?.kind === 'multiline') {
+          multilineCustomFields.add(normalizedCf)
+        }
+        if (encryptedFields !== null && def?.encrypted === true) {
+          encryptedFields.add(normalizedCf)
+        }
+      }
+    }
+    return {
+      entityType: payload.entity_type,
+      recordId: payload.entity_id,
+      organizationId: payload.organization_id,
+      tenantId: payload.tenant_id,
+      doc: payload.tokenDoc,
+      encryptedFields,
+      multilineCustomFields,
+      ...(payload.guardCiphertext === undefined ? {} : { guardCiphertext: payload.guardCiphertext }),
+    }
   }))
 
   const writeSearchTokens = async (payloads = tokenPayloads): Promise<void> => {

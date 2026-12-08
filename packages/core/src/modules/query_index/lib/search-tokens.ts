@@ -2,15 +2,24 @@ import { type Kysely, type Transaction, sql } from 'kysely'
 import {
   isSearchFieldBlocklisted,
   resolveSearchConfig,
+  resolveSearchLongTextPartials,
   resolveSearchTokenLimits,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import {
+  isLongTextSearchField,
+  normalizeSearchPolicyFieldName,
+  resolveEntitySearchFieldPolicy,
+  type ResolvedEntitySearchFieldPolicy,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
+import { tokenizeIndexField } from '@open-mercato/shared/lib/search/tokenize'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveEncryptionMode, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { DecryptStatus, TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { AGGREGATE_SEARCH_FIELD } from './document'
 
@@ -18,6 +27,85 @@ const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
 const INSERT_BATCH_SIZE = 500
 const TOKEN_EXCLUDED_ENTITY_TYPES = new Set(['audit_logs:action_log', 'audit_logs:access_log'])
+
+export const SEARCH_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function isSearchTokenUuid(value: unknown): value is string {
+  return typeof value === 'string' && SEARCH_TOKEN_UUID_RE.test(value)
+}
+
+export function isTokenExcludedEntityType(entityType: string): boolean {
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+}
+
+const warnedNonUuidEntityTypes = new Set<string>()
+
+export function logNonUuidSearchTokenSkip(entityType: string): void {
+  if (warnedNonUuidEntityTypes.has(entityType)) return
+  warnedNonUuidEntityTypes.add(entityType)
+  logger.debug('Skipped search_tokens write for non-UUID recordId', { entityType })
+}
+
+export type EncryptionFieldNameLookup = Pick<TenantDataEncryptionService, 'getEncryptedFieldNames'> | null | undefined
+
+/**
+ * Resolves the lowercased set of encrypted field names (base columns + `cf:*` keys)
+ * that MUST keep search tokens even if classified as `enumFields` or
+ * `nonSearchableMetadataFields`. Returns `null` (fail-closed sentinel) if either the
+ * runtime `encryption_maps` lookup or the `custom_field_defs` lookup failed.
+ */
+export async function resolveEncryptedFieldsForTokenPolicy(params: {
+  entityType: string
+  tenantId: string | null
+  encryption?: EncryptionFieldNameLookup
+  encryptedCustomFields?: ReadonlySet<string> | null
+  policy?: ResolvedEntitySearchFieldPolicy
+}): Promise<Set<string> | null> {
+  if (params.encryptedCustomFields === null) return null
+  const result = new Set<string>()
+  if (params.encryptedCustomFields) {
+    for (const key of params.encryptedCustomFields) {
+      const normalized = normalizeSearchPolicyFieldName(key)
+      if (normalized) result.add(normalized.startsWith('cf:') ? normalized : `cf:${normalized}`)
+    }
+  }
+  const encryption = params.encryption
+  if (!encryption || typeof encryption.getEncryptedFieldNames !== 'function') {
+    return result
+  }
+  const policy = params.policy ?? resolveEntitySearchFieldPolicy(params.entityType)
+  try {
+    const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, null, {
+      ignoreRuntimeHealth: true,
+    })
+    for (const field of ownFields) {
+      const normalized = normalizeSearchPolicyFieldName(field)
+      if (normalized) result.add(normalized)
+    }
+    const parentEntityId = policy.tokenParentSource?.entityId
+    if (parentEntityId && parentEntityId !== params.entityType) {
+      const parentFields = await encryption.getEncryptedFieldNames(parentEntityId, params.tenantId, null, {
+        ignoreRuntimeHealth: true,
+      })
+      for (const field of parentFields) {
+        const normalized = normalizeSearchPolicyFieldName(field)
+        if (normalized) result.add(normalized)
+      }
+    }
+    return result
+  } catch (error) {
+    logger.warn('Failed to resolve encrypted fields for search-token policy; failing closed', {
+      entityType: params.entityType,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.encryption_map_lookup_failed',
+      attributes: { entityType: params.entityType },
+    })
+    return null
+  }
+}
 
 function chunk<T>(items: T[], size: number): T[][] {
   if (size <= 0) return [items]
@@ -45,6 +133,16 @@ type BuildTokenOptions = {
   config?: SearchConfig
   /** Resolved once per write by the exported entry points; see {@link shouldGuardCiphertext}. */
   guardCiphertext?: boolean
+  /**
+   * Lowercased encrypted base column and `cf:<key>` names resolved from runtime
+   * `encryption_maps` + `custom_field_defs.config_json.encrypted`. Passing `null`
+   * fails closed (retaining enum/metadata tokens).
+   */
+  encryptedFields?: ReadonlySet<string> | null
+  /** Lowercased `cf:<key>` names whose definition has `kind === 'multiline'` or `value_multiline`. */
+  multilineCustomFields?: ReadonlySet<string>
+  /** Optional explicit set of lowercased parent-copied field names to omit from child profiles. */
+  parentCopiedFields?: ReadonlySet<string>
 }
 
 const DEFAULT_SCOPE = { organizationId: null, tenantId: null }
@@ -211,7 +309,36 @@ function warnCiphertextSkipped(entityType: string, tenantId: string | null, fiel
 /** Test seam: both the warning above and the KMS behind the guard are once-per-process. */
 export function resetCiphertextGuardState(): void {
   warnedCiphertextEntities.clear()
+  warnedNonUuidEntityTypes.clear()
   guardKmsService = null
+}
+
+type FieldPolicyCheckContext = {
+  policy?: ResolvedEntitySearchFieldPolicy
+  encryptedFields?: ReadonlySet<string> | null
+  parentCopiedFields?: ReadonlySet<string>
+}
+
+function buildParentCopiedFieldSet(
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
+  explicit?: ReadonlySet<string>,
+): ReadonlySet<string> | undefined {
+  const fromPolicy = policy?.tokenParentSource?.parentFields
+  if (!fromPolicy?.length && !explicit?.size) return undefined
+  const set = new Set<string>()
+  if (fromPolicy) {
+    for (const field of fromPolicy) {
+      const normalized = normalizeSearchPolicyFieldName(field)
+      if (normalized) set.add(normalized)
+    }
+  }
+  if (explicit) {
+    for (const field of explicit) {
+      const normalized = normalizeSearchPolicyFieldName(field)
+      if (normalized) set.add(normalized)
+    }
+  }
+  return set
 }
 
 function shouldIndexField(
@@ -219,14 +346,29 @@ function shouldIndexField(
   value: unknown,
   config: SearchConfig,
   entityType: string | null,
+  fieldContext?: FieldPolicyCheckContext,
 ): boolean {
   if (typeof value !== 'string' && !Array.isArray(value)) return false
   const lower = field.toLowerCase()
+  if (lower === AGGREGATE_SEARCH_FIELD) return false
   if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return false
   if (lower.endsWith('_at')) return false
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return false
   if (isSearchFieldBlocklisted(field, entityType, config)) return false
   if (isIndexDocEnrichedKey(entityType, field)) return false
+  if (fieldContext?.parentCopiedFields?.has(lower)) return false
+  const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
+  if (policy) {
+    const isEnumOrMeta = policy.enumFields.has(lower) || policy.nonSearchableMetadataFields.has(lower)
+    if (isEnumOrMeta) {
+      // Fail closed when encryption map lookup failed (`null`), and always keep tokens
+      // for columns encrypted at runtime via `encryption_maps` or `cf:*` `config_json.encrypted`.
+      const encryptedFields = fieldContext?.encryptedFields
+      if (encryptedFields !== null && !encryptedFields?.has(lower)) {
+        return false
+      }
+    }
+  }
   return collectTextValues(value).some((text) => text.length > 0)
 }
 
@@ -262,10 +404,18 @@ function shouldIndexField(
  * rather than a clarification (#5971).
  */
 export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[] {
-  if (TOKEN_EXCLUDED_ENTITY_TYPES.has(params.entityType)) return []
+  if (isTokenExcludedEntityType(params.entityType)) return []
   const config = params.config ?? resolveSearchConfig()
   if (!config.enabled) return []
   if (!params.doc) return []
+  const policy = resolveEntitySearchFieldPolicy(params.entityType, config)
+  const parentCopiedFields = buildParentCopiedFieldSet(policy, params.parentCopiedFields)
+  const longTextPartials = resolveSearchLongTextPartials(config)
+  const fieldContext: FieldPolicyCheckContext = {
+    policy,
+    encryptedFields: params.encryptedFields,
+    parentCopiedFields,
+  }
   const tokens: SearchTokenRow[] = []
   const capturePairs = isSearchDebugEnabled() && params.entityType === 'customers:customer_deal'
   const debugPairs: Array<{ field: string; hash: string }> = []
@@ -283,7 +433,10 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
   for (const [field, rawValue] of Object.entries(params.doc)) {
     if (tokens.length >= recordLimit) break
     if (guardedFields.has(field)) continue
-    if (!shouldIndexField(field, rawValue, config, params.entityType)) continue
+    if (!shouldIndexField(field, rawValue, config, params.entityType, fieldContext)) continue
+    const lowerField = field.toLowerCase()
+    const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
+    const enablePartials = isLongText ? longTextPartials : config.enablePartials
     const values = collectTextValues(rawValue)
     const seen = new Set<string>()
     let fieldTokenCount = 0
@@ -294,7 +447,7 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
       const tokenConfig = Number.isFinite(candidateLimit)
         ? { ...config, maxTokensPerField: candidateLimit }
         : config
-      const { tokens: textTokens, hashes } = tokenizeText(text, tokenConfig)
+      const { tokens: textTokens, hashes } = tokenizeIndexField(text, tokenConfig, { enablePartials })
       for (let i = 0; i < textTokens.length; i += 1) {
         if (tokens.length >= recordLimit || fieldTokenCount >= fieldLimit) break
         const token = textTokens[i]
@@ -411,7 +564,7 @@ export async function replaceSearchTokensForRecord(
   params: BuildTokenOptions,
   options?: { trx?: SearchTokenExecutor },
 ): Promise<void> {
-  if (TOKEN_EXCLUDED_ENTITY_TYPES.has(params.entityType)) {
+  if (isTokenExcludedEntityType(params.entityType)) {
     await deleteSearchTokensForRecord(db, params, options)
     return
   }
@@ -568,7 +721,7 @@ export async function replaceSearchTokensForBatch(
     ids: Set<string>
   }>()
   const indexablePayloads = allPayloads.filter((payload) => {
-    if (!TOKEN_EXCLUDED_ENTITY_TYPES.has(payload.entityType)) return true
+    if (!isTokenExcludedEntityType(payload.entityType)) return true
     const organizationId = payload.organizationId ?? null
     const tenantId = payload.tenantId ?? null
     const key = JSON.stringify([payload.entityType, organizationId, tenantId])

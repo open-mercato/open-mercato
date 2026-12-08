@@ -10,6 +10,7 @@ export type CustomFieldDefinitionSummary = {
   label: string | null
   kind: string | null
   multi: boolean
+  encrypted?: boolean
   dictionaryId?: string | null
   organizationId?: string | null
   tenantId?: string | null
@@ -103,12 +104,14 @@ export function summarizeDefinitionRow(row: CustomFieldDefinitionRow): CustomFie
       ? cfg.dictionaryId.trim()
       : null
   const multi = cfg.multi !== undefined ? Boolean(cfg.multi) : false
+  const encrypted = cfg.encrypted === true
   const priority = typeof cfg.priority === 'number' ? cfg.priority : 0
   return {
     key: row.key,
     label,
     kind: typeof row.kind === 'string' ? row.kind : null,
     multi,
+    ...(encrypted ? { encrypted: true } : {}),
     dictionaryId,
     organizationId: row.organizationId ?? null,
     tenantId: row.tenantId ?? null,
