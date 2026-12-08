@@ -89,9 +89,9 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 5: Enterprise Cloud KMS Driver Packages
 
-- [ ] 5.1 Implement @open-mercato/kms-driver-aws driver package with unit and protocol tests
-- [ ] 5.2 Implement @open-mercato/kms-driver-gcp driver package with unit and protocol tests
-- [ ] 5.3 Implement @open-mercato/kms-driver-azure driver package with unit and protocol tests
+- [x] 5.1 Implement @open-mercato/kms-driver-aws driver package with unit and protocol tests — bb35e53cea
+- [x] 5.2 Implement @open-mercato/kms-driver-gcp driver package with unit and protocol tests — dcff4a4ffc
+- [x] 5.3 Implement @open-mercato/kms-driver-azure driver package with unit and protocol tests — edc51b07f7
 
 ### Phase 6: Packaging Isolation, Live Verification, Docs & Capability Archive
 
