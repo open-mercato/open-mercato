@@ -412,4 +412,110 @@ describe('search-tokens batch deletion, scopeDeleteToDocFields, anyOrganization,
       store.tables.search_tokens.some((r) => r.entity_type === ENTITY_ORDER && r.tenant_id === TENANT_2 && r.organization_id === ORG_2),
     ).toBe(true)
   })
+
+  it.each<SearchTokenStorageMode>(['compact_v2', 'legacy_v1'])(
+    'M5: buckets scopeDeleteToDocFields by each payload field set and skips empty-doc records (%s)',
+    async (mode) => {
+      const RECORD_C = '33333333-3333-4333-8333-00000000000c'
+      const store = createDualModeStore(mode)
+
+      // Seed three records with `title`, `notes`, and `l10n:pl:title`.
+      await replaceSearchTokensForBatch(store.db, [
+        {
+          entityType: ENTITY_ORDER,
+          recordId: RECORD_A,
+          tenantId: TENANT_1,
+          organizationId: ORG_1,
+          doc: { title: 'alpha title', notes: 'alpha notes', 'l10n:pl:title': 'alfa polski' },
+          guardCiphertext: false,
+        },
+        {
+          entityType: ENTITY_ORDER,
+          recordId: RECORD_B,
+          tenantId: TENANT_1,
+          organizationId: ORG_1,
+          doc: { title: 'beta title', notes: 'beta notes', 'l10n:pl:title': 'beta polski' },
+          guardCiphertext: false,
+        },
+        {
+          entityType: ENTITY_ORDER,
+          recordId: RECORD_C,
+          tenantId: TENANT_1,
+          organizationId: ORG_1,
+          doc: { title: 'gamma title', notes: 'gamma notes', 'l10n:pl:title': 'gamma polski' },
+          guardCiphertext: false,
+        },
+      ])
+
+      const fieldVal = (name: string) => (mode === 'compact_v2' ? store.fields.get(name)! : name)
+      const rowIdsFor = (recordId: string, fieldName: string) =>
+        store.tables.search_tokens
+          .filter((r) => r.entity_id === recordId && r.field === fieldVal(fieldName))
+          .map((r) => r.__rowId)
+          .sort()
+
+      const aNotesBefore = rowIdsFor(RECORD_A, 'notes')
+      const aL10nBefore = rowIdsFor(RECORD_A, 'l10n:pl:title')
+      const bTitleBefore = rowIdsFor(RECORD_B, 'title')
+      const bL10nBefore = rowIdsFor(RECORD_B, 'l10n:pl:title')
+      const cTitleBefore = rowIdsFor(RECORD_C, 'title')
+      const cNotesBefore = rowIdsFor(RECORD_C, 'notes')
+      const cL10nBefore = rowIdsFor(RECORD_C, 'l10n:pl:title')
+
+      expect(aNotesBefore.length).toBeGreaterThan(0)
+      expect(bTitleBefore.length).toBeGreaterThan(0)
+      expect(cTitleBefore.length).toBeGreaterThan(0)
+
+      // Mixed heterogeneous partial-doc batch + empty-doc record:
+      // - RECORD_A only updates `title` -> `notes` and `l10n:pl:title` must survive untouched.
+      // - RECORD_B only clears `notes` -> `title` and `l10n:pl:title` must survive untouched.
+      // - RECORD_C passes empty doc `{}` -> ALL existing tokens must survive untouched.
+      await replaceSearchTokensForBatch(
+        store.db,
+        [
+          { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: 'delta title' }, guardCiphertext: false },
+          { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: { notes: '' }, guardCiphertext: false },
+          { entityType: ENTITY_ORDER, recordId: RECORD_C, tenantId: TENANT_1, organizationId: ORG_1, doc: {}, guardCiphertext: false },
+        ],
+        { scopeDeleteToDocFields: true },
+      )
+
+      expect(rowIdsFor(RECORD_A, 'title').length).toBeGreaterThan(0)
+      expect(rowIdsFor(RECORD_A, 'notes')).toEqual(aNotesBefore)
+      expect(rowIdsFor(RECORD_A, 'l10n:pl:title')).toEqual(aL10nBefore)
+
+      expect(rowIdsFor(RECORD_B, 'notes')).toEqual([])
+      expect(rowIdsFor(RECORD_B, 'title')).toEqual(bTitleBefore)
+      expect(rowIdsFor(RECORD_B, 'l10n:pl:title')).toEqual(bL10nBefore)
+
+      expect(rowIdsFor(RECORD_C, 'title')).toEqual(cTitleBefore)
+      expect(rowIdsFor(RECORD_C, 'notes')).toEqual(cNotesBefore)
+      expect(rowIdsFor(RECORD_C, 'l10n:pl:title')).toEqual(cL10nBefore)
+
+      // All-zero-token heterogeneous partial-doc batch + empty-doc record:
+      // - RECORD_A clears `title` only (`notes` + `l10n:pl:title` survive).
+      // - RECORD_C clears `notes` only (`title` + `l10n:pl:title` survive).
+      // - RECORD_B passes `{}` (`title` + `l10n:pl:title` survive).
+      await replaceSearchTokensForBatch(
+        store.db,
+        [
+          { entityType: ENTITY_ORDER, recordId: RECORD_A, tenantId: TENANT_1, organizationId: ORG_1, doc: { title: '' }, guardCiphertext: false },
+          { entityType: ENTITY_ORDER, recordId: RECORD_B, tenantId: TENANT_1, organizationId: ORG_1, doc: {}, guardCiphertext: false },
+          { entityType: ENTITY_ORDER, recordId: RECORD_C, tenantId: TENANT_1, organizationId: ORG_1, doc: { notes: '' }, guardCiphertext: false },
+        ],
+        { scopeDeleteToDocFields: true },
+      )
+
+      expect(rowIdsFor(RECORD_A, 'title')).toEqual([])
+      expect(rowIdsFor(RECORD_A, 'notes')).toEqual(aNotesBefore)
+      expect(rowIdsFor(RECORD_A, 'l10n:pl:title')).toEqual(aL10nBefore)
+
+      expect(rowIdsFor(RECORD_B, 'title')).toEqual(bTitleBefore)
+      expect(rowIdsFor(RECORD_B, 'l10n:pl:title')).toEqual(bL10nBefore)
+
+      expect(rowIdsFor(RECORD_C, 'notes')).toEqual([])
+      expect(rowIdsFor(RECORD_C, 'title')).toEqual(cTitleBefore)
+      expect(rowIdsFor(RECORD_C, 'l10n:pl:title')).toEqual(cL10nBefore)
+    },
+  )
 })

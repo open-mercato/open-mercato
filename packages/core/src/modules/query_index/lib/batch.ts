@@ -279,6 +279,15 @@ export async function upsertIndexBatch(
           normalizeScopedValue(scope.tenantId),
         ].filter((id): id is string => typeof id === 'string' && id.length > 0),
       ))
+      const batchOrgIds = Array.from(new Set(
+        [
+          normalizeScopedValue(scope.orgId),
+          ...rows.flatMap((row) => [
+            options?.deriveOrganizationId ? normalizeScopedValue(options.deriveOrganizationId(row)) : undefined,
+            normalizeScopedValue((row as AnyRow).organization_id),
+          ]),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ))
       let defQuery = db
         .selectFrom('custom_field_defs' as any)
         .select([
@@ -294,6 +303,14 @@ export async function upsertIndexBatch(
         .where('key' as any, 'in', Array.from(cfFieldKeysSet))
         .where('is_active' as any, '=', true)
         .where('deleted_at' as any, 'is', null)
+      if (batchOrgIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id', 'in', batchOrgIds),
+          eb('organization_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null)
+      }
       if (batchTenantIds.length > 0) {
         defQuery = defQuery.where((eb: any) => eb.or([
           eb('tenant_id', 'in', batchTenantIds),
@@ -314,6 +331,7 @@ export async function upsertIndexBatch(
           deletedAt: row.deleted_at ?? null,
           updatedAt: row.updated_at ?? null,
         })),
+        { organizationIds: batchOrgIds },
       )
     } catch (cfDefError) {
       cfDefinitionLookupFailed = true

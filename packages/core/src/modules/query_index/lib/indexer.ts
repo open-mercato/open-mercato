@@ -38,6 +38,7 @@ function resolveEntityTableName(em: EntityManager, entity: string): string {
 }
 
 const logger = createLogger('query_index').child({ component: 'indexer' })
+const CF_DEFS_SAVEPOINT = 'om_search_token_cf_defs'
 
 function reportTranslationsFailure(
   error: unknown,
@@ -520,7 +521,8 @@ export async function reindexSearchTokensForRecord(
       record: tokenDoc,
       tenantId: args.tenantId ?? null,
       organizationId: args.organizationId ?? null,
-      queryEngine: createSearchTokenGateQueryEngine(em),
+      queryEngine: createSearchTokenGateQueryEngine(em, args.trx, encryption),
+      executor: args.trx,
     })
     if (!allowed) {
       await deleteSearchTokensForRecord(db, {
@@ -551,8 +553,16 @@ export async function reindexSearchTokensForRecord(
   let encryptedCustomFields: Set<string> | null = new Set<string>()
   const multilineCustomFields = new Set<string>()
   if (cfDocKeys.length > 0) {
+    const cfDefTrx = args.trx && (args.trx as { isTransaction?: boolean }).isTransaction === true
+      ? args.trx
+      : null
+    let savepointCreated = false
     try {
       const reader = args.trx ?? db
+      if (cfDefTrx) {
+        await sql.raw(`SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+        savepointCreated = true
+      }
       let defQuery = reader
         .selectFrom('custom_field_defs' as any)
         .select([
@@ -585,6 +595,10 @@ export async function reindexSearchTokensForRecord(
         defQuery = defQuery.where('tenant_id' as any, 'is', null)
       }
       const defRows = await defQuery.execute() as Array<Record<string, any>>
+      if (cfDefTrx && savepointCreated) {
+        await sql.raw(`RELEASE SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+        savepointCreated = false
+      }
       const definitionIndex = buildCustomFieldDefinitionIndexFromRows(
         defRows.map((row): CustomFieldDefinitionRow => ({
           key: String(row.key ?? ''),
@@ -614,6 +628,17 @@ export async function reindexSearchTokensForRecord(
         }
       }
     } catch (cfDefError) {
+      if (cfDefTrx && savepointCreated) {
+        try {
+          await sql.raw(`ROLLBACK TO SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+          await sql.raw(`RELEASE SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
+        } catch (rollbackError) {
+          logger.warn('Failed to roll back custom_field_defs savepoint', {
+            entityType: args.entityType,
+            err: rollbackError,
+          })
+        }
+      }
       logger.warn('Failed to load custom_field_defs for search-token policy; failing closed', {
         entityType: args.entityType,
         err: cfDefError,
@@ -636,6 +661,7 @@ export async function reindexSearchTokensForRecord(
     encryption,
     encryptedCustomFields,
     candidateDoc: searchDoc,
+    em,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
