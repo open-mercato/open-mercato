@@ -1,5 +1,22 @@
 # Upgrade Notes
 
+## Compact keyed `search_tokens` storage and zero-downtime shadow cutover (#11831)
+
+**Database migration & Emergency Security Exception (§8, §13).** `search_tokens` moves from unkeyed `SHA-256` text hashes + raw `token` text (~66 GB at scale) to a compact per-tenant HKDF-keyed `HMAC-SHA256 → int8` schema (`token_hash bigint`, `entity_id uuid`, `entity_type smallint`, `field smallint`, `key_version smallint`, covering `INCLUDE (entity_id)` index) backed by dictionary tables `search_token_entity_types`, `search_token_fields`, and resumable state table `search_token_backfill_state`. Spec: `.ai/specs/2026-12-07-search-tokens-compact-storage.md`.
+
+- **Fresh installs (`search_tokens` empty):** `yarn db:migrate` replaces `search_tokens` in place immediately into `compact_v2` with zero backfill needed.
+- **Existing populated deployments (online shadow cutover):**
+  1. Ensure every running environment with `OM_SEARCH_ENABLED=true` has a usable search-token key source (Vault/KMS, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY`, `LOOKUP_HASH_PEPPER`, or `OM_SEARCH_TOKEN_INSTANCE_KEY`). **Deployments with `TENANT_DATA_ENCRYPTION=false` and `OM_SEARCH_ENABLED=true` MUST set `OM_SEARCH_TOKEN_INSTANCE_KEY` or `LOOKUP_HASH_PEPPER`** (or set `OM_SEARCH_ENABLED=false`) before upgrading — startup and `mercato init` now fail fast (exit `78`) when no key source is configured.
+  2. Run `yarn db:migrate`. On a non-empty `search_tokens` table, the migration leaves `search_tokens` serving reads, creates `search_tokens_v2` (unindexed), and enables `legacy_v1_with_shadow` dual-writes automatically.
+  3. Run `yarn mercato query_index search-tokens:backfill --partitions 5 --batch 500` (safe to interrupt and re-run with `--resume`). By default this also runs `search-tokens:build-indexes` using `CREATE INDEX CONCURRENTLY` and marks `phase = 'ready_to_swap'`.
+  4. Verify progress with `yarn mercato query_index search-tokens:status` (confirm all 3 shadow indexes are valid and `phase = ready_to_swap`).
+  5. Cut over atomically with `yarn mercato query_index search-tokens:swap` (acquires brief `ACCESS EXCLUSIVE` lock with configurable `--lock-timeout-ms 5000 --retries 3`, renames legacy table/PK/indexes to `search_tokens_legacy*`, promotes `search_tokens_v2` → `search_tokens`, and live processes auto-flip to `compact_v2` without restart).
+  6. After validating search traffic, reclaim disk space with `yarn mercato query_index search-tokens:drop-legacy --yes` (or pass `--drop-legacy` to `search-tokens:swap`).
+- **Key rotation:** After tenant DEK rotation (`entities:rotate`), continue running `yarn mercato query_index reindex --tenant <id> --force` (to re-encrypt `entity_indexes.doc` as well) and verify `key_version` convergence via `yarn mercato query_index search-tokens:status --tenant <id>`. For instance-key rotation (`OM_SEARCH_TOKEN_INSTANCE_KEY` + `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY`), run `yarn mercato query_index search-tokens:rekey --global` (or `--tenant <uuid>` for token-only tenant catch-up) before retiring the previous key.
+- **Rollback (before `search-tokens:drop-legacy`):** Stop writes or enter maintenance mode, then swap `search_tokens` back to `search_tokens_v2` and restore `search_tokens_legacy` → `search_tokens` (including renaming PK constraint `search_tokens_legacy_pkey` → `search_tokens_pkey` and the 4 legacy non-PK indexes `search_tokens_legacy_*` → `search_tokens_*`) and reset `__migration__` `phase = 'ready_to_swap'`.
+- **New env vars:** `OM_SEARCH_LONG_TEXT_PARTIALS` (default `false`), `OM_SEARCH_LONG_TEXT_FIELDS`, `OM_SEARCH_TOKEN_INSTANCE_KEY`, `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY`, `OM_SEARCH_MAX_CROSS_TENANT_SCOPES` (default `500`). Refresh `scripts/dev-encryption-preflight.mjs` in standalone apps.
+- **Deprecations (`earliest-removal=0.13.0`):** `hashToken()` (`@open-mercato/shared/lib/search/tokenize`), `SearchConfig.hashAlgorithm` / `OM_SEARCH_HASH_ALGO`, `SearchConfig.storeRawTokens` / `OM_SEARCH_STORE_RAW_TOKENS` (ignored on `compact_v2`; raw tokens are never stored), `AGGREGATE_SEARCH_FIELD` / `attachAggregateSearchField` / `rebuildAggregateSearchField` (`query_index/lib/document`), and `buildAggregateSearchFilter()` (`sales/api/utils` — migrate to `buildFieldSearchFilter` with explicit `$or` `$ilike` fields).
+
 ## Encryption compatibility check: five-minute, configurable time budget (#11815)
 
 No database migration.

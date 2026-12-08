@@ -42,7 +42,9 @@ Choose strategies based on what users need:
 |----------|-------------|------------------|
 | **Fulltext** | When users need fast, typo-tolerant search (names, descriptions, titles) | Meilisearch (`MEILISEARCH_HOST`) |
 | **Vector** | When users need semantic/meaning-based search ("find customers interested in automation") | Embedding provider (`OPENAI_API_KEY` or Ollama) |
-| **Tokens** | When you need baseline keyword search that always works, even without external services | PostgreSQL (always available) |
+| **Tokens** | When you need baseline keyword search that always works, even without external services (compact keyed `HMAC-SHA256 → int8` `search_tokens` with declarative `tokenParentSource` 3-arm `UNION ALL`) | PostgreSQL (always available) |
+
+Declare `fieldPolicy` (`enumFields`, `longTextFields`, `literalSearchFields`, `nonSearchableMetadataFields`) and `tokenParentSource` in `search.ts` so `query_index` and `TokenSearchStrategy` keep `search_tokens` compact without hardcoding domain modules. `TokenSearchStrategy` receives `encryptionService` and `kmsService` from DI (`packages/search/src/di.ts`) for per-tenant and global HKDF token hashing.
 
 Strategies automatically become unavailable if their backend is not configured (e.g., no `MEILISEARCH_HOST` means fulltext is unavailable).
 

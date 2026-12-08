@@ -28,10 +28,10 @@ export type SearchStrategyId = 'tokens' | 'vector' | 'fulltext' | (string & Reco
 export function registerSearchModule(container: SearchContainer, options?: SearchModuleOptions): void {
   const strategies: SearchStrategy[] = []
 
-  // Token strategy (always available) — Postgres search_tokens via Kysely
+  // Token strategy (always available) — compact keyed Postgres search_tokens via Kysely
   if (!options?.skipTokens) {
     const db = container.resolve<EntityManager>('em').getKysely()
-    strategies.push(new TokenSearchStrategy(db))
+    strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
   }
 
   // Vector strategy (registered even if not yet available; checked lazily at search time)
@@ -74,7 +74,7 @@ The strategy layer is the **read** interface. Writes land in three independent p
 
 | Store | Backend | Owned by | Written by | Read by |
 |-------|---------|----------|------------|---------|
-| **`search_tokens`** | Postgres table | **query_index** module | The tokenizer during projection (`buildSearchTokenRows` / `replaceSearchTokensForRecord` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` **and directly by list-API routes** |
+| **`search_tokens`** | Postgres table (compact keyed `int8` HMAC + `smallint` dicts) | **query_index** module | The tokenizer during projection (`replaceSearchTokensForRecord` / `replaceSearchTokensForBatch` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` (3-arm `UNION ALL` incl. declarative `tokenParentSource` & global catalogues) **and directly by list-API routes** via `@open-mercato/shared/lib/search/tokenLookup` |
 | **Fulltext** | Meilisearch | **@open-mercato/search** | The fulltext driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
 | **Vector** | pgvector / qdrant / chromadb | **@open-mercato/search** + query_index | `VectorSearchStrategy.index` via the `vector-indexing` queue; embeddings from an `EmbeddingService` | `VectorSearchStrategy` |
 

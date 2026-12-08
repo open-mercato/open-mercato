@@ -614,3 +614,7 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## 2026-12-08 — #11831
+
+§8 `search_tokens` compact keyed HMAC cutover & §13 key-less startup/init exit 78 (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Named waiver pending. [Migration][up].

@@ -4,7 +4,7 @@ The search module provides unified search capabilities across all entities in Op
 
 ## Features
 
-- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and token matching
+- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and compact keyed `HMAC-SHA256 → int8` token matching (`search_tokens` with declarative `tokenParentSource` merging)
 - **Automatic indexing**: Subscribes to entity events for real-time index updates
 - **Queue-based processing**: Supports async batch processing via Redis/BullMQ for high-volume indexing
 - **Topbar progress integration**: Fulltext and vector reindex operations create `progress_jobs` entries and stream updates to the global progress bar
