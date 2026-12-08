@@ -550,8 +550,9 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
       deletedAt: null,
     }, undefined, scope)
     const baseline = draft?.definition ?? definition.definition
+    const proposedDefinition: WorkflowDefinitionData = proposed.data
     const definitionSectionsChanged = DEFINITION_SECTIONS.filter(
-      (section) => !isDeepStrictEqual(baseline[section], proposed.data[section]),
+      (section) => !isDeepStrictEqual(baseline[section], proposedDefinition[section]),
     )
     const metadataChanged = input.metadata !== undefined &&
       !isDeepStrictEqual(draft?.metadata ?? null, input.metadata)
@@ -562,7 +563,7 @@ const updateDefinitionTool: WorkflowsAiToolDefinition<
       recordVersion: null,
       before: summarizeDefinition(baseline),
       after: {
-        ...summarizeDefinition(proposed.data),
+        ...summarizeDefinition(proposedDefinition),
         workflowId: definition.workflowId,
         workflowName: definition.workflowName,
         version: definition.version,
