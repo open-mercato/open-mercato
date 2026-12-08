@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { posix as posixPath } from 'node:path'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 import {
@@ -328,11 +329,10 @@ export function createSshDriverFromSessionFactory(
           await sftp.readdir(realRoot)
           if (operation === 'write') {
             const probeTmp = posixPath.join(realRoot, `.tmp.probe-${randomUUID()}`)
-            const ws = sftp.createWriteStream(probeTmp, { mode: 0o600 })
-            await new Promise<void>((res, rej) => {
-              ws.once('error', rej)
-              ws.end(Buffer.from('ok'), (err?: Error | null) => (err ? rej(err) : res()))
-            })
+            await pipeline(
+              Readable.from([Buffer.from('ok')]),
+              sftp.createWriteStream(probeTmp, { mode: 0o600 }),
+            )
             await sftp.unlink(probeTmp).catch(() => undefined)
           }
           return { ok: true, detail: `SSH/SFTP target reachable with posix-rename@openssh.com (${operation}).` }
@@ -555,11 +555,12 @@ async function openRealSsh2SftpSession(
           return
         }
 
-        // ssh2 stores server SFTP extensions on the internal `_exts` object; ext_openssh_rename checks it at runtime
-        const exts = (sftp as unknown as { _exts?: Record<string, string> })._exts ?? {}
+        // ssh2 stores server SFTP extensions on `_extensions` (value '1' for posix-rename@openssh.com)
+        const exts = (sftp as unknown as { _extensions?: Record<string, string>; _exts?: Record<string, string> })
+          ._extensions ?? (sftp as unknown as { _exts?: Record<string, string> })._exts ?? {}
         const supportsPosixRename =
           typeof sftp.ext_openssh_rename === 'function' &&
-          Object.prototype.hasOwnProperty.call(exts, 'posix-rename@openssh.com')
+          exts['posix-rename@openssh.com'] === '1'
 
         const session: SftpSessionLike = {
           supportsPosixRename,
