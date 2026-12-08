@@ -15,7 +15,7 @@
 | 1 | 1.2 | Add shared OCR provider contract, runtime, conformance suite, and bootstrap loader | inline | done | committed |
 | 1 | 1.3 | Add CLI ocr-providers generator and watch integration | inline | done | committed |
 | 2 | 2.1 | Create @open-mercato/ocr-provider-openai default package (100% BC) | inline | done | committed |
-| 2 | 2.2 | Create @open-mercato/ocr-provider-tesseract on-host package | inline | todo | |
+| 2 | 2.2 | Create @open-mercato/ocr-provider-tesseract on-host package | inline | done | committed |
 | 3 | 3.1 | Create @open-mercato/ocr-provider-ollama multi-driver package (default Qwen) | inline | todo | |
 | 3 | 3.2 | Create @open-mercato/ocr-provider-openrouter package | inline | todo | |
 | 3 | 3.3 | Create @open-mercato/ocr-provider-azure package (Vision Read, Document Intelligence, OpenAI Vision) | inline | todo | |
