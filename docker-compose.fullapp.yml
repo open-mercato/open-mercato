@@ -7,6 +7,7 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   OM_KMS_DRIVER_STARTUP_TIMEOUT_MS:
   OM_KMS_DRIVER_PROBE_TIMEOUT_MS:
   OM_KMS_DRIVER_PROBE_CACHE_MS:
+  OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS:
   TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
   TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
   TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-}
@@ -42,6 +43,7 @@ services:
         if (process.env.OM_KMS_DRIVER !== undefined && !selectedDriver) fail('OM_KMS_DRIVER is set but empty. Remove it or name a registered driver id such as open-mercato/vault.')
         const requiresLegacyOrVault = !selectedDriver || selectedDriver === 'open-mercato/vault'
         if (requiresLegacyOrVault && !secret && (!address || !token)) fail('supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN')
+        if (requiresLegacyOrVault && address && !token) fail('VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR')
         if (address && token) {
           try {
             const url = new URL(address)

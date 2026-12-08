@@ -619,6 +619,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['order_number'],
+        enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -643,6 +647,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['quote_number'],
+        enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -806,6 +814,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.invoices.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['invoice_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -854,6 +866,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.credit_memos.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['credit_memo_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
