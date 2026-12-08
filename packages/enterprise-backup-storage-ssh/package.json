@@ -61,7 +61,7 @@
     "@open-mercato/enterprise-backup-storage-kit": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "ssh2": "^1.15.0",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",

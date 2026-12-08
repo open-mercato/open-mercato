@@ -11263,7 +11263,7 @@ __metadata:
     jest: "npm:^29.7.0"
     ts-jest: "npm:^29.4.6"
     typescript: "npm:7.0.2"
-    zod: "npm:^3.25.76"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 
@@ -11279,7 +11279,7 @@ __metadata:
     jest: "npm:^29.7.0"
     ts-jest: "npm:^29.4.6"
     typescript: "npm:7.0.2"
-    zod: "npm:^3.25.76"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 
@@ -11296,7 +11296,7 @@ __metadata:
     jest: "npm:^29.7.0"
     ts-jest: "npm:^29.4.6"
     typescript: "npm:7.0.2"
-    zod: "npm:^3.25.76"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 
@@ -11327,7 +11327,7 @@ __metadata:
     ssh2: "npm:^1.15.0"
     ts-jest: "npm:^29.4.6"
     typescript: "npm:7.0.2"
-    zod: "npm:^3.25.76"
+    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 

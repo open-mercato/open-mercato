@@ -41,7 +41,7 @@
     "@google-cloud/storage": "^7.19.0",
     "@open-mercato/enterprise-backup-storage-kit": "workspace:*",
     "@open-mercato/shared": "workspace:*",
-    "zod": "^3.25.76"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",
