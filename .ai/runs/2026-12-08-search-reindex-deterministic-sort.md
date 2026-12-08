@@ -41,6 +41,8 @@ Ensure every paginated reindex loop in `SearchIndexer` passes `sort: [{ field: '
 
 ## Progress
 
+PR: #11977
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Deterministic pagination sort in SearchIndexer
@@ -53,5 +55,5 @@ Ensure every paginated reindex loop in `SearchIndexer` passes `sort: [{ field: '
 
 ### Phase 3: Validation and PR finalization
 
-- [ ] 3.1 Run full configured validation gate
-- [ ] 3.2 Run review, finalize labels, and promote PR to ready
+- [x] 3.1 Run full configured validation gate — 4631b26a37
+- [x] 3.2 Run review, finalize labels, and promote PR to ready — 4631b26a37
