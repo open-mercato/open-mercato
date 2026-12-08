@@ -10,6 +10,8 @@ Retain the encrypted sort contract, including scope resolution, fallback order, 
 
 Run focused encryption and query-engine suites, check equivalence in the supported scoped and unscoped cases, and measure candidate CPU and the relevant PostgreSQL plan on synthetic fixtures. Refer to #11486 for collected production-like numbers.
 
+The PostgreSQL integration suite exercises the full Hybrid query with AES-encrypted rows, a joined custom-field predicate, tenant and organization isolation, and ascending and descending page boundaries with tied and null values.
+
 ## Measurements
 
 The 75,253-row PostgreSQL fixture returned the same candidate multiset with both query shapes. In ten alternating warm executions per shape, the median was 456.0 ms with the index joins and 70.3 ms with the unused joins removed. The scoped profile table join remained in both plans.
