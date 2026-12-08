@@ -8,7 +8,7 @@ import { IconButton } from '../../primitives/icon-button'
 import { flash } from '../FlashMessages'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { NotificationDto, NotificationRendererProps, NotificationTypeAction } from '@open-mercato/shared/modules/notifications/types'
 import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
@@ -111,7 +111,12 @@ export function NotificationItem({
     t,
   })
   const timeAgo = formatRelativeTime(notification.createdAt, { locale, translate: t }) ?? ''
-  const sourceLabel = humanizeModuleId(notification.sourceModule)
+  const sourceLabel = notification.sourceModule
+    ? t(
+      `notifications.sources.${notification.sourceModule}`,
+      t(`auth.acl.modules.${notification.sourceModule}`, humanizeModuleId(notification.sourceModule) ?? ''),
+    )
+    : null
 
   const handleClick = async () => {
     if (executing !== null) return
@@ -144,7 +149,7 @@ export function NotificationItem({
   const handleActionClick = (actionId: string, event: React.MouseEvent) => {
     void handleAction(actionId, event).catch((error) => {
       try {
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'notifications',
           code: 'notifications.action_failed',
         })

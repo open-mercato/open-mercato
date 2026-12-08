@@ -1,0 +1,10 @@
+{
+  "channel_gmail.credentials.clientId.helpText": "Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client ID에서 승인된 리디렉션 URI를 <yourdomain>/api/communication_channels/oauth/gmail/callback으로 설정하세요.",
+  "channel_gmail.credentials.clientId.label": "OAuth 클라이언트 ID",
+  "channel_gmail.credentials.clientId.placeholder": "1234567890-abcdef.apps.googleusercontent.com",
+  "channel_gmail.credentials.clientSecret.helpText": "위 클라이언트 ID에 연결되며 암호화하여 저장합니다.",
+  "channel_gmail.credentials.clientSecret.label": "OAuth 클라이언트 보안 비밀",
+  "channel_gmail.credentials.scopes.helpText": "비워 두면 발송, 수신, 라벨 관리에 필요한 gmail.modify 및 userinfo.email을 사용합니다.",
+  "channel_gmail.credentials.scopes.label": "OAuth 범위(쉼표로 구분)",
+  "channel_gmail.credentials.scopes.placeholder": "https://www.googleapis.com/auth/gmail.modify,https://www.googleapis.com/auth/userinfo.email"
+}

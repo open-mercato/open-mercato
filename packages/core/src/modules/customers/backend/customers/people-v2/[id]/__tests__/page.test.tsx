@@ -2,24 +2,36 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { SectionAction } from '../../../../../components/detail/types'
 import PersonDetailV2Page from '../page'
 
 const readApiResultOrThrowMock = jest.fn()
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const crudFormPropsCapture: { current: Record<string, unknown> | null } = { current: null }
 const personDetailTabsPropsCapture: {
-  current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
+  current: {
+    activeTab?: string
+    injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+    hiddenTabIds?: string[]
+    sectionAction?: SectionAction | null
+  } | null
 } = { current: null }
+let mockGrantedFeatures: string[] = []
 let activeTabParam: string | null = 'changelog'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
+let taskActionChange: ((action: SectionAction | null) => void) | undefined
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
   useSearchParams: () => ({ get: (key: string) => (key === 'tab' ? activeTabParam : null) }),
   usePathname: () => '/backend/customers/people-v2/test',
+}))
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures } }),
 }))
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -104,13 +116,17 @@ jest.mock('#generated/entities.ids.generated', () => ({
 jest.mock('../../../../../components/formConfig', () => ({
   createPersonEditSchema: () => ({}),
   createPersonEditFields: () => [],
-  createPersonPersonalDataGroups: () => [],
+  createPersonPersonalDataGroups: () => [{ id: 'personalData' }, { id: 'roles' }],
   mapPersonOverviewToFormValues: () => ({}),
   buildPersonEditPayload: () => ({}),
 }))
 
 jest.mock('../../../../../components/detail/PersonDetailHeader', () => ({
   PersonDetailHeader: () => <div>header</div>,
+}))
+
+jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
+  PersonEmailThreadsTab: () => <div>emails</div>,
 }))
 
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
@@ -122,13 +138,19 @@ jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
     return 'activities'
   },
   PersonDetailTabs: ({
+    activeTab,
     children,
     injectedTabs,
+    hiddenTabIds,
+    sectionAction,
   }: {
+    activeTab?: string
     children: React.ReactNode
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
+    hiddenTabIds?: string[]
+    sectionAction?: SectionAction | null
   }) => {
-    personDetailTabsPropsCapture.current = { injectedTabs }
+    personDetailTabsPropsCapture.current = { activeTab, injectedTabs, hiddenTabIds, sectionAction }
     return <div>{children}</div>
   },
 }))
@@ -146,7 +168,16 @@ jest.mock('../../../../../components/detail/DealsSection', () => ({
 }))
 
 jest.mock('../../../../../components/detail/TasksSection', () => ({
-  TasksSection: () => <div>tasks</div>,
+  TasksSection: ({
+    readOnly,
+    onActionChange,
+  }: {
+    readOnly?: boolean
+    onActionChange?: (action: SectionAction | null) => void
+  }) => {
+    taskActionChange = onActionChange
+    return <div data-read-only={readOnly}>tasks</div>
+  },
 }))
 
 jest.mock('../../../../../components/detail/hooks/useCanManageInteractions', () => ({
@@ -176,7 +207,9 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'changelog'
+    mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
     injectedTabWidgets = []
+    taskActionChange = undefined
     personDetailTabsPropsCapture.current = null
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
@@ -263,6 +296,7 @@ describe('PersonDetailV2Page', () => {
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
 
     await waitFor(() => expect(screen.getByText('composer')).toBeInTheDocument())
+    expect(crudFormPropsCapture.current?.groups).toContainEqual({ id: 'roles' })
     const composer = screen.getByText('composer')
     const planned = screen.getByText('planned')
     const timeline = screen.getByText('activities')
@@ -277,6 +311,43 @@ describe('PersonDetailV2Page', () => {
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('dealId='))
   })
 
+  it('does not prefetch or display activities without interaction view access', async () => {
+    activeTabParam = 'activities'
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    await waitFor(() => expect(screen.getByText('form')).toBeInTheDocument())
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/interactions'),
+    )
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('activities')
+    expect(screen.queryByText('activities')).not.toBeInTheDocument()
+    expect(crudFormPropsCapture.current?.groups).not.toContainEqual({ id: 'roles' })
+  })
+
+  it.each([
+    ['companies', 'companies'],
+    ['deals', 'deals'],
+    ['addresses', 'addresses-section'],
+    ['tasks', 'tasks'],
+    ['files', 'attachments'],
+    ['changelog', 'changelog'],
+  ])('renders Emails instead of a restricted %s deep link', async (tab, content) => {
+    activeTabParam = tab
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(screen.queryByText(content)).not.toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('emails')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain(tab)
+    expect(crudFormPropsCapture.current).toMatchObject({
+      readOnly: true,
+      readOnlyDisplay: 'fields',
+      customFieldsManageMode: 'hidden',
+    })
+  })
+
   it('sends no interactions request while a non-activity tab is open (#7494)', async () => {
     activeTabParam = 'addresses'
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
@@ -285,6 +356,34 @@ describe('PersonDetailV2Page', () => {
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
       expect.stringContaining('/api/customers/interactions'),
     )
+  })
+
+  it.each([
+    ['customers.interactions.view', true],
+    ['customers.interactions.manage', false],
+    ['customers.*', false],
+    ['*', false],
+  ] as const)('sets task write access for %s', async (feature, readOnly) => {
+    activeTabParam = 'tasks'
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view', feature]
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('tasks')).toHaveAttribute('data-read-only', String(readOnly))
+  })
+
+  it('removes a previously registered task action when write access is lost', async () => {
+    activeTabParam = 'tasks'
+    const page = <PersonDetailV2Page params={{ id: 'person-123' }} />
+    const { rerender } = renderWithProviders(page)
+    await screen.findByText('tasks')
+    const action = { label: 'Add task', onClick: jest.fn() }
+    act(() => taskActionChange?.(action))
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBe(action)
+
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view']
+    rerender(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBeNull()
   })
 
   it('renders the AddressesSection when the addresses tab is active', async () => {

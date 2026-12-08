@@ -1,15 +1,23 @@
+import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
-import { createEventBus } from '@open-mercato/events/index'
+import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import {
+  isCacheProviderError,
+  prepareCacheProviderSelection,
+  readSelectedCacheProviderId,
+} from '@open-mercato/cache/provider'
+import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
+import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
-import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -21,6 +29,14 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
+import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
+import { getModules } from '@open-mercato/shared/lib/modules/registry'
+import { registerScopedSearchModule } from '@open-mercato/search/di'
+import type { SearchIndexer } from '@open-mercato/search'
+import type { SearchDeletePayload } from '@open-mercato/shared/modules/search'
 
 const logger = createLogger('core')
 
@@ -33,12 +49,35 @@ const CACHE_SHUTDOWN_KEY = '__openMercatoCacheShutdown__'
 
 // Escape hatch: set OM_CACHE_SINGLETON=off to fall back to the legacy
 // per-request cache instance (e.g. to isolate a regression). Default ON.
+// A selected cache provider (CACHE_PROVIDER) always uses the process singleton:
+// provider transports are owned once per process and closed on shutdown, so a
+// per-request instance would open (and leak) one client per request container.
 function isCacheSingletonEnabled(): boolean {
+  if (readSelectedCacheProviderId(process.env)) return true
   const raw = process.env.OM_CACHE_SINGLETON
   if (raw === undefined) return true
   const normalized = raw.trim().toLowerCase()
   if (!normalized.length) return true
   return !(normalized === '0' || normalized === 'off' || normalized === 'false' || normalized === 'no')
+}
+
+const kmsServicesWarnedUnhealthy = new WeakSet<KmsService>()
+
+/**
+ * `bootstrap()` runs per request under default settings and the KMS is one instance per process
+ * (#11821), so the unhealthy warning is logged once per outage of an instance, not per request.
+ */
+function warnUnhealthyKmsOnce(kmsService: KmsService): void {
+  if (kmsService.isHealthy()) {
+    kmsServicesWarnedUnhealthy.delete(kmsService)
+    return
+  }
+  if (kmsServicesWarnedUnhealthy.has(kmsService)) return
+  kmsServicesWarnedUnhealthy.add(kmsService)
+  logger.warn(
+    'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
+    { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
+  )
 }
 
 /**
@@ -52,7 +91,10 @@ function isCacheSingletonEnabled(): boolean {
  * service holds no request-bound state.
  *
  * Returns null when disabled via the escape hatch or when creation fails, so
- * the caller falls back to a per-request instance.
+ * the caller falls back to a per-request instance. A `CacheProviderError`
+ * (selected provider missing, invalid or not prepared) is rethrown instead of
+ * degrading to memory: silently ignoring a configured provider would split the
+ * cache across replicas.
  */
 export function getCachedCacheService(): CacheStrategy | null {
   if (!isCacheSingletonEnabled()) return null
@@ -62,6 +104,7 @@ export function getCachedCacheService(): CacheStrategy | null {
       try {
         service = createCacheService()
       } catch (err) {
+        if (isCacheProviderError(err)) throw err
         logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
         service = createCacheService({ strategy: 'memory' })
       }
@@ -75,6 +118,7 @@ export function getCachedCacheService(): CacheStrategy | null {
         ;(globalThis as any)[CACHE_SHUTDOWN_KEY] = true
       }
     } catch (err) {
+      if (isCacheProviderError(err)) throw err
       logger.warn('Failed to create cache service', { component: 'cache', err })
     }
   }
@@ -110,6 +154,8 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
 }
 
 export async function bootstrap(container: AwilixContainer) {
+  await prepareCacheProviderSelection()
+  runDeferredOAuthStateCacheWarningCheck()
   // Register the cache service. Prefer the process-wide singleton so caches
   // survive across request containers; fall back to a per-request instance
   // when the singleton is disabled or fails to build.
@@ -118,37 +164,56 @@ export async function bootstrap(container: AwilixContainer) {
     try {
       cache = createCacheService()
     } catch (err: any) {
+      if (isCacheProviderError(err)) throw err
       logger.warn('Cache service initialization failed; falling back to memory strategy', { err })
       cache = createCacheService({ strategy: 'memory' })
     }
   }
   container.register({ cache: asValue(cache) })
 
-  // Create and register the DI-aware event bus
-  let eventBus: any
+  const registerEventBus = (queueStrategy: 'local' | 'async'): EventBus => {
+    const createScopedBus = createScopedEventBusFactory({ queueStrategy })
+    container.register({
+      eventBus: asScopedService((caller) => createScopedBus(
+        <Value = unknown>(name: string, options?: { allowUnregistered?: boolean }) => caller.resolve<Value>(name, options),
+        caller,
+      )),
+    })
+    return createScopedBus.definitions
+  }
+  let definitions: EventBus
   try {
-    // Support both QUEUE_STRATEGY and legacy EVENTS_STRATEGY env vars
-    const strategyEnv = process.env.QUEUE_STRATEGY || process.env.EVENTS_STRATEGY
-    const queueStrategy = strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local'
-    eventBus = createEventBus({ resolve: container.resolve, queueStrategy })
-  } catch (err: any) {
-    // Fall back to local strategy to avoid breaking the app on misconfiguration
-    logger.warn('Event bus initialization failed; falling back to local strategy', { err })
+    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
+    definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
+  } catch (error) {
+    logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
     try {
-      eventBus = createEventBus({ resolve: container.resolve, queueStrategy: 'local' })
-    } catch {
+      getTelemetryRuntime()?.reportError(error, { module: 'core', code: 'core.event_bus_init_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report event bus initialization error', { err: telemetryError })
+    }
+    try {
+      definitions = registerEventBus('local')
+    } catch (error) {
+      try {
+        getTelemetryRuntime()?.reportError(error, { module: 'core', code: 'core.event_bus_fallback_failed' })
+      } catch (telemetryError) {
+        logger.warn('Failed to report event bus fallback error', { err: telemetryError })
+      }
       // In extreme cases, provide a no-op bus to avoid crashes. It deliberately
       // omits `dispatchQueued` so the events worker fails its job loudly instead
       // of quietly completing it with zero subscribers dispatched.
-      eventBus = {
+      definitions = {
         emit: async () => {},
+        emitEvent: async () => {},
         on: () => {},
         registerModuleSubscribers: () => {},
         clearQueue: async () => ({ removed: 0 }),
       }
+      container.register({ eventBus: asValue(definitions) })
     }
   }
-  container.register({ eventBus: asValue(eventBus) })
+  const eventBus = container.resolve<EventBus>('eventBus')
   // Wire the global event bus so createModuleEvents().emit works outside DI context
   setGlobalEventBus(eventBus)
   // Auto-register discovered module subscribers
@@ -169,7 +234,7 @@ export async function bootstrap(container: AwilixContainer) {
         moduleId: subscriber.moduleId ?? m.id,
       })),
     )
-    if (subs.length) (container.resolve as any)('eventBus').registerModuleSubscribers(subs)
+    if (subs.length) definitions.registerModuleSubscribers(subs)
 
     // Extract sync subscribers and register in the sync-subscriber-store
     const syncSubs = subs.filter((s: any) => s.sync === true)
@@ -191,7 +256,9 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // KMS + tenant encryption
+  await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
+  writeKmsBootBanner(kmsService)
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
   if (isTenantDataEncryptionEnabled()) {
@@ -227,12 +294,7 @@ export async function bootstrap(container: AwilixContainer) {
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
       }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy - tenant data encryption is paused until it recovers; the subscriber is registered and resumes automatically',
-          { component: 'encryption' },
-        )
-      }
+      warnUnhealthyKmsOnce(kmsService)
     }
   } catch (err) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
@@ -261,11 +323,16 @@ export async function bootstrap(container: AwilixContainer) {
     try {
       const searchIndexer = container.resolve('searchIndexer') as any
       if (searchIndexer && eventBus) {
-        eventBus.registerModuleSubscribers([
+        definitions.registerModuleSubscribers([
           {
+            id: 'search.delete_record',
+            moduleId: 'search',
             event: searchDeleteMetadata.event,
             persistent: searchDeleteMetadata.persistent,
-            handler: createSearchDeleteSubscriber(searchIndexer),
+            handler: async (payload, context) => {
+              const callerIndexer = context.resolve<SearchIndexer>('searchIndexer')
+              await createSearchDeleteSubscriber(callerIndexer)(payload as SearchDeletePayload)
+            },
           },
         ])
       }
@@ -274,5 +341,122 @@ export async function bootstrap(container: AwilixContainer) {
     }
   } catch (err) {
     logger.warn('Failed to register search module', { component: 'search', err })
+  }
+}
+
+const processEventSetupBuses = new WeakMap<AwilixContainer, EventBus>()
+
+/** @internal Completes generation-local setup after module and app registration. */
+export async function finalizeProcessRoot(root: AwilixContainer): Promise<void> {
+  const definitions = processEventSetupBuses.get(root)
+  if (!definitions) return
+  processEventSetupBuses.delete(root)
+  await runProcessEventSetups(root, definitions)
+}
+
+const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdown')
+
+/**
+ * Start the driver selected with OM_KMS_DRIVER once per process before any KMS consumer is built.
+ * A no-op for the legacy selection; a failure propagates so protected work never starts on a
+ * substitute key.
+ */
+async function prepareSelectedKmsDriver(): Promise<void> {
+  const prepared = await prepareKmsDriver()
+  if (prepared.kind !== 'driver') return
+  const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
+  if (state[KMS_DRIVER_SHUTDOWN_KEY]) return
+  state[KMS_DRIVER_SHUTDOWN_KEY] = true
+  process.once('beforeExit', () => { void closeKmsDriver() })
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.prependOnceListener(signal, () => {
+      // A signal listener suppresses Node's default termination. Preserve it when this is
+      // the sole listener, and leave graceful shutdown to the process owner otherwise.
+      const useDefaultTermination = process.listenerCount(signal) === 0
+      void closeKmsDriver().finally(() => {
+        if (useDefaultTermination) process.kill(process.pid, signal)
+      })
+    })
+  }
+}
+
+export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
+  await prepareCacheProviderSelection()
+  runDeferredOAuthStateCacheWarningCheck()
+  const cache = getCachedCacheService()
+  if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  await prepareSelectedKmsDriver()
+  const kmsService = createKmsService()
+  writeKmsBootBanner(kmsService)
+  const rateLimiterService = getCachedRateLimiterService()
+  const searchModuleConfigs = getSearchModuleConfigs()
+  const modules = getModules()
+  const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
+  warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
+  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
+  const createScopedBus = createScopedEventBusFactory({
+    queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
+  })
+  const definitions = createScopedBus.definitions
+  const subscribers = modules.flatMap((module) => (module.subscribers ?? []).map((subscriber) => ({
+    ...subscriber,
+    moduleId: subscriber.moduleId ?? module.id,
+  })))
+  definitions.registerModuleSubscribers(subscribers.map((subscriber) => ({
+    ...subscriber,
+    handler: async (payload, context) => { await subscriber.handler(payload, context) },
+  })))
+  definitions.on(searchDeleteMetadata.event, async (payload, context) => {
+    const indexer = context.resolve<SearchIndexer>('searchIndexer')
+    await createSearchDeleteSubscriber(indexer)(payload as SearchDeletePayload)
+  }, { id: 'search.delete_record', moduleId: 'search', persistent: searchDeleteMetadata.persistent })
+
+  root.register({
+    cache: asValue(cache),
+    kmsService: asValue(kmsService),
+    searchModuleConfigs: asValue(searchModuleConfigs),
+    tenantEncryptionService: asScopedService((caller) => new TenantDataEncryptionService(
+      caller.resolve<EntityManager>('em'),
+      { cache: caller.resolve<CacheStrategy>('cache'), kms: caller.resolve<KmsService>('kmsService'), defaultEncryptionMaps },
+    )),
+    eventBus: asScopedService((caller): EventBus => {
+      const bus = createScopedBus(
+        <Value = unknown>(name: string, options?: { allowUnregistered?: boolean }) => caller.resolve<Value>(name, options),
+        caller,
+      )
+      const emit: EventBus['emit'] = (event, payload, options) =>
+        runWithRequestScopeContainer(caller, () => bus.emit(event, payload, options))
+      return {
+        ...bus,
+        emit,
+        emitEvent: emit,
+        dispatchQueued: (event, payload, options, resolve, container) => {
+          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container)
+          if (container) return runWithRequestScopeContainer(container, dispatch)
+          return resolve ? dispatch() : runWithRequestScopeContainer(caller, dispatch)
+        },
+      }
+    }),
+  })
+  if (rateLimiterService) root.register({ rateLimiterService: asValue(rateLimiterService) })
+  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs })
+  processEventSetupBuses.set(root, definitions)
+
+  return () => {
+    registerSyncSubscribers(subscribers.filter((subscriber) => subscriber.sync === true).map((subscriber) => ({
+      metadata: { event: subscriber.event, sync: true, priority: subscriber.priority, id: subscriber.id },
+      handler: async (payload, context) => subscriber.handler(payload, context),
+    })))
+    setGlobalEventBus({
+      emit: (event, payload, options) => runInRequestScope(async () => {
+        const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+        const caller = await createRequestContainer()
+        try {
+          await caller.resolve<EventBus>('eventBus').emit(event, payload, options)
+        } finally {
+          await caller.dispose()
+        }
+      }),
+    })
   }
 }

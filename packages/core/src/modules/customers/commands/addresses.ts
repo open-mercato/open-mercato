@@ -1,11 +1,13 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerAddress } from '../data/entities'
 import { addressCreateSchema, addressUpdateSchema, type AddressCreateInput, type AddressUpdateInput } from '../data/validators'
 import {
+  findScopedCustomerCommandRecord,
+  findScopedCustomerCommandTarget,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -19,7 +21,7 @@ import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/l
 import { E } from '#generated/entities.ids.generated'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 const addressCrudIndexer: CrudIndexerConfig<CustomerAddress> = {
   entityType: E.customers.customer_address,
@@ -43,6 +45,8 @@ type AddressSnapshot = {
   entityId: string
   entityKind: string | null
   name: string | null
+  recipientName: string | null
+  phone: string | null
   purpose: string | null
   companyName: string | null
   addressLine1: string
@@ -74,9 +78,17 @@ type AddressCommandResult = {
   demotedPrimaryAddresses?: DemotedPrimaryAddress[]
 }
 
-async function loadAddressSnapshot(em: EntityManager, id: string): Promise<AddressSnapshot | null> {
-  const address = await em.findOne(CustomerAddress, { id }, { populate: ['entity'] })
+async function loadAddressSnapshot(em: EntityManager, id: string, ctx: CommandRuntimeContext): Promise<AddressSnapshot | null> {
+  const address = await findScopedCustomerCommandTarget(
+    em,
+    CustomerAddress,
+    { id },
+    { populate: ['entity'] },
+    ctx,
+  )
   if (!address) return null
+  ensureTenantScope(ctx, address.tenantId)
+  ensureOrganizationScope(ctx, address.organizationId)
   const entityRef = address.entity
   const entityKind = (typeof entityRef === 'object' && entityRef !== null && 'kind' in entityRef)
     ? (entityRef as { kind: string }).kind
@@ -88,6 +100,8 @@ async function loadAddressSnapshot(em: EntityManager, id: string): Promise<Addre
     entityId: typeof entityRef === 'string' ? entityRef : entityRef.id,
     entityKind,
     name: address.name ?? null,
+    recipientName: address.recipientName ?? null,
+    phone: address.phone ?? null,
     purpose: address.purpose ?? null,
     companyName: address.companyName ?? null,
     addressLine1: address.addressLine1,
@@ -108,9 +122,16 @@ async function enforcePrimaryAddress(
   em: EntityManager,
   entityId: string,
   addressId: string,
+  scope: { tenantId: string; organizationId: string },
 ): Promise<DemotedPrimaryAddress[]> {
-  const otherPrimaries = { entity: entityId, id: { $ne: addressId }, isPrimary: true }
-  const siblings = await em.find(CustomerAddress, otherPrimaries, { fields: ['id', 'tenantId', 'organizationId'] })
+  const otherPrimaries = { entity: entityId, id: { $ne: addressId }, isPrimary: true, ...scope }
+  const siblings = await findWithDecryption(
+    em,
+    CustomerAddress,
+    otherPrimaries,
+    { fields: ['id', 'tenantId', 'organizationId'] },
+    scope,
+  )
   await em.nativeUpdate(CustomerAddress, otherPrimaries, { isPrimary: false })
   return siblings.map((sibling) => ({ id: sibling.id, entityId }))
 }
@@ -148,7 +169,12 @@ async function restoreDemotedPrimaryAddresses(
 ): Promise<void> {
   const ids = readDemotedPrimaryAddressIds(demoted, scope.entityId)
   if (!ids.length) return
-  const primaryCount = await em.count(CustomerAddress, { entity: scope.entityId, isPrimary: true })
+  const primaryCount = await em.count(CustomerAddress, {
+    entity: scope.entityId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    isPrimary: true,
+  })
   if (primaryCount > 0) return
   await em.nativeUpdate(
     CustomerAddress,
@@ -179,6 +205,8 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       tenantId: parsed.tenantId,
       entity,
       name: parsed.name ?? null,
+      recipientName: parsed.recipientName ?? null,
+      phone: parsed.phone ?? null,
       purpose: parsed.purpose ?? null,
       companyName: parsed.companyName ?? null,
       addressLine1: parsed.addressLine1,
@@ -201,7 +229,10 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
         em.persist(address)
         await em.flush()
         if (address.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, entity.id, address.id)
+          demotedPrimaryAddresses = await enforcePrimaryAddress(em, entity.id, address.id, {
+            tenantId: entity.tenantId,
+            organizationId: entity.organizationId,
+          })
         }
       },
     ], { transaction: true })
@@ -227,7 +258,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadAddressSnapshot(em, result.addressId)
+    return await loadAddressSnapshot(em, result.addressId, ctx)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -255,7 +286,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     const addressId = logEntry?.resourceId ?? null
     if (!addressId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const address = await em.findOne(CustomerAddress, { id: addressId })
+    const address = await findScopedCustomerCommandRecord(em, CustomerAddress, { id: addressId }, undefined, ctx)
     if (!address) return
     const payload = extractUndoPayload<AddressUndoPayload>(logEntry)
     const heldPrimary = address.isPrimary === true
@@ -285,7 +316,7 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     let address = await findOneWithDecryption(
       em,
       CustomerAddress,
-      { id: after.id },
+      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
       undefined,
       { tenantId: after.tenantId, organizationId: after.organizationId },
     )
@@ -296,6 +327,8 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
         tenantId: after.tenantId,
         entity,
         name: after.name,
+        recipientName: after.recipientName,
+        phone: after.phone,
         purpose: after.purpose,
         companyName: after.companyName,
         addressLine1: after.addressLine1,
@@ -316,6 +349,8 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     } else {
       address.entity = entity
       address.name = after.name
+      address.recipientName = after.recipientName
+      address.phone = after.phone
       address.purpose = after.purpose
       address.companyName = after.companyName
       address.addressLine1 = after.addressLine1
@@ -337,7 +372,10 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
         em.persist(restoredAddress)
         await em.flush()
         if (after.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, after.entityId, after.id)
+          demotedPrimaryAddresses = await enforcePrimaryAddress(em, after.entityId, after.id, {
+            tenantId: after.tenantId,
+            organizationId: after.organizationId,
+          })
         }
       },
     ], { transaction: true })
@@ -368,13 +406,13 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
   async prepare(rawInput, ctx) {
     const parsed = addressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadAddressSnapshot(em, parsed.id)
+    const snapshot = await loadAddressSnapshot(em, parsed.id, ctx)
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
     const parsed = addressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const address = await em.findOne(CustomerAddress, { id: parsed.id })
+    const address = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: parsed.id }, undefined, ctx)
     if (!address) throw notFound('Address not found')
     ensureTenantScope(ctx, address.tenantId)
     ensureOrganizationScope(ctx, address.organizationId)
@@ -389,6 +427,8 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
     await withAtomicFlush(em, [
       () => {
         if (parsed.name !== undefined) address.name = parsed.name ?? null
+        if (parsed.recipientName !== undefined) address.recipientName = parsed.recipientName ?? null
+        if (parsed.phone !== undefined) address.phone = parsed.phone ?? null
         if (parsed.purpose !== undefined) address.purpose = parsed.purpose ?? null
         if (parsed.companyName !== undefined) address.companyName = parsed.companyName ?? null
         if (parsed.addressLine1 !== undefined) address.addressLine1 = parsed.addressLine1
@@ -405,7 +445,10 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
       },
       async () => {
         if (address.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, resolveAddressEntityId(address), address.id)
+          demotedPrimaryAddresses = await enforcePrimaryAddress(em, resolveAddressEntityId(address), address.id, {
+            tenantId: address.tenantId,
+            organizationId: address.organizationId,
+          })
         }
       },
     ], { transaction: true })
@@ -431,7 +474,7 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadAddressSnapshot(em, result.addressId)
+    return await loadAddressSnapshot(em, result.addressId, ctx)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -446,6 +489,8 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
             [
               'entityId',
               'name',
+              'recipientName',
+              'phone',
               'purpose',
               'companyName',
               'addressLine1',
@@ -489,7 +534,10 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let address = await em.findOne(CustomerAddress, { id: before.id })
+    let address = await findOneWithDecryption(em, CustomerAddress, { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId }, undefined, {
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    })
     const primaryHeldForEntityId = address?.isPrimary === true ? resolveAddressEntityId(address) : null
     const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
     if (!address) {
@@ -499,6 +547,8 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
         tenantId: before.tenantId,
         entity,
         name: before.name,
+        recipientName: before.recipientName,
+        phone: before.phone,
         purpose: before.purpose,
         companyName: before.companyName,
         addressLine1: before.addressLine1,
@@ -519,6 +569,8 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
     } else {
       address.entity = entity
       address.name = before.name
+      address.recipientName = before.recipientName
+      address.phone = before.phone
       address.purpose = before.purpose
       address.companyName = before.companyName
       address.addressLine1 = before.addressLine1
@@ -538,7 +590,10 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
         em.persist(address)
         await em.flush()
         if (before.isPrimary) {
-          await enforcePrimaryAddress(em, before.entityId, before.id)
+          await enforcePrimaryAddress(em, before.entityId, before.id, {
+            tenantId: before.tenantId,
+            organizationId: before.organizationId,
+          })
         }
         if (primaryHeldForEntityId) {
           await restoreDemotedPrimaryAddresses(em, payload?.demotedPrimaryAddresses, {
@@ -572,13 +627,13 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
     async prepare(input, ctx) {
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager)
-      const snapshot = await loadAddressSnapshot(em, id)
+      const snapshot = await loadAddressSnapshot(em, id, ctx)
       return snapshot ? { before: snapshot } : {}
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const address = await em.findOne(CustomerAddress, { id })
+      const address = await findScopedCustomerCommandTarget(em, CustomerAddress, { id }, undefined, ctx)
       if (!address) throw notFound('Address not found')
       ensureTenantScope(ctx, address.tenantId)
       ensureOrganizationScope(ctx, address.organizationId)
@@ -626,7 +681,10 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
-      let address = await em.findOne(CustomerAddress, { id: before.id })
+      let address = await findOneWithDecryption(em, CustomerAddress, { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId }, undefined, {
+        tenantId: before.tenantId,
+        organizationId: before.organizationId,
+      })
       if (!address) {
         address = em.create(CustomerAddress, {
           id: before.id,
@@ -634,6 +692,8 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
           tenantId: before.tenantId,
           entity,
           name: before.name,
+          recipientName: before.recipientName,
+          phone: before.phone,
           purpose: before.purpose,
           companyName: before.companyName,
           addressLine1: before.addressLine1,
@@ -654,6 +714,8 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
       } else {
         address.entity = entity
         address.name = before.name
+        address.recipientName = before.recipientName
+        address.phone = before.phone
         address.purpose = before.purpose
         address.addressLine1 = before.addressLine1
         address.addressLine2 = before.addressLine2
@@ -672,7 +734,10 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
           em.persist(address)
           await em.flush()
           if (before.isPrimary) {
-            await enforcePrimaryAddress(em, before.entityId, before.id)
+            await enforcePrimaryAddress(em, before.entityId, before.id, {
+              tenantId: before.tenantId,
+              organizationId: before.organizationId,
+            })
           }
         },
       ], { transaction: true })

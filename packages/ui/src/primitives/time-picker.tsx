@@ -404,6 +404,7 @@ export function HorizontalScrollRow({
   arrowSize = 'default',
   scrollLeftAriaLabel = 'Scroll left',
   scrollRightAriaLabel = 'Scroll right',
+  edgeFade = true,
 }: {
   className?: string
   /** Override classes for the inner scroll container (e.g. tighter padding when inlined into a form row). */
@@ -416,6 +417,8 @@ export function HorizontalScrollRow({
   scrollLeftAriaLabel?: string
   /** Override the right arrow's aria-label. Default is English 'Scroll right'. */
   scrollRightAriaLabel?: string
+  /** Edge gradients painted in `--background`. Pass `false` when the row sits on any other surface. */
+  edgeFade?: boolean
 }) {
   const scrollRef = React.useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = React.useState(false)
@@ -436,11 +439,12 @@ export function HorizontalScrollRow({
     el.addEventListener('scroll', refreshScrollState, { passive: true })
     const ro = new ResizeObserver(refreshScrollState)
     ro.observe(el)
+    for (const child of Array.from(el.children)) ro.observe(child)
     return () => {
       el.removeEventListener('scroll', refreshScrollState)
       ro.disconnect()
     }
-  }, [refreshScrollState])
+  }, [refreshScrollState, children])
 
   const scrollBy = React.useCallback((direction: 'left' | 'right') => {
     const el = scrollRef.current
@@ -453,7 +457,7 @@ export function HorizontalScrollRow({
     arrowSize === 'sm' ? 'size-6 [&_svg]:size-3.5' : 'size-7 [&_svg]:size-4'
 
   return (
-    <div className={cn('relative', className)} data-slot="time-picker-scroll-row">
+    <div className={cn('relative isolate', className)} data-slot="time-picker-scroll-row">
       {/* Outer gutter — reserves room for the absolute-positioned chevron buttons.
           The scroll viewport lives INSIDE this gutter so chips can never slide
           underneath the arrows — moving scroll offsets only shift content inside
@@ -480,13 +484,13 @@ export function HorizontalScrollRow({
       {/* Edge fades — soft gradient at the boundary between the gutter and the
           scroll viewport, so chips sliding into the viewport dissolve cleanly
           before reaching the arrow's edge. */}
-      {canScrollLeft ? (
+      {edgeFade && canScrollLeft ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-9 w-6 bg-gradient-to-r from-background to-transparent"
         />
       ) : null}
-      {canScrollRight ? (
+      {edgeFade && canScrollRight ? (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 right-9 w-6 bg-gradient-to-l from-background to-transparent"
@@ -588,6 +592,13 @@ export type TimePickerProps = {
   onOpenChange?: (open: boolean) => void
   popoverAlign?: 'start' | 'center' | 'end'
   popoverSide?: 'top' | 'right' | 'bottom' | 'left'
+  /**
+   * Render the popover in Radix modal mode. A picker opened from inside a modal Dialog needs
+   * this: the dialog's scroll lock blocks wheel and touch scrolling on portaled content that is
+   * not part of its own lock tree, so the slot list cannot be scrolled. Off by default, because
+   * modal mode adds a background scroll lock that a time field on a plain form page does not need.
+   */
+  popoverModal?: boolean
 
   className?: string
   disabled?: boolean
@@ -743,7 +754,7 @@ function TimePickerCard({
           </span>
           <p className="flex-1 min-w-0 truncate text-base font-medium text-muted-foreground">
             <span>{headerDisplay.main}</span>
-            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground/60">{headerDisplay.suffix}</span> : null}
+            {headerDisplay.suffix ? <span className="ml-1 text-muted-foreground">{headerDisplay.suffix}</span> : null}
           </p>
           {onClose ? (
             <button
@@ -836,7 +847,7 @@ function TimePickerCard({
       ) : null}
 
       <div
-        className="relative flex flex-col gap-0.5 overflow-y-auto p-2"
+        className="relative flex flex-col gap-0.5 overflow-y-auto overscroll-contain p-2"
         style={{ maxHeight }}
         ref={slotListRef}
         onKeyDown={handleSlotKeyDown}
@@ -950,6 +961,7 @@ export function TimePicker({
   onOpenChange,
   popoverAlign = 'start',
   popoverSide = 'bottom',
+  popoverModal = false,
   className,
   disabled = false,
   'aria-label': ariaLabel,
@@ -1064,11 +1076,13 @@ export function TimePicker({
   if (!trigger) return card
 
   return (
-    <Popover open={open} onOpenChange={setOpenWithSnapshot}>
+    <Popover open={open} onOpenChange={setOpenWithSnapshot} modal={popoverModal}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         align={popoverAlign}
         side={popoverSide}
+        onWheel={(event) => event.stopPropagation()}
+        onTouchMove={(event) => event.stopPropagation()}
         className="w-auto border-none bg-transparent p-0 shadow-none"
       >
         {card}

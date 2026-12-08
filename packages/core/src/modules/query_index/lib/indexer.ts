@@ -3,7 +3,9 @@ import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveEntityTableName as resolveFallbackEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   buildCustomFieldDefinitionIndexFromRows,
   normalizeDefinitionKey,
@@ -13,10 +15,12 @@ import {
 import { type Kysely, type Transaction, sql } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
-import { replaceSearchTokensForRecord, deleteSearchTokensForRecord } from './search-tokens'
-import { attachAggregateSearchField, rebuildAggregateSearchField } from './document'
+import { replaceSearchTokensForRecord, deleteSearchTokensForRecord, resolveCiphertextGuard } from './search-tokens'
+import { attachAggregateSearchField, omitCustomerLookupHashes, omitCustomerPhoneLookupField, rebuildAggregateSearchField } from './document'
 import { applyIndexDocEnrichers } from './doc-enrichers'
 import { isCustomerProfileEntityType } from './customer-profile-parent'
 import {
@@ -49,6 +53,30 @@ type BuildDocParams = {
   recordId: string
   organizationId?: string | null
   tenantId?: string | null
+}
+
+async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocParams, error: unknown): Promise<void> {
+  const { entityType, recordId, tenantId, organizationId } = scope
+  try {
+    reportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.search_token_maintenance_failed',
+      attributes: { entityType, recordId },
+    })
+  } catch (telemetryError) {
+    logger.warn('Failed to report search token maintenance error', { err: telemetryError })
+  }
+  await recordIndexerError({ em }, {
+    source: 'query_index',
+    handler: 'query_index.upsert.search_tokens',
+    entityType,
+    recordId,
+    tenantId: tenantId ?? null,
+    organizationId: organizationId ?? null,
+    error,
+  }).catch((loggingError: unknown) => {
+    logger.warn('Failed to record search token maintenance error', { err: loggingError })
+  })
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
@@ -87,6 +115,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   for (const source of docSources) {
     for (const [k, v] of Object.entries(source)) doc[k] = v
   }
+  omitCustomerPhoneLookupField(doc, params.entityType)
 
   // Attach custom fields under flat keys 'cf:<key>'
   let cfQuery = db
@@ -200,54 +229,58 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     doc[key] = multiKeys.has(fieldKey) || arr.length > 1 ? arr : arr[0]
   }
 
-  // Attach translations under flat keys 'l10n:{locale}:{field}'
-  const translationsSavepoint = db.isTransaction ? `om_translations_${randomUUID()}` : null
-  if (translationsSavepoint) await sql`SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
-  try {
-    const translationRow = await db
-      .selectFrom('entity_translations' as any)
-      .select(['translations' as any])
-      .where('entity_type' as any, '=', params.entityType)
-      .where('entity_id' as any, '=', String(params.recordId))
-      .where(sql`tenant_id is not distinct from ${params.tenantId ?? null}`)
-      .where(sql`organization_id is not distinct from ${params.organizationId ?? null}`)
-      .executeTakeFirst() as { translations: Record<string, Record<string, unknown>> | null } | undefined
+  const translationsAvailable = tryGetModules()?.some((module) => module.id === 'translations')
+    ?? listEntityMetadata(em).some((metadata) => metadata.tableName === 'entity_translations')
+  if (translationsAvailable) {
+    // Attach translations under flat keys 'l10n:{locale}:{field}'
+    const translationsSavepoint = db.isTransaction ? `om_translations_${randomUUID()}` : null
+    if (translationsSavepoint) await sql`SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
+    try {
+      const translationRow = await db
+        .selectFrom('entity_translations' as any)
+        .select(['translations' as any])
+        .where('entity_type' as any, '=', params.entityType)
+        .where('entity_id' as any, '=', String(params.recordId))
+        .where(sql`tenant_id is not distinct from ${params.tenantId ?? null}`)
+        .where(sql`organization_id is not distinct from ${params.organizationId ?? null}`)
+        .executeTakeFirst() as { translations: Record<string, Record<string, unknown>> | null } | undefined
 
-    if (translationRow?.translations && typeof translationRow.translations === 'object') {
-      for (const [locale, fields] of Object.entries(translationRow.translations)) {
-        if (!fields || typeof fields !== 'object') continue
-        for (const [field, value] of Object.entries(fields as Record<string, unknown>)) {
-          if (typeof value === 'string' && value.length > 0) {
-            doc[`l10n:${locale}:${field}`] = value
+      if (translationRow?.translations && typeof translationRow.translations === 'object') {
+        for (const [locale, fields] of Object.entries(translationRow.translations)) {
+          if (!fields || typeof fields !== 'object') continue
+          for (const [field, value] of Object.entries(fields as Record<string, unknown>)) {
+            if (typeof value === 'string' && value.length > 0) {
+              doc[`l10n:${locale}:${field}`] = value
+            }
           }
         }
       }
-    }
-  } catch (translationsError) {
-    if (translationsSavepoint) {
-      await sql`ROLLBACK TO SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
-    }
-    reportTranslationsFailure(translationsError, 'query_index.translations_read_failed')
-    await recordIndexerError(
-      { db },
-      {
-        source: 'query_index',
-        handler: 'query_index:build-index-doc:translations',
-        error: translationsError,
-        entityType: params.entityType,
-        recordId: params.recordId,
-        tenantId: params.tenantId ?? null,
-        organizationId: params.organizationId ?? null,
-      },
-    ).catch((loggingError: unknown) => reportTranslationsFailure(loggingError, 'query_index.translations_log_failed'))
-  } finally {
-    if (translationsSavepoint) {
-      try {
-        await sql`RELEASE SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
-      } catch (loggingError) {
+    } catch (translationsError) {
+      if (translationsSavepoint) {
         await sql`ROLLBACK TO SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
-        await sql`RELEASE SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
-        reportTranslationsFailure(loggingError, 'query_index.translations_log_failed')
+      }
+      reportTranslationsFailure(translationsError, 'query_index.translations_read_failed')
+      await recordIndexerError(
+        { db },
+        {
+          source: 'query_index',
+          handler: 'query_index:build-index-doc:translations',
+          error: translationsError,
+          entityType: params.entityType,
+          recordId: params.recordId,
+          tenantId: params.tenantId ?? null,
+          organizationId: params.organizationId ?? null,
+        },
+      ).catch((loggingError: unknown) => reportTranslationsFailure(loggingError, 'query_index.translations_log_failed'))
+    } finally {
+      if (translationsSavepoint) {
+        try {
+          await sql`RELEASE SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
+        } catch (loggingError) {
+          await sql`ROLLBACK TO SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
+          await sql`RELEASE SAVEPOINT ${sql.id(translationsSavepoint)}`.execute(db)
+          reportTranslationsFailure(loggingError, 'query_index.translations_log_failed')
+        }
       }
     }
   }
@@ -262,7 +295,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
   // Kept outside the guard below: a failure while building the aggregate search field is a
   // bug in the aggregation or its configuration, and must surface instead of being mistaken
   // for an encryption failure and silently skipping encryption.
-  doc = attachAggregateSearchField(doc, { entityType: params.entityType })
+  doc = attachAggregateSearchField(omitCustomerLookupHashes(doc, params.entityType), { entityType: params.entityType })
 
   try {
     const encryption = resolveTenantEncryptionService(em as any)
@@ -290,7 +323,7 @@ export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): 
     throw error
   }
 
-  return doc
+  return omitCustomerLookupHashes(doc, params.entityType)
 }
 
 export type UpsertIndexResult = {
@@ -345,6 +378,7 @@ export async function upsertIndexRow(
         })
       } catch (error) {
         if (args.trx) throw error
+        await recordTokenMaintenanceFailure(em, args, error)
       }
     }
     if (existed) {
@@ -404,7 +438,7 @@ export async function upsertIndexRow(
   const revived = existed && wasDeleted
   // The search-token rebuild (DELETE + chunked INSERT) is the heavy tail of indexing.
   // Callers that defer it (the upsert subscriber) run `reindexSearchTokensForRecord`
-  // asynchronously after this projection update so write latency stays bounded.
+  // after this projection update and await its completion within the accepted invocation.
   if (!args.deferSearchTokens) {
     try {
       await reindexSearchTokensForRecord(em, {
@@ -418,6 +452,7 @@ export async function upsertIndexRow(
       })
     } catch (error) {
       if (args.trx) throw error
+      await recordTokenMaintenanceFailure(em, args, error)
     }
   }
   return { doc, existed, wasDeleted, created, revived }
@@ -451,22 +486,22 @@ export async function reindexSearchTokensForRecord(
     }, { trx: args.trx })
     return
   }
-  const tokenDoc = args.searchTokenDoc ?? (() => {
-    const encryption = resolveTenantEncryptionService(em as any)
-    const dekKeyCache = new Map<string | null, string | null>()
-    return decryptIndexDocForSearch(
-      args.entityType,
-      args.doc,
-      { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
-      encryption,
-      dekKeyCache,
-    )
-  })()
+  const encryption = resolveTenantEncryptionService(em as any)
+  const decryptStatus: DecryptStatus = {}
+  const tokenDoc = args.searchTokenDoc ?? await decryptIndexDocForTokens(
+    args.entityType,
+    args.doc,
+    { tenantId: args.tenantId ?? null, organizationId: args.organizationId ?? null },
+    encryption,
+    new Map<string | null, string | null>(),
+    decryptStatus,
+  )
+  const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
       recordId: String(args.recordId),
-      record: await tokenDoc,
+      record: tokenDoc,
       tenantId: args.tenantId ?? null,
       organizationId: args.organizationId ?? null,
       queryEngine: createSearchTokenGateQueryEngine(em),
@@ -488,9 +523,10 @@ export async function reindexSearchTokensForRecord(
   // rebuild and the token writer — that also makes the aggregate's blocklist filter and
   // the per-field one provably read the same snapshot, as the batch path already does.
   const searchConfig = resolveSearchConfig()
-  const searchDoc = rebuildAggregateSearchField(await tokenDoc, {
+  const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,
+    guardCiphertext,
   })
   await replaceSearchTokensForRecord(db, {
     entityType: args.entityType,
@@ -499,6 +535,7 @@ export async function reindexSearchTokensForRecord(
     tenantId: args.tenantId ?? null,
     doc: searchDoc,
     config: searchConfig,
+    guardCiphertext,
   }, { trx: args.trx })
 }
 
@@ -516,16 +553,12 @@ export async function markDeleted(
   const wasActive = !!existing && existing.deleted_at == null
 
   if (existing) {
-    try {
-      await deleteSearchTokensForRecord(db, {
-        entityType: args.entityType,
-        recordId: args.recordId,
-        organizationId: args.organizationId ?? null,
-        tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
-    } catch (error) {
-      if (args.trx) throw error
-    }
+    await deleteSearchTokensForRecord(db, {
+      entityType: args.entityType,
+      recordId: args.recordId,
+      organizationId: args.organizationId ?? null,
+      tenantId: args.tenantId ?? null,
+    }, { trx: args.trx })
     await scopeEntityIndexes(
       executor.deleteFrom('entity_indexes' as any) as any,
       args,
