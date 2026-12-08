@@ -95,6 +95,7 @@ export class BackupRun {
     | 'recoveryWorkspace'
     | 'deletionClaim'
     | 'verifyStatus'
+    | 'runAttemptId'
     | 'verifyAttemptId'
     | 'verifyStartedAt'
     | 'verifyHeartbeatAt'
@@ -160,6 +161,9 @@ export class BackupRun {
 
   @Property({ type: 'jsonb', nullable: true })
   progress?: BackupRunProgress | null
+
+  @Property({ name: 'run_attempt_id', type: 'uuid', nullable: true })
+  runAttemptId?: string | null
 
   @Property({ name: 'last_heartbeat_at', type: Date, nullable: true })
   lastHeartbeatAt?: Date | null

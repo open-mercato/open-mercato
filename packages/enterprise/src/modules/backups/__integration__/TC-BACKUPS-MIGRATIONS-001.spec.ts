@@ -8,6 +8,7 @@ import { BackupRun } from '@open-mercato/enterprise/modules/backups/data/entitie
 import { Migration20261207155000_backups } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261207155000_backups'
 import { Migration20261208110000_backup_recovery_workspace } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208110000_backup_recovery_workspace'
 import { Migration20261208140000_backup_attempt_ownership } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208140000_backup_attempt_ownership'
+import { Migration20261208142000_backup_execution_attempt } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208142000_backup_execution_attempt'
 import { Migration20261208141000_backup_deletion_claim } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208141000_backup_deletion_claim'
 
 test('backup ledger migrations preserve existing data until the table migration is rolled back', async () => {
@@ -23,6 +24,7 @@ test('backup ledger migrations preserve existing data until the table migration 
   const connection = orm.em.getConnection()
   const initial = new Migration20261207155000_backups(driver, orm.config)
   const recovery = new Migration20261208110000_backup_recovery_workspace(driver, orm.config)
+  const execution = new Migration20261208142000_backup_execution_attempt(driver, orm.config)
   const ownership = new Migration20261208140000_backup_attempt_ownership(driver, orm.config)
   const deletion = new Migration20261208141000_backup_deletion_claim(driver, orm.config)
   const apply = async (migration: Migration, direction: 'up' | 'down') => {
@@ -84,7 +86,11 @@ test('backup ledger migrations preserve existing data until the table migration 
 
     await apply(deletion, 'up')
     expect(await columns()).toContainEqual({ column_name: 'deletion_claim', data_type: 'jsonb', is_nullable: 'YES' })
+    await apply(execution, 'up')
+    expect(await columns()).toContainEqual({ column_name: 'run_attempt_id', data_type: 'uuid', is_nullable: 'YES' })
     await assertLegacyRow()
+    await apply(execution, 'down')
+    expect((await columns()).some((column) => column.column_name === 'run_attempt_id')).toBe(false)
     await apply(deletion, 'down')
     expect((await columns()).some((column) => column.column_name === 'deletion_claim')).toBe(false)
 

@@ -17,13 +17,12 @@ function createRetentionEm(rows: BackupRun[]) {
   const em = {
     fork: () => em,
     find,
-    findOne: async () => rows
-      .filter((row) => row.status === 'completed')
-      .sort((left, right) => (right.finishedAt ?? right.createdAt).getTime() - (left.finishedAt ?? left.createdAt).getTime())[0],
-    nativeUpdate: async (_entity: unknown, where: { id: string }, data: Partial<BackupRun>) => {
-      Object.assign(rows.find((row) => row.id === where.id)!, data)
-      return 1
-    },
+    findOne: async (_entity: unknown, where: { id?: string }) => where.id
+      ? rows.find((row) => row.id === where.id)
+      : rows.filter((row) => row.status === 'completed')
+        .sort((left, right) => (right.finishedAt ?? right.createdAt).getTime() - (left.finishedAt ?? left.createdAt).getTime())[0],
+    flush: async () => undefined,
+
   }
   return { em: em as unknown as EntityManager, find }
 }
@@ -83,13 +82,20 @@ describe('backups retention worker', () => {
       createdAt: new Date('2026-09-10T02:00:00.000Z'),
       retentionExpiresAt: new Date('2026-11-05T02:00:00.000Z'),
     }))
-    const { em, find } = createRetentionEm([newestExpired, olderExpired, olderNotExpired, ...additionalExpired])
+    const verifying = Object.assign(new BackupRun(), {
+      ...olderExpired,
+      id: '55555555-5555-4555-8555-555555555555',
+      storagePrefix: 'backups/verifying',
+      verifyStatus: 'running',
+      verifyHeartbeatAt: now,
+    })
+    const { em, find } = createRetentionEm([newestExpired, olderExpired, olderNotExpired, verifying, ...additionalExpired])
     const container = {
       resolve: (key: string) => (key === 'em' ? em : undefined),
     } as unknown as AppContainer
 
     const result = await executeBackupRetention(container, { storage: mockStorage, now })
-    expect(result.inspected).toBe(206)
+    expect(result.inspected).toBe(207)
     expect(result.expired).toBe(206)
     expect(find).toHaveBeenCalledTimes(3)
     expect(find.mock.calls.every(([, where, options]) =>
@@ -103,5 +109,7 @@ describe('backups retention worker', () => {
     expect(newestExpired.status).toBe('completed')
     expect(olderExpired.status).toBe('expired')
     expect(olderNotExpired.status).toBe('completed')
+    expect(verifying.status).toBe('completed')
+    expect(deletedPrefixes).not.toContain('backups/verifying')
   })
 })

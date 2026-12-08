@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { atomicStream, privateDirectory, privateFile } from './engine/artifacts'
+import { atomicStream, contained, privateDirectory, privateFile } from './engine/artifacts'
+import { acquireBackupLock } from './engine/lock'
 import { bytes } from './engine/streams'
 
 const WORKSPACE_MARKER = '.backups-workspace-id'
@@ -37,4 +38,8 @@ export async function resolveBackupWorkspaceId(directory: string, create: boolea
     if (competingId) return competingId
     throw error
   }
+}
+
+export async function acquireSealedBackupLock(workspace: string, backupId: string): Promise<() => Promise<void>> {
+  return acquireBackupLock(await contained(workspace, `${backupId}.sealed.lock`), randomUUID())
 }

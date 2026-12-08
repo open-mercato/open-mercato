@@ -12,7 +12,8 @@ import {
   runBackupsMutationGuards,
 } from '../../../../lib/authorization'
 import { resolveBackupConfig } from '../../../../lib/config'
-import { enqueueBackupVerify, withBackupSingleFlightLock } from '../../../../lib/runService'
+import { withBackupRunUpdateLock } from '../../../../lib/archiveLock'
+import { enqueueBackupVerify } from '../../../../lib/runService'
 import { hasLiveBackupVerification, reserveBackupVerification } from '../../../../lib/verifyAttempt'
 
 const logger = createLogger('backups').child({ component: 'api.runs.verify' })
@@ -47,8 +48,7 @@ export async function POST(
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
 
-  const claim = await withBackupSingleFlightLock(ctx.em, async (tx) => {
-    const run = await tx.findOne(BackupRun, { id: parsedId.data.id })
+  const claim = await withBackupRunUpdateLock(ctx.em, parsedId.data.id, async (tx, run) => {
     if (!run) {
       return { kind: 'not_found' as const }
     }

@@ -7,12 +7,13 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../data/entities'
 import { emitBackupEvent } from '../events'
+import { withBackupRunUpdateLock } from './archiveLock'
 import { loadBackupIdentities, resolveBackupConfig } from './config'
 import { privateDirectory } from './engine/artifacts'
 import { BackupError } from './engine/errors'
 import type { ByteStream } from './engine/types'
 import { verifyBackup } from './engine/verify'
-import { withBackupSingleFlightLock, type BackupVerifyJobPayload } from './runService'
+import type { BackupVerifyJobPayload } from './runService'
 import { reserveBackupVerification } from './verifyAttempt'
 import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
@@ -34,8 +35,7 @@ export async function executeBackupVerify(
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; runId: string; errorCode?: string }> {
   const em = container.resolve<EntityManager>('em')
   const config = await resolveBackupConfig(overrides.env ?? process.env)
-  const claim = await withBackupSingleFlightLock(em, async (tx) => {
-    const run = await tx.findOne(BackupRun, { id: payload.runId })
+  const claim = await withBackupRunUpdateLock(em, payload.runId, async (tx, run) => {
     if (!run || run.status !== 'completed' || run.deletionClaim || !run.manifestSha256 || !run.storagePrefix) return null
 
     const now = new Date()

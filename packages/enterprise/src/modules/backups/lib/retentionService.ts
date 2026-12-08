@@ -3,6 +3,8 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun } from '../data/entities'
+import { beginBoundedArchiveDeletion, withBackupRunUpdateLock } from './archiveLock'
+import { hasLiveBackupVerification } from './verifyAttempt'
 import { resolveBackupConfig } from './config'
 import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 
@@ -63,14 +65,20 @@ export async function executeBackupRetention(
     for (const candidate of candidates) {
       inspected += 1
       try {
-        if (candidate.storagePrefix) {
-          await storage.deleteArtifact(candidate.storagePrefix)
-        }
-        expiredCount += await fork.nativeUpdate(
-          BackupRun,
-          { id: candidate.id, status: 'completed', deletionClaim: null },
-          { status: 'expired', resumable: false, updatedAt: new Date() },
-        )
+        expiredCount += await withBackupRunUpdateLock(em, candidate.id, async (tx, run) => {
+          if (!run || run.status !== 'completed' || run.deletionClaim ||
+            !run.retentionExpiresAt || run.retentionExpiresAt >= now ||
+            hasLiveBackupVerification(run, config.heartbeatStaleMs, overrides.now ?? new Date())) return 0
+
+          const signal = await beginBoundedArchiveDeletion(tx, config)
+          if (run.storagePrefix) await storage.deleteArtifact(run.storagePrefix, signal)
+          signal.throwIfAborted()
+          run.status = 'expired'
+          run.resumable = false
+          if (run.verifyStatus === 'running') run.verifyStatus = 'failed'
+          await tx.flush()
+          return 1
+        })
       } catch (error) {
         logger.error('Failed to expire backup archive during retention sweep', {
           runId: candidate.id,

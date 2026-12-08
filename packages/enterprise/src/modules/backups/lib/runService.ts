@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -14,6 +14,7 @@ import {
   type BackupRunStatus,
 } from '../data/entities'
 import { emitBackupEvent } from '../events'
+import { findBackupRunForUpdate, withBackupRunUpdateLock } from './archiveLock'
 import {
   BACKUP_ENGINE_VERSION,
   loadBackupIdentities,
@@ -28,7 +29,7 @@ import { createPostgresSource } from './engine/postgres'
 import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
-import { resolveBackupWorkspaceId } from './workspace'
+import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
 import { reserveBackupVerification } from './verifyAttempt'
 import {
   BackupStorageError,
@@ -293,7 +294,12 @@ export async function reconcileStaleAndFindActiveRun(
   excludeRunId?: string,
   options: { useExistingManager?: boolean } = {},
 ): Promise<BackupRun | null> {
-  const fork = options.useExistingManager ? em : em.fork()
+  if (!options.useExistingManager) {
+    return withBackupSingleFlightLock(em, (tx) =>
+      reconcileStaleAndFindActiveRun(tx, heartbeatStaleMs, now, excludeRunId, { useExistingManager: true }),
+    )
+  }
+  const fork = em
   const activeRuns = await fork.find(
     BackupRun,
     { status: { $in: ['pending', 'running'] } },
@@ -304,8 +310,13 @@ export async function reconcileStaleAndFindActiveRun(
   const staleInterrupted: BackupRun[] = []
   let liveActive: BackupRun | null = null
 
-  for (const candidate of activeRuns) {
-    if (excludeRunId && candidate.id === excludeRunId) continue
+  for (const activeRun of activeRuns) {
+    if (excludeRunId && activeRun.id === excludeRunId) continue
+    const refTime = (activeRun.lastHeartbeatAt ?? activeRun.startedAt ?? activeRun.createdAt).getTime()
+    const candidate = refTime < staleCutoff
+      ? await findBackupRunForUpdate(fork, activeRun.id)
+      : activeRun
+    if (!candidate || (candidate.status !== 'pending' && candidate.status !== 'running')) continue
     if (candidate.status === 'running') {
       const refTime = (candidate.lastHeartbeatAt ?? candidate.startedAt ?? candidate.createdAt).getTime()
       if (refTime < staleCutoff) {
@@ -672,6 +683,8 @@ export async function executeBackupRun(
       resumable: false,
       verifyStatus: 'none',
     })
+    const attemptId = randomUUID()
+    claimed.runAttemptId = attemptId
     claimed.status = 'running'
     claimed.startedAt ??= now
     claimed.finishedAt = null
@@ -681,7 +694,7 @@ export async function executeBackupRun(
     claimed.errorCode = null
     tx.persist(claimed)
     await tx.flush()
-    return { kind: 'claimed' as const, runId: claimed.id }
+    return { kind: 'claimed' as const, runId: claimed.id, attemptId }
   })
 
   if (claimResult.kind === 'schedule_replay') {
@@ -720,20 +733,37 @@ export async function executeBackupRun(
   }
 
   const runId = run.id
+  const ownershipAbort = new AbortController()
+  const signal = overrides.signal ? AbortSignal.any([overrides.signal, ownershipAbort.signal]) : ownershipAbort.signal
+  const mutateOwnedRun = <T>(mutate: (owned: BackupRun) => T): Promise<T | null> =>
+    withBackupRunUpdateLock(em, runId, async (tx, current) => {
+      if (!current || current.status !== 'running' || current.runAttemptId !== claimResult.attemptId || current.deletionClaim) {
+        ownershipAbort.abort(new Error('[internal] Backup execution lease lost'))
+        return null
+      }
+      const result = mutate(current)
+      await tx.flush()
+      return result
+    })
+  if (run.runAttemptId !== claimResult.attemptId || run.status !== 'running') return { status: 'skipped', runId }
+
   if (!config.configured || !config.target || !config.workspaceDir) {
-    run.status = payload.resume ? 'interrupted' : 'failed'
-    run.finishedAt = new Date()
-    run.errorCode = 'backup_not_configured'
-    run.resumable = Boolean(payload.resume && run.resumable)
-    await fork.flush()
+    const failure = await mutateOwnedRun((owned) => {
+      owned.status = payload.resume ? 'interrupted' : 'failed'
+      owned.finishedAt = new Date()
+      owned.errorCode = 'backup_not_configured'
+      owned.resumable = Boolean(payload.resume && owned.resumable)
+      return { status: owned.status, resumable: owned.resumable }
+    })
+    if (!failure) return { status: 'skipped', runId }
     await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
       ...eventAudience,
       runId,
-      status: run.status,
-      resumable: run.resumable,
+      status: failure.status,
+      resumable: failure.resumable,
       errorCode: 'backup_not_configured',
     }).catch(reportBackupSideEffect('failed_event_failed', runId))
-    return { status: run.status, runId }
+    return { status: failure.status, runId }
   }
 
   let workspaceId: string | null = null
@@ -747,24 +777,31 @@ export async function executeBackupRun(
     ? await hasLocalWorkspaceForRun(config, run)
     : null
   if (!matchesWorkspace || (payload.resume && !resumeWorkspace?.available)) {
-    run.status = payload.resume ? 'interrupted' : 'failed'
-    run.finishedAt = new Date()
-    run.lastHeartbeatAt = run.finishedAt
-    run.errorCode = 'workspace_unavailable'
-    if (matchesWorkspace) run.resumable = false
-    await fork.flush()
+    const failure = await mutateOwnedRun((owned) => {
+      owned.status = payload.resume ? 'interrupted' : 'failed'
+      owned.finishedAt = new Date()
+      owned.lastHeartbeatAt = owned.finishedAt
+      owned.errorCode = 'workspace_unavailable'
+      if (matchesWorkspace) owned.resumable = false
+      return { status: owned.status, resumable: owned.resumable, errorCode: owned.errorCode }
+    })
+    if (!failure) return { status: 'skipped', runId }
     await emitBackupEvent(payload.resume ? 'backups.run.interrupted' : 'backups.run.failed', {
       ...eventAudience,
       runId,
-      status: run.status,
-      resumable: run.resumable,
-      errorCode: run.errorCode,
+      status: failure.status,
+      resumable: failure.resumable,
+      errorCode: failure.errorCode,
     }).catch(reportBackupSideEffect('failed_event_failed', runId))
-    return { status: run.status, runId }
+    return { status: failure.status, runId }
   }
   if (workspaceId) {
-    run.recoveryWorkspace = { id: workspaceId, mode: resumeWorkspace?.mode === 'upload-only' ? 'upload-only' : 'partial' }
-    await fork.flush()
+    const id = workspaceId
+    const reserved = await mutateOwnedRun((owned) => {
+      owned.recoveryWorkspace = { id, mode: resumeWorkspace?.mode === 'upload-only' ? 'upload-only' : 'partial' }
+      return true
+    })
+    if (!reserved) return { status: 'skipped', runId }
   }
 
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
@@ -791,43 +828,37 @@ export async function executeBackupRun(
   const persistProgressSnapshot = (snapshot: BackupRunProgress) => {
     persistChain = persistChain
       .then(async () => {
-        const updateFork = em.fork()
-        const row = await updateFork.findOne(BackupRun, { id: runId })
-        if (!row) return
-        row.progress = snapshot
-        row.lastHeartbeatAt = new Date()
-        if (engineBackupId && !row.engineBackupId) {
-          row.engineBackupId = engineBackupId
-        }
-        if (storagePrefix && !row.storagePrefix) {
-          row.storagePrefix = storagePrefix
-        }
-        await updateFork.flush()
+        await mutateOwnedRun((row) => {
+          row.progress = snapshot
+          row.lastHeartbeatAt = new Date()
+          row.engineBackupId ??= engineBackupId
+          row.storagePrefix ??= storagePrefix
+        })
       })
       .catch(reportBackupSideEffect('progress_persist_failed', runId))
   }
 
-  // Heartbeat every 5s (configurable)
+  let heartbeatInFlight = false
   const heartbeatTimer = setInterval(() => {
-    void (async () => {
-      try {
-        const hbFork = em.fork()
-        const row = await hbFork.findOne(BackupRun, { id: runId })
-        if (row && row.status === 'running') {
-          row.lastHeartbeatAt = new Date()
-          await hbFork.flush()
-        }
-      } catch (err) {
-        reportBackupSideEffect('heartbeat_failed', runId)(err)
-      }
-    })()
-  }, config.heartbeatIntervalMs)
+    if (heartbeatInFlight) return
+    heartbeatInFlight = true
+    void mutateOwnedRun((row) => { row.lastHeartbeatAt = new Date() })
+      .catch(reportBackupSideEffect('heartbeat_failed', runId))
+      .finally(() => { heartbeatInFlight = false })
+  }, Math.min(config.heartbeatIntervalMs, Math.floor(config.heartbeatStaleMs / 2)))
   heartbeatTimer.unref()
+  let releaseSealed: (() => Promise<void>) | undefined
 
   try {
+    signal.throwIfAborted()
     await mkdir(engineOutputDir, { recursive: true, mode: 0o700 })
     await mkdir(config.workspaceDir, { recursive: true, mode: 0o700 })
     const isResume = Boolean(payload.resume && run.engineBackupId)
+    if (storage.kind === 's3' && isResume && run.engineBackupId) {
+      releaseSealed = await acquireSealedBackupLock(config.workspaceDir, run.engineBackupId)
+      await mutateOwnedRun((owned) => { owned.lastHeartbeatAt = new Date() })
+      signal.throwIfAborted()
+    }
     let artifactPath: string | null = null
     let manifestSha256: string | null = run.manifestSha256 ?? null
     let consistency = run.consistency ?? null
@@ -854,7 +885,7 @@ export async function executeBackupRun(
         serviceFile: config.serviceFile ?? '',
         passwordFile: config.passwordFile ?? '',
         jobs: config.jobs,
-        signal: overrides.signal,
+        signal,
         workspace: config.workspaceDir,
       }
 
@@ -870,15 +901,15 @@ export async function executeBackupRun(
         reserveBytes: config.reserveBytes,
         resume: isResume && run.engineBackupId ? run.engineBackupId : undefined,
         identities,
-        signal: overrides.signal,
+        signal,
         chunkStorage: storage.kind === 's3' ? {
           upload: async (backupId, chunk, localPath) => {
-            await storage.uploadFile(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, localPath, overrides.signal)
+            await storage.uploadFile(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, localPath, signal)
             recordCheckpoint(chunk.path)
           },
           verify: async (backupId, chunk) => {
             if (!storage.verifyUploadedChunk) throw new BackupStorageError('download_failed', 'S3 checkpoint verification is unavailable')
-            const verified = await storage.verifyUploadedChunk(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, chunk, overrides.signal)
+            const verified = await storage.verifyUploadedChunk(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, chunk, signal)
             if (verified) recordCheckpoint(chunk.path)
             return verified
           },
@@ -903,16 +934,14 @@ export async function executeBackupRun(
       consistency = result.consistency
 
       // Persist sealed engine metadata before remote upload so upload-only resume can recover
-      const sealedFork = em.fork()
-      const sealedRow = await sealedFork.findOne(BackupRun, { id: runId })
-      if (sealedRow) {
+      await mutateOwnedRun((sealedRow) => {
         sealedRow.engineBackupId = engineBackupId
         sealedRow.storagePrefix = storagePrefix
         sealedRow.manifestSha256 = manifestSha256
         sealedRow.consistency = consistency
         sealedRow.lastHeartbeatAt = new Date()
-        await sealedFork.flush()
-      }
+      })
+      signal.throwIfAborted()
     }
 
     await persistChain
@@ -929,37 +958,42 @@ export async function executeBackupRun(
 
     // Stage B: Upload sealed artifact to remote target if S3
     if (storage.kind === 's3' && storagePrefix && artifactPath) {
+      releaseSealed ??= await acquireSealedBackupLock(config.workspaceDir, manifest.backupId)
+      await mutateOwnedRun((owned) => { owned.lastHeartbeatAt = new Date() })
+      signal.throwIfAborted()
       await uploadRemainingFiles({
         storage,
         storagePrefix,
         localDir: artifactPath,
         legacyManifest: uploadOnlyResume ? manifest : undefined,
         tracker,
-        signal: overrides.signal,
+        signal,
       })
     }
 
     const finishedAt = new Date()
     const finalProgress = tracker.snapshot(true)
-    const completeFork = em.fork()
-    const completedRow = await completeFork.findOneOrFail(BackupRun, { id: runId })
-    completedRow.status = 'completed'
-    completedRow.finishedAt = finishedAt
-    completedRow.lastHeartbeatAt = finishedAt
-    completedRow.engineBackupId = engineBackupId
-    completedRow.storagePrefix = storagePrefix
-    completedRow.manifestSha256 = manifestSha256
-    completedRow.consistency = consistency ?? manifest.consistency.mode
-    completedRow.sizeBytes = manifest.totalCipherBytes
-    completedRow.chunkCount = manifest.chunkCount
-    completedRow.recipientSetFingerprint =
-      manifest.encryption.recipientSetFingerprint ?? config.recipientSetFingerprint
-    completedRow.retentionExpiresAt = resolveBackupRetentionExpiresAt(finishedAt, config.retentionDays)
-    completedRow.resumable = false
-    completedRow.errorCode = null
-    completedRow.progress = finalProgress
-    const verificationAttempt = payload.verifyAfter ? reserveBackupVerification(completedRow, finishedAt) : null
-    await completeFork.flush()
+    const completion = await mutateOwnedRun((completedRow) => {
+      completedRow.status = 'completed'
+      completedRow.finishedAt = finishedAt
+      completedRow.lastHeartbeatAt = finishedAt
+      completedRow.engineBackupId = engineBackupId
+      completedRow.storagePrefix = storagePrefix
+      completedRow.manifestSha256 = manifestSha256
+      completedRow.consistency = consistency ?? manifest.consistency.mode
+      completedRow.sizeBytes = manifest.totalCipherBytes
+      completedRow.chunkCount = manifest.chunkCount
+      completedRow.recipientSetFingerprint =
+        manifest.encryption.recipientSetFingerprint ?? config.recipientSetFingerprint
+      completedRow.retentionExpiresAt = resolveBackupRetentionExpiresAt(finishedAt, config.retentionDays)
+      completedRow.resumable = false
+      completedRow.errorCode = null
+      completedRow.progress = finalProgress
+      const verificationAttempt = payload.verifyAfter ? reserveBackupVerification(completedRow, finishedAt) : null
+      return { completedRow, verificationAttempt }
+    })
+    if (!completion) return { status: 'skipped', runId }
+    const { completedRow, verificationAttempt } = completion
 
     if (storage.kind === 's3' && artifactPath) {
       await rm(artifactPath, { recursive: true, force: true })
@@ -1002,7 +1036,7 @@ export async function executeBackupRun(
       } catch (error) {
         reportBackupSideEffect('verify_enqueue_failed', runId)(error)
         try {
-          await completeFork.nativeUpdate(
+          await em.fork().nativeUpdate(
             BackupRun,
             {
               id: runId,
@@ -1023,6 +1057,7 @@ export async function executeBackupRun(
     return { status: 'completed', runId }
   } catch (error) {
     await persistChain.catch(reportBackupSideEffect('progress_chain_failed', runId))
+    if (ownershipAbort.signal.aborted) return { status: 'skipped', runId }
     const aborted = Boolean(overrides.signal?.aborted)
     const mapped = mapBackupErrorCode(error, aborted)
     const errorBackupId =
@@ -1038,9 +1073,7 @@ export async function executeBackupRun(
     const finalStatus: BackupRunStatus =
       aborted || mapped.code === 'interrupted' ? 'interrupted' : 'failed'
 
-    const failFork = em.fork()
-    const failedRow = await failFork.findOne(BackupRun, { id: runId })
-    if (failedRow) {
+    const failedRow = await mutateOwnedRun((failedRow) => {
       failedRow.status = finalStatus
       failedRow.finishedAt = finishedAt
       failedRow.lastHeartbeatAt = finishedAt
@@ -1054,9 +1087,9 @@ export async function executeBackupRun(
       }
       failedRow.errorCode = mapped.code
       failedRow.progress = tracker.snapshot(false)
-      await failFork.flush()
-    }
-
+      return failedRow
+    })
+    if (!failedRow) return { status: 'skipped', runId }
 
     const eventId = finalStatus === 'interrupted' ? 'backups.run.interrupted' : 'backups.run.failed'
     await emitBackupEvent(eventId, {
@@ -1089,6 +1122,7 @@ export async function executeBackupRun(
     return { status: finalStatus, runId }
   } finally {
     clearInterval(heartbeatTimer)
+    await releaseSealed?.().catch(reportBackupSideEffect('workspace_lock_release_failed', runId))
   }
 }
 

@@ -314,6 +314,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "run_attempt_id": {
+          "name": "run_attempt_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "schedule_delivery_key": {
           "name": "schedule_delivery_key",
           "type": "text",

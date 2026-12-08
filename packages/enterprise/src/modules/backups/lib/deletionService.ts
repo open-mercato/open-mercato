@@ -1,24 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun, type BackupDeletionClaim } from '../data/entities'
 import { emitBackupEvent } from '../events'
+import { beginBoundedArchiveDeletion, findBackupRunForUpdate, withBackupRunUpdateLock } from './archiveLock'
 import type { BackupTargetConfig, ResolvedBackupConfig } from './config'
 import { contained, privateDirectory, privateFile } from './engine/artifacts'
 import { acquireBackupLock } from './engine/lock'
 import { reconcileStaleAndFindActiveRun, withBackupSingleFlightLock } from './runService'
 import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
 import { hasLiveBackupVerification } from './verifyAttempt'
-import { resolveBackupWorkspaceId } from './workspace'
+import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
 
 const logger = createLogger('backups').child({ component: 'deletionService' })
 const ENGINE_BACKUP_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
-const MINIMUM_DELETION_TIMEOUT_MS = 10 * 60 * 1000
-const DELETION_TRANSACTION_GRACE_MS = 5000
 
 type DeletionAdmission =
   | { kind: 'claimed'; claim: BackupDeletionClaim }
@@ -55,7 +53,7 @@ export async function claimBackupDeletion(
   return withBackupSingleFlightLock(em, async (tx) => {
     const now = new Date()
     await reconcileStaleAndFindActiveRun(tx, config.heartbeatStaleMs, now, undefined, { useExistingManager: true })
-    const run = await tx.findOne(BackupRun, { id: runId })
+    const run = await findBackupRunForUpdate(tx, runId)
     if (!run) return { kind: 'not_found' }
     if (run.status === 'deleted') return { kind: 'deleted' }
     if (run.status === 'pending' || run.status === 'running') return { kind: 'running' }
@@ -98,6 +96,30 @@ async function existingPrivatePath(path: string, validate: (path: string) => Pro
   }
 }
 
+async function lockBackupEngineDirectories(...paths: Array<string | null>): Promise<() => Promise<void>> {
+  const releases: Array<() => Promise<void>> = []
+  const release = async () => { await Promise.all(releases.map((unlock) => unlock())) }
+  try {
+    for (const path of paths) {
+      if (path) releases.push(await acquireBackupLock(join(path, 'lock'), randomUUID()))
+    }
+  } catch (error) {
+    await release()
+    throw error
+  }
+  return release
+}
+
+async function lockDirectoryBackupForDeletion(config: ResolvedBackupConfig, run: BackupRun): Promise<(() => Promise<void>) | undefined> {
+  const backupId = run.engineBackupId ?? run.storagePrefix
+  if (config.target?.kind !== 'directory' || !backupId || !ENGINE_BACKUP_ID.test(backupId)) return
+  const root = await existingPrivatePath(config.target.outputDir, privateDirectory)
+  if (!root) return
+  const partial = await existingPrivatePath(await contained(root, `.${backupId}.partial`), privateDirectory)
+  const sealed = await existingPrivatePath(await contained(root, backupId), privateDirectory)
+  return lockBackupEngineDirectories(partial, sealed)
+}
+
 async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun) {
   const workspace = config.workspaceDir
   const backupId = run.engineBackupId
@@ -118,9 +140,22 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
   const sealed = staging
     ? await existingPrivatePath(await contained(staging, backupId), privateDirectory)
     : null
-  const release = partial ? await acquireBackupLock(join(partial, 'lock'), randomUUID()) : undefined
+  const releaseSealed = await acquireSealedBackupLock(workspace, backupId)
+  let releaseEngine: () => Promise<void>
+  try {
+    releaseEngine = await lockBackupEngineDirectories(partial, sealed)
+  } catch (error) {
+    await releaseSealed()
+    throw error
+  }
   return {
-    release,
+    release: async () => {
+      try {
+        await releaseEngine()
+      } finally {
+        await releaseSealed()
+      }
+    },
     remove: async () => {
       if (partial) await rm(partial, { recursive: true, force: true })
       if (sealed) await rm(sealed, { recursive: true, force: true })
@@ -140,24 +175,15 @@ export async function executeBackupDeletion(
   config: ResolvedBackupConfig,
   options: { workerOwned: boolean; storage?: Pick<BackupArtifactStorage, 'deleteArtifact'> },
 ): Promise<void> {
-  const remove = async (tx: EntityManager) => {
-    const run = await tx.findOne(BackupRun, { id: job.runId }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+  const remove = async (tx: EntityManager, run: BackupRun | null) => {
     const claim = run?.deletionClaim
     if (!run || !claim || claim.id !== job.deletionId) return false
     if (claim.workerOwned !== options.workerOwned || !matchesDeletionTarget(run, claim, config)) {
       throw new BackupStorageError('delete_failed', 'Backup deletion target or recovery worker changed')
     }
-    const timeoutMs = Math.max(
-      MINIMUM_DELETION_TIMEOUT_MS,
-      config.target?.kind === 's3' ? config.target.timeoutMs ?? 0 : 0,
-    )
-    if (typeof tx.execute === 'function') {
-      await tx.execute("select set_config('idle_in_transaction_session_timeout', ?, true)", [
-        `${timeoutMs + DELETION_TRANSACTION_GRACE_MS}ms`,
-      ])
-    }
-    const signal = AbortSignal.timeout(timeoutMs)
+    const signal = await beginBoundedArchiveDeletion(tx, config)
     const cleanup = claim.workerOwned ? await prepareWorkerCleanup(config, run) : null
+    const releaseDirectory = claim.workerOwned ? undefined : await lockDirectoryBackupForDeletion(config, run)
     try {
       signal.throwIfAborted()
       if (run.storagePrefix && config.target) {
@@ -167,7 +193,8 @@ export async function executeBackupDeletion(
       signal.throwIfAborted()
       await cleanup?.remove()
     } finally {
-      await cleanup?.release?.()
+      await cleanup?.release()
+      await releaseDirectory?.()
     }
     signal.throwIfAborted()
     run.status = 'deleted'
@@ -180,8 +207,7 @@ export async function executeBackupDeletion(
 
   let deleted: boolean
   try {
-    const fork = em.fork()
-    deleted = typeof fork.transactional === 'function' ? await fork.transactional(remove) : await remove(fork)
+    deleted = await withBackupRunUpdateLock(em, job.runId, remove)
   } catch (error) {
     reportBackupDeletionError(error, job.runId)
     throw error

@@ -12,6 +12,10 @@ import { claimBackupDeletion, executeBackupDeletion } from '@open-mercato/enterp
 import { generateX25519Identity, identityToRecipient } from '@open-mercato/enterprise/modules/backups/lib/engine/crypto'
 import { acquireBackupLock } from '@open-mercato/enterprise/modules/backups/lib/engine/lock'
 import { claimBackupResume } from '@open-mercato/enterprise/modules/backups/lib/runService'
+import { withBackupRunUpdateLock } from '@open-mercato/enterprise/modules/backups/lib/archiveLock'
+import { executeBackupRetention } from '@open-mercato/enterprise/modules/backups/lib/retentionService'
+import { reserveBackupVerification } from '@open-mercato/enterprise/modules/backups/lib/verifyAttempt'
+import { asValue, createContainer } from 'awilix'
 import { resolveBackupWorkspaceId } from '@open-mercato/enterprise/modules/backups/lib/workspace'
 
 type WorkspaceMode = 'partial' | 'upload-only'
@@ -105,15 +109,13 @@ for (const mode of ['partial', 'upload-only'] as const) {
       expect(remoteDeletes).toEqual([])
       await expect(lstat(storageDir)).resolves.toBeDefined()
 
-      if (mode === 'partial') {
-        const releaseLock = await acquireBackupLock(join(storageDir, 'lock'), randomUUID())
-        try {
-          await expect(executeBackupDeletion(em, job, workerConfig, { workerOwned: true, storage }))
-            .rejects.toMatchObject({ code: 'BACKUP_LIVE_LOCK' })
-          expect(remoteDeletes).toEqual([])
-        } finally {
-          await releaseLock()
-        }
+      const releaseLock = await acquireBackupLock(join(storageDir, 'lock'), randomUUID())
+      try {
+        await expect(executeBackupDeletion(em, job, workerConfig, { workerOwned: true, storage }))
+          .rejects.toMatchObject({ code: 'BACKUP_LIVE_LOCK' })
+        expect(remoteDeletes).toEqual([])
+      } finally {
+        await releaseLock()
       }
 
       await expect(executeBackupDeletion(em, job, workerConfig, {
@@ -170,5 +172,102 @@ test('if resume reserves the run first, deletion leaves all recovery files intac
     })
     await expect(lstat(storageDir)).resolves.toBeDefined()
     await expect(lstat(identityPath)).resolves.toBeDefined()
+  })
+})
+
+test('retention waits for verification admission and keeps a live archive', async () => {
+  await withDeleteFixture('partial', async ({ em }) => {
+    const now = new Date()
+    const older = em.create(BackupRun, {
+      status: 'completed',
+      trigger: 'manual',
+      storagePrefix: 'backups/verification-in-progress',
+      finishedAt: new Date(now.getTime() - 10_000),
+      retentionExpiresAt: new Date(now.getTime() - 1_000),
+    })
+    const newer = em.create(BackupRun, {
+      status: 'completed',
+      trigger: 'manual',
+      finishedAt: now,
+    })
+    em.persist([older, newer])
+    await em.flush()
+
+    const deletions: string[] = []
+    const deleteArtifact = async (prefix: string) => { deletions.push(prefix) }
+    const retention = () => executeBackupRetention(
+      createContainer().register('em', asValue(em.fork())),
+      {
+        now,
+        env: {},
+        storage: {
+          kind: 'directory',
+          storagePrefixForBackup: (id) => id,
+          uploadFile: async () => undefined,
+          listUploadedPaths: async () => new Set(),
+          readManifest: async () => null,
+          downloadArtifact: async () => '',
+          deleteArtifact,
+        },
+      },
+    )
+
+    let startRetention: (() => void) | undefined
+    const verificationAdmitted = new Promise<void>((resolve) => { startRetention = resolve })
+    let allowCommit: (() => void) | undefined
+    const commitAllowed = new Promise<void>((resolve) => { allowCommit = resolve })
+    const verify = withBackupRunUpdateLock(em, older.id, async (tx, row) => {
+      if (!row) throw new Error('[internal] Backup retention fixture missing')
+      await tx.execute("select set_config('idle_in_transaction_session_timeout', '5000ms', true)")
+      reserveBackupVerification(row, now)
+      await tx.flush()
+      startRetention?.()
+      await commitAllowed
+    })
+
+    let sweep: ReturnType<typeof retention> | undefined
+    try {
+      await verificationAdmitted
+      sweep = retention()
+      await expect.poll(async () => {
+        const [result] = await em.fork().execute<{ waiting: boolean }[]>(
+          "select exists (select 1 from pg_stat_activity where wait_event_type = 'Lock' and query ilike '%backup_runs%') as waiting",
+        )
+        return result?.waiting
+      }, { timeout: 3_000, intervals: [25, 100] }).toBe(true)
+      allowCommit?.()
+      await verify
+      await expect(sweep).resolves.toMatchObject({ inspected: 1, expired: 0 })
+      expect(deletions).toEqual([])
+      const stored = await em.fork().findOneOrFail(BackupRun, older.id)
+      expect(stored).toMatchObject({ status: 'completed', verifyStatus: 'running' })
+    } finally {
+      allowCommit?.()
+      await Promise.allSettled([verify, sweep])
+    }
+  })
+})
+
+test('directory deletion preserves a partial archive while its engine lock is live', async () => {
+  await withDeleteFixture('partial', async ({ em, run, storageDir, config }) => {
+    const targetDir = join(storageDir, 'directory-target')
+    const partial = join(targetDir, `.${run.engineBackupId}.partial`)
+    await mkdir(partial, { recursive: true, mode: 0o700 })
+    const directoryConfig = { ...config, target: { kind: 'directory' as const, outputDir: targetDir, label: 'fixture' } }
+    const admission = await claimBackupDeletion(em, run.id, directoryConfig)
+    if (admission.kind !== 'claimed') throw new Error('[internal] Directory deletion fixture was not admitted')
+    const job = { runId: run.id, deletionId: admission.claim.id }
+    const unlock = await acquireBackupLock(join(partial, 'lock'), randomUUID())
+    try {
+      await expect(executeBackupDeletion(em, job, directoryConfig, { workerOwned: false }))
+        .rejects.toMatchObject({ code: 'BACKUP_LIVE_LOCK' })
+      await expect(lstat(partial)).resolves.toBeDefined()
+    } finally {
+      await unlock()
+    }
+
+    await executeBackupDeletion(em, job, directoryConfig, { workerOwned: false })
+    await expect(lstat(partial)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await em.fork().findOneOrFail(BackupRun, run.id)).toMatchObject({ status: 'deleted' })
   })
 })
