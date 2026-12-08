@@ -111,7 +111,8 @@ test('project membership scopes search, dashboard counts and report operations',
       const updateProjects = (id: string, timeProjectIds: string[]) => apiRequest(request, 'PUT', reportsPath, {
         token: member.token, data: { id, timeProjectIds },
       })
-      expect((await updateProjects(own, [projectA.id])).status()).toBe(200)
+      const retainedProject = await updateProjects(own, [projectA.id])
+      expect(retainedProject.status(), await retainedProject.text()).toBe(200)
       expect((await updateProjects(own, projectIds)).status()).toBe(404)
       expect((await updateProjects(mixed, [projectA.id])).status()).toBe(404)
       expect((await apiRequest(request, 'DELETE', `${reportsPath}?id=${mixed}`, { token: member.token })).status()).toBe(404)

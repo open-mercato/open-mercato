@@ -1,7 +1,8 @@
 import type { InterceptorBeforeResult, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { analyticsConfig } from '../../analytics'
-import { getOwnStaffMemberIds } from '../staffMemberResolver'
+import { getOwnStaffMemberIds, getStaffMembersByUserId } from '../staffMemberResolver'
 import { resolveFeatureAccess } from './featureAccess'
 import { resolveStaffProjectAccess } from './listProjectAccess'
 
@@ -22,6 +23,15 @@ const scopedWidgetFilters = new Map([
 
 function toUuidArray(ids: readonly string[]): string {
   return `{${[...new Set(ids)].sort((left, right) => left.localeCompare(right)).join(',')}}`
+}
+
+export async function denyMissingStaffMember() {
+  const { translate } = await resolveTranslations()
+  return {
+    ok: false as const,
+    statusCode: 403,
+    message: translate('staff.timesheets.errors.notStaffMember', 'User is not a staff member.'),
+  }
 }
 
 export async function scopeStaffProjectWidget(
@@ -109,7 +119,13 @@ export async function scopeStaffProjectWidget(
       params.push(scope.organizationId, projectIds)
     }
   }
-  if (predicates.length === 0) return scopedBody([])
+  if (predicates.length === 0) {
+    if (isEntry && !scopes.some(({ canManageAllEntries }) => canManageAllEntries)) {
+      const memberships = await getStaffMembersByUserId(em, userId, tenantId, null)
+      if (memberships.length === 0) return denyMissingStaffMember()
+    }
+    return scopedBody([])
+  }
   return {
     ok: true,
     metadata: { [ANALYTICS_WIDGET_SCOPE_FILTER]: { sql: predicates.join(' OR '), params } },

@@ -428,6 +428,29 @@ describe('staff.timesheets.reports.create', () => {
 })
 
 describe('Staff report update and delete project boundaries', () => {
+  it('updates project links without recreating a retained link', async () => {
+    const { commands, entities } = await load()
+    const addedProjectId = '44444444-4444-4444-8444-444444444446'
+    const linkScope = { reportId: REPORT_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    const retainedLink = { ...linkScope, timeProjectId: PROJECT_ID }
+    const removedLink = { ...linkScope, timeProjectId: OTHER_PROJECT_ID }
+    const { em, persisted, removed } = makeEm(new Map([
+      [entities.StaffTimeReport, [report()]],
+      [entities.StaffTimeReportProject, [retainedLink, removedLink]],
+      [entities.StaffTimeProject, [project(), project({ id: addedProjectId })]],
+    ]))
+
+    await expect(commands['staff.timesheets.reports.update'].execute(
+      { id: REPORT_ID, timeProjectIds: [PROJECT_ID, addedProjectId] }, createCtx(em),
+    )).resolves.toEqual({ reportId: REPORT_ID })
+
+    expect(removed).toEqual([removedLink])
+    expect(persisted.map(({ row }) => row)).toEqual([
+      expect.objectContaining({ ...linkScope, timeProjectId: addedProjectId }),
+    ])
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['update', 'delete'])('requires all current projects before %s changes a report', async (operation) => {
     const { commands, entities } = await load()
     const row = report()

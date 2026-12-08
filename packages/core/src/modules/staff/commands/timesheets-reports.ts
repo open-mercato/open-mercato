@@ -435,8 +435,12 @@ async function replaceReportProjects(
     tenantId: report.tenantId,
     organizationId: report.organizationId,
   })
-  for (const row of existing) em.remove(row)
+  const projectIdsToAdd = new Set(projects.map((project) => project.id))
+  for (const row of existing) {
+    if (!projectIdsToAdd.delete(row.timeProjectId)) em.remove(row)
+  }
   for (const project of projects) {
+    if (!projectIdsToAdd.delete(project.id)) continue
     em.persist(
       em.create(StaffTimeReportProject, {
         tenantId: report.tenantId,

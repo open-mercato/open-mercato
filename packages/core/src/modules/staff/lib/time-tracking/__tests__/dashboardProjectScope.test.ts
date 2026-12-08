@@ -2,13 +2,16 @@ import { asValue, createContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getOwnStaffMemberIds } from '../../staffMemberResolver'
+import { getOwnStaffMemberIds, getStaffMembersByUserId } from '../../staffMemberResolver'
 import { scopeStaffProjectWidget } from '../dashboardProjectScope'
 import { resolveStaffProjectAccess } from '../listProjectAccess'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../listProjectAccess', () => ({ resolveStaffProjectAccess: jest.fn() }))
-jest.mock('../../staffMemberResolver', () => ({ getOwnStaffMemberIds: jest.fn() }))
+jest.mock('../../staffMemberResolver', () => ({ getOwnStaffMemberIds: jest.fn(), getStaffMembersByUserId: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
 
 const resolveProjectAccess = jest.mocked(resolveStaffProjectAccess)
 const loadRows = jest.mocked(findWithDecryption)
@@ -116,4 +119,17 @@ it('limits entry managers without project management to their visible projects a
       params: [organizationId, '{visible-project}', '{own-staff}'],
     } },
   })
+})
+
+it('refuses time-entry self-scope for a caller without a linked staff member', async () => {
+  jest.mocked(getOwnStaffMemberIds).mockResolvedValue([])
+  jest.mocked(getStaffMembersByUserId).mockResolvedValue([])
+  const state = context([organizationId], (required) => !required.includes('staff.timesheets.manage_all'))
+
+  await expect(scopeStaffProjectWidget({ entityType: 'staff:staff_time_entries' }, state)).resolves.toEqual({
+    ok: false,
+    statusCode: 403,
+    message: 'User is not a staff member.',
+  })
+  expect(getStaffMembersByUserId).toHaveBeenCalledWith(state.em, userId, tenantId, null)
 })

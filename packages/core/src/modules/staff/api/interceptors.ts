@@ -2,7 +2,7 @@ import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/li
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
-import { scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
+import { denyMissingStaffMember, scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
 import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
 import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
@@ -41,15 +41,6 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
     ['staff.timesheets.manage_all'],
     { grantedFeatures: context.userFeatures ?? [] },
   )
-}
-
-async function denyMissingStaffMember() {
-  const { translate } = await resolveTranslations()
-  return {
-    ok: false as const,
-    statusCode: 403,
-    message: translate('staff.timesheets.errors.notStaffMember', 'User is not a staff member.'),
-  }
 }
 
 /**
