@@ -6,6 +6,7 @@ import { PLATFORM_PRIVACY_IDENTIFIER_KINDS } from '@open-mercato/shared/modules/
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { FormField } from '@open-mercato/ui/primitives/form-field'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import {
   Select,
   SelectContent,
@@ -103,6 +104,7 @@ export default function CustomFieldPrivacyIdentifierWidget({ context }: Injectio
   const onChange = typedContext.onChange
 
   const [options, setOptions] = React.useState<IdentifierKindOption[]>(DEFAULT_IDENTIFIER_OPTIONS)
+  const [isLoading, setIsLoading] = React.useState(false)
 
   const currentKind =
     typeof definition?.configJson?.privacyIdentifierKind === 'string'
@@ -118,9 +120,14 @@ export default function CustomFieldPrivacyIdentifierWidget({ context }: Injectio
   React.useEffect(() => {
     if (!shouldRender) return
     let active = true
-    void loadIdentifierKinds().then((loaded) => {
-      if (active) setOptions(loaded)
-    })
+    setIsLoading(true)
+    void loadIdentifierKinds()
+      .then((loaded) => {
+        if (active) setOptions(loaded)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
     return () => {
       active = false
     }
@@ -159,28 +166,32 @@ export default function CustomFieldPrivacyIdentifierWidget({ context }: Injectio
           'Allow GDPR subject export to locate records by this custom field (including encrypted values).',
         )}
       >
-        <Select
-          value={currentKind || NONE_VALUE}
-          onValueChange={handleSelectChange}
-        >
-          <SelectTrigger
-            size="sm"
-            className="max-w-sm"
-            aria-label={t('data_exit.customFieldWidget.label', 'GDPR subject identifier')}
+        <div className="flex items-center gap-2">
+          <Select
+            value={currentKind || NONE_VALUE}
+            onValueChange={handleSelectChange}
+            disabled={isLoading}
           >
-            <SelectValue placeholder={t('data_exit.customFieldWidget.none', 'Not a subject identifier')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={NONE_VALUE}>
-              {t('data_exit.customFieldWidget.none', 'Not a subject identifier')}
-            </SelectItem>
-            {optionList.map((option) => (
-              <SelectItem key={option.kind} value={option.kind}>
-                {t(option.labelKey ?? `data_exit.subject.identifierKinds.${option.kind}`, option.label)} ({option.kind})
+            <SelectTrigger
+              size="sm"
+              className="max-w-sm"
+              aria-label={t('data_exit.customFieldWidget.label', 'GDPR subject identifier')}
+            >
+              <SelectValue placeholder={t('data_exit.customFieldWidget.none', 'Not a subject identifier')} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NONE_VALUE}>
+                {t('data_exit.customFieldWidget.none', 'Not a subject identifier')}
               </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+              {optionList.map((option) => (
+                <SelectItem key={option.kind} value={option.kind}>
+                  {t(option.labelKey ?? `data_exit.subject.identifierKinds.${option.kind}`, option.label)} ({option.kind})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {isLoading ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
+        </div>
       </FormField>
     </div>
   )
