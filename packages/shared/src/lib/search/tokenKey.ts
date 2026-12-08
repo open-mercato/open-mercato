@@ -675,16 +675,10 @@ function fingerprintSearchTokenKeyConfig(mode: string, configured: boolean): str
  * because `NoopKmsService.isHealthy()` returns `true` when encryption is disabled).
  */
 function safeDescribeKmsMode(kms: KmsService | null | undefined) {
-  if (typeof describeKmsMode === 'function') {
+  if (typeof describeKmsMode === 'function' && kms) {
     return describeKmsMode(kms)
   }
-  return {
-    backend: 'env' as const,
-    driver: null,
-    configured: kms?.isConfigured?.() !== false,
-    healthy: kms?.isHealthy?.() !== false,
-    label: 'env',
-  }
+  return kms?.isConfigured?.() !== false ? ('env-key' as const) : ('none' as const)
 }
 
 export function assertSearchTokenKeyConfigured(kms?: KmsService | null): void {
