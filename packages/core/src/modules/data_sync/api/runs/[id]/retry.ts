@@ -7,7 +7,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { IntegrationStateService } from '../../../../integrations/lib/state-service'
 import { resolveProgressService } from '../../../lib/resolve-progress-service'
-import { SYNC_RUN_OVERLAP_MESSAGE, SyncRunOverlapError, type SyncRunService } from '../../../lib/sync-run-service'
+import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../../../lib/sync-run-service'
 import { retrySyncSchema } from '../../../data/validators'
 import { startDataSyncRun } from '../../../lib/start-run'
 import { normalizeRunParameters } from '../../../lib/run-parameters'
@@ -162,7 +162,7 @@ export async function POST(req: Request, ctx: { params?: Promise<{ id?: string }
       },
     },
   }).catch((error: unknown) => {
-    if (error instanceof SyncRunOverlapError) return null
+    if (isSyncRunOverlapError(error)) return null
     throw error
   })
   if (!started) {

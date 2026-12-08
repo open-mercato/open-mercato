@@ -60,6 +60,9 @@ describeWithPostgres('data sync run admission in PostgreSQL', () => {
     expect(refused[0]).toBeInstanceOf(SyncRunOverlapError)
     expect(prepareProgressJob).toHaveBeenCalledTimes(1)
     expect(accepted[0]).toMatchObject({ status: 'pending', cursor: 'page-2', initialCursor: 'page-2' })
+    await expect(second.listRuns({
+      integrationId: input.integrationId, entityType: input.entityType, direction: input.direction, page: 1, pageSize: 10,
+    }, scope)).resolves.toMatchObject({ total: 1, items: [{ id: accepted[0].id }] })
 
     const independentRuns = await Promise.all([
       first.createRun(input, { ...scope, organizationId: randomUUID() }),

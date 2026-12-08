@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import { resolveProgressService } from '../lib/resolve-progress-service'
-import { SyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
+import { isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
 import { SyncSchedule } from '../data/entities'
 import { startDataSyncRun } from '../lib/start-run'
 import { resolveAdapterForIntegration, resolveStartCursor } from '../lib/start-cursor'
@@ -122,6 +122,6 @@ export default async function handle(job: QueuedJob<ScheduledSyncPayload>, ctx: 
       parameters,
     },
   }).catch((error: unknown) => {
-    if (!(error instanceof SyncRunOverlapError)) throw error
+    if (!isSyncRunOverlapError(error)) throw error
   })
 }

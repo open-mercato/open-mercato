@@ -100,9 +100,16 @@ it.each([
     method: 'POST', body: JSON.stringify({ integrationId, entityType, direction: 'import' }),
   }))],
   ['retry', () => retry(new Request('http://localhost/', { method: 'POST', body: '{}' }), params)],
-] as const)('keeps the overlap response when %s is refused during admission', async (_name, sendRequest) => {
+] as const)('keeps the overlap response when %s is refused by another module instance', async (_name, sendRequest) => {
   mockEnqueue.mockClear()
-  runService.createRun.mockRejectedValueOnce(new SyncRunOverlapError())
+  jest.isolateModules(() => {
+    const { SyncRunOverlapError: ServiceOverlapError } = jest.requireActual<typeof import('../../lib/sync-run-service')>(
+      '../../lib/sync-run-service',
+    )
+    const refusal = new ServiceOverlapError()
+    expect(refusal).not.toBeInstanceOf(SyncRunOverlapError)
+    runService.createRun.mockRejectedValueOnce(refusal)
+  })
 
   const response = await sendRequest()
 

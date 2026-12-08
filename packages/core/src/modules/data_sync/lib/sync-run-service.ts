@@ -29,11 +29,20 @@ type SyncScope = {
 
 export const SYNC_RUN_OVERLAP_MESSAGE = 'A sync run is already in progress for this integration and entity direction'
 
+const SYNC_RUN_OVERLAP_MARKER = Symbol.for('@open-mercato/data_sync/SyncRunOverlapError')
+
 export class SyncRunOverlapError extends Error {
+  readonly [SYNC_RUN_OVERLAP_MARKER] = true
+
   constructor() {
     super(SYNC_RUN_OVERLAP_MESSAGE)
     this.name = 'SyncRunOverlapError'
   }
+}
+
+export function isSyncRunOverlapError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null &&
+    SYNC_RUN_OVERLAP_MARKER in error && error[SYNC_RUN_OVERLAP_MARKER] === true
 }
 
 async function findRunningOverlap(
