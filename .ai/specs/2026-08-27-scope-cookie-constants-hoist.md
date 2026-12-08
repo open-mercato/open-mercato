@@ -36,10 +36,17 @@ It is a separate PR at the maintainer's request, because it touches a surface li
   arrived on `main` later still: `packages/shared/src/lib/frontend/organizationEvents.ts`
   (`readPersistedScope()` from #7484, which reads a blank cookie as no selection, so it now
   calls the selection parsers) and `packages/core/src/modules/auth/api/logout.ts` (the two
-  names #7516 expires on logout)
+  names #7516 expires on logout); and five that `main` gained by 2026-12-08: the selection
+  check #11836 added to `lib/crud/factory.ts` (it named the removed `SELECTED_ORG_COOKIE`
+  and now calls `parseSelectedOrganizationCookie`), `readRequestOrganizationScope()` from
+  #8531 in `lib/frontend/organizationEvents.ts` (a presence test, so it uses
+  `readScopeCookieRaw`; see *The callers that must still tell blank from absent*), the two
+  names #10490 expires in `packages/core/src/modules/auth/api/login.ts` and in
+  `packages/onboarding/src/modules/onboarding/lib/verify-redirects.ts`, and the expiry header
+  #10996 sends from `packages/core/src/modules/availability/lib/organizationScope.ts`
 - **Not touched**: `resolveOrganizationScopeForRequest` and everything downstream of it,
-  `applySuperAdminScope`'s decision table, both `OrganizationSwitcher` components (see
-  *Deliberately out of scope*), every consumer's import path
+  `applySuperAdminScope`'s decision table, both `OrganizationSwitcher` components and the
+  enterprise SSO callback (see *Deliberately out of scope*), every consumer's import path
 
 ## Problem Statement
 
@@ -108,7 +115,7 @@ Why this one rather than "all organizations":
 - It is the semantic the two functions being merged into this module already had, so
   adopting it changes no behaviour.
 
-### The one caller that must still tell blank from absent
+### The callers that must still tell blank from absent
 
 `applySuperAdminScope` in `lib/auth/server.ts` reports a blank organization cookie as an
 **applied** override meaning "all organizations", and a **missing** cookie as no override
@@ -116,6 +123,14 @@ at all. Those produce different auth contexts, so the distinction is real and is
 available through `readScopeCookieRaw` rather than hidden. This is not a second semantic
 competing with the one above: it is the raw read, from which the selection semantic is
 derived, and the module says so at the top of the file and at that call site.
+
+The second, `readRequestOrganizationScope()` in `lib/frontend/organizationEvents.ts`, arrived
+on `main` with #8531. It returns `null` only while no organization cookie exists, because the
+server then picks the organization itself; a blank or all-organizations cookie is a selection
+the browser made, and its JSDoc says so. It tests presence with
+`readScopeCookieRaw(...) !== undefined` and reads the values through the selection parsers.
+`organizationEvents.initialScope.test.ts` already pins the blank case, so swapping the
+presence test for the parser fails it.
 
 Prior to this change nothing tested that difference — the mutation "make the reader return
 `undefined` for a blank cookie" left the whole existing `lib/auth/__tests__/server.test.ts`
@@ -147,14 +162,19 @@ runtime behaviour changes for any consumer, inside the monorepo or out.
 - **`apps/mercato/src/components/OrganizationSwitcher.tsx` and its byte-identical
   `packages/create-app/template/src/components/OrganizationSwitcher.tsx` mirror** still have
   their own `readSelectedOrganizationCookie` / `readSelectedTenantCookie`. Both files inline
-  the two cookie names across seven lines — `om_selected_org` at 77, 78 and 181,
-  `om_selected_tenant` at 107, 108, 155 and 165 — and they import
+  the two cookie names across seven lines — `om_selected_org` at 77, 78 and 186,
+  `om_selected_tenant` at 107, 108, 157 and 167 — and they import
   `ALL_ORGANIZATIONS_COOKIE_VALUE` from `core`, so the *sentinel* is not duplicated, but both
   *names* are, in the one component that **writes** the wire format everything else reads.
   Collapsing them is deferred not because there is nothing to collapse but because the readers
   return a richer `{ value, hasCookie, raw }` shape with its own `__all__` folding: replacing
   them is a behaviour-preserving rewrite of a client component with its own tests, a different
   review from a contract-surface bridge, and it is the highest-value remaining follow-up.
+- **`packages/enterprise/src/modules/sso/api/callback/oidc/route.ts`** expires both cookies by
+  literal name (lines 100 and 101), added on `main` by #11536 for the reason #10490 expires
+  them on login. `CONTRIBUTING.md` (*Enterprise Module Contributions*) does not accept external
+  changes under `packages/enterprise/`, so this change leaves it; converting it is the same
+  two-line edit as `login.ts`, for a maintainer to make.
 - **`shared`'s remaining dependency on `core`.** `lib/crud/factory.ts` imports
   `resolveOrganizationScopeForRequest` from `@open-mercato/core/modules/directory/utils/organizationScope`,
   so the "shared must not depend on core" rule is already bent for behaviour. This change
@@ -174,6 +194,13 @@ runtime behaviour changes for any consumer, inside the monorepo or out.
 - Non-vacuous: undoing the bridge fails 1 core case; flipping the blank semantic fails 3
   shared and 2 core cases; collapsing absent/blank in the raw reader fails 2 shared cases
   and 1 of the new `server.test.ts` cases.
+- `packages/shared/src/lib/crud/__tests__/crud-factory.superadmin-create-home-org.test.ts` —
+  one added case (2026-12-08): a blank organization cookie is no selection, so a superadmin
+  create still lands in the home organization, as #11836 intended.
+- Non-vacuous for the 2026-12-08 conversions: reading #11836's check through
+  `readScopeCookieRaw` fails the added home-organization case, and reading
+  `readRequestOrganizationScope()`'s presence test through the parser fails its blank case
+  in `organizationEvents.initialScope.test.ts`.
 
 ## Risks & Impact Review
 
@@ -201,11 +228,13 @@ runtime behaviour changes for any consumer, inside the monorepo or out.
   would silently turn an applied all-organizations override into no override, widening or
   narrowing the effective scope of a superadmin request.
 - **Severity**: High if it happened; Low likelihood.
-- **Affected area**: `packages/shared/src/lib/auth/server.ts` → `applySuperAdminScope`, and any
-  future caller of the raw pair. (#5690's `organizationEvents.ts` seed would have been the
-  second; the version that landed with #7484 reads blank as no selection and uses the parsers.)
+- **Affected area**: `packages/shared/src/lib/auth/server.ts` → `applySuperAdminScope`,
+  `readRequestOrganizationScope()` in `lib/frontend/organizationEvents.ts` (#8531), and any
+  future caller of the raw pair. (#5690's `organizationEvents.ts` seed would have been one
+  more; the `readPersistedScope()` that landed with #7484 reads blank as no selection and
+  uses the parsers.)
 - **Mitigation**: the asymmetry is documented in three places — the module header (which names
-  `lib/auth/server.ts` as the one legitimate caller and tells everyone else to prefer the
+  both legitimate callers and tells everyone else to prefer the
   parsers), this spec, and a comment in the guarding test naming `applySuperAdminScope`;
   `cookies.test.ts` closes with a case asserting the raw reader and the selection parser agree
   on a real value and diverge only on a blank one, so the tidy-up fails a test that explains
@@ -287,7 +316,7 @@ runtime behaviour changes for any consumer, inside the monorepo or out.
 
 | Check | Status | Notes |
 |-------|--------|-------|
-| Every remaining copy of the wire format is named | Pass | Repository-wide sweep for both literals outside tests and fixtures, against `main` as of 2026-11-10, leaves only the two `OrganizationSwitcher` files, both named in *Deliberately out of scope*, and the cookie names quoted in prose (comments and `logout.ts`'s OpenAPI description) |
+| Every remaining copy of the wire format is named | Pass | Repository-wide sweep for both literals outside tests and fixtures, against `main` as of 2026-12-08 (`639c65c49a`), leaves only the two `OrganizationSwitcher` files and the enterprise SSO callback, all named in *Deliberately out of scope*, and the cookie names quoted in prose (comments and the OpenAPI descriptions of `login.ts` and `logout.ts`) |
 | Spec claims match the code | Pass | The "carries no constant duplication" claim about the template switcher was inaccurate and is corrected |
 | Risks cover all write operations | Pass | No writes; the write *of the cookie itself* is covered by the blank-cookie risk |
 | Tests are non-vacuous | Pass | Mutation claims listed under *Testing* |
@@ -298,6 +327,28 @@ None. One declared deviation (`@deprecated`), reasoned above and awaiting a main
 note on the record.
 
 ## Changelog
+
+### 2026-12-08
+
+- Merged `main` again (`639c65c49a`). The textual conflicts were import blocks in
+  `lib/auth/server.ts` (`main` added encryption helpers, `parseBooleanWithDefault` and the
+  `isSuperAdminAuth` re-export) and `ui/src/backend/injection/eventBridge.ts` (`main` now
+  imports `BRIDGE_RECONNECTED_EVENT_ID`).
+- The merged tree did not compile: #11836 added a selection check to `lib/crud/factory.ts`
+  that named the `SELECTED_ORG_COOKIE` this change removes. It now calls
+  `parseSelectedOrganizationCookie`, which gives the same answer for every cookie header
+  (a blank value already meant no selection there); a new test case pins the blank case.
+- Re-swept for the literals: `main` gained copies in `lib/frontend/organizationEvents.ts`
+  (#8531), `auth/api/login.ts` and onboarding's `verify-redirects.ts` (#10490) and
+  `availability/lib/organizationScope.ts` (#10996). All four now use this module.
+  `readRequestOrganizationScope()` from #8531 is the second caller that must tell blank from
+  absent, so the module header and *The callers that must still tell blank from absent* now
+  name it. The enterprise SSO callback (#11536) is added to *Deliberately out of scope*, and
+  the `OrganizationSwitcher` line numbers there are updated.
+- `packages/shared/AGENTS.md`: the `scope/` row is shorter (335 → 256 bytes) and also covers
+  expiring the cookies. `main` began ratcheting the `packages/shared` chain on 2026-12-05
+  (#11616), after this row was written, so the chain's baseline is re-recorded for the row's
+  remaining 214 bytes, as `.ai/docs/agent-instructions.md` prescribes.
 
 ### 2026-11-10
 

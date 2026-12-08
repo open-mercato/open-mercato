@@ -2,6 +2,8 @@ import {
   isAllOrganizationsSelection,
   parseSelectedOrganizationCookie,
   parseSelectedTenantCookie,
+  readScopeCookieRaw,
+  SELECTED_ORGANIZATION_COOKIE,
 } from '@open-mercato/shared/lib/scope/cookies'
 
 export const ORGANIZATION_SCOPE_CHANGED_EVENT = 'om:organization-scope-changed'
@@ -40,7 +42,7 @@ export function getCurrentOrganizationScopeVersion(): number {
  */
 export function readRequestOrganizationScope(): OrganizationScopeChangedDetail | null {
   if (typeof document === 'undefined') return null
-  const hasOrganizationCookie = document.cookie.split(';').some((entry) => entry.trim().startsWith('om_selected_org='))
+  const hasOrganizationCookie = readScopeCookieRaw(document.cookie, SELECTED_ORGANIZATION_COOKIE) !== undefined
   return hasOrganizationCookie ? readPersistedScope() : null
 }
 

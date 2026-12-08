@@ -22,6 +22,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 
 const logger = createLogger('auth.api')
 
@@ -340,8 +341,8 @@ async function handleLoginRequest(req: Request) {
   // would silently re-scope this one under the previous user's tenant/organization.
   // Expire both next to the identity cookies, mirroring logout (#7465). Refresh and
   // profile re-issue tokens for the SAME user and deliberately keep the selection.
-  res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   if (remember && refreshTokenForCookie) {
     const expiresAt = new Date(Date.now() + rememberMeDays * 24 * 60 * 60 * 1000)
     res.cookies.set('session_token', refreshTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', expires: expiresAt })

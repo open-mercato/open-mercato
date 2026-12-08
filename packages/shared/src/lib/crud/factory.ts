@@ -4,7 +4,7 @@ import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { SELECTED_ORGANIZATION_COOKIE, parseSelectedOrganizationCookie } from '@open-mercato/shared/lib/scope/cookies'
 import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -1838,11 +1838,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const scope = ctx.organizationScope
     if (!ormCfg.orgField || !rawAuth || !scope) return ctx
     if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null || scope.selectionRejected) return ctx
-    const cookiePrefix = `${SELECTED_ORG_COOKIE}=`
-    const selectedCookie = request.headers.get('cookie')?.split(';')
-      .map((entry) => entry.trim())
-      .find((entry) => entry.startsWith(cookiePrefix))
-    if (selectedCookie?.slice(cookiePrefix.length)) return ctx
+    if (parseSelectedOrganizationCookie(request.headers.get('cookie'))) return ctx
     const actorTenantId = rawAuth.actorTenantId === undefined ? rawAuth.tenantId : rawAuth.actorTenantId
     if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return ctx
     const homeOrganizationId = resolveActiveOrganizationId(rawAuth)

@@ -25,12 +25,14 @@
  * organization, which is the conservative direction and what the server-side resolver
  * has always done.
  *
- * One caller legitimately needs to tell blank from absent: the super-admin cookie
+ * Two callers legitimately need to tell blank from absent. The super-admin cookie
  * override in `lib/auth/server.ts` reports "the browser asked for all organizations"
  * for a blank organization cookie but "no override at all" when the cookie is missing,
- * and those two produce different auth contexts. So the distinction is not hidden — it
- * is available through `readScopeCookieRaw`, which returns `undefined` only for an
- * absent cookie and `''` for a present blank one. Selection readers should prefer the
+ * and those two produce different auth contexts. `readRequestOrganizationScope()` in
+ * `lib/frontend/organizationEvents.ts` answers `null` only while no organization cookie
+ * exists, because the server then picks the organization itself. So the distinction is
+ * not hidden — it is available through `readScopeCookieRaw`, which returns `undefined`
+ * only for an absent cookie and `''` for a present blank one. Selection readers should prefer the
  * parsers; reach for the raw pair only when absent and blank must genuinely differ, and
  * say why at the call site.
  */
