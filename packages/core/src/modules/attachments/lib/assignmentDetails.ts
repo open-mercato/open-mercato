@@ -1,8 +1,8 @@
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import type { AttachmentAssignment } from './metadata'
+import type { AssignmentLinkProvider, AssignmentLinkSpec, AssignmentReadPolicy } from './assignment-link-spec'
 import type { CustomEntitySpec } from '@open-mercato/shared/modules/entities'
-import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { AwilixContainer } from 'awilix'
@@ -18,98 +18,6 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('attachments')
-
-type AssignmentReadPolicy = { route: string; feature: string; kind?: string }
-
-type AssignmentLinkSpec = {
-  readPolicies: AssignmentReadPolicy[]
-  labelFields: string[]
-  extraFields?: string[]
-  parent?: { entityId: string; table: string; foreignKey: string; kind?: string; route?: string }
-  buildHref?: (record: Record<string, unknown>) => string | null | undefined
-}
-
-function getEntityLinkSpecs(): Record<string, AssignmentLinkSpec> {
-  const E = getEntityIds(false)
-  const specs: Record<string, AssignmentLinkSpec> = {}
-
-  if (E.catalog?.catalog_product) {
-    specs[E.catalog.catalog_product] = {
-      readPolicies: [{ route: 'catalog/products', feature: 'catalog.products.view' }],
-      labelFields: ['title', 'sku', 'handle'],
-      buildHref: (record) => buildSimpleHref('/backend/catalog/products', record.id),
-    }
-  }
-  if (E.catalog?.catalog_product_variant) {
-    specs[E.catalog.catalog_product_variant] = {
-      readPolicies: [{ route: 'catalog/variants', feature: 'catalog.products.view' }],
-      labelFields: ['name', 'sku'],
-      extraFields: ['product_id'],
-      parent: { entityId: E.catalog.catalog_product, table: 'catalog_products', foreignKey: 'product_id', route: 'catalog/products' },
-      buildHref: (record) => {
-        const productId = readRecordValue(record, 'product_id')
-        if (!productId) return null
-        return `/backend/catalog/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(String(record.id ?? ''))}`
-      },
-    }
-  }
-  if (E.customers?.customer_entity) {
-    specs[E.customers.customer_entity] = {
-      readPolicies: [
-        { route: 'customers/people', feature: 'customers.people.view', kind: 'person' },
-        { route: 'customers/companies', feature: 'customers.companies.view', kind: 'company' },
-      ],
-      labelFields: ['display_name'],
-      extraFields: ['kind'],
-      buildHref: (record) => {
-        const kind = String(readRecordValue(record, 'kind') || '').toLowerCase()
-        if (kind === 'company') return buildSimpleHref('/backend/customers/companies', record.id)
-        if (kind === 'person') return buildSimpleHref('/backend/customers/people', record.id)
-        return null
-      },
-    }
-  }
-  if (E.customers?.customer_person_profile) {
-    specs[E.customers.customer_person_profile] = {
-      readPolicies: [{ route: 'customers/people', feature: 'customers.people.view' }],
-      labelFields: ['preferred_name'],
-      extraFields: ['entity_id', 'first_name', 'last_name'],
-      parent: { entityId: E.customers.customer_entity, table: 'customer_entities', foreignKey: 'entity_id', kind: 'person' },
-      buildHref: (record) => {
-        const entityId = readRecordValue(record, 'entity_id')
-        return entityId ? buildSimpleHref('/backend/customers/people', entityId) : null
-      },
-    }
-  }
-  if (E.customers?.customer_company_profile) {
-    specs[E.customers.customer_company_profile] = {
-      readPolicies: [{ route: 'customers/companies', feature: 'customers.companies.view' }],
-      labelFields: ['brand_name', 'legal_name'],
-      extraFields: ['entity_id'],
-      parent: { entityId: E.customers.customer_entity, table: 'customer_entities', foreignKey: 'entity_id', kind: 'company' },
-      buildHref: (record) => {
-        const entityId = readRecordValue(record, 'entity_id')
-        return entityId ? buildSimpleHref('/backend/customers/companies', entityId) : null
-      },
-    }
-  }
-  if (E.customers?.customer_deal) {
-    specs[E.customers.customer_deal] = {
-      readPolicies: [{ route: 'customers/deals', feature: 'customers.deals.view' }],
-      labelFields: ['title'],
-      buildHref: (record) => buildSimpleHref('/backend/customers/deals', record.id),
-    }
-  }
-  if (E.sales?.sales_channel) {
-    specs[E.sales.sales_channel] = {
-      readPolicies: [{ route: 'sales/channels', feature: 'sales.channels.view' }],
-      labelFields: ['name'],
-      buildHref: (record) => buildSimpleHref('/backend/sales/channels', record.id, '/edit'),
-    }
-  }
-
-  return specs
-}
 
 const LIBRARY_ENTITY_ID = 'attachments:library'
 const DEFAULT_LABEL_FIELDS = [
@@ -168,12 +76,6 @@ function readRecordValue(record: Record<string, unknown>, field: string): string
   const camel = snakeToCamel(field)
   if (camel !== field && record[camel] !== undefined) return normalizeValue(record[camel])
   return null
-}
-
-function buildSimpleHref(base: string, idValue: unknown, suffix: string = ''): string | null {
-  const id = normalizeValue(idValue)
-  if (!id) return null
-  return `${base}/${encodeURIComponent(id)}${suffix}`
 }
 
 function isUuid(value: string | null | undefined): boolean {
@@ -242,17 +144,27 @@ export async function resolveAssignmentEnrichments(
       }
     }
     const moduleIds = new Set(modules.map((moduleEntry) => moduleEntry.id))
-    const entityLinkSpecs = getEntityLinkSpecs()
+    const linkSpecsByModule = new Map<string, ReturnType<AssignmentLinkProvider> | null>()
+    const findLinkSpec = (entityId: string): AssignmentLinkSpec | undefined => {
+      const moduleId = entityId.split(':', 1)[0]
+      if (!moduleIds.has(moduleId)) return
+      if (!linkSpecsByModule.has(moduleId)) {
+        const key = `attachmentAssignmentLinks.${moduleId}`
+        const specs = container.hasRegistration(key) ? container.resolve<AssignmentLinkProvider>(key)() : null
+        linkSpecsByModule.set(moduleId, specs)
+      }
+      const specs = linkSpecsByModule.get(moduleId)
+      return specs && Object.hasOwn(specs, entityId) ? specs[entityId] : undefined
+    }
     for (const [entityId, ids] of grouped) {
       try {
-        const linkSpec = Object.hasOwn(entityLinkSpecs, entityId) ? entityLinkSpecs[entityId] : undefined
+        const linkSpec = findLinkSpec(entityId)
         const parent = linkSpec?.parent
         if (parent && (hasQueryHooks(parent.entityId) || (parent.route && hasReadHooks(parent.route)))) continue
         const declaredRequirement = resolveEntityAclRequirement(entityId)
         if (declaredRequirement?.platformOnly) continue
         const readPolicies: AssignmentReadPolicy[] = []
         if (linkSpec) {
-          if (!moduleIds.has(entityId.split(':')[0])) continue
           for (const policy of linkSpec.readPolicies) {
             if (!hasReadHooks(policy.route) && await canRead(policy.feature)) readPolicies.push(policy)
           }
@@ -314,7 +226,7 @@ export async function resolveAssignmentEnrichments(
             if (!recordId || !batch.includes(recordId) || (kinds.length && !kinds.includes(String(record.kind)))) continue
             const label = candidates.map((field) => readRecordValue(record, field)).find((value): value is string => Boolean(value))
               ?? ([readRecordValue(record, 'first_name'), readRecordValue(record, 'last_name')].filter(Boolean).join(' ') || undefined)
-            const href = linkSpec?.buildHref?.(record) ?? undefined
+            const href = linkSpec?.buildHref?.({ id: recordId, field: (name) => readRecordValue(record, name) }) ?? undefined
             if (label || href) map.set(`${entityId}:${recordId}`, { label, href })
           }
         }

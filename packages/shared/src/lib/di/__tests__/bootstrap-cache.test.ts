@@ -34,6 +34,7 @@ jest.mock(
 jest.mock(
   '@mikro-orm/core',
   () => ({
+    ...jest.requireActual<typeof import('@mikro-orm/core')>('@mikro-orm/core'),
     __esModule: true,
     RequestContext: { getEntityManager: () => null },
   }),
@@ -251,6 +252,15 @@ describe('bootstrap once-guard cache', () => {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
 
     await expect(createRequestContainer()).rejects.toBe(providerError)
+  })
+
+  it('rethrows a selected KMS driver startup failure so requests never run without encryption', async () => {
+    const { KmsDriverError } = await import('@open-mercato/shared/lib/encryption/kms-driver')
+    const driverError = new KmsDriverError('unavailable', '[internal] The acme/kms KMS driver could not start.')
+    bootstrapMock.mockImplementationOnce(async () => { throw driverError })
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+
+    await expect(createRequestContainer()).rejects.toBe(driverError)
   })
 
   it('still tolerates non-provider bootstrap failures in the optional bootstrap', async () => {

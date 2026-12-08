@@ -49,6 +49,26 @@ export const REPO_WIDE_GUARDS = [
     jestConfig: 'jest.config.cjs',
     tests: [
       {
+        path: 'src/__tests__/legacy-mutation-guard-imports.test.ts',
+        scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
+      },
+      {
+        path: 'src/__tests__/auth-null-command-context.test.ts',
+        scans: 'every apps/* and packages/* src root and the create-app template — `auth: null` command contexts without a tenant id outside the allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-is-enabled-gate.test.ts',
+        scans: 'every apps/* and packages/* src root — `isEnabled()` gates in front of encrypt paths outside the classified allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-key-getter-callers.test.ts',
+        scans: 'every apps/* and packages/* src root, the create-app template and scripts/ — calls of the deprecated tenant key getters outside the allowlist',
+      },
+      {
+        path: 'src/__tests__/read-scope-constructors.test.ts',
+        scans: 'packages and apps sources plus the create-app template — ReadScope constructors: readScopeUnsafe outside its two allowlisted importers, lib/testing/readScope in production code or re-exported from a barrel, systemScope imported under a module api/ directory',
+      },
+      {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
@@ -178,6 +198,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/generators/__tests__/disabled-example-module.test.ts',
         scans: 'apps/mercato — generated registries with the example module disabled',
+      },
+      {
+        path: 'src/lib/generators/__tests__/module-registry-requires-enforcement.test.ts',
+        scans: 'live packages/core/src/modules/ecommerce/index.ts — the generated registry stays valid with the optional customer_accounts and customer_groups peers disabled (#9196)',
       },
       {
         path: 'src/lib/__tests__/release-notes-retired.test.ts',

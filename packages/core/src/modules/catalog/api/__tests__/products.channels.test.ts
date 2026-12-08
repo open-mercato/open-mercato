@@ -1,6 +1,7 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CatalogOffer } from '../../data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const mockMakeCrudRoute = jest.fn((_config: unknown) => ({ metadata: {}, GET: jest.fn(), POST: jest.fn(), PUT: jest.fn(), DELETE: jest.fn() }))
 const mockFindWithDecryption = jest.fn()
@@ -29,6 +30,8 @@ describe('catalog product offer channel labels', () => {
   beforeEach(() => {
     mockFindWithDecryption.mockReset()
   })
+
+  afterEach(() => jest.restoreAllMocks())
 
   async function listProducts(salesEnabled: boolean, channelId = 'channel-1') {
     const has = jest.fn().mockReturnValue(salesEnabled)
@@ -82,5 +85,14 @@ describe('catalog product offer channel labels', () => {
     expect(payload.items[0].channelIds).toEqual([])
     expect(has).not.toHaveBeenCalled()
     expect(mockFindWithDecryption.mock.calls.some(([, entity]) => entity === SalesChannel)).toBe(false)
+  })
+
+  it('follows the module registry over entity metadata when the registry is bootstrapped', async () => {
+    jest.spyOn(enabledModulesRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    const isModuleEnabled = jest.spyOn(enabledModulesRegistry, 'isModuleEnabled').mockReturnValue(true)
+    const { payload, has } = await listProducts(true)
+    expect(isModuleEnabled).toHaveBeenCalledWith('sales')
+    expect(has).not.toHaveBeenCalled()
+    expect(payload.items[0].offers).toEqual([expect.objectContaining({ channelName: 'Web store', channelCode: 'web' })])
   })
 })
