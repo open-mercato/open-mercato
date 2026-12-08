@@ -30,7 +30,7 @@ function createMockDb(rows: unknown[] = []) {
     execute: jest.fn().mockResolvedValue(rows),
   }
   const db = { selectFrom: jest.fn(() => builder) }
-  return { db, wheres, havings }
+  return { db, builder, wheres, havings }
 }
 
 const hashPredicate = (wheres: RecordedWhere[]) =>
@@ -53,11 +53,15 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
   })
 
   it('sends a single full-word hash for a one-word query', async () => {
-    const { db, wheres, havings } = createMockDb()
+    const { db, builder, wheres, havings } = createMockDb()
 
     await new TokenSearchStrategy(db as never).search('Lina', { tenantId: 'tenant-1' })
 
     expect(hashPredicate(wheres)).toEqual([hashToken('lina', config)])
+    expect(builder.groupBy).toHaveBeenCalledWith(['entity_type', 'entity_id', 'organization_id'])
+    expect((builder.orderBy as jest.Mock).mock.calls).toEqual([
+      ['entity_type'], ['entity_id'], ['organization_id'],
+    ])
     expect(tokenizeText('Lina', config).hashes.length).toBeGreaterThan(1)
     expect(havings).toEqual([])
   })

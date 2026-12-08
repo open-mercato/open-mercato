@@ -141,6 +141,8 @@ export class TokenSearchStrategy implements SearchStrategy {
     const { hashes } = tokenizeQuery(query, config, { maxTerms: resolveSearchMaxQueryTerms(config) })
     if (hashes.length === 0) return []
 
+    const singleHash = hashes.length === 1
+    const matchCount = singleHash ? sql<string>`1::bigint` : sql<string>`count(distinct token_hash)`
     const minMatches = Math.min(hashes.length, Math.max(1, Math.ceil(hashes.length * this.minMatchRatio)))
     const limit = options.limit ?? this.defaultLimit
 
@@ -165,7 +167,7 @@ export class TokenSearchStrategy implements SearchStrategy {
         'entity_type' as any,
         'entity_id' as any,
         'organization_id' as any,
-        sql<string>`count(distinct token_hash)`.as('match_count'),
+        matchCount.as('match_count'),
       ])
       .where('token_hash' as any, 'in', hashes)
       .where(buildQueryIndexSearchScopePredicate(scope, { entityTypeRef: 'search_tokens.entity_type', recordIdRef: 'search_tokens.entity_id', organizationIdRef: 'search_tokens.organization_id' }, options.tenantId))
@@ -179,7 +181,11 @@ export class TokenSearchStrategy implements SearchStrategy {
           ]),
         ])))
       .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
-      .orderBy(sql`count(distinct token_hash) desc`)
+
+    // With one hash, every group has the same score. The group-key order lets PostgreSQL
+    // stop after reading enough groups for this page.
+    if (!singleHash) queryBuilder = queryBuilder.orderBy(matchCount, 'desc')
+    queryBuilder = queryBuilder
       .orderBy('entity_type')
       .orderBy('entity_id')
       .orderBy('organization_id')
