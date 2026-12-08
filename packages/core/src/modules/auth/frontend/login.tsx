@@ -1,5 +1,5 @@
 "use client"
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/auth/extension-points'
 import type { ReactNode } from 'react'
 import Image from 'next/image'
@@ -121,6 +121,8 @@ function emitLoginResponseEvent(detail: LoginResponseEventDetail) {
   window.dispatchEvent(new CustomEvent('om:auth:login-response', { detail }))
 }
 
+type DemoAccount = { role: string; email: string; password: string }
+
 export default function LoginPage() {
   const t = useT()
   const translate = useCallback(
@@ -152,6 +154,8 @@ export default function LoginPage() {
   const [tenantName, setTenantName] = useState<string | null>(null)
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
   const LoginFormSection = useRegisteredComponent<LoginFormSectionProps>(
     'section:auth.login.form',
@@ -164,6 +168,35 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (hasPendingMfaChallenge) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await apiCall<{ accounts?: DemoAccount[] }>('/api/auth/demo-accounts', { cache: 'no-store' })
+        const list = res.result?.accounts
+        const accounts = Array.isArray(list) ? list : []
+        if (!cancelled) setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+      } catch {
+        if (!cancelled) setDemoAccounts([])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const fillDemoAccount = useCallback((account: DemoAccount) => {
+    const form = formRef.current
+    if (!form) return
+    const emailField = form.elements.namedItem('email')
+    const passwordField = form.elements.namedItem('password')
+    if (emailField instanceof HTMLInputElement) emailField.value = account.email
+    if (passwordField instanceof HTMLInputElement) passwordField.value = account.password
+    setEmail(account.email)
+    setError(null)
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus()
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
     const hasAclChallenge = requiredFeatures.length > 0 || requiredRoles.length > 0
     void (async () => {
@@ -421,7 +454,7 @@ export default function LoginPage() {
         </CardHeader>
         <CardContent>
           <LoginFormSection>
-            <form className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
+            <form ref={formRef} className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
               {submittedTenantId ? (
                 <input type="hidden" name="tenantId" value={submittedTenantId} />
               ) : null}
@@ -527,6 +560,30 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
+          {demoAccounts.length > 0 && !authOverride?.hidePassword ? (
+            <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
+                  {translate('auth.login.demoAccounts.title', 'Demo accounts')}
+                </h2>
+                <span className="text-xs text-muted-foreground">
+                  {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: demoAccounts[0].password })}
+                </span>
+              </div>
+              {demoAccounts.map((account) => (
+                <button
+                  key={account.email}
+                  type="button"
+                  className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => fillDemoAccount(account)}
+                  aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
+                >
+                  <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
+                  <span className="truncate text-xs text-muted-foreground">{account.email}</span>
+                </button>
+              ))}
+            </section>
+          ) : null}
         </CardContent>
       </Card>
     </div>
