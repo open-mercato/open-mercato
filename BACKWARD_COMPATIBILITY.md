@@ -547,23 +547,23 @@ STABLE `GET /api/workflows/work-inbox` adds optional `meta.sourceIssues` and pag
 
 ## #10684 (2026-12-02)
 
-STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#sso-domain-ownership-10684).
+STABLE SSO: initiate needs HRD `handoff`, HRD and activation need a verified domain, `SsoService.initiateLogin` needs a binding. Bridge: `OM_SSO_LEGACY_INITIATION` (off, one minor). Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#enterprise-sso-email-domains-require-dns-ownership-proof-10684).
 
 ## #10599 (2026-12-02)
 
-STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#instigator-audit-10599).
+STABLE instigator audit route: 403 for others' chains without `audit_logs.view_tenant`. Bridge leaks. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#instigator-audit-chain-is-self-only-without-audit_logsview_tenant-10599).
 
 ## #10604 (2026-12-02)
 
-STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#security-scope-precedence-10604).
+STABLE security: tenant-wide enforcement/sudo writes 403 for org-restricted admins; narrower scopes only tighten; ADDITIVE-ONLY scope fields. Bridge escalates. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#mfa-enforcement-and-sudo-precedence-narrower-scopes-can-only-tighten-10604).
 
 ## #10605 (2026-12-02)
 
-STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#agent-auto-approval-risk-10605).
+STABLE `actionRisk` only raises; ADDITIVE-ONLY server `risk` tiers, undeclared = `high`. Bridge trusts agents. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#agent-auto-approval-reads-action-risk-from-the-server-not-the-agent-10605).
 
 ## #7530 (2026-12-02)
 
-ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#sso-local-mfa-7530).
+ADDITIVE-ONLY `handleOidcCallback` `options` and `mfaChallenge` result; STABLE callback sends enrolled users to MFA. No bridge. Named waiver pending. [Guide](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#enterprise-sso-logins-now-complete-local-mfa-7530).
 
 ## #10609 (2026-12-02)
 
@@ -595,7 +595,7 @@ STABLE staff/ACL writes cap target grants. Bridging permits unauthorized writes.
 
 ## Profile email change notice and passwordless policy (2026-12-02, #8678)
 
-STABLE `PUT /api/auth/profile`: an email or password change by an account without a local password returns 403 (was 400); a committed email change notifies the old address. Shapes and URLs unchanged. [Migration](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#profile-email-change-notice-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
+STABLE `PUT /api/auth/profile`: an email or password change by an account without a local password returns 403 (was 400); a committed email change notifies the old address. Shapes and URLs unchanged. [Migration](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#profile-email-changes-notify-the-previous-address-8678) · [Spec](.ai/specs/2026-11-04-profile-email-step-up.md#migration--backward-compatibility). Named waiver pending.
 
 ## 2026-11-05 — #8760
 

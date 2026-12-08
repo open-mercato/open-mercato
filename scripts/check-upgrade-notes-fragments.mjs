@@ -172,13 +172,30 @@ function resolveCiBase(root, explicitBase) {
   }
 }
 
-function isTrustedReleaseContext(explicitAllow) {
+function isTrustedReleaseContext(root, base, explicitAllow) {
   if (explicitAllow) return true
-  const actor = process.env.GITHUB_ACTOR ?? ''
-  if (TRUSTED_RELEASE_ACTORS.has(actor)) return true
-  const baseRef = process.env.GITHUB_BASE_REF ?? ''
-  if (baseRef.startsWith('release/v')) return true
-  return false
+  if (process.env.GITHUB_EVENT_NAME !== 'pull_request' || !process.env.GITHUB_EVENT_PATH) return false
+  const { pull_request: pullRequest } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
+  if (!pullRequest) return false
+
+  const author = pullRequest.user?.login
+  if (pullRequest.user?.type === 'Bot' && TRUSTED_RELEASE_ACTORS.has(author)) return true
+  const repository = pullRequest.base?.repo?.full_name
+  if (!repository || pullRequest.head?.repo?.full_name !== repository) return false
+  if (pullRequest.base.ref.startsWith('release/v')) return true
+  if (
+    pullRequest.base.ref !== 'main' ||
+    pullRequest.user?.type !== 'User' ||
+    typeof author !== 'string' ||
+    !/^release\/prepare-v\d+\.\d+\.0$/.test(pullRequest.head.ref)
+  ) return false
+
+  const policyPath = `${base}:.github/core-team.json`
+  const policy = execFileSync('git', ['show', policyPath], { cwd: root, encoding: 'utf8' })
+  const { logins } = JSON.parse(policy)
+  return Array.isArray(logins) && logins.some(
+    (login) => typeof login === 'string' && login.toLowerCase() === author.toLowerCase(),
+  )
 }
 
 export function run(argv = process.argv.slice(2)) {
@@ -187,7 +204,7 @@ export function run(argv = process.argv.slice(2)) {
 
   const base = resolveCiBase(options.root, options.base)
   if (base) {
-    const allowRelease = isTrustedReleaseContext(options.allowRelease)
+    const allowRelease = isTrustedReleaseContext(options.root, base, options.allowRelease)
     errors.push(...checkDiff(options.root, base, options.head, allowRelease))
   }
 

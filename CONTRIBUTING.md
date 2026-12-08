@@ -263,6 +263,8 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
    - the companion skill `om-auto-upgrade-0.9.0-to-0.10.0` in `.ai/skills/` and, byte-identical, in `packages/create-app/agentic/shared/ai/skills/`, registered under `migration` in both `tiers.json` files;
    - optionally a leading `# Unreleased` section in `CHANGELOG.md`; the cut hands it to the new line. Without it, the minor ships with generated notes.
 
+   Open the preparation PR to `main` from the same repository on `release/prepare-v<version>` using a login listed in `.github/core-team.json` on `main` or the trusted release automation. Update links to any consumed fragments in that PR so they point to the assembled archive.
+
    Release refuses to tag a minor without the window and both skill files. Anything added after the cut reaches the line through a backport.
 2. **Rehearse the cut.** Actions → **Release cut** → from `main` → tick `dry_run`. The summary names the new line (`release/v0.10.x`) and the version `main` moves to (`0.11.0`).
 3. **Cut.** Run **Release cut** without `dry_run`. It creates `release/v0.10.x` and opens `chore(release): open 0.11.0 on main`.

@@ -63,8 +63,8 @@ Every line of the current 8,537-line `UPGRADE_NOTES.md` is accounted for:
 1. **`om-auto-update-changelog` (`.ai/skills/om-auto-update-changelog/SKILL.md`):**
    - Collects all files in `upgrade-notes/unreleased/` (excluding `.gitkeep` if any).
    - If non-empty: compiles them into `upgrade-notes/versions/<from>-to-<version>.md` with heading `## <from> → <version> (<date>)` (or `(unreleased)` when drafting ahead of `release-cut.yml`, stamped to `(<date>)` by `release-line.mts`), demoting fragment headings (`##` → `###`), grouping multi-phase entries where appropriate.
-   - Updates the version table in root `UPGRADE_NOTES.md`, generates/verifies `om-auto-upgrade-<from>-to-<version>` from `upgrade-notes/versions/<from>-to-<version>.md`, and deletes consumed files from `upgrade-notes/unreleased/`.
-   - Expanded PR allow-list explicitly permits creating/updating `upgrade-notes/versions/**`, updating `UPGRADE_NOTES.md`, and **deleting** `upgrade-notes/unreleased/**`.
+   - Updates the version table in root `UPGRADE_NOTES.md`, generates/verifies `om-auto-upgrade-<from>-to-<version>` from `upgrade-notes/versions/<from>-to-<version>.md`, redirects links to consumed fragments to their entries in the archive, and deletes consumed files from `upgrade-notes/unreleased/`.
+   - Expanded PR allow-list explicitly permits creating/updating `upgrade-notes/versions/**`, updating `UPGRADE_NOTES.md`, deleting consumed files under `upgrade-notes/unreleased/**`, and updating links to the consumed fragments in their existing documents.
 2. **`scripts/release-line.mts` & `scripts/lib/release-line.mts`:**
    - `stampMinorUpgradeWindow(version, tags, date)` (used by `prepare`) and `announce()` (lines `469–476`, reading/updating `trunkSha` on `main`) operate on `upgrade-notes/versions/${from}-to-${version}.md` instead of monolithic `UPGRADE_NOTES.md`.
    - `cut --at green/YYYY-MM-DD` cuts from the green commit's tree as-is; any `upgrade-notes/versions/<from>-to-<version>.md` and companion skill must already be present on `main` at that commit (matching existing `CONTRIBUTING.md` release-cut rules).
@@ -77,7 +77,7 @@ Every line of the current 8,537-line `UPGRADE_NOTES.md` is accounted for:
 
 - **CI PR guard (`scripts/check-upgrade-notes-fragments.mjs` + `scripts/__tests__/check-upgrade-notes-fragments.test.mjs`):**
   - Wired into `.github/workflows/ci.yml` (on `pull_request`).
-  - **Rejects** direct PR edits to `UPGRADE_NOTES.md`, `upgrade-notes/versions/**`, and `upgrade-notes/compatibility-records/0000-legacy-records.md` unless the PR is a trusted release automation PR (verified by trusted actor/bot such as `open-mercato-assistant[bot]` or `release/v*` base branch — **never** by spoofable PR title or diff contents).
+  - **Rejects** direct PR edits to `UPGRADE_NOTES.md`, `upgrade-notes/versions/**`, and `upgrade-notes/compatibility-records/0000-legacy-records.md` unless the PR author is trusted release automation, the PR targets a release line from the same repository, or a core maintainer listed on the base commit opens the PR to `main` from a same-repository `release/prepare-v<version>` branch. Pull request titles and diff contents do not grant the exemption.
   - **Validates** any added/modified files in `upgrade-notes/unreleased/*.md` (filename matches `^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$` or `^0000-bootstrap-`, valid optional YAML frontmatter, at least one `## ` heading and non-empty body) and `upgrade-notes/compatibility-records/*.md` (valid filename and `## ` heading).
 - **CI scope (`scripts/__tests__/resolve-ci-scope.test.ts`):** Ensure `upgrade-notes/**` stays in the `code` / scripts-tested lane (not `docsOnly`) so `test:scripts` and the fragment guard always run when `upgrade-notes/` changes.
 - **Full link & skill audit:**

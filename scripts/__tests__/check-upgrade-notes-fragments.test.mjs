@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { checkDiff, parseArgs, validateFragmentDirectory } from '../check-upgrade-notes-fragments.mjs'
 
 function makeTempRepo({ withVersionsLayout = true } = {}) {
@@ -137,4 +138,53 @@ test('checkDiff allows the initial bootstrap PR when base lacks upgrade-notes/ve
 test('parseArgs rejects missing option values', () => {
   assert.throws(() => parseArgs(['--base']), /Missing value for --base/)
   assert.throws(() => parseArgs(['--root', '--allow-release']), /Missing value for --root/)
+})
+
+test('CI recognizes a minor preparation PR by its author and policy on the base commit', () => {
+  const { root, git } = makeTempRepo()
+  try {
+    fs.mkdirSync(path.join(root, '.github'))
+    const policyFile = path.join(root, '.github', 'core-team.json')
+    fs.writeFileSync(policyFile, JSON.stringify({ logins: ['Maintainer'] }))
+    git('add', '.')
+    git('commit', '-qm', 'base policy')
+    fs.writeFileSync(policyFile, JSON.stringify({ logins: ['Contributor'] }))
+    fs.appendFileSync(path.join(root, 'UPGRADE_NOTES.md'), '\nUpdated release index.\n')
+    git('add', '.')
+    git('commit', '-qm', 'prepare release')
+
+    const eventPath = path.join(root, 'event.json')
+    const event = {
+      pull_request: {
+        user: { login: 'maintainer', type: 'User' },
+        base: { ref: 'main', repo: { full_name: 'example/project' } },
+        head: { ref: 'release/prepare-v0.11.0', repo: { full_name: 'example/project' } },
+      },
+    }
+    const script = new URL('../check-upgrade-notes-fragments.mjs', import.meta.url)
+    const runCI = () => {
+      fs.writeFileSync(eventPath, JSON.stringify(event))
+      return spawnSync(process.execPath, [fileURLToPath(script), '--root', root, '--base', 'HEAD^1'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_ACTOR: 'maintainer',
+        },
+      })
+    }
+
+    assert.equal(runCI().status, 0)
+    event.pull_request.head.ref = 'feature/regular-work'
+    assert.match(runCI().stderr, /direct edits are disallowed/)
+    event.pull_request.head.ref = 'release/prepare-v0.11.0'
+    event.pull_request.user.login = 'contributor'
+    assert.match(runCI().stderr, /direct edits are disallowed/)
+    event.pull_request.user.login = 'maintainer'
+    event.pull_request.head.repo.full_name = 'fork/project'
+    assert.match(runCI().stderr, /direct edits are disallowed/)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+  }
 })
