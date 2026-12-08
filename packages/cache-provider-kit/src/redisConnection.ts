@@ -59,11 +59,13 @@ export function getRedisUrlOrThrow(prefix?: string): string {
 
 export const REDIS_KEY_PREFIX_ENV = 'REDIS_KEY_PREFIX'
 
+export type RedisKeyPrefixEnv = Record<string, string | undefined>
+
 const REDIS_KEY_PREFIX_PATTERN = /^[A-Za-z0-9{](?:[A-Za-z0-9._:{}-]{0,62}[A-Za-z0-9}])?$/
 
 type ResolvedRedisKeyPrefix = { raw: string | undefined; prefix: string | null }
 
-const resolvedRedisKeyPrefixes = new WeakMap<NodeJS.ProcessEnv, ResolvedRedisKeyPrefix>()
+const resolvedRedisKeyPrefixes = new WeakMap<RedisKeyPrefixEnv, ResolvedRedisKeyPrefix>()
 
 function normalizeRedisKeyPrefix(raw: string | undefined): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : ''
@@ -85,7 +87,7 @@ function normalizeRedisKeyPrefix(raw: string | undefined): string | null {
  * The value is used verbatim (one trailing `:` stripped); Redis Cluster users add
  * hash-tag braces themselves, e.g. `{om-prod}`. Invalid values throw.
  */
-export function getRedisKeyPrefix(env: NodeJS.ProcessEnv = process.env): string | null {
+export function getRedisKeyPrefix(env: RedisKeyPrefixEnv = process.env): string | null {
   const raw = env[REDIS_KEY_PREFIX_ENV]
   const cached = resolvedRedisKeyPrefixes.get(env)
   if (cached && cached.raw === raw) return cached.prefix
@@ -95,7 +97,7 @@ export function getRedisKeyPrefix(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /** `${REDIS_KEY_PREFIX}:${key}` when the prefix is set, otherwise `key` unchanged. */
-export function prefixRedisKey(key: string, env: NodeJS.ProcessEnv = process.env): string {
+export function prefixRedisKey(key: string, env: RedisKeyPrefixEnv = process.env): string {
   const prefix = getRedisKeyPrefix(env)
   return prefix ? `${prefix}:${key}` : key
 }
