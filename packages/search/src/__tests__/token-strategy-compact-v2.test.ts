@@ -352,4 +352,69 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     expect(unionQuery!.sql.toLowerCase()).toContain('inner join "customer_people" as p')
     expect(unionQuery!.sql.toLowerCase()).toContain('"p"."entity_id"::text = st.entity_id')
   })
+
+  it('M6: delete() omits organization_id predicate so org-scoped tokens are removed in compact_v2 and legacy_v1', async () => {
+    const recordId = '00000000-0000-4000-8000-000000000042'
+    const tenantId = '00000000-0000-4000-8000-000000000099'
+
+    const compact = createCapturingDb((sqlText) => {
+      if (sqlText.includes('search_token_entity_types')) {
+        return [{ id: 2, name: 'customers:customer_person_profile' }]
+      }
+      return []
+    })
+    await new TokenSearchStrategy(compact.db).delete('customers:customer_person_profile', recordId, tenantId)
+    const compactDel = compact.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(compactDel).toBeDefined()
+    expect(compactDel!.sql.toLowerCase()).not.toContain('organization_id')
+    expect(compactDel!.sql.toLowerCase()).toContain('"tenant_id" =')
+    expect(compactDel!.parameters).toEqual([2, recordId, tenantId])
+
+    clearSearchTokenDictionaryCache()
+    setSearchTokenStorageModeForTests('legacy_v1')
+    const legacy = createCapturingDb(() => [])
+    await new TokenSearchStrategy(legacy.db).delete('customers:customer_person_profile', recordId, tenantId)
+    const legacyDel = legacy.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(legacyDel).toBeDefined()
+    expect(legacyDel!.sql.toLowerCase()).not.toContain('organization_id')
+    expect(legacyDel!.sql.toLowerCase()).toContain('"tenant_id" =')
+    expect(legacyDel!.parameters).toEqual(['customers:customer_person_profile', recordId, tenantId])
+  })
+
+  it('M6: bulkIndex() scopes compact_v2 deletes and compares to doc fields so l10n:* tokens are preserved', async () => {
+    const recordId = '00000000-0000-4000-8000-000000000055'
+    const tenantId = '00000000-0000-4000-8000-000000000099'
+    const orgId = '00000000-0000-4000-8000-0000000000aa'
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [{ id: 2, name: 'customers:customer_person_profile' }]
+      }
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [{ id: 7, name: 'first_name' }]
+      }
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db)
+    await strategy.bulkIndex([
+      {
+        entityId: 'customers:customer_person_profile',
+        recordId,
+        tenantId,
+        organizationId: orgId,
+        fields: { first_name: 'Ada' },
+      },
+    ])
+
+    const countQuery = executed.find((q) => q.sql.toLowerCase().includes('count(*)') && q.sql.includes('"search_tokens"'))
+    expect(countQuery).toBeDefined()
+    expect(countQuery!.sql.toLowerCase()).toContain('"field" in')
+    expect(countQuery!.parameters).toContain(7)
+
+    const deleteQuery = executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(deleteQuery).toBeDefined()
+    expect(deleteQuery!.sql.toLowerCase()).toContain('"field" in')
+    expect(deleteQuery!.parameters).toContain(7)
+  })
 })
