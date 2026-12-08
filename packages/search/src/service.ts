@@ -10,9 +10,15 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
-import { mergeAndRankResults } from './lib/merger'
+import { mergeAndRankResults, searchResultMergeKey } from './lib/merger'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+
+function preferFullTokenMatches(results: SearchResult[]): SearchResult[] {
+  const kept = new Set(preferFullMatches(results.filter((result) => result.source === 'tokens')))
+  return results.filter((result) => result.source !== 'tokens' || kept.has(result))
+}
 
 /**
  * Default merge configuration.
@@ -237,7 +243,13 @@ export class SearchService {
         return [{ ...result, organizationId: null }]
       })
     const merged = mergeAndRankResults(scoped, this.mergeConfig)
-    const visible = await this.filterResultsByVisibility(merged, options)
+    const readable = await this.filterResultsByVisibility(merged, options)
+    const readableKeys = new Set(readable.map(searchResultMergeKey))
+    const readableRows = scoped.filter((result) => readableKeys.has(searchResultMergeKey(result)))
+    const preferredRows = preferFullTokenMatches(readableRows)
+    const visible = preferredRows.length === readableRows.length
+      ? readable
+      : mergeAndRankResults(preferredRows, this.mergeConfig)
 
     const pageSize = options.limit
     if (

@@ -126,14 +126,15 @@ describeWithPostgres('tenant creation on a Vault-only instance during a Vault ou
     }
   }, 60_000)
 
-  it('with the env fallback key and Vault down, creates the tenant on the derived key without a Vault key', async () => {
+  it('with the env fallback key and Vault down, refuses with 503 and writes no tenant row (Phase 3: no derived write key)', async () => {
     vault?.setMode('5xx')
     process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'tenant-create-fallback-secret'
     try {
-      await createTenant('Fallback tenant during outage')
+      const before = await tenantNames()
 
-      const tenantId = await tenantIdNamed('Fallback tenant during outage')
-      expect(vault?.keyFor(tenantId)).toBeNull()
+      await expect(createTenant('Fallback tenant during outage')).rejects.toMatchObject({ status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } })
+
+      expect(await tenantNames()).toEqual(before)
     } finally {
       delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
       vault?.setMode('up')

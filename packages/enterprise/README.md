@@ -46,7 +46,7 @@ Three tiers scale the level of service with company size. Every tier includes th
 |---|---|---|---|
 | Company revenue band | below $25M | $25M–$250M | above $250M |
 | [Enterprise Security Bundle](#enterprise-security-bundle), including MFA, SSO, record locking, and PostgreSQL row-level security (RLS) | Included | Included | Included |
-| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore, safe (protected) key rotation, maintenance mode, and Database Usage | Included | Included | Included |
+| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore (CLI and admin panel), safe (protected) key rotation, maintenance mode, Database Usage, and Data Exit Kit | Included | Included | Included |
 | [Enterprise AI Toolkit](#enterprise-ai-toolkit) | Included | Included | Included |
 | Unlimited users & servers (per project / monorepo) | Included | Included | Included |
 | Project sandboxes — *time-limited offer* (dev/staging + prod env, CI/CD, AI SDLC pipeline, 7-day restore) | 1 active project | 3 active projects | 10 active projects |
@@ -99,15 +99,16 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 ### Enterprise Maintenance and Deployment Toolkit
 
 - **Maintenance Mode** — Schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. [Maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx)
-- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups encrypted by default, verify archive integrity, and restore or run recovery exercises into an isolated database with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
+- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups encrypted by default from the **Settings → System → Backups** admin panel or standalone CLI, configure recurring schedules with retention cleanup, follow live per-entity progress, inspect non-secret archive destination and encryption custody status, verify archive integrity offline, resume interrupted runs, and restore or run recovery exercises into an isolated database with retained application keys (restore remains CLI-only). [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx) · [Admin-panel backups](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx#admin-panel-backups-schedule-and-run-now)
 - **Protected (Safe) Key Rotation and Data Verification** — Safely rotate tenant encryption keys offline between environment-derived keys and Vault KV v2, or replace keys within either provider, for one or an explicitly selected all-tenant scope. The command creates and verifies an encrypted backup before rewriting data and independently compares persisted data against the original baseline afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
 - **Database Usage** — See installation-wide PostgreSQL storage and estimated live rows by module. Installation superadmins can inspect table details and read-only retention guidance. [Database Usage guide](../../apps/docs/docs/enterprise/database-usage.mdx)
+- **Data Exit Kit** — Export all data of one organization or a whole tenant — every module's records as JSON Lines plus stored attachment files — into standalone size-capped ZIP archives from the backend or CLI, with dry-run estimates, progress tracking, cancel/resume, encrypted or decrypted (plain) mode, automatic secret redaction, and time-limited audited downloads. [Data exit guide](../../apps/docs/docs/enterprise/data-exit.mdx)
 - **Edition and version visibility** — See the Enterprise edition and running application version in System Status when verifying a deployment or troubleshooting an environment.
 
 Backup, restore, and protected key rotation use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`,
 `OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and `OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED=true` to run the
 protected commands. Keep recovery artifacts and keys in operator-controlled storage.
-Maintenance mode uses the Enterprise `maintenance` module and needs only `OM_ENABLE_ENTERPRISE_MODULES`.
+Maintenance mode (`maintenance`), Database Usage (`database_usage`), and Data Exit Kit (`data_exit`) are enabled by default when `OM_ENABLE_ENTERPRISE_MODULES=true` (set `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT=false` and re-run `yarn generate` to disable `data_exit`).
 
 ### Enterprise AI Toolkit
 
