@@ -73,8 +73,8 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 2: OSS Opt-In OpenBao Driver
 
-- [ ] 2.1 Implement @open-mercato/kms-driver-openbao package with Transit + KV v2 CAS and tests
-- [ ] 2.2 Add OpenBao Testcontainers QA runner, Compose examples, and live container verification
+- [x] 2.1 Implement @open-mercato/kms-driver-openbao package with Transit + KV v2 CAS and tests — 5522e109d1
+- [x] 2.2 Add OpenBao Testcontainers QA runner, Compose examples, and live container verification — f39772bc76
 
 ### Phase 3: Enterprise encryption_keys Module & Shared Cloud Envelope Runtime
 
