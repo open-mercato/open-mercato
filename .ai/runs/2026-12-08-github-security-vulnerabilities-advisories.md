@@ -49,6 +49,8 @@ Resolve all open GitHub Dependabot vulnerability alerts (`websocket-driver`, `do
 
 ## Progress
 
+PR: #11942
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Dependency Vulnerability Remediation
@@ -68,4 +70,4 @@ Resolve all open GitHub Dependabot vulnerability alerts (`websocket-driver`, `do
 ### Phase 4: Regression Tests & Full Validation Gate
 
 - [x] 4.1 Add unit tests for attachment parent-entity authorization, `sync_excel` resolver, AI tools, and REST routes — 213f8fd3dc
-- [ ] 4.2 Run full validation gate and self-review
+- [x] 4.2 Run full validation gate and self-review — verified via local build/generate/i18n/typecheck/unit tests + CI fixes
