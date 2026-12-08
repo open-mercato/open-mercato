@@ -213,6 +213,8 @@ export async function evaluateAttachmentAccess(input: {
     })
     const parentDecision = await evaluateAttachmentParentEntityAccess({
       entityId: primaryEntityId,
+      recordId: attachment.recordId,
+      container: context.container,
       action: mapAttachmentActionToParentAction(action),
       subject,
       em: resolvedEm,

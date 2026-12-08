@@ -3,7 +3,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import type { AwilixContainer } from 'awilix'
 import { buildAttachmentAccessAuth } from './access-rows'
-import { authorizeAttachmentParentEntityRequest } from './parent-entity-access'
+import { attachmentParentCacheRecordId, authorizeAttachmentParentEntityRequest } from './parent-entity-access'
 
 type AttachmentCandidate = {
   id: string
@@ -87,13 +87,15 @@ export async function filterAiToolAttachments<Row extends AttachmentCandidate>(
     const authorizedItems: Array<Omit<DescribeScopedAttachmentInput, 'auth'>> = []
     for (const item of items) {
       const entityId = item.expectedOwner.entityId
-      const cacheKey = `${organizationId}\u0000${entityId}`
+      const { recordId } = item.expectedOwner
+      const cacheKey = JSON.stringify([organizationId, entityId, attachmentParentCacheRecordId(entityId, recordId)])
       let allowed = parentDecisionCache.get(cacheKey)
       if (!allowed) {
         allowed = authorizeAttachmentParentEntityRequest({
           container: ctx.container,
           auth,
           entityId,
+          recordId,
           action: 'view',
           tenantId: scope.tenantId,
           organizationId,

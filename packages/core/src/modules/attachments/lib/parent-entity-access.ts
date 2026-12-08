@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveEntityAclRequirement } from '@open-mercato/core/modules/entities/lib/entityAcl'
 import { classifyRecordsEntity } from '@open-mercato/core/modules/entities/lib/entityClassification'
@@ -54,16 +56,6 @@ const ATTACHMENT_PARENT_ENTITY_OVERRIDES: Record<string, AttachmentParentEntityR
     view: ['directory.organizations.view'],
     manage: ['directory.organizations.manage'],
   },
-  'customers:customer_entity': {
-    view: ['customers.people.view', 'customers.companies.view'],
-    manage: ['customers.people.manage', 'customers.companies.manage'],
-    matchAny: true,
-  },
-  'sales:sales_note': {
-    view: ['sales.orders.view', 'sales.quotes.view', 'sales.invoices.manage', 'sales.credit_memos.manage'],
-    manage: ['sales.orders.manage', 'sales.quotes.manage', 'sales.invoices.manage', 'sales.credit_memos.manage'],
-    matchAny: true,
-  },
   'sync_excel:upload': {
     view: ['sync_excel.view'],
     manage: ['sync_excel.run'],
@@ -93,6 +85,21 @@ const ATTACHMENT_PARENT_ENTITY_OVERRIDES: Record<string, AttachmentParentEntityR
     view: ['ai_assistant.view'],
     manage: ['ai_assistant.view'],
   },
+}
+
+export type AttachmentParentFeatureReader = (
+  em: EntityManager,
+  scope: { recordId: string; tenantId: string; organizationId: string },
+  action: AttachmentParentEntityAction,
+) => Promise<string | null>
+
+const POLYMORPHIC_PARENT_READERS = new Map([
+  ['customers:customer_entity', 'attachmentParentFeature.customers'],
+  ['sales:sales_note', 'attachmentParentFeature.sales'],
+])
+
+export function attachmentParentCacheRecordId(entityId: string, recordId: string | null | undefined) {
+  return POLYMORPHIC_PARENT_READERS.has(entityId.trim()) ? recordId : null
 }
 
 export function mapAttachmentActionToParentAction(
@@ -136,9 +143,11 @@ function hasDedicatedOwnerResolver(entityId: string): boolean {
 
 export async function evaluateAttachmentParentEntityAccess(input: {
   entityId: string
+  recordId?: string | null
   action: AttachmentParentEntityAction
   subject: Pick<AttachmentAccessSubject, 'userFeatures' | 'isSuperAdmin' | 'tenantId' | 'organizationId'>
   em?: EntityManager | null
+  container?: Pick<AwilixContainer, 'resolve'>
   hasDedicatedResolver?: boolean
   cache?: Map<string, Promise<AttachmentParentEntityAccessResult>>
 }): Promise<AttachmentParentEntityAccessResult> {
@@ -151,6 +160,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
 
   const cacheKey = JSON.stringify([
     normalizedEntityId,
+    attachmentParentCacheRecordId(normalizedEntityId, input.recordId),
     input.action,
     input.subject.isSuperAdmin,
     input.subject.tenantId,
@@ -162,6 +172,25 @@ export async function evaluateAttachmentParentEntityAccess(input: {
   if (cached) return cached
 
   const evaluate = async (): Promise<AttachmentParentEntityAccessResult> => {
+    const readerKey = POLYMORPHIC_PARENT_READERS.get(normalizedEntityId)
+    if (readerKey) {
+      const { recordId, em, container } = input
+      const { tenantId, organizationId } = input.subject
+      if (recordId && tenantId && organizationId && em && container) {
+        try {
+          const reader = tryResolve<AttachmentParentFeatureReader>(container, readerKey)
+          const feature = await reader?.(em, { recordId, tenantId, organizationId }, input.action)
+          if (feature && authorizeFeatures([feature], {
+            grantedFeatures: input.subject.userFeatures,
+            unrestricted: input.subject.isSuperAdmin,
+          })) return { ok: true, via: 'entity_acl' }
+        } catch (error) {
+          getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_feature_failed' })
+        }
+      }
+      return { ok: false, status: 403, reason: 'parent_entity_access_denied' }
+    }
+
     const override = ATTACHMENT_PARENT_ENTITY_OVERRIDES[normalizedEntityId]
     if (override) {
       return checkRuleFeatures(override, input.action, input.subject)
@@ -235,6 +264,7 @@ export async function authorizeAttachmentParentEntityRequest(input: {
   em?: EntityManager | null
   auth: AuthContext | null | undefined
   entityId: string
+  recordId?: string | null
   action: AttachmentParentEntityAction
   tenantId?: string | null
   organizationId?: string | null
@@ -294,6 +324,8 @@ export async function authorizeAttachmentParentEntityRequest(input: {
 
   return evaluateAttachmentParentEntityAccess({
     entityId: input.entityId,
+    recordId: input.recordId,
+    container: input.container,
     action: input.action,
     subject: {
       tenantId: scope.tenantId,

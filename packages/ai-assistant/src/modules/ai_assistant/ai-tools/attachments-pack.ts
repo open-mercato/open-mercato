@@ -244,6 +244,7 @@ const transferRecordAttachmentsTool = defineAiTool({
           em: transaction,
           auth,
           entityId: input.fromEntityType,
+          recordId: input.fromRecordId,
           action: 'manage',
           tenantId: scope.tenantId,
           organizationId,

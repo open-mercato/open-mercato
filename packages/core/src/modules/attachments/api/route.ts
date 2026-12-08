@@ -235,6 +235,7 @@ async function listRecordAttachments(req: Request) {
     em,
     auth: { ...auth, orgId },
     entityId,
+    recordId,
     action: 'view',
     tenantId: auth.tenantId,
     organizationId: orgId,

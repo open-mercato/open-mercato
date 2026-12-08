@@ -614,3 +614,7 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+### 2026-12-08 — Private attachment parent authorization (#11942)
+
+STABLE HTTP and service behavior. Generic private attachment reads, metadata and mutations require the relevant parent permission or a registered owner policy. Generic library, search and service result sets can omit inaccessible rows. The former behavior let attachment permissions alone reach files owned by records the caller could not access. Keeping that behavior through a bridge would preserve the disclosure and unauthorized mutations. See the [client and operator migration](UPGRADE_NOTES.md#private-attachment-parent-authorization-11942) and [attachment access specification](.ai/specs/2026-10-01-attachment-access-resolvers.md#migration--backward-compatibility). The Emergency Security Exception requires named core-team acknowledgment before merge. That acknowledgment is pending.

@@ -188,6 +188,13 @@ Upgrade: run the additive migration, regenerate/build registrations, then synchr
 
 Older binaries ignore the new column and reopen disclosure. Retaining it while rolling forward is safe; dropping policy data is not a supported security rollback. If emergency binary rollback is unavoidable, first block affected host endpoints at the deployment boundary. Coding never applies migrations to a developer database; validation uses an owned disposable database.
 
+### Private parent authorization extension (#11942)
+
+The generic attachment surfaces apply a parent authorization gate in addition to the existing owner resolver and scope checks. This changes STABLE authorization behavior for REST file, image, list, library and mutation paths and the attachment service paths used by search and AI. Private files with unregistered owners may be denied or omitted. Customers and Sales resolve permissions from the concrete scoped customer or sales note, including soft-deletion checks. The Sync Excel owner resolves uploads within the attachment's tenant and organization. The earlier attachment-only access path itself exposed private files and allowed unauthorized mutations, so keeping it as a bridge would preserve the issue. This extension requires its own named core-team acknowledgment, which is pending. [Client and operator migration](../../UPGRADE_NOTES.md#private-attachment-parent-authorization-11942).
+
+The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
+
+
 ## 📝 Risks & Impact Review
 
 | Failure | Severity / mitigation / residual risk |
@@ -268,3 +275,5 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 - 2026-10-01: Independent design review required preserving malformed declared owners during matching, host-isolated resolver cache namespaces, and disclosure of predeployment cache-purge limitations; incorporated before publication.
 
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
+
+- 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.
