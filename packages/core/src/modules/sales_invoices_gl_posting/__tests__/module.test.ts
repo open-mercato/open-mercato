@@ -17,9 +17,9 @@ describe('sales_invoices_gl_posting module skeleton', () => {
     expect([...(roles.admin ?? [])].sort()).toEqual(features.map((feature) => feature.id).sort())
   })
 
-  it('requires the ledger, sales and currencies modules', () => {
+  it('requires the ledger, sales, currencies and configs modules', () => {
     expect(metadata.name).toBe('sales_invoices_gl_posting')
-    expect(metadata.requires).toEqual(['ledger', 'sales', 'currencies'])
+    expect(metadata.requires).toEqual(['ledger', 'sales', 'currencies', 'configs'])
   })
 
   it('seeds nothing', () => {
