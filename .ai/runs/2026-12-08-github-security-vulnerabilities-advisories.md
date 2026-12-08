@@ -53,7 +53,7 @@ Resolve all open GitHub Dependabot vulnerability alerts (`websocket-driver`, `do
 
 ### Phase 1: Dependency Vulnerability Remediation
 
-- [ ] 1.1 Patch `websocket-driver` (0.8.3) and `dompurify` (3.5.0) resolutions and regenerate `yarn.lock`
+- [x] 1.1 Patch `websocket-driver` (0.8.3) and `dompurify` (3.5.0) resolutions and regenerate `yarn.lock` — d3d077dd06
 
 ### Phase 2: Attachment Parent-Entity Authorization (`GHSA-w32x-583w-gx4c`)
 
