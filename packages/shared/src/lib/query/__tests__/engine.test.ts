@@ -2,6 +2,9 @@ import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQue
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
+import { encryptWithAesGcm, generateDek } from '../../encryption/aes'
+import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import { runInOwnedRequestScope } from '../../di/request-scope'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
 import { clearSearchTokenDictionaryCache } from '../../search/dictionary'
@@ -1001,6 +1004,109 @@ describe('BasicQueryEngine (Kysely)', () => {
       page: { page: 3, pageSize: 2 },
     })
     expect(page3.items.map((item: any) => item.display_name)).toEqual(['Eve'])
+  })
+
+  test('preserves encrypted sort order and page boundaries with real decryption in a request scope (#11486)', async () => {
+    const dek = generateDek()
+    const seal = (value: string | null) => (value == null ? null : encryptWithAesGcm(value, dek).value)
+    const fakeDb = createFakeKysely({
+      customer_entities: [
+        { id: '5', tenant_id: 't1', organization_id: 'org1', display_name: seal('Item 10') },
+        { id: '2', tenant_id: 't1', organization_id: 'org1', display_name: seal('alpha') },
+        { id: '1', tenant_id: 't1', organization_id: 'org1', display_name: seal('Alpha') },
+        { id: '6', tenant_id: 't1', organization_id: 'org1', display_name: seal(null) },
+        { id: '4', tenant_id: 't1', organization_id: 'org1', display_name: seal('Item 2') },
+        { id: '3', tenant_id: 't1', organization_id: 'org1', display_name: seal('beta') },
+      ],
+      'information_schema.columns': [
+        { table_name: 'customer_entities', column_name: 'id' },
+        { table_name: 'customer_entities', column_name: 'tenant_id' },
+        { table_name: 'customer_entities', column_name: 'organization_id' },
+        { table_name: 'customer_entities', column_name: 'deleted_at' },
+        { table_name: 'customer_entities', column_name: 'display_name' },
+      ],
+    })
+    const policyEm = {
+      execute: jest.fn(async () => [
+        {
+          entity_id: 'customers:customer_entity',
+          tenant_id: 't1',
+          organization_id: null,
+          fields_json: [{ field: 'display_name' }, { field: 'primary_email' }],
+        },
+      ]),
+    }
+    const encryptionService = new TenantDataEncryptionService(policyEm as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: dek, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any, () => encryptionService)
+
+    const pagesAsc = await runInOwnedRequestScope(async () => {
+      const p1 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 2 },
+      })
+      const p2 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 2, pageSize: 2 },
+      })
+      const p3 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Asc }],
+        page: { page: 3, pageSize: 2 },
+      })
+      return [p1, p2, p3].map((p) => p.items.map((row: any) => ({ id: row.id, display_name: row.display_name })))
+    })
+
+    // Case-insensitive base collation ('Alpha' ties 'alpha' broken by id), numeric ('Item 2' < 'Item 10'), nulls last.
+    expect(pagesAsc).toEqual([
+      [{ id: '1', display_name: 'Alpha' }, { id: '2', display_name: 'alpha' }],
+      [{ id: '3', display_name: 'beta' }, { id: '4', display_name: 'Item 2' }],
+      [{ id: '5', display_name: 'Item 10' }, { id: '6', display_name: null }],
+    ])
+
+    const pagesDesc = await runInOwnedRequestScope(async () => {
+      const p1 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Desc }],
+        page: { page: 1, pageSize: 3 },
+      })
+      const p2 = await engine.query('customers:customer_entity', {
+        tenantId: 't1',
+        organizationId: 'org1',
+        fields: ['id', 'display_name'],
+        sort: [{ field: 'display_name', dir: SortDir.Desc }],
+        page: { page: 2, pageSize: 3 },
+      })
+      return [p1, p2].map((p) => p.items.map((row: any) => ({ id: row.id, display_name: row.display_name })))
+    })
+    // Postgres DESC puts NULLS FIRST; ties still break by id ASC.
+    expect(pagesDesc).toEqual([
+      [
+        { id: '6', display_name: null },
+        { id: '5', display_name: 'Item 10' },
+        { id: '4', display_name: 'Item 2' },
+      ],
+      [
+        { id: '3', display_name: 'beta' },
+        { id: '1', display_name: 'Alpha' },
+        { id: '2', display_name: 'alpha' },
+      ],
+    ])
   })
 
   describe('OM_ENCRYPTED_SORT_MAX_ROWS cap', () => {

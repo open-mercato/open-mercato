@@ -17,6 +17,10 @@
       "types": "./src/lib/availability/index.ts",
       "default": "./dist/lib/availability/index.js"
     },
+    "./lib/backups/storage-driver": {
+      "types": "./src/lib/backups/storage-driver.ts",
+      "default": "./dist/lib/backups/storage-driver.js"
+    },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
       "default": "./dist/lib/openapi/index.js"

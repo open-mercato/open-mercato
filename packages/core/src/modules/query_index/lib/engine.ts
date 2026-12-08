@@ -1879,9 +1879,14 @@ export class HybridQueryEngine implements QueryEngine {
       if (requiresPlaintextSort) {
         // Phase 1: slim id+sort-columns candidate scan, bounded-concurrency decrypt,
         // in-memory sort over the full candidate set, then slice to the page's ids.
+        // Skip unused index/profile LEFT JOINs when no `cf:` sort projects them;
+        // rowset-dependent filters stay confined inside `applyCountShape`'s EXISTS.
         const cap = resolveEncryptedSortMaxRows()
         const phase1Root = db.selectFrom(`${baseTable} as b` as any)
-        let phase1 = await applyQueryShape(phase1Root)
+        const phase1NeedsIndexJoins = cfSortKeys.length > 0
+        let phase1 = phase1NeedsIndexJoins
+          ? await applyQueryShape(phase1Root)
+          : await applyCountShape(phase1Root)
         const scopeFieldNames = [
           hasTenantColumn ? 'tenant_id' : null,
           hasOrganizationColumn ? 'organization_id' : null,
