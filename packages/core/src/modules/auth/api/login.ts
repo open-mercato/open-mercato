@@ -21,6 +21,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 
 const logger = createLogger('auth.api')
 
@@ -250,12 +251,13 @@ async function handleLoginRequest(req: Request) {
     tenantId: resolvedTenantId,
     organizationId: user.organizationId ? String(user.organizationId) : null,
   }
+  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
     orgId: loginScope.organizationId,
-    email: user.email,
+    email: sessionEmail,
     roles: userRoleNames
   })
   const responseData: { ok: true; token: string; redirect: string; refreshToken?: string } = {
@@ -319,7 +321,7 @@ async function handleLoginRequest(req: Request) {
   }
   void emitAuthEvent('auth.login.success', {
     id: String(user.id),
-    email: user.email,
+    email: sessionEmail,
     ...loginScope,
   }, loginScope).catch(() => undefined)
 

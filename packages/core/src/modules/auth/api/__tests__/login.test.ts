@@ -2,6 +2,8 @@
 import { randomUUID } from 'crypto'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
+import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
@@ -56,7 +58,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => containerMock,
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: () => 'jwt-token' }))
+jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({ signJwt: jest.fn(() => 'jwt-token') }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null, compoundKey: null })),
@@ -110,6 +112,27 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(authServiceMock.rehashPasswordIfNeeded).toHaveBeenCalledWith(
       expect.objectContaining({ email: 'user@example.com' }),
       'secret',
+    )
+  })
+
+  test('uses the verified sign-in address when the stored email is unreadable', async () => {
+    const email = 'user@example.com'
+    const sealed = encryptWithAesGcm(email, Buffer.alloc(32, 7).toString('base64')).raw
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: sealed, passwordHash: 'hash', tenantId, organizationId: orgId },
+    ])
+
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email, password: 'secret' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(signJwt).toHaveBeenCalledWith(expect.objectContaining({ email }))
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ email: sealed }),
+      expect.any(Date),
+      expect.objectContaining({ email: sealed }),
     )
   })
 
