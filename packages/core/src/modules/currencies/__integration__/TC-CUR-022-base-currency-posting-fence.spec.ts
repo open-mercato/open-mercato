@@ -15,10 +15,10 @@ import {
   setLedgerScopeStateInDb,
 } from '@open-mercato/core/helpers/integration/ledgerFixtures';
 
-export const integrationMeta = { dependsOnModules: ['currencies', 'ledger'] };
+export const integrationMeta = { dependsOnModules: ['currencies', 'ledger', 'audit_logs'] };
 
 /**
- * TC-CUR-021: the base currency cannot change once the organization has ledger
+ * TC-CUR-022: the base currency cannot change once the organization has ledger
  * postings — on every write path (PUT promotion, POST create with isBase, undo,
  * redo, CLI seed), not just in the UI.
  *
@@ -61,7 +61,7 @@ function runCli(args: string[]): { status: number; output: string } {
   }
 }
 
-test.describe('TC-CUR-021: base currency fenced by ledger postings', () => {
+test.describe('TC-CUR-022: base currency fenced by ledger postings', () => {
   test('every base-change path is allowed before the first posting and refused after it', async ({ request }) => {
     test.setTimeout(240_000);
     const token = await getAuthToken(request, 'superadmin');
@@ -71,9 +71,9 @@ test.describe('TC-CUR-021: base currency fenced by ledger postings', () => {
     let otherOrganizationId: string | null = null;
 
     try {
-      tenantId = await createTenant(request, token, `QA TC-CUR-021 Tenant ${stamp}`);
-      organizationId = await createOrganizationFixture(request, token, { name: `QA TC-CUR-021 Organization ${stamp}`, tenantId });
-      otherOrganizationId = await createOrganizationFixture(request, token, { name: `QA TC-CUR-021 Other ${stamp}`, tenantId });
+      tenantId = await createTenant(request, token, `QA TC-CUR-022 Tenant ${stamp}`);
+      organizationId = await createOrganizationFixture(request, token, { name: `QA TC-CUR-022 Organization ${stamp}`, tenantId });
+      otherOrganizationId = await createOrganizationFixture(request, token, { name: `QA TC-CUR-022 Other ${stamp}`, tenantId });
       const scope = { tenantId, organizationId };
       const headers = { Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=${encodeURIComponent(organizationId)}` };
       const otherHeaders = { Cookie: `om_selected_tenant=${encodeURIComponent(tenantId)}; om_selected_org=${encodeURIComponent(otherOrganizationId)}` };
