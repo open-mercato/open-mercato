@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
 import {
   ALLOWLISTED_PACKAGES,
@@ -10,6 +14,7 @@ import {
   parseArgs,
   parseChangedLineRanges,
   readChangedFiles,
+  readChangedLineRanges,
 } from '../stryker/scope.mjs'
 
 test('includes an in-scope business-logic file from an allowlisted package', () => {
@@ -305,4 +310,34 @@ test('with changed lines, a file with no added lines (pure deletion or rename) i
   const { matrix } = computeScope(['packages/shared/src/lib/boolean.ts'], { changedLines: new Map() })
 
   assert.deepEqual(matrix.include, [])
+})
+
+test('reads a git diff larger than the default 1 MiB child-process buffer', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-scope-large-diff-'))
+  const previousCwd = process.cwd()
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  try {
+    git('init', '--quiet')
+    git('config', 'user.email', 'scope-test@example.invalid')
+    git('config', 'user.name', 'scope test')
+    git('config', 'commit.gpgsign', 'false')
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\n')
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'base')
+    const base = git('rev-parse', 'HEAD').trim()
+    const lineCount = 40_000
+    const lines = Array.from({ length: lineCount }, (_, index) => `export const value${index} = '${'x'.repeat(24)}'`)
+    fs.mkdirSync(path.join(repo, 'packages/shared/src/lib'), { recursive: true })
+    fs.writeFileSync(path.join(repo, 'packages/shared/src/lib/large.ts'), `${lines.join('\n')}\n`)
+    git('add', '.')
+    git('commit', '--quiet', '-m', 'large change')
+    assert.ok(git('diff', '--unified=0', `${base}...HEAD`).length > 1024 * 1024)
+
+    process.chdir(repo)
+    assert.deepEqual(readChangedFiles(base), ['packages/shared/src/lib/large.ts'])
+    assert.deepEqual(readChangedLineRanges(base).get('packages/shared/src/lib/large.ts'), [{ start: 1, end: lineCount }])
+  } finally {
+    process.chdir(previousCwd)
+    fs.rmSync(repo, { recursive: true, force: true })
+  }
 })
