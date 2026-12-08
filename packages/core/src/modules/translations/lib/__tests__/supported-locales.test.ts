@@ -1,6 +1,19 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 const getStaffAuthForServerRender = jest.fn()
 const createRequestContainer = jest.fn()
 const getValue = jest.fn()
+const renderCache = new AsyncLocalStorage<Map<() => unknown, unknown>>()
+
+jest.mock('react', () => ({
+  ...jest.requireActual('react'),
+  cache: (factory: () => unknown) => () => {
+    const store = renderCache.getStore()
+    if (!store) return factory()
+    if (!store.has(factory)) store.set(factory, factory())
+    return store.get(factory)
+  },
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
   getStaffAuthForServerRender: (...args: unknown[]) => getStaffAuthForServerRender(...args),
@@ -21,7 +34,7 @@ describe('resolveTenantSupportedLocales', () => {
     jest.clearAllMocks()
     getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-1' })
     createRequestContainer.mockResolvedValue({ resolve: () => ({ getValue }) })
-    getValue.mockResolvedValue(null)
+    getValue.mockReset().mockResolvedValue(null)
   })
 
   it('reads the tenant selection scoped to the signed-in tenant', async () => {
@@ -33,6 +46,55 @@ describe('resolveTenantSupportedLocales', () => {
       SUPPORTED_LOCALES_CONFIG_NAME,
       { defaultValue: null, scope: { tenantId: 'tenant-1' } },
     )
+  })
+
+  it('shares successful reads inside one render without sharing across tenants or renders', async () => {
+    getValue.mockImplementation(async (_module, _name, options) =>
+      options.scope.tenantId === 'tenant-1' ? ['pl'] : ['de'],
+    )
+
+    await renderCache.run(new Map(), async () => {
+      await expect(Promise.all([resolveTenantSupportedLocales(), resolveTenantSupportedLocales()]))
+        .resolves.toEqual([['pl'], ['pl']])
+      expect(getValue).toHaveBeenCalledTimes(1)
+
+      getStaffAuthForServerRender.mockResolvedValue({ tenantId: 'tenant-2' })
+      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+      expect(getValue).toHaveBeenCalledTimes(2)
+    })
+
+    await renderCache.run(new Map(), async () => {
+      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+      expect(getValue).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  it('retries a failed config lookup for overlapping consumers in the same render', async () => {
+    let failFirstRead = () => {}
+    getValue.mockReturnValueOnce(new Promise((_resolve, reject) => {
+      failFirstRead = () => reject(new Error('Transient config lookup failure'))
+    }))
+    getValue.mockResolvedValue(['pl'])
+
+    await renderCache.run(new Map(), async () => {
+      const first = resolveTenantSupportedLocales()
+      const follower = resolveTenantSupportedLocales()
+      await Promise.resolve()
+      failFirstRead()
+      await expect(Promise.all([first, follower])).resolves.toEqual([null, ['pl']])
+    })
+    expect(getValue).toHaveBeenCalledTimes(2)
+  })
+
+  it('can resolve configured locales after an unavailable auth result in the same render', async () => {
+    getStaffAuthForServerRender.mockResolvedValueOnce(null)
+    getValue.mockResolvedValue(['de'])
+
+    await renderCache.run(new Map(), async () => {
+      await expect(resolveTenantSupportedLocales()).resolves.toBeNull()
+      await expect(resolveTenantSupportedLocales()).resolves.toEqual(['de'])
+    })
+    expect(getValue).toHaveBeenCalledTimes(1)
   })
 
   describe('returns null — "no opinion", leave the served set alone', () => {

@@ -24,10 +24,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   registerAppDictionaryLoader: jest.fn(),
   detectLocale: jest.fn(async () => 'en'),
   loadDictionary: jest.fn(async () => ({ common: 'value' })),
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
-  resolveSupportedLocalesForServerRender: jest.fn(async () => ['en', 'pl', 'es', 'de', 'ko']),
+  resolveSupportedLocalesForRequest: jest.fn(async () => ['en', 'pl', 'es', 'de', 'ko']),
 }))
 
 jest.mock('@/components/AppProviders', () => ({
