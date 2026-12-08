@@ -83,9 +83,9 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 
 ### Phase 4: Enterprise Maintenance — Rewrap, Protected Rotation, & Backup/Restore Custody
 
-- [ ] 4.1 Extend rotation verification with registry maintenance profiles and cache-isolated target checks
-- [ ] 4.2 Implement mercato encryption_keys rewrap and status CLI commands with tests
-- [ ] 4.3 Extend Enterprise backup snapshots and restore quarantine with KMS custody verification
+- [x] 4.1 Extend rotation verification with registry maintenance profiles and cache-isolated target checks — 31b1a8d182
+- [x] 4.2 Implement mercato encryption_keys rewrap and status CLI commands with tests — 94af75eb87
+- [x] 4.3 Extend Enterprise backup snapshots and restore quarantine with KMS custody verification — 97ba300a65
 
 ### Phase 5: Enterprise Cloud KMS Driver Packages
 
