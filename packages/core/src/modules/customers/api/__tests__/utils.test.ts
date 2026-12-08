@@ -1,3 +1,4 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type RawBuilder } from 'kysely'
 import {
   withScopedPayload,
   findMatchingEntityIdsBySearchTokensAcrossSources,
@@ -217,6 +218,55 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
   })
 })
 
+describe('customers api utils - mapping a very large token match (#11537)', () => {
+  it('passes more than 65,535 ids to the mapping query as a single array predicate', async () => {
+    const personIds = Array.from({ length: 70_000 }, (_, index) => `profile-${index}`)
+    const fakeDb = createFakeDb({
+      searchTokenRowsByEntity: { 'customers:address': personIds.map((id) => ({ entity_id: id })) },
+      mapRowsByTable: { customer_addresses: [{ person_id: 'person-1' }] },
+    })
+    const mappingWhereCalls: unknown[][] = []
+    const db = {
+      selectFrom(table: string) {
+        const builder = fakeDb.selectFrom(table) as any
+        if (table === 'customer_addresses') {
+          const where = builder.where
+          builder.where = (...args: unknown[]) => {
+            mappingWhereCalls.push(args)
+            return where(...args)
+          }
+        }
+        return builder
+      },
+    }
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ctx: createCtxWithDb(db),
+      query: 'lin',
+      sources: [
+        {
+          entityType: 'customers:address',
+          fields: ['city'],
+          mapToEntityIds: { table: 'customer_addresses', targetColumn: 'person_id' },
+        },
+      ],
+    })
+
+    expect(result).toEqual(['person-1'])
+    expect(mappingWhereCalls[0]).toHaveLength(1)
+    const compiler = new Kysely<any>({ dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    } })
+    const mappingPredicate = (mappingWhereCalls[0][0] as RawBuilder<boolean>).compile(compiler)
+    expect(mappingPredicate.sql).toBe('"id" = any($1)')
+    expect(mappingPredicate.parameters).toEqual([personIds])
+    expect(mappingWhereCalls.some(([column, operator]) => column === 'id' && operator === 'in')).toBe(false)
+  })
+})
+
 describe('customers api utils - resolveListSearchEntityIds', () => {
   const PERSON = 'customers:customer_entity'
   const PROFILE = 'customers:customer_person_profile'
@@ -348,12 +398,18 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     ['the query is blank', '   ', {}],
     ['no fragment is long enough to tokenize', 'a', {}],
     ['search is disabled', 'ada', { OM_SEARCH_ENABLED: 'false' }],
-    ['ILIKE is enabled for non-encrypted fields', 'ada', { OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: 'true' }],
   ])('keeps the text filter when %s', async (_case, query, env) => {
     Object.assign(process.env, env)
     const { ctx } = createScopedCtx({})
 
     await expect(resolve(ctx, query)).resolves.toBeNull()
+  })
+
+  it('returns an empty list even when OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS is enabled (#11862)', async () => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    const { ctx } = createScopedCtx({})
+
+    await expect(resolve(ctx, 'ada')).resolves.toEqual([])
   })
 
   it.each([
@@ -385,10 +441,10 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
         },
       } as AdvancedFilterTree,
     ],
-  ])('keeps the text filter for %s', async (_case, listQuery, tree) => {
+  ])('returns an empty list without text fallback for %s (#11862)', async (_case, listQuery, tree) => {
     const { ctx } = createScopedCtx({})
 
-    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toBeNull()
+    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toEqual([])
   })
 
   it('stays empty for a base field sort and advanced rule', async () => {

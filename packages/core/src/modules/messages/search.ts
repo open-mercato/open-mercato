@@ -9,6 +9,7 @@ import type {
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -188,9 +189,11 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
               { tenantId: ctx.tenantId, organizationId: candidate.organizationId },
               { messageThreadId: candidate.threadId },
               { userId, features: actorFeatures },
+              { throwOnError: true },
             )
             return [key, access?.canAccess === true] as const
           } catch (error) {
+            if (isEncryptionUnavailableError(error)) throw error
             logger.warn('Channel thread visibility lookup failed; denying channel fallback for thread', {
               threadId: candidate.threadId,
               error: error instanceof Error ? error.message : String(error),
