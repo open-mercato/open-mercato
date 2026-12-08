@@ -77,13 +77,13 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 
 ### Phase 3: Opt-in surfaces
 
-- [ ] 3.1 makeCrudRoute GET opt-in without list-cache writes
-- [ ] 3.2 BasicQueryEngine read handle with primary fallback
-- [ ] 3.3 Search hydration and dashboard widget data opt-in
+- [x] 3.1 makeCrudRoute GET opt-in without list-cache writes — 9a5e79664f
+- [x] 3.2 BasicQueryEngine read handle with primary fallback — 8628d860e3
+- [x] 3.3 Search hydration and dashboard widget data opt-in — 1a356c03a8
 
 ### Phase 4: Lag gate and real-database verification
 
-- [ ] 4.1 Optional replica lag probe
+- [x] 4.1 Optional replica lag probe — 9e56c68b4c
 - [ ] 4.2 Real-PostgreSQL integration test
 
 ### Phase 5: Docs
