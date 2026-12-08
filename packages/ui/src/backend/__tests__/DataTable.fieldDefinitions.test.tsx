@@ -55,6 +55,7 @@ function CrmList({ profile, renderCount }: { profile: string; renderCount: numbe
         data={rows}
         entityIds={entityIds}
         columnChooser={{ auto: true }}
+        filters={[{ id: 'status', label: 'Status', type: 'text' }]}
         filterValues={{}}
         onFiltersApply={() => {}}
       />
@@ -67,7 +68,17 @@ function definitionRequests() {
 }
 
 function segmentDefinition(label: string) {
-  return { items: [{ entityId: customerEntity, key: 'segment', kind: 'text', label, filterable: true }] }
+  return {
+    items: [{
+      entityId: customerEntity,
+      key: 'segment',
+      kind: 'select',
+      multi: true,
+      label,
+      filterable: true,
+      options: [{ value: label, label: `${label} option` }],
+    }],
+  }
 }
 
 describe('DataTable custom field definition requests', () => {
@@ -77,47 +88,63 @@ describe('DataTable custom field definition requests', () => {
   })
 
   it.each([
-    ['customers:customer_person_profile', { ...firstScope, organizationId: 'org-b' }],
-    ['customers:customer_company_profile', { ...firstScope, tenantId: 'tenant-b' }],
-  ] as const)('shares definition reads across rerenders and isolates scope for %s', async (profile, secondScope) => {
-    let label = 'Organization A segment'
+    ['organization', 'customers:customer_person_profile', { ...firstScope, organizationId: 'org-b' }],
+    ['tenant', 'customers:customer_company_profile', { ...firstScope, tenantId: 'tenant-b' }],
+  ] as const)('shares definition reads across rerenders and isolates filter options during a %s switch', async (_scope, profile, secondScope) => {
+    let label = 'Initial scope segment'
     readApi.mockImplementation(async () => segmentDefinition(label))
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const view = render(<CrmList profile={profile} renderCount={0} />, { wrapper: createWrapper(client) })
     try {
       const expectedUrl = `/api/entities/definitions?entityId=${encodeURIComponent(customerEntity)}&entityId=${encodeURIComponent(profile)}`
-      expect(await screen.findByRole('columnheader', { name: 'Organization A segment' })).toBeVisible()
+      expect(await screen.findByRole('columnheader', { name: 'Initial scope segment' })).toBeVisible()
       fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-      expect((await screen.findAllByText('Organization A segment')).length).toBeGreaterThan(1)
+      expect(await screen.findByRole('checkbox', { name: 'Initial scope segment option' })).toBeVisible()
 
       view.rerender(<CrmList profile={profile} renderCount={1} />)
       view.rerender(<CrmList profile={profile} renderCount={2} />)
       await act(async () => {})
       expect(definitionRequests()).toEqual([expectedUrl])
 
-      label = 'New scope segment'
-      let allowNewScope = () => {}
-      const delay = new Promise<void>((resolve) => { allowNewScope = resolve })
-      readApi.mockImplementationOnce(async () => {
-        await delay
-        return segmentDefinition(label)
-      })
-      act(() => emitOrganizationScopeChanged(secondScope))
+      const oldScopeResponse = Promise.withResolvers<ReturnType<typeof segmentDefinition>>()
+      readApi.mockImplementationOnce(() => oldScopeResponse.promise)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh definitions' }))
       await waitFor(() => expect(definitionRequests()).toEqual([expectedUrl, expectedUrl]))
-      expect(screen.queryByRole('columnheader', { name: 'Organization A segment' })).not.toBeInTheDocument()
+      expect(screen.getByRole('checkbox', { name: 'Initial scope segment option' })).toBeVisible()
+
+      const newScopeResponse = Promise.withResolvers<ReturnType<typeof segmentDefinition>>()
+      readApi.mockImplementationOnce(() => newScopeResponse.promise)
+      act(() => emitOrganizationScopeChanged(secondScope))
+      await waitFor(() => expect(definitionRequests()).toEqual([expectedUrl, expectedUrl, expectedUrl]))
+      expect(screen.getByText('Status')).toBeVisible()
+      expect(screen.queryByRole('columnheader', { name: 'Initial scope segment' })).not.toBeInTheDocument()
       expect(screen.queryByRole('columnheader', { name: 'New scope segment' })).not.toBeInTheDocument()
-      allowNewScope()
+      expect(screen.queryByRole('checkbox', { name: /scope segment option/ })).not.toBeInTheDocument()
+
+      newScopeResponse.resolve(segmentDefinition('New scope segment'))
       expect(await screen.findByRole('columnheader', { name: 'New scope segment' })).toBeVisible()
+      expect(await screen.findByRole('checkbox', { name: 'New scope segment option' })).toBeVisible()
+      expect(screen.getAllByRole('checkbox', { name: /scope segment option/ })).toHaveLength(1)
+
+      await act(async () => {
+        oldScopeResponse.resolve(segmentDefinition('Late old scope segment'))
+        await oldScopeResponse.promise
+      })
+      await waitFor(() => expect(client.isFetching()).toBe(0))
+      expect(screen.queryByRole('columnheader', { name: 'Late old scope segment' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('checkbox', { name: 'Late old scope segment option' })).not.toBeInTheDocument()
+      expect(screen.getByRole('checkbox', { name: 'New scope segment option' })).toBeVisible()
+      expect(screen.getAllByRole('checkbox', { name: /scope segment option/ })).toHaveLength(1)
 
       label = 'Manually refreshed segment'
       fireEvent.click(screen.getByRole('button', { name: 'Refresh definitions' }))
       expect(await screen.findByRole('columnheader', { name: 'Manually refreshed segment' })).toBeVisible()
-      expect(definitionRequests()).toEqual([expectedUrl, expectedUrl, expectedUrl])
+      expect(definitionRequests()).toEqual([expectedUrl, expectedUrl, expectedUrl, expectedUrl])
 
       label = 'Edited segment'
       await act(async () => { await invalidateCustomFieldDefs(client, profile) })
       expect(await screen.findByRole('columnheader', { name: 'Edited segment' })).toBeVisible()
-      expect(definitionRequests()).toEqual([expectedUrl, expectedUrl, expectedUrl, expectedUrl])
+      expect(definitionRequests()).toEqual([expectedUrl, expectedUrl, expectedUrl, expectedUrl, expectedUrl])
     } finally {
       view.unmount()
       client.clear()
