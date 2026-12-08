@@ -121,15 +121,15 @@ test('loading disables every input and duplicate submission sends only one real 
     await route.continue()
   })
   try {
-    const responsePromise = page.waitForResponse((response) => response.url().includes(acceptanceEndpoint) && response.request().method() === 'POST')
     await page.getByRole('button', { name: 'Accept Invitation', exact: true }).click({ clickCount: 2 })
     await entered
-    await expect(page.getByRole('button', { name: 'Accepting invitation...', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Accepting invitation…', exact: true })).toBeDisabled()
     await expect(page.getByLabel('Display Name', { exact: true })).toBeDisabled()
     await expect(page.getByLabel('Password', { exact: true })).toBeDisabled()
     await expect(page.getByLabel('Confirm Password', { exact: true })).toBeDisabled()
     await page.keyboard.press('Enter')
     expect(submissions).toBe(1)
+    const responsePromise = page.waitForResponse((response) => response.url().includes(acceptanceEndpoint) && response.request().method() === 'POST')
     releaseRequest()
     expect((await responsePromise).status()).toBe(400)
     await expectGenericRefusal(page)
@@ -137,6 +137,6 @@ test('loading disables every input and duplicate submission sends only one real 
     expectRecordPreserved(await accountSnapshot(fixture), accountsBefore)
   } finally {
     releaseRequest()
-    await page.unroute(`**${acceptanceEndpoint}`)
+    if (!page.isClosed()) await page.unroute(`**${acceptanceEndpoint}`)
   }
 })
