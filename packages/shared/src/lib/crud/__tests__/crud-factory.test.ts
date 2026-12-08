@@ -946,7 +946,7 @@ describe('CRUD Factory', () => {
 
   it('GET preserves legacy membership filters for active custom fields on string-named ORM entities', async () => {
     const findMetadata = mockActivePriorityField()
-    const findDefinitions = jest.fn(async () => ['priority', 'checkIn'].map((key) => ({ key, kind: 'text', entityId: 'example.todo' })))
+    const findDefinitions = jest.fn(async () => ['priority', 'check', 'checkIn'].map((key) => ({ key, kind: 'text', entityId: 'example.todo' })))
     const filterEntityManager = { find: findDefinitions } as unknown as Parameters<typeof buildCustomFieldFiltersFromQuery>[0]['em']
     const legacyRoute = makeCrudRoute({
       metadata: { GET: { requireAuth: true } },
@@ -971,10 +971,14 @@ describe('CRUD Factory', () => {
       filters: { 'cf:priority': { $in: ['standard', 'high'] } },
     })
 
-    em.getMetadata.mockReturnValueOnce({ find: findMetadata })
-    jest.mocked(loadCustomFieldDefinitionIndex).mockResolvedValueOnce(new Map([
-      ['checkIn', [{ key: 'checkIn', label: 'Check In', kind: 'text', multi: false, priority: 0, updatedAt: 0 }]],
-    ]))
+    const registerMatchingFields = (keys: string[]) => {
+      em.getMetadata.mockReturnValueOnce({ find: findMetadata })
+      jest.mocked(loadCustomFieldDefinitionIndex).mockResolvedValueOnce(new Map(keys.map((key) => [
+        key, [{ key, label: key, kind: 'text', multi: false, priority: 0, updatedAt: 0 }],
+      ])))
+    }
+
+    registerMatchingFields(['checkIn'])
     const exact = await legacyRoute.GET(new Request('http://x/api/example/todos?cf_checkIn=verified'))
     expect(exact.status).toBe(200)
     expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
@@ -982,10 +986,18 @@ describe('CRUD Factory', () => {
       filters: { 'cf:checkIn': 'verified' },
     })
 
+    registerMatchingFields(['check', 'checkIn'])
+    const ambiguous = await legacyRoute.GET(new Request('http://x/api/example/todos?cf_checkIn=verified,pending'))
+    expect(ambiguous.status).toBe(200)
+    expect(queryEngine.query.mock.calls.at(-1)?.[1]).toMatchObject({
+      authorizedCustomFields: { 'example.todo': ['check', 'checkIn'] },
+      filters: { 'cf:check': { $in: ['verified', 'pending'] } },
+    })
+
     mockActivePriorityField()
     const denied = await legacyRoute.GET(new Request('http://x/api/example/todos?cf_retiredIn=standard,high'))
     expect(denied.status).toBe(400)
-    expect(findDefinitions).toHaveBeenCalledTimes(2)
+    expect(findDefinitions).toHaveBeenCalledTimes(3)
   })
 
   it('GET falls back to default sorting when it cannot identify active custom fields', async () => {

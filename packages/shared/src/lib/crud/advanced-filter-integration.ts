@@ -39,7 +39,8 @@ export function resolveLegacyCustomFieldFilter(
 ): { key: string; membership: boolean } | null {
   if (!parameter.startsWith('cf_')) return null
   const key = parameter.slice(3)
-  if (key.endsWith('In') && allows(`cf:${key.slice(0, -2)}`)) {
+  if (!key) return null
+  if (key.length > 2 && key.endsWith('In') && allows(`cf:${key.slice(0, -2)}`)) {
     return { key: key.slice(0, -2), membership: true }
   }
   return allows(`cf:${key}`) ? { key, membership: false } : null
