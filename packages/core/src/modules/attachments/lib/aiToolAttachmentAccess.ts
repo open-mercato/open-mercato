@@ -3,7 +3,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import type { AwilixContainer } from 'awilix'
 import { buildAttachmentAccessAuth } from './access-rows'
-import { attachmentParentCacheRecordId, authorizeAttachmentParentEntityRequest } from './parent-entity-access'
+import { authorizeAttachmentParents } from './parent-entity-access'
 
 type AttachmentCandidate = {
   id: string
@@ -80,30 +80,17 @@ export async function filterAiToolAttachments<Row extends AttachmentCandidate>(
     itemsByOrganization.set(row.organizationId, items)
   }
   const visibleIds = new Set<string>()
-  const parentDecisionCache = new Map<string, Promise<boolean>>()
   for (const [organizationId, items] of itemsByOrganization) {
     const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
     if (!auth) continue
-    const authorizedItems: Array<Omit<DescribeScopedAttachmentInput, 'auth'>> = []
-    for (const item of items) {
-      const entityId = item.expectedOwner.entityId
-      const { recordId } = item.expectedOwner
-      const cacheKey = JSON.stringify([organizationId, entityId, attachmentParentCacheRecordId(entityId, recordId)])
-      let allowed = parentDecisionCache.get(cacheKey)
-      if (!allowed) {
-        allowed = authorizeAttachmentParentEntityRequest({
-          container: ctx.container,
-          auth,
-          entityId,
-          recordId,
-          action: 'view',
-          tenantId: scope.tenantId,
-          organizationId,
-        }).then((decision) => decision.ok)
-        parentDecisionCache.set(cacheKey, allowed)
-      }
-      if (await allowed) authorizedItems.push(item)
-    }
+    const decisions = await authorizeAttachmentParents({
+      container: ctx.container,
+      auth,
+      action: 'view',
+      tenantId: scope.tenantId,
+      organizationId,
+    }, items.map(({ expectedOwner }) => expectedOwner))
+    const authorizedItems = items.filter((_item, index) => decisions[index]?.ok)
     if (authorizedItems.length === 0) continue
     const ids = await describeVisibleIds(service, auth, authorizedItems)
     for (const id of ids) visibleIds.add(id)

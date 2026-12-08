@@ -1,3 +1,4 @@
+import { primeAttachmentParentFeatures } from './parent-entity-access'
 import { indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { ensureAttachmentPartitionProtection } from './access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -60,6 +61,9 @@ export async function scanAuthorizedAttachments(input: {
     for (let batchOffset = 0; ; batchOffset += 100) {
       if (Date.now() >= deadline) await throwAttachmentAccessError(504)
       const batch = await input.loadBatch(batchOffset, 100)
+      if (input.context.parentFeatureCache) {
+        await primeAttachmentParentFeatures(input.context.container, batch, input.context.parentFeatureCache, 'view')
+      }
       for (const attachment of batch) {
         if (Date.now() >= deadline) await throwAttachmentAccessError(504)
         const partition = partitions(attachment.partitionCode, attachment)

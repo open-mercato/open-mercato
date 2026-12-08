@@ -5,7 +5,7 @@ import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } fr
 import { LockMode } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
-import { throwAttachmentAccessError } from '../lib/access-errors'
+import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
 import { createAttachmentAccessContext } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
 import { authorizeAttachmentParentEntityRequest } from '../lib/parent-entity-access'
@@ -242,7 +242,7 @@ async function listRecordAttachments(req: Request) {
   })
   if (!parentAccess.ok) {
     return NextResponse.json(
-      { error: parentAccess.status === 401 ? 'Unauthorized' : 'Forbidden' },
+      await attachmentAccessErrorBody(parentAccess.status),
       { status: parentAccess.status },
     )
   }

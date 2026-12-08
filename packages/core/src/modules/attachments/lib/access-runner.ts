@@ -22,6 +22,7 @@ import {
   evaluateAttachmentParentEntityAccess,
   mapAttachmentActionToParentAction,
   type AttachmentParentEntityAccessResult,
+  type AttachmentParentFeatureCache,
 } from './parent-entity-access'
 
 const logger = createLogger('attachments').child({ component: 'access' })
@@ -38,11 +39,12 @@ export type AttachmentAccessContext = {
   container: AwilixContainer
   subjects: Map<string, Promise<AttachmentAccessSubject>>
   resolverCaches: Map<string, Map<string, unknown>>
+  parentFeatureCache?: AttachmentParentFeatureCache
   parentEntityCache?: Map<string, Promise<AttachmentParentEntityAccessResult>>
 }
 
 export function createAttachmentAccessContext(container: AwilixContainer): AttachmentAccessContext {
-  return { container, subjects: new Map(), resolverCaches: new Map(), parentEntityCache: new Map() }
+  return { container, subjects: new Map(), resolverCaches: new Map(), parentEntityCache: new Map(), parentFeatureCache: new Map() }
 }
 
 export type AttachmentAccessResult = AttachmentAccessDecision & { protected: boolean }
@@ -220,6 +222,7 @@ export async function evaluateAttachmentAccess(input: {
       em: resolvedEm,
       hasDedicatedResolver: hasDedicatedPrimaryResolver,
       cache: context.parentEntityCache,
+      featureCache: context.parentFeatureCache,
     })
     if (!parentDecision.ok) return deny(parentDecision.status, parentDecision.reason)
   }

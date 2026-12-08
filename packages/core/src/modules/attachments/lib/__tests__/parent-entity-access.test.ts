@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readAttachmentParentFeature as readCustomerParentFeature } from '@open-mercato/core/modules/customers/lib/attachment-parent-feature'
 import { readAttachmentParentFeature as readSalesParentFeature } from '@open-mercato/core/modules/sales/lib/attachment-parent-feature'
 import { classifyRecordsEntity } from '@open-mercato/core/modules/entities/lib/entityClassification'
@@ -7,6 +7,7 @@ import { deriveCustomEntityRecordFeature } from '@open-mercato/core/modules/enti
 import { registerAttachmentAccessResolvers } from '../access-registry'
 import {
   authorizeAttachmentParentEntityRequest,
+  authorizeAttachmentParents,
   evaluateAttachmentParentEntityAccess,
   type AttachmentParentEntityAccessResult,
 } from '../parent-entity-access'
@@ -17,6 +18,7 @@ jest.mock('@open-mercato/core/modules/entities/lib/entityClassification', () => 
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(),
 }))
 
 const mockEm = {} as EntityManager
@@ -250,4 +252,48 @@ describe('authorizeAttachmentParentEntityRequest', () => {
     })
     expect(decision).toEqual({ ok: false, status: 403, reason: 'rbac_unavailable' })
   })
+})
+
+test('projects one subject and loads each concrete parent kind in one scoped query', async () => {
+  const tenantId = 'tenant-1'
+  const organizationId = 'org-1'
+  const customerIds = Array.from({ length: 60 }, (_entry, index) => `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
+  const salesIds = Array.from({ length: 20 }, (_entry, index) => `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
+  const loadAcl = jest.fn(async () => ({ isSuperAdmin: false, organizations: [organizationId] }))
+  const getEffectiveFeatures = jest.fn(async () => ['customers.people.view', 'sales.orders.view'])
+  const container = {
+    resolve: jest.fn((key: string) => {
+      if (key === 'rbacService') return { loadAcl, getEffectiveFeatures }
+      if (key === 'attachmentParentFeature.customers') return readCustomerParentFeature
+      if (key === 'attachmentParentFeature.sales') return readSalesParentFeature
+      throw new Error('[internal] Unexpected service')
+    }),
+  }
+  jest.mocked(findWithDecryption)
+    .mockResolvedValueOnce(customerIds.slice(1).map((id, index) => ({ id, kind: index % 2 ? 'person' : 'company' })))
+    .mockResolvedValueOnce(salesIds.map((id) => ({ id, contextType: 'order' })))
+
+  const decisions = await authorizeAttachmentParents({
+    container: container as unknown as Parameters<typeof authorizeAttachmentParents>[0]['container'],
+    em: mockEm,
+    auth: { sub: 'user-1', tenantId, orgId: organizationId },
+    action: 'view',
+  }, [
+    ...customerIds.map((recordId) => ({ entityId: 'customers:customer_entity', recordId })),
+    ...salesIds.map((recordId) => ({ entityId: 'sales:sales_note', recordId })),
+    { entityId: 'customers:customer_entity', recordId: 'invalid' },
+  ])
+
+  expect(loadAcl).toHaveBeenCalledTimes(1)
+  expect(getEffectiveFeatures).toHaveBeenCalledTimes(1)
+  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(findWithDecryption).toHaveBeenCalledTimes(2)
+  for (const [index, ids] of [customerIds, salesIds].entries()) {
+    expect(findWithDecryption).toHaveBeenNthCalledWith(index + 1, mockEm, expect.any(Function),
+      { id: { $in: ids }, tenantId, organizationId, deletedAt: null },
+      expect.any(Object), { tenantId, organizationId })
+  }
+  expect(decisions.slice(0, 3).map((decision) => decision.ok)).toEqual([false, false, true])
+  expect(decisions.slice(customerIds.length, -1).every((decision) => decision.ok)).toBe(true)
+  expect(decisions.at(-1)?.ok).toBe(false)
 })

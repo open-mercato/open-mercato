@@ -87,16 +87,72 @@ const ATTACHMENT_PARENT_ENTITY_OVERRIDES: Record<string, AttachmentParentEntityR
   },
 }
 
-export type AttachmentParentFeatureReader = (
+type ParentScope = { tenantId: string; organizationId: string }
+
+export type AttachmentParentFeatureReader = ((
   em: EntityManager,
-  scope: { recordId: string; tenantId: string; organizationId: string },
+  scope: ParentScope & { recordId: string },
   action: AttachmentParentEntityAction,
-) => Promise<string | null>
+) => Promise<string | null>) & {
+  readBatch?: (
+    em: EntityManager,
+    scope: ParentScope,
+    recordIds: string[],
+    action: AttachmentParentEntityAction,
+  ) => Promise<Map<string, string>>
+}
+
+export type AttachmentParentFeatureCache = Map<string, string | null>
+
+const PARENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const POLYMORPHIC_PARENT_READERS = new Map([
   ['customers:customer_entity', 'attachmentParentFeature.customers'],
   ['sales:sales_note', 'attachmentParentFeature.sales'],
 ])
+
+function parentFeatureKey(entityId: string, scope: ParentScope, recordId: string, action: AttachmentParentEntityAction) {
+  return JSON.stringify([entityId, scope.tenantId, scope.organizationId, recordId, action])
+}
+
+export async function primeAttachmentParentFeatures(
+  container: Pick<AwilixContainer, 'resolve'>,
+  owners: readonly { entityId: string; recordId: string; tenantId?: string | null; organizationId?: string | null }[],
+  cache: AttachmentParentFeatureCache,
+  action: AttachmentParentEntityAction,
+  em?: EntityManager | null,
+) {
+  const groups = new Map<string, { entityId: string; scope: ParentScope; recordIds: Set<string> }>()
+  for (const owner of owners) {
+    const entityId = owner.entityId.trim()
+    const { recordId, tenantId, organizationId } = owner
+    if (!POLYMORPHIC_PARENT_READERS.has(entityId) || !recordId || !tenantId || !organizationId) continue
+    const scope = { tenantId, organizationId }
+    const featureKey = parentFeatureKey(entityId, scope, recordId, action)
+    if (cache.has(featureKey)) continue
+    if (!PARENT_UUID.test(recordId)) {
+      cache.set(featureKey, null)
+      continue
+    }
+    const groupKey = JSON.stringify([entityId, tenantId, organizationId])
+    const group = groups.get(groupKey) ?? { entityId, scope, recordIds: new Set<string>() }
+    group.recordIds.add(recordId)
+    groups.set(groupKey, group)
+  }
+
+  for (const { entityId, scope, recordIds } of groups.values()) {
+    let features: Map<string, string> | undefined
+    try {
+      const readerKey = POLYMORPHIC_PARENT_READERS.get(entityId)
+      const reader = readerKey ? tryResolve<AttachmentParentFeatureReader>(container, readerKey) : undefined
+      if (!reader?.readBatch) continue
+      features = await reader.readBatch(em ?? container.resolve<EntityManager>('em'), scope, [...recordIds], action)
+    } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_feature_failed' })
+    }
+    for (const id of recordIds) cache.set(parentFeatureKey(entityId, scope, id, action), features?.get(id.toLowerCase()) ?? null)
+  }
+}
 
 export function attachmentParentCacheRecordId(entityId: string, recordId: string | null | undefined) {
   return POLYMORPHIC_PARENT_READERS.has(entityId.trim()) ? recordId : null
@@ -149,6 +205,7 @@ export async function evaluateAttachmentParentEntityAccess(input: {
   em?: EntityManager | null
   container?: Pick<AwilixContainer, 'resolve'>
   hasDedicatedResolver?: boolean
+  featureCache?: AttachmentParentFeatureCache
   cache?: Map<string, Promise<AttachmentParentEntityAccessResult>>
 }): Promise<AttachmentParentEntityAccessResult> {
   const normalizedEntityId = typeof input.entityId === 'string' ? input.entityId.trim() : ''
@@ -179,8 +236,10 @@ export async function evaluateAttachmentParentEntityAccess(input: {
       const { tenantId, organizationId } = input.subject
       if (recordId && tenantId && organizationId && em && container) {
         try {
-          const reader = tryResolve<AttachmentParentFeatureReader>(container, readerKey)
-          const feature = await reader?.(em, { recordId, tenantId, organizationId }, input.action)
+          const key = parentFeatureKey(normalizedEntityId, { tenantId, organizationId }, recordId, input.action)
+          const feature = input.featureCache?.has(key)
+            ? input.featureCache.get(key)
+            : await tryResolve<AttachmentParentFeatureReader>(container, readerKey)?.(em, { recordId, tenantId, organizationId }, input.action)
           if (feature && authorizeFeatures([feature], {
             grantedFeatures: input.subject.userFeatures,
             unrestricted: false,
@@ -232,8 +291,8 @@ export async function evaluateAttachmentParentEntityAccess(input: {
             ? { ok: true, via: 'custom_entity' }
             : { ok: false, status: 403, reason: 'parent_entity_access_denied' }
         }
-      } catch {
-        // Fail closed below if custom-entity classification fails for non-superadmins.
+      } catch (error) {
+        getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_classification_failed' })
       }
     }
 
@@ -260,16 +319,19 @@ type ParentEntityRbacService = {
   ) => Promise<string[]>
 }
 
-export async function authorizeAttachmentParentEntityRequest(input: {
+type ParentRequest = {
   container: Pick<AwilixContainer, 'resolve'>
   em?: EntityManager | null
   auth: AuthContext | null | undefined
-  entityId: string
-  recordId?: string | null
   action: AttachmentParentEntityAction
   tenantId?: string | null
   organizationId?: string | null
-}): Promise<AttachmentParentEntityAccessResult> {
+}
+
+async function resolveParentRequestSubject(input: ParentRequest): Promise<
+  | Extract<AttachmentParentEntityAccessResult, { ok: false }>
+  | { ok: true; subject: Pick<AttachmentAccessSubject, 'userFeatures' | 'isSuperAdmin' | 'tenantId' | 'organizationId'> }
+> {
   const { auth } = input
   if (!auth?.sub) {
     return { ok: false, status: 401, reason: 'authentication_required' }
@@ -281,8 +343,8 @@ export async function authorizeAttachmentParentEntityRequest(input: {
   let rbac: ParentEntityRbacService | null = null
   try {
     rbac = input.container.resolve<ParentEntityRbacService>('rbacService')
-  } catch {
-    rbac = null
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_rbac_unavailable' })
   }
   if (!rbac || typeof rbac.loadAcl !== 'function') {
     return { ok: false, status: 403, reason: 'rbac_unavailable' }
@@ -310,30 +372,52 @@ export async function authorizeAttachmentParentEntityRequest(input: {
           ? acl.features
           : []
     userFeatures = attachmentAccessSubjectFeaturesSchema.parse(rawFeatures)
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.subject_projection_failed' })
     return { ok: false, status: 403, reason: 'subject_projection_failed' }
   }
 
-  let em = input.em ?? null
-  if (!em) {
-    try {
-      em = input.container.resolve<EntityManager>('em')
-    } catch {
-      em = null
-    }
-  }
+  return { ok: true, subject: { ...scope, isSuperAdmin: acl.isSuperAdmin, userFeatures: Object.freeze([...userFeatures]) } }
+}
 
+function resolveParentRequestEm(input: ParentRequest): EntityManager | null {
+  if (input.em) return input.em
+  try {
+    return tryResolve<EntityManager>(input.container, 'em') ?? null
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'attachments', code: 'attachments.parent_entity_manager_failed' })
+    return null
+  }
+}
+
+type ParentOwner = { entityId: string; recordId?: string | null }
+
+export async function authorizeAttachmentParentEntityRequest(input: ParentRequest & ParentOwner): Promise<AttachmentParentEntityAccessResult> {
+  const projected = await resolveParentRequestSubject(input)
+  if (!projected.ok) return projected
   return evaluateAttachmentParentEntityAccess({
-    entityId: input.entityId,
-    recordId: input.recordId,
-    container: input.container,
-    action: input.action,
-    subject: {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      isSuperAdmin: acl.isSuperAdmin,
-      userFeatures: Object.freeze([...userFeatures]),
-    },
-    em,
+    ...input,
+    subject: projected.subject,
+    em: resolveParentRequestEm(input),
   })
+}
+
+export async function authorizeAttachmentParents(input: ParentRequest, owners: readonly ParentOwner[]) {
+  const projected = await resolveParentRequestSubject(input)
+  if (!projected.ok) return owners.map(() => projected)
+  const { subject } = projected
+  const em = resolveParentRequestEm(input)
+  const featureCache: AttachmentParentFeatureCache = new Map()
+  if (!subject.isSuperAdmin) {
+    await primeAttachmentParentFeatures(input.container, owners.map((owner) => ({
+      ...owner,
+      recordId: owner.recordId ?? '',
+      tenantId: subject.tenantId,
+      organizationId: subject.organizationId,
+    })), featureCache, input.action, em)
+  }
+  const cache = new Map<string, Promise<AttachmentParentEntityAccessResult>>()
+  return Promise.all(owners.map((owner) => evaluateAttachmentParentEntityAccess({
+    ...input, ...owner, subject, em, featureCache, cache,
+  })))
 }
