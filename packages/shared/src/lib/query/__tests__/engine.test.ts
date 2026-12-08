@@ -1,5 +1,6 @@
 import { BasicQueryEngine } from '../engine'
-import { SortDir } from '../types'
+import { queryExportContinuation } from '../export-continuation'
+import { SortDir, type QueryOptions } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { registerModules } from '../../i18n/server'
 import { clearSearchTokenPresenceCache } from '../../search/availability'
@@ -736,18 +737,34 @@ describe('BasicQueryEngine (Kysely)', () => {
   test('exposes resolved customFieldDefinitions when includeCustomFields is true (issue #2133)', async () => {
     const fakeDb = createFakeKysely()
     const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
-    const res = await engine.query('auth:user', {
+    const options = {
       includeCustomFields: true,
       fields: ['id'],
       organizationId: '1',
       tenantId: 't1',
       page: { page: 1, pageSize: 10 },
-    })
+    }
+    const res = await engine.query('auth:user', options)
     expect(res.customFieldDefinitions).toBeDefined()
     expect(res.customFieldDefinitions!.entityIds).toEqual(['auth:user'])
     expect(res.customFieldDefinitions!.tenantId).toBe('t1')
     expect(res.customFieldDefinitions!.organizationIds).toEqual(['1'])
     expect(Array.from(res.customFieldDefinitions!.index.keys()).sort()).toEqual(['industry', 'vip'])
+
+    const continuation = await queryExportContinuation(engine, 'auth:user', { ...options, page: { page: 2, pageSize: 10 } })
+    expect(continuation).not.toHaveProperty('total')
+    expect(continuation.customFieldDefinitions).toEqual(res.customFieldDefinitions)
+  })
+
+  test.each([
+    ['first page', { page: { page: 1, pageSize: 10 } }],
+    ['query extensions', { extensions: { userId: 'test-user' } }],
+    ['caller-owned scope', { omitAutomaticTenantOrgScope: true }],
+  ] satisfies Array<[string, Partial<QueryOptions>]>)('retains public totals for %s', async (_name, overrides) => {
+    const fakeDb = createFakeKysely()
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const opts: QueryOptions = { tenantId: 't1', page: { page: 2, pageSize: 10 }, ...overrides }
+    expect(await queryExportContinuation(engine, 'auth:user', opts)).toEqual(await engine.query('auth:user', opts))
   })
 
   test('exposed customFieldDefinitions index drops soft-deleted and foreign-org defs', async () => {
