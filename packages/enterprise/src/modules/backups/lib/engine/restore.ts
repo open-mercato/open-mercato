@@ -12,6 +12,7 @@ import { BackupError, checkAbort, shellQuote } from './errors'
 
 export type RecoveryEvidence = {
   keyRecovery?: { status: 'passed' | 'not-tested'; testedCanaries?: number }
+  kmsCustody?: { status: 'passed' | 'failed' | 'not-applicable'; verifiedScopes?: number; verifiedEnvelopes?: number }
   checks?: { type: string; status: 'passed'; entityKey?: string }[]
 }
 export type RestoreBackupOptions = VerifyBackupOptions & EngineContext & {

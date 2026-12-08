@@ -14,6 +14,20 @@ export const indexSchema = z.object({
   sequences: z.array(z.object({ schema: z.string().min(1).max(1024), name: z.string().min(1).max(1024), value: signedDecimal, isCalled: z.boolean(), maxValue: signedDecimal.optional() }).strict()).max(100000),
   foreignKeys: z.array(z.object({ schema: z.string(), table: z.string(), name: z.string(), definition: z.string() }).strict()).max(1000000),
 }).strict()
+export const kmsCustodyInventorySchema = z.object({
+  schemaVersion: z.literal(1),
+  deploymentNamespace: z.string().min(1),
+  bindingEpoch: z.number().int().positive(),
+  activeDriverId: z.string().min(1),
+  activeProfileId: z.string().nullable(),
+  drivers: z.array(z.string().min(1)),
+  wrapFormats: z.array(z.string().min(1)),
+  kekRefs: z.array(z.string().min(1)),
+  scopeCount: z.number().int().nonnegative(),
+  envelopeCount: z.number().int().nonnegative(),
+  inventoryDigest: digest,
+}).strict()
+
 export const manifestSchema = z.object({
   schemaVersion: z.literal(1), state: z.literal('complete'), backupId: z.string().uuid(),
   kind: z.literal('postgresql-logical-chunked'), scope: z.literal('whole-database'), startedAt: z.string().datetime(), completedAt: z.string().datetime(),
@@ -23,6 +37,7 @@ export const manifestSchema = z.object({
   index: z.object({ path: z.enum(['index.age', 'index.json']), sizeBytes: decimal, sha256: digest }).strict(),
   chunkCount: z.number().int().nonnegative().max(1000000), totalCipherBytes: decimal,
   exclusions: z.array(z.enum(['external-files', 'object-stores', 'vault', 'redis', 'cluster-globals', 'wal'])),
+  kmsCustody: kmsCustodyInventorySchema.optional(),
 }).strict()
 export const checksSchema = z.array(z.discriminatedUnion('type', [
   z.object({ type: z.literal('row-count'), entityKey: z.string(), minimum: decimal, maximum: decimal }).strict(),
