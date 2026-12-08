@@ -1,3 +1,4 @@
+import { databaseTenantInferred, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { QueuedJob, JobContext, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
@@ -133,6 +134,7 @@ export default async function handle(
       tenantId: options?.tenantId,
       organizationId: options?.organizationId,
       allowAllTenants: options?.allowAllTenants,
+      ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
     },
     ctx.resolve,
     ctx.container,

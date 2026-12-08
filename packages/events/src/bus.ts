@@ -2,6 +2,7 @@ import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionCo
 import { createQueue } from '@open-mercato/queue'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue'
+import { databaseTenantInferred, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -494,6 +495,7 @@ function createEventBusWithState(
               tenantId: options?.tenantId ?? null,
               organizationId: options?.organizationId ?? null,
               eventScope: readSubscriberEventScope(options),
+              ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
             }),
           )
         } catch (error) {
@@ -595,6 +597,7 @@ function createEventBusWithState(
             tenantId: options?.tenantId ?? null,
             organizationId: options?.organizationId ?? null,
             eventScope: readSubscriberEventScope(options),
+            ...(hasDatabaseInferredTenant(options) ? databaseTenantInferred : {}),
           }),
         ),
       ),
@@ -655,12 +658,14 @@ function createEventBusWithState(
     options?: EmitOptions
   ): Promise<void> {
     const execution = await resolveCurrentDatabaseExecutionContext()
+    const inferTenant = execution?.kind === 'tenant' && options?.tenantId == null
     if (execution?.kind === 'tenant') {
       if (options?.tenantId != null && options.tenantId.toLowerCase() !== execution.tenantId) {
         throw new Error('[internal] Event tenant conflicts with its database invocation')
       }
       options = { ...options, tenantId: execution.tenantId }
     }
+    const subscriberOptions = inferTenant ? { ...options, ...databaseTenantInferred } : options
     const validateInvocation = async (): Promise<void> => {
       if (!execution) return
       const current = await resolveCurrentDatabaseExecutionContext()
@@ -745,7 +750,7 @@ function createEventBusWithState(
       || (Boolean(options?.persistent) && singleDelivery)
     let inlinePersistentFailed = false
     if (!enqueueOnly) {
-      const delivered = await deliver(event, payload, options, skipPersistentInline, validateInvocation)
+      const delivered = await deliver(event, payload, subscriberOptions, skipPersistentInline, validateInvocation)
       inlinePersistentFailed = delivered.persistentFailures > 0
     }
 
@@ -762,7 +767,7 @@ function createEventBusWithState(
       await q.enqueue({
         event,
         payload,
-        options,
+        options: subscriberOptions,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped

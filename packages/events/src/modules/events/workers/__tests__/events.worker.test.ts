@@ -137,6 +137,14 @@ describe('Events Worker', () => {
       expect(seen).toEqual([jobContainer])
     })
 
+    it('preserves inferred tenant provenance for queued subscribers', async () => {
+      const subscriber = jest.fn()
+      const bus = createBusWith([{ id: 'probe', event: 'test.event', persistent: true, handler: subscriber }])
+      const options = { tenantId: 'tenant-1', databaseTenantInferred: true }
+      await handle(createMockJob('test.event', {}, options), createMockContext(bus))
+      expect(subscriber).toHaveBeenCalledWith({}, expect.objectContaining(options))
+    })
+
     it('throws an actionable error when the job container has no event bus', async () => {
       const job = createMockJob('user.created', {})
 

@@ -1,3 +1,4 @@
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SubscriberContext } from '@open-mercato/events/types'
 import { WebhookDeliveryEntity, WebhookEntity } from '../data/entities'
@@ -78,7 +79,7 @@ export default async function handler(
     return
   }
 
-  if (shouldSkipOutboundDispatch(eventId)) return
+  if (shouldSkipOutboundDispatch(eventId) || hasDatabaseInferredTenant(ctx)) return
 
   // Trusted scope only (#2440). ctx.tenantId/organizationId come from the emitter's own
   // `options` (packages/events/AGENTS.md: "Never rely on payload-provided tenant or
