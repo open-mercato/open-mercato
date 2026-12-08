@@ -8,7 +8,10 @@ import {
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import { clearSearchTokenKeyCache, deriveSearchTokenKey, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
-import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import {
+  invalidateSearchTokenStorageModeCache,
+  setSearchTokenStorageModeForTests,
+} from '@open-mercato/shared/lib/search/storageMode'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
 
 jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => ({
@@ -198,7 +201,12 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
       `om:st:17:${idLow}`,
       `om:st:17:${idHigh}`,
     ])
+    const compactSelect = compact.executed.find((q) =>
+      q.sql.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens"'),
+    )
+    expect(compactSelect?.sql.toLowerCase()).toContain('entity_type = $1::smallint')
     const compactDel = compact.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(compactDel?.sql.toLowerCase()).toContain('entity_type = $1::smallint')
     expect(compactDel?.parameters).toEqual([17, 'tenant-1', 'org-1', idHigh, idLow])
     expect(compact.executed.indexOf(compactDel!)).toBeGreaterThan(
       compact.executed.indexOf(compactLocks[compactLocks.length - 1]!),
@@ -215,15 +223,88 @@ describe('TokenSearchStrategy compact_v2 3-arm UNION ALL, word_slot rotation, an
     })
     await new TokenSearchStrategy(dual.db).purge('demo:item', 'tenant-1')
     expect(dual.transactions).toEqual(['begin', 'commit'])
-    expect(dual.executed.some((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))).toBe(true)
+    const legacyDel = dual.executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(legacyDel).toBeDefined()
+    expect(legacyDel?.sql.toLowerCase()).not.toContain('::smallint')
+    expect(legacyDel?.parameters).toEqual(['demo:item', 'tenant-1'])
+    const shadowSelect = dual.executed.find((q) =>
+      q.sql.toLowerCase().startsWith('select distinct "entity_id" from "search_tokens_v2"'),
+    )
+    expect(shadowSelect?.sql.toLowerCase()).toContain('entity_type = $1::smallint')
     const lockQueries = dual.executed.filter((q) => q.sql.includes('pg_advisory_xact_lock'))
     expect(lockQueries.map((q) => q.parameters[0])).toEqual([
       `om:st:17:${idLow}`,
       `om:st:17:${idHigh}`,
     ])
     const shadowDelIdx = dual.executed.findIndex((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens_v2"'))
+    expect(dual.executed[shadowDelIdx]?.sql.toLowerCase()).toContain('entity_type = $1::smallint')
     const lastLockIdx = dual.executed.indexOf(lockQueries[lockQueries.length - 1]!)
     expect(shadowDelIdx).toBeGreaterThan(lastLockIdx)
+  })
+
+  it('purge retries in legacy_v1 when ::smallint cast hits PG 42883 after rollback', async () => {
+    setSearchTokenStorageModeForTests(null)
+    invalidateSearchTokenStorageModeCache()
+
+    let probeCount = 0
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('pg_catalog.format_type')) {
+        probeCount += 1
+        return probeCount === 1
+          ? [{ token_hash_type: 'bigint', has_shadow: false }]
+          : [{ token_hash_type: 'text', has_shadow: false }]
+      }
+      if (sqlText.includes('search_token_entity_types')) {
+        return [{ id: 17, name: 'demo:item' }]
+      }
+      if (sqlText.toLowerCase().includes('entity_type = $1::smallint')) {
+        const err = new Error('operator does not exist: text = smallint') as Error & { code: string }
+        err.code = '42883'
+        throw err
+      }
+      return []
+    })
+
+    await new TokenSearchStrategy(db).purge('demo:item', 'tenant-1')
+
+    expect(probeCount).toBe(2)
+    expect(executed.some((q) => q.sql.toLowerCase().includes('entity_type = $1::smallint'))).toBe(true)
+    const fallbackDel = executed.find((q) => q.sql.toLowerCase().startsWith('delete from "search_tokens"'))
+    expect(fallbackDel).toBeDefined()
+    expect(fallbackDel?.sql.toLowerCase()).not.toContain('::smallint')
+    expect(fallbackDel?.parameters).toEqual(['demo:item', 'tenant-1'])
+  })
+
+  it('enforces outer excludedEntityTypes text guard in global search even when dictionary lookup misses (5s negative cache window)', async () => {
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        // Simulate 5s negative cache window: excluded `customers:customer_entity` is not yet in dictionary.
+        return [
+          { id: 2, name: 'customers:customer_person_profile' },
+          { id: 3, name: 'feature_toggles:feature_toggle' },
+        ]
+      }
+      return []
+    })
+
+    const strategy = new TokenSearchStrategy(db)
+    await strategy.search('ada', {
+      tenantId: '00000000-0000-4000-8000-000000000099',
+    })
+
+    const globalQuery = executed.find((q) => q.sql.toLowerCase().includes('from ('))
+    expect(globalQuery).toBeDefined()
+    expect(globalQuery!.sql.toLowerCase()).toMatch(/not \(combined\.entity_type = any\(\$\d+::text\[\]\)\)/)
+    expect(globalQuery!.parameters).toContainEqual(['customers:customer_entity'])
+
+    const executedBeforeExplicit = executed.length
+    await strategy.search('ada', {
+      tenantId: '00000000-0000-4000-8000-000000000099',
+      entityTypes: ['customers:customer_person_profile'],
+    })
+    const explicitQuery = executed.slice(executedBeforeExplicit).find((q) => q.sql.toLowerCase().includes('from ('))
+    expect(explicitQuery).toBeDefined()
+    expect(explicitQuery!.sql.toLowerCase()).not.toMatch(/not \(combined\.entity_type = any\(\$\d+::text\[\]\)\)/)
   })
 
   it('includes declarative tokenParentSource UNION ALL arm during legacy_v1_with_shadow cutover', async () => {

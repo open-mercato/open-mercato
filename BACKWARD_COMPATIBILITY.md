@@ -629,4 +629,4 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 
 ## 2026-12-08 — #11831
 
-§8 `search_tokens` compact keyed HMAC cutover & §13 key-less startup/init exit 78 (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
+ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less startup/init exit 78 (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
