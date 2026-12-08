@@ -1,0 +1,91 @@
+# Execution plan — Database read replicas (`DATABASE_READ_URL`)
+
+Source doc: `.ai/specs/2026-12-08-database-read-replicas.md` (design PR #11924)
+
+## Goal
+
+Implement optional PostgreSQL read replicas: with `DATABASE_READ_URL` set, reads that opt in through `withReadReplica` go to a healthy replica; writes, transactions and every read after the first write-connection request stay on the primary. With the variable unset, the ORM is built exactly as today.
+
+## Scope
+
+- `packages/shared/src/lib/db/`: config parsing, shared driver-option builder, the replica-aware driver and connection, the read-routing ALS frame, `initializeOrm` wiring.
+- Opt-in call sites: `makeCrudRoute` GET (list + detail, no list-cache write on routed reads), `BasicQueryEngine` read handle, search hydration, dashboard widget data.
+- Optional lag probe, docs page, `.env.example` + template sync, `UPGRADE_NOTES.md`.
+
+## Non-goals
+
+Sharding, multi-primary, write routing, cross-request stickiness, logical-replication subscribers as replicas, per-tenant replica assignment, a route-metadata opt-in flag.
+
+## Implementation decisions (deviations from / refinements of the spec)
+
+- **Write stickiness also covers `driver.execute`.** MikroORM's `native*` writes and `em.execute` call `this.connection.execute` directly and never call `getConnection('write')`, so the driver's `execute` override also marks the frame sticky. The spec's single-trigger claim missed this path.
+- **Read-only rejection is a fallback trigger.** A statement routed to a replica that fails with SQLSTATE `25006` (read-only transaction) is retried on the primary and pins the request, without opening the breaker. Defense in depth for any write that slips through.
+- **Source fallback.** `DatabaseExecutionContext.source` is only available when a runtime adapter (enterprise tenant boundary) is registered. `withReadReplica(cb, { source })` takes an optional hint used only when no execution context exists; `makeCrudRoute` passes `'api'`. With neither, the read is ineligible (fails safe to the primary).
+- **Recovery re-verifies readiness.** A replica whose runtime-adapter readiness failed for a connection reason at boot is re-registered and re-verified by the half-open probe before it can serve; a non-connection readiness failure at boot fails boot, and one discovered later keeps the replica permanently out of rotation.
+- **Real-database test instead of an app-level Playwright test.** The `.ai/qa` suite runs against an app whose env the test cannot change, so the routing/stickiness/list-cache scenarios run as a Jest integration test against real PostgreSQL (testcontainers, `OM_PG_INTEGRATION=1`, same pattern as `advisoryLock.integration.test.ts`) with a forced read-only stand-in replica.
+
+## Risks
+
+- MikroORM internals (`createReplicas`, `resolveConnectionType`, `AbstractSqlConnection.execute`) may change in a minor version — unit tests pin each assumption.
+- Replica pools add connections — `DB_READ_POOL_MIN=0` and documented sizing.
+- Docker is unavailable in the authoring environment, so the testcontainers integration test may only run in CI.
+
+## Implementation Plan
+
+### Phase 1: Configuration and driver options
+
+1. `read-replica-config.ts` — parse/validate `DATABASE_READ_URL`, `DATABASE_READ_SOURCES`, `DB_READ_POOL_MIN/MAX`, `DATABASE_READ_FAILURE_COOLDOWN_MS`, `DATABASE_READ_MAX_LAG_MS`; unit tests.
+2. `buildDriverOptions(kind)` shared by the primary and replicas; parity unit test.
+
+### Phase 2: Routing core
+
+1. `read-routing.ts` — ALS frame, `withReadReplica`, `isReadReplicaEligible`, `markPrimarySticky`, `runReadWithFallback`; unit tests per rule.
+2. `replica-driver.ts` — `ReplicaAwarePostgreSqlDriver` + `ReplicaPostgreSqlConnection` + health (round-robin, `allSettled` connect, half-open recovery, primary retry); unit tests.
+3. Wire into `initializeOrm` (runtime ORM only, pool registration via `configureDatabasePool`, readiness semantics); extend `mikro-initialization.test.ts`.
+4. Enterprise tenant-boundary adapter test for a `replica:0` runtime pool.
+
+### Phase 3: Opt-in surfaces
+
+1. `makeCrudRoute` GET opt-in, no list-cache write on routed reads; tests.
+2. `BasicQueryEngine` read handle inside `runReadWithFallback`; tests.
+3. Search hydration and dashboard widget data opt-in; tests.
+
+### Phase 4: Lag gate and real-database verification
+
+1. Optional lag probe with self-disable; unit tests.
+2. Real-PostgreSQL integration test (read-only stand-in replica): routing, stickiness, fallback, list-cache freshness.
+
+### Phase 5: Docs
+
+1. Deployment docs page, `.env.example` + template sync, `UPGRADE_NOTES.md`, shared `AGENTS.md` row.
+
+## Progress
+
+> Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
+
+### Phase 1: Configuration and driver options
+
+- [ ] 1.1 Read-replica config parsing and validation
+- [ ] 1.2 Shared buildDriverOptions for primary and replicas
+
+### Phase 2: Routing core
+
+- [ ] 2.1 Read-routing ALS frame and public helpers
+- [ ] 2.2 Replica-aware driver, connection and health
+- [ ] 2.3 Wire replicas into initializeOrm
+- [ ] 2.4 Enterprise tenant-boundary test for replica pools
+
+### Phase 3: Opt-in surfaces
+
+- [ ] 3.1 makeCrudRoute GET opt-in without list-cache writes
+- [ ] 3.2 BasicQueryEngine read handle with primary fallback
+- [ ] 3.3 Search hydration and dashboard widget data opt-in
+
+### Phase 4: Lag gate and real-database verification
+
+- [ ] 4.1 Optional replica lag probe
+- [ ] 4.2 Real-PostgreSQL integration test
+
+### Phase 5: Docs
+
+- [ ] 5.1 Deployment docs, env example, template sync, upgrade notes
