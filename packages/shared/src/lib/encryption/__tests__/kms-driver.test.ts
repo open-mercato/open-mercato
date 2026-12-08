@@ -632,6 +632,37 @@ describe('optional database binding check', () => {
   })
 })
 
+describe('database binding check memoization', () => {
+  it('checks a compatible binding once per process and retries after a failed check', async () => {
+    let calls = 0
+    let failNext = true
+    registerKmsDatabaseBindingChecker(async () => {
+      calls += 1
+      if (failNext) {
+        failNext = false
+        throw new Error('connection refused')
+      }
+      return { status: 'absent' }
+    })
+    await expectCode(prepareKmsDriver({ env: {} }), 'binding_unreadable')
+    await expect(prepareKmsDriver({ env: {} })).resolves.toEqual({ kind: 'legacy' })
+    await expect(prepareKmsDriver({ env: {} })).resolves.toEqual({ kind: 'legacy' })
+    await Promise.all([prepareKmsDriver({ env: {} }), prepareKmsDriver({ env: {} })])
+    expect(calls).toBe(2)
+
+    await expect(prepareKmsDriver({ env: { TENANT_DATA_ENCRYPTION: 'false' } })).resolves.toEqual({ kind: 'legacy' })
+    expect(calls).toBe(3)
+
+    registerKmsDatabaseBindingChecker(async () => {
+      calls += 1
+      return { status: 'fenced', reason: 'rewrap-in-progress', checkpointId: 'chk-2' }
+    })
+    await expectCode(prepareKmsDriver({ env: {} }), 'maintenance_fenced')
+    await expectCode(prepareKmsDriver({ env: {} }), 'maintenance_fenced')
+    expect(calls).toBe(5)
+  })
+})
+
 describe('kmsMaintenanceProfiles', () => {
   it('resolves distinct source and target profiles against the same registered driver with edition gating', async () => {
     const load = jest.fn(async () =>

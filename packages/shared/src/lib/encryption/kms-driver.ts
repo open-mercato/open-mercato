@@ -669,6 +669,7 @@ type KmsDriverState = {
   registrations: ReadonlyArray<unknown>
   maintenanceProfiles: Record<string, KmsMaintenanceProfile>
   bindingChecker: KmsDatabaseBindingChecker | null
+  bindingVerified: { checker: KmsDatabaseBindingChecker; key: string; promise: Promise<void> } | null
   manifest: { load: KmsDriverManifestLoader; pending?: Promise<void>; loaded?: boolean } | null
   pending: { id: string; promise: Promise<PreparedKmsDriver> } | null
   active: ActiveKmsDriver | null
@@ -685,6 +686,7 @@ function createState(): KmsDriverState {
     registrations: [],
     maintenanceProfiles: {},
     bindingChecker: null,
+    bindingVerified: null,
     manifest: null,
     pending: null,
     active: null,
@@ -723,7 +725,9 @@ export function getKmsMaintenanceProfiles(): Readonly<Record<string, KmsMaintena
  * before selecting either the legacy path or an explicit npm driver.
  */
 export function registerKmsDatabaseBindingChecker(checker: KmsDatabaseBindingChecker | null): void {
-  state().bindingChecker = checker
+  const current = state()
+  current.bindingChecker = checker
+  current.bindingVerified = null
 }
 
 export function getKmsDatabaseBindingChecker(): KmsDatabaseBindingChecker | null {
@@ -1062,25 +1066,39 @@ async function runDatabaseBindingCheck(
   const enterpriseEnabled = options.enterpriseEnabled
     ?? parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
   const encryptionEnabled = isEncryptionEnabledInEnv(env)
+  const current = state()
+  const key = JSON.stringify([selectedDriverId, enterpriseEnabled, encryptionEnabled])
+  const verified = current.bindingVerified
+  if (verified && verified.checker === checker && verified.key === key) return verified.promise
   const deadlineMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
-  let binding: KmsDatabaseBindingState
+  const promise = (async () => {
+    let binding: KmsDatabaseBindingState
+    try {
+      binding = await withDeadline(deadlineMs, (signal) =>
+        checker({ env, selectedDriverId, enterpriseEnabled, signal, deadlineMs }),
+      )
+    } catch (error) {
+      if (isKmsDriverError(error)) throw error
+      throw new KmsDriverError(
+        'binding_unreadable',
+        '[internal] The deployment KMS binding check failed before startup.',
+        { cause: error },
+      )
+    }
+    assertKmsDatabaseBindingCompatible(binding, {
+      selectedDriverId,
+      enterpriseEnabled,
+      encryptionEnabled,
+    })
+  })()
+  const entry = { checker, key, promise }
+  current.bindingVerified = entry
   try {
-    binding = await withDeadline(deadlineMs, (signal) =>
-      checker({ env, selectedDriverId, enterpriseEnabled, signal, deadlineMs }),
-    )
+    await promise
   } catch (error) {
-    if (isKmsDriverError(error)) throw error
-    throw new KmsDriverError(
-      'binding_unreadable',
-      '[internal] The deployment KMS binding check failed before startup.',
-      { cause: error },
-    )
+    if (current.bindingVerified === entry) current.bindingVerified = null
+    throw error
   }
-  assertKmsDatabaseBindingCompatible(binding, {
-    selectedDriverId,
-    enterpriseEnabled,
-    encryptionEnabled,
-  })
 }
 
 /**
@@ -1193,6 +1211,7 @@ export async function closeKmsDriver(): Promise<void> {
   const current = state()
   current.epoch += 1
   current.pending = null
+  current.bindingVerified = null
   const active = current.active
   if (!active) return
   current.active = null

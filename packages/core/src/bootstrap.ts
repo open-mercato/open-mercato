@@ -14,7 +14,15 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import {
+  closeKmsDriver,
+  getKmsDatabaseBindingChecker,
+  prepareKmsDriver,
+  probeOptionalKmsDatabaseBinding,
+  registerKmsDatabaseBindingChecker,
+  type KmsDatabaseBindingChecker,
+  type KmsDatabaseBindingQueryRow,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
@@ -361,7 +369,27 @@ const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdo
  * A no-op for the legacy selection; a failure propagates so protected work never starts on a
  * substitute key.
  */
+const applicationDatabaseKmsBindingChecker: KmsDatabaseBindingChecker = async ({ env }) => {
+  if (!env.DATABASE_URL?.trim()) return { status: 'absent' }
+  const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+  const orm = await getOrm()
+  return probeOptionalKmsDatabaseBinding(async (sql, params) =>
+    orm.em.getConnection().execute<KmsDatabaseBindingQueryRow[]>(sql, params ? [...params] : [], 'all'),
+  )
+}
+
+/**
+ * Register the provider-neutral deployment binding probe unless a host or Enterprise composition
+ * already supplied one, so a bound or maintenance-fenced database refuses legacy and mismatched
+ * serving processes even when no commercial driver code is installed.
+ */
+function ensureKmsDatabaseBindingChecker(): void {
+  if (getKmsDatabaseBindingChecker()) return
+  registerKmsDatabaseBindingChecker(applicationDatabaseKmsBindingChecker)
+}
+
 async function prepareSelectedKmsDriver(): Promise<void> {
+  ensureKmsDatabaseBindingChecker()
   const prepared = await prepareKmsDriver()
   if (prepared.kind !== 'driver') return
   const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
