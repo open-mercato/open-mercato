@@ -15,16 +15,16 @@
  * adapter itself declared `secret: true` — never a guess at what looks
  * sensitive.
  *
- * **Degradation is deliberate and visible.** When tenant data encryption is off
- * (no `OM_TENANT_DATA_ENCRYPTION`, or KMS unhealthy) there is no DEK, so the
- * values are stored as they were before — and `encryptAdapterSecrets` reports
+ * **No key follows the policy (D8).** Under the default
+ * `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` a save without a usable key fails
+ * with a 503 `EncryptionUnavailableError`. Under `plaintext` the values are
+ * stored as they were before and `encryptAdapterSecrets` reports
  * `encrypted: false` so the caller can log it and the settings page can say so.
- * Failing the save instead would break every deployment that does not run KMS,
- * which is a worse outcome than a warned-about plaintext key. What must never
- * happen is silence.
+ * What must never happen is silence.
  *
  * SERVER ONLY.
  */
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { AwilixContainer } from 'awilix'
 import {
   describeOptionsSchema,
@@ -36,17 +36,21 @@ import {
   encryptWithAesGcm,
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
+import { EncryptionUnavailableError, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { readSelectedKmsDriverId } from '@open-mercato/shared/lib/encryption/kms-driver'
 import {
-  canResolveServiceWriteDek,
+  isTenantDataEncryptionEnabled,
+  resolveEncryptionUnavailablePolicy,
+} from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  requireServiceWriteDek,
   resolveServiceReadDeks,
-  resolveServiceWriteDek,
-  type TenantKeyService,
+  type WriteKeyService,
 } from '@open-mercato/shared/lib/encryption/serviceKeys'
 
 /** The subset of `TenantDataEncryptionService` this needs. */
-type EncryptionServiceLike = TenantKeyService & {
+type EncryptionServiceLike = WriteKeyService & {
   isEnabled(): boolean
-  createDek(tenantId: string): Promise<{ key: string } | null>
 }
 
 export type AdapterSecretField = { name: string; secret?: boolean }
@@ -76,37 +80,36 @@ function resolveEncryptionService(container: AwilixContainer): EncryptionService
 }
 
 /**
- * `createIfMissing` provisions the tenant's DEK on first write, as every other
- * write path does (`customEntityDoc`, the entity subscriber). Reads and the
- * pre-save preview never provision: creating key material is a KMS state
- * change, not a lookup (#5950).
+ * The key a save seals adapter secrets under, through `requireWriteDek` (D8): it provisions the
+ * tenant's DEK on first write, as every other write path does. Without a key a save throws
+ * `EncryptionUnavailableError` under `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` (a missing
+ * `tenantEncryptionService` counts as no key) and gets `null` under `plaintext`, so the values are
+ * stored as is and reported `encrypted: false`. A missing tenant id keeps today's result (`null`).
  *
- * A DI replacement without `getWriteDek()` keeps working through `getDek()`. An
- * enabled service with neither is a wiring error, not "no key": the save throws
- * instead of degrading to plaintext, and the preview answers "not encrypted".
+ * The pre-save preview never provisions and never throws: creating key material is a KMS state
+ * change, not a lookup (#5950). A replacement service without `requireWriteDek()` goes through the
+ * `serviceKeys.ts` bridge with the same rules (D42).
  */
 async function resolveDek(
   container: AwilixContainer,
   tenantId: string | null,
   options: { createIfMissing: boolean } = { createIfMissing: false },
 ): Promise<string | null> {
+  if (!tenantId) return null
   const service = resolveEncryptionService(container)
-  if (!service || !service.isEnabled() || !tenantId) return null
-  if (!canResolveServiceWriteDek(service)) {
-    if (!options.createIfMissing) return null
-    throw new Error(
-      '[internal] tenantEncryptionService has neither getWriteDek() nor getDek(); refusing to store web-search adapter secrets in plaintext',
-    )
+  if (!options.createIfMissing) {
+    if (!service) return null
+    try {
+      return (await requireServiceWriteDek(service, tenantId, { createIfMissing: false }))?.key ?? null
+    } catch {
+      return null
+    }
   }
-  try {
-    const existing = await resolveServiceWriteDek(service, tenantId)
-    if (existing?.key) return existing.key
-    if (!options.createIfMissing) return null
-    const created = await service.createDek(tenantId)
-    return created?.key ?? null
-  } catch {
-    return null
+  if (!service) {
+    if (!isTenantDataEncryptionEnabled() || resolveEncryptionUnavailablePolicy() === 'plaintext') return null
+    throw new EncryptionUnavailableError()
   }
+  return (await requireServiceWriteDek(service, tenantId))?.key ?? null
 }
 
 /**
@@ -116,10 +119,11 @@ async function resolveDek(
  */
 async function resolveReadDeks(container: AwilixContainer, tenantId: string | null): Promise<string[]> {
   const service = resolveEncryptionService(container)
-  if (!service || !service.isEnabled() || !tenantId) return []
+  if (!service || !isEncryptedReadEnabled(service) || !tenantId) return []
   try {
     return (await resolveServiceReadDeks(service, tenantId)).map((dek) => dek.key).filter((key) => !!key)
-  } catch {
+  } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     return []
   }
 }
@@ -158,6 +162,12 @@ export async function encryptAdapterSecrets(
   fieldsByAdapter: AdapterSecretFields,
   retainedAdapterOptions: Record<string, unknown> = {},
 ): Promise<EncryptAdapterSecretsResult> {
+  const hasSecretValue = Object.entries(adapterOptions).some(([adapterId, rawOptions]) => {
+    if (typeof rawOptions !== 'object' || rawOptions === null) return false
+    const values = rawOptions as Record<string, unknown>
+    return secretNames(fieldsByAdapter[adapterId]).some((name) => typeof values[name] === 'string' && (values[name] as string).length > 0)
+  })
+  if (!hasSecretValue) return { adapterOptions, encrypted: true }
   const dek = await resolveDek(container, tenantId, { createIfMissing: true })
   if (!dek) return { adapterOptions, encrypted: false }
   const readKeys = [dek, ...(await resolveReadDeks(container, tenantId)).filter((key) => key !== dek)]
@@ -195,19 +205,23 @@ export async function encryptAdapterSecrets(
  * Decrypt every declared-secret option value.
  *
  * Every key the tenant still accepts for reads is tried, current first, so a
- * credential sealed before a key rotation stays usable. A value that does not
- * decrypt is passed through unchanged: it is either a plaintext key written
- * before this shipped, one written while encryption was off, or one sealed under
- * a key that is gone — `encryptAdapterSecrets` refuses to re-save that last kind.
+ * credential sealed before a key rotation stays usable. Keep unreadable sealed
+ * values for masking and save validation. Provider callers use the unreadable
+ * adapter IDs to exclude those values from adapter construction, including when
+ * the key service reports a temporary outage.
  */
 export async function decryptAdapterSecrets(
   container: AwilixContainer,
   tenantId: string | null,
   adapterOptions: Record<string, unknown>,
   fieldsByAdapter: AdapterSecretFields,
+  onUnreadable?: (adapterId: string) => void,
 ): Promise<Record<string, unknown>> {
-  const readKeys = await resolveReadDeks(container, tenantId)
-  if (readKeys.length === 0) return adapterOptions
+  const readKeys = await resolveReadDeks(container, tenantId).catch((error: unknown) => {
+    if (!onUnreadable || !isEncryptionUnavailableError(error)) throw error
+    return []
+  })
+  if (readKeys.length === 0 && !onUnreadable) return adapterOptions
 
   const next: Record<string, unknown> = { ...adapterOptions }
   for (const [adapterId, rawOptions] of Object.entries(adapterOptions)) {
@@ -221,6 +235,7 @@ export async function decryptAdapterSecrets(
       if (typeof value !== 'string' || value.length === 0) continue
       const plain = decryptWithAny(value, readKeys)
       if (plain !== null) options[name] = plain
+      else if (onUnreadable && isEncryptedPayloadShape(value)) onUnreadable(adapterId)
     }
     next[adapterId] = options
   }
@@ -262,4 +277,24 @@ export async function canEncryptSecrets(
   tenantId: string | null,
 ): Promise<boolean> {
   return (await resolveDek(container, tenantId)) !== null
+}
+
+export type SecretsWithoutKey = 'plaintext' | 'refused'
+
+/**
+ * What a save does with adapter secrets when no tenant key can be found or created, mirroring
+ * `requireWriteDek`: with encryption off or under `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`
+ * the values are stored as is; under `reject`, or whenever a KMS driver is selected, the save
+ * is refused. Lets the settings page say which of the two applies before a key is pasted.
+ */
+export function describeSecretsWithoutKey(): SecretsWithoutKey {
+  if (!isTenantDataEncryptionEnabled()) return 'plaintext'
+  let driverSelected = true
+  try {
+    driverSelected = readSelectedKmsDriverId() !== null
+  } catch {
+    driverSelected = true
+  }
+  if (driverSelected) return 'refused'
+  return resolveEncryptionUnavailablePolicy() === 'plaintext' ? 'plaintext' : 'refused'
 }
