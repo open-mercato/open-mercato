@@ -17,6 +17,11 @@ jest.mock('../../events', () => ({
   emitTranslationsEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 type Translations = Record<string, Record<string, string | null>>
 type Row = {
   id: string
@@ -135,16 +140,18 @@ type SaveHandler = CommandHandler<typeof KEY & EditorInput & { translations: Tra
 type DeleteHandler = CommandHandler<typeof KEY & EditorInput, { deleted: boolean }>
 type LogEntry = Record<string, unknown>
 
-function loadHandlers(): { save: SaveHandler; remove: DeleteHandler } {
+function loadHandlers(): { save: SaveHandler; remove: DeleteHandler; emit: jest.Mock } {
   let save: SaveHandler | undefined
   let remove: DeleteHandler | undefined
+  let emit: jest.Mock | undefined
   jest.isolateModules(() => {
     require('../translations')
+    emit = require('../../events').emitTranslationsEvent
     save = registerCommand.mock.calls.find(([handler]) => handler.id === 'translations.translation.save')?.[0]
     remove = registerCommand.mock.calls.find(([handler]) => handler.id === 'translations.translation.delete')?.[0]
   })
-  if (!save || !remove) throw new Error('translation commands were not registered')
-  return { save, remove }
+  if (!save || !remove || !emit) throw new Error('translation commands were not registered')
+  return { save, remove, emit }
 }
 
 function makeCtx(db: FakeDb): CommandRuntimeContext {
@@ -461,5 +468,128 @@ describe('translations undo refuses to overwrite later changes', () => {
     db.failNextInsertWithUniqueViolation = true
 
     await expect(undo(remove, ctx, deleteLog)).rejects.toEqual(conflict)
+  })
+})
+
+describe('translations undo emits reindex events', () => {
+  const eventPayload = {
+    entityType: KEY.entityType,
+    entityId: KEY.entityId,
+    organizationId: KEY.organizationId,
+    tenantId: KEY.tenantId,
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.resetModules()
+  })
+
+  it('emits an updated event when undoing an update restores the previous translations', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    emit.mockClear()
+
+    await undo(save, ctx, updateLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, { persistent: true })
+  })
+
+  it('emits a deleted event when undoing a create removes the translations', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    const createLog = await runSave(save, ctx, { en: { name: 'Shoe' } })
+    emit.mockClear()
+
+    await undo(save, ctx, createLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.deleted', eventPayload, { persistent: true })
+  })
+
+  it('emits an updated event when undoing a delete restores the translations', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    emit.mockClear()
+
+    await undo(remove, ctx, deleteLog)
+
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith('translations.translation.updated', eventPayload, { persistent: true })
+  })
+
+  it('does not emit when a delete undo finds the same translations already restored', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    insertRow(db, { en: { name: 'Shoe' } })
+    emit.mockClear()
+
+    await undo(remove, ctx, deleteLog)
+
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it('does not emit when a save undo is refused as a conflict', async () => {
+    const { save, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const updateLog = await runSave(save, ctx, { en: { name: 'Sneaker' } })
+    await runSave(save, ctx, { en: { name: 'Trainer' } })
+    emit.mockClear()
+
+    await expect(undo(save, ctx, updateLog)).rejects.toEqual(conflict)
+
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['save', 'translations.translation.updated'],
+    ['delete', 'translations.translation.updated'],
+  ] as const)('reports a failed reindex enqueue after a committed %s undo without failing the undo', async (kind, eventId) => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const log = kind === 'save'
+      ? await runSave(save, ctx, { en: { name: 'Sneaker' } })
+      : await runDelete(remove, ctx)
+    const enqueueError = new Error('queue unavailable')
+    emit.mockClear()
+    emit.mockRejectedValueOnce(enqueueError)
+
+    await expect(undo(kind === 'save' ? save : remove, ctx, log)).resolves.toBeUndefined()
+
+    expect(db.rows[0].translations).toEqual({ en: { name: 'Shoe' } })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(enqueueError, expect.objectContaining({
+      module: 'translations',
+      code: 'translations.reindex_event_enqueue_failed',
+      attributes: expect.objectContaining({ eventId, ...eventPayload }),
+    }))
+  })
+
+  it('does not emit when a delete undo is refused as a conflict', async () => {
+    const { save, remove, emit } = loadHandlers()
+    const db = new FakeDb()
+    const ctx = makeCtx(db)
+    await runSave(save, ctx, { en: { name: 'Shoe' } })
+    const deleteLog = await runDelete(remove, ctx)
+    insertRow(db, { de: { name: 'Schuh' } })
+    emit.mockClear()
+
+    await expect(undo(remove, ctx, deleteLog)).rejects.toEqual(conflict)
+
+    expect(emit).not.toHaveBeenCalled()
   })
 })
