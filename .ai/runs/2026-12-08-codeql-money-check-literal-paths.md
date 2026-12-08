@@ -23,12 +23,14 @@ The assertions must still check the expected file, line, and rule. Fixture names
 
 ## Progress
 
+PR: #11980
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fixture assertions
 
-- [ ] 1.1 Cover path punctuation in the flagged fixtures
-- [ ] 1.2 Compare the output with literal paths
+- [x] 1.1 Cover path punctuation in the flagged fixtures — 2b274baae0
+- [x] 1.2 Compare the output with literal paths — 2b274baae0
 
 ### Phase 2: Validation
 
