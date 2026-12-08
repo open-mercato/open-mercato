@@ -40,6 +40,14 @@ type OrganizationsResponse = {
 }
 
 const EMPTY_CUSTOM_FIELD_DEFS: CustomFieldDefDto[] = []
+const TODO_FIELD_DEFAULT_LABELS: Record<string, { label: string; translationKey: string }> = {
+  priority: { label: 'Priority', translationKey: 'example.todos.table.column.priority' },
+  severity: { label: 'Severity', translationKey: 'example.todos.table.column.severity' },
+  blocked: { label: 'Blocked', translationKey: 'example.todos.table.column.blocked' },
+  labels: { label: 'Labels', translationKey: 'example.todos.table.column.labels' },
+  description: { label: 'Description', translationKey: 'example.todos.table.column.description' },
+  assignee: { label: 'Assignees', translationKey: 'example.todos.table.column.assignees' },
+}
 
 function buildBaseColumns(t: (key: string, params?: Record<string, string | number>) => string, severityPreset: ReturnType<typeof useSeverityPreset>): ColumnDef<TodoRow>[] {
   return [
@@ -131,30 +139,29 @@ export default function TodosTable() {
     return params.toString()
   }, [page, sorting, title, values])
 
-  const { data: rawCfDefs } = useCustomFieldDefs('example:todo', {
+  const { data: rawCfDefs, isLoading: customFieldDefsLoading } = useCustomFieldDefs('example:todo', {
     keyExtras: [scopeVersion],
   })
   const cfDefs = rawCfDefs ?? EMPTY_CUSTOM_FIELD_DEFS
 
-  const [columns, setColumns] = React.useState<ColumnDef<TodoRow>[]>([])
-
-  const computedColumns = React.useMemo(() => {
+  const columns = React.useMemo(() => {
     const base = buildBaseColumns(t, severityPreset)
     if (!cfDefs.length) return base
-    return applyCustomFieldVisibility(base, cfDefs)
+    const localizedDefs = cfDefs.map((definition) => {
+      const seeded = TODO_FIELD_DEFAULT_LABELS[definition.key]
+      return seeded && definition.label === seeded.label
+        ? { ...definition, label: t(seeded.translationKey) }
+        : definition
+    })
+    return applyCustomFieldVisibility(base, localizedDefs)
   }, [cfDefs, t])
 
-  React.useEffect(() => {
-    setColumns(computedColumns)
-  }, [computedColumns])
-
   const viewExportColumns = React.useMemo(() => {
-    const sourceColumns = columns.length ? columns : computedColumns
-    return sourceColumns
+    return columns
       .map((col) => {
-        const accessorKey = (col as any).accessorKey
-        if (!accessorKey || typeof accessorKey !== 'string') return null
+        if (!('accessorKey' in col) || typeof col.accessorKey !== 'string' || !col.accessorKey) return null
         if ((col as any).meta?.hidden) return null
+        const { accessorKey } = col
         const header = typeof col.header === 'string'
           ? col.header
           : accessorKey.startsWith('cf_')
@@ -163,7 +170,7 @@ export default function TodosTable() {
         return { field: accessorKey, header }
       })
       .filter((col): col is { field: string; header: string } => !!col)
-  }, [columns, computedColumns])
+  }, [columns])
 
   const fullExportParams = React.useMemo(() => {
     const params: Record<string, string> = { exportScope: 'full', all: 'true' }
@@ -174,8 +181,6 @@ export default function TodosTable() {
     }
     return params
   }, [sorting])
-
-  const effectiveColumns = columns.length ? columns : computedColumns
 
   const { data: todosData, isLoading, error } = useQuery<TodosResponse>({
     queryKey: ['todos', queryParams, scopeVersion],
@@ -272,7 +277,7 @@ export default function TodosTable() {
             <Link href="/backend/todos/create">{t('example.todos.table.actions.create')}</Link>
           </Button>
         )}
-        columns={effectiveColumns}
+        columns={columns}
         data={todosWithOrgNames}
         exporter={exportConfig}
         searchValue={title}
@@ -343,7 +348,7 @@ export default function TodosTable() {
           totalIsCapped: todosData?.totalIsCapped === true,
           onPageChange: setPage,
         }}
-        isLoading={isLoading}
+        isLoading={isLoading || customFieldDefsLoading}
         onRowClick={(row) => router.push(`/backend/todos/${row.id}/edit`)}
       />
       {ConfirmDialogElement}

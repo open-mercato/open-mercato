@@ -176,12 +176,14 @@ export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIc
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. The deal loss-reason dictionary is
  * owned by `customers`; import `backfillDealLossReasonDictionary` from
  * `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
 export const backfillDealLossReasonDictionary = backfillDealLossReasonDictionaryFromCustomers
 
 /**
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. Import
  * `BackfillDealLossReasonDictionaryResult` from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
 export type BackfillDealLossReasonDictionaryResult = CustomersBackfillDealLossReasonDictionaryResult
 
@@ -272,13 +274,15 @@ async function ensureSalesDictionaryEntry(
     normalizedValue,
   })
   if (existing) {
+    // Only fill styling the entry does not have yet: re-seeding (`mercato seed:defaults`,
+    // `mercato sales seed-statuses`) must not revert colors and icons a tenant set.
     let changed = false
-    if (color !== undefined && existing.color !== color) {
-      existing.color = color ?? null
+    if (color && !existing.color) {
+      existing.color = color
       changed = true
     }
-    if (icon !== undefined && existing.icon !== icon) {
-      existing.icon = icon ?? null
+    if (icon && !existing.icon) {
+      existing.icon = icon
       changed = true
     }
     if (changed) {

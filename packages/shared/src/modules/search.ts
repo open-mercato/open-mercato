@@ -35,6 +35,7 @@ export type SearchResultPresenter = {
    * `i18n/*.json` — dictionaries are merged flat across modules, so a `search.*` key
    * contributed by any module resolves normally. For per-record detail (a status, a
    * counterparty, a date), put the value in `subtitle`, which is rendered.
+   * earliest-removal=0.11.0
    */
   badge?: string
 }
@@ -70,6 +71,11 @@ export type SearchResult = {
   metadata?: Record<string, unknown>
   /** Organization scope of the result, when known by the strategy. */
   organizationId?: string | null
+  /**
+   * `true` when the record matched only some of the query words: the strategy found no record
+   * holding every word and fell back to partial matches. Absent on full matches.
+   */
+  partialMatch?: boolean
 }
 
 // =============================================================================
@@ -352,6 +358,8 @@ export type SearchFieldPolicy = {
   excluded?: string[]
 }
 
+export type SearchAclFeaturesMode = 'all' | 'any'
+
 /**
  * Configuration for a single searchable entity within a module.
  */
@@ -404,13 +412,23 @@ export type SearchEntityConfig = {
   filterResults?: (ctx: SearchResultVisibilityContext) => Promise<SearchResult[]> | SearchResult[]
   /**
    * Per-entity view feature(s) required to read this entity's records through
-   * data-returning surfaces (e.g. the `search_get` / `search_aggregate` AI tools).
-   * These tools must NOT rely on the search-administration `search.view` feature
-   * to gate record reads — callers must additionally hold the owning module's
-   * `<entity>.view` feature(s) declared here. When omitted, those tools fail
-   * closed (deny) so an entity is never exposed without an explicit grant.
+   * search surfaces (global search, hybrid search, and AI search tools).
+   * These surfaces must NOT rely on `search.global` / `search.view` alone to
+   * gate record reads — callers must additionally hold the owning module's
+   * view feature(s) declared here. When omitted, callers fail closed (deny) so
+   * an entity is never exposed without an explicit grant.
    */
   aclFeatures?: string[]
+  /**
+   * How `aclFeatures` are evaluated at the coarse entity-type gate (additive,
+   * 2026-11-21).
+   * - `'all'` (default): the caller must hold every feature in `aclFeatures`.
+   * - `'any'`: the caller must hold at least one feature in `aclFeatures`;
+   *   intended for polymorphic entities whose per-record read feature depends on
+   *   row context. Requires `filterResults` to be declared on the entity —
+   *   `canReadSearchEntity` fails closed otherwise.
+   */
+  aclFeaturesMode?: SearchAclFeaturesMode
 }
 
 /**

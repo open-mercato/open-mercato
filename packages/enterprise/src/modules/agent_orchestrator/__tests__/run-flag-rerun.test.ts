@@ -21,9 +21,8 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => undefined),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => undefined),
+jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
+  resolveCrudMutationGuardService: () => null,
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -272,6 +271,23 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
       expect.objectContaining({ rerunOfRunId: RUN_ID, tenantId: TENANT, organizationId: ORG }),
       expect.objectContaining({ orderBy: { createdAt: 'desc' } }),
     )
+  })
+
+  it('answers 400 runtime_override_disabled when the agent refuses per-call settings', async () => {
+    const { run } = await setup({
+      id: RUN_ID,
+      tenantId: TENANT,
+      organizationId: ORG,
+      agentId: 'deals.health_check',
+      input: SOURCE_INPUT,
+    })
+    const error = new Error('runtime override disabled')
+    error.name = 'AgentPolicyError'
+    ;(error as Error & { code?: string }).code = 'runtime_override_disabled'
+    run.mockRejectedValueOnce(error)
+    const res = await rerunPost(makeRequest(), { params })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
   })
 
   it('404s an unknown or cross-org run without invoking the runtime', async () => {

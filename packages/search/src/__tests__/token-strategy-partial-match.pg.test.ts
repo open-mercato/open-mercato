@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto'
+import { Kysely, PostgresDialect, sql } from 'kysely'
+import { Pool } from 'pg'
+import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
+import { TokenSearchStrategy } from '../strategies/token.strategy'
+
+/**
+ * #11484 option C against a real PostgreSQL: the strategy returns the full matches first and the
+ * partial ones after them, flagged, from one `ORDER BY count(distinct token_hash) DESC LIMIT` query.
+ * The full-or-partial choice is made by the caller after its own filters (`preferFullMatches`).
+ */
+
+jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => {
+  const { sql: rawSql } = jest.requireActual('kysely') as typeof import('kysely')
+  return {
+    resolveQueryIndexSearchScope: async () => ({ tenantGlobalEntityTypes: [], blockedEntityTypes: [] }),
+    buildQueryIndexSearchScopePredicate: () => rawSql<boolean>`true`,
+  }
+})
+
+jest.mock('@open-mercato/core/modules/query_index/lib/search-entity-policy', () => ({
+  listSearchTokenExcludedEntityTypes: () => [],
+}))
+
+const databaseUrl = process.env.OM_SEARCH_TOKENS_PG_URL
+const describePostgres = databaseUrl ? describe : describe.skip
+
+const ENTITY_TYPE = 'customers:customer_person_profile'
+const TENANT = '11111111-1111-4111-8111-111111111111'
+const ORG = '22222222-2222-4222-8222-222222222222'
+
+describePostgres('TokenSearchStrategy partial-match fallback against PostgreSQL (#11484)', () => {
+  const config = resolveSearchConfig()
+  let pool: Pool
+  let db: Kysely<Record<string, never>>
+  let schema: string
+  const byName = new Map<string, string>()
+
+  const records: Array<[string, Record<string, string>]> = [
+    ['full-1', { display_name: 'Elar Dell', email: 'elar@dell.example' }],
+    ['full-2', { display_name: 'Dell Elarson', note: 'elar dell elar' }],
+    ['partial-1', { display_name: 'Elar Kowalski' }],
+    ['partial-2', { display_name: 'Elar Nowak' }],
+    ['partial-3', { display_name: 'Elar Wisniewski' }],
+    ['partial-4', { display_name: 'Mike Dell' }],
+    ['other', { display_name: 'Nobody Here' }],
+  ]
+
+  beforeAll(async () => {
+    schema = `token_strategy_${randomUUID().replaceAll('-', '')}`
+    const admin = new Pool({ connectionString: databaseUrl })
+    await admin.query(`create schema "${schema}"`)
+    await admin.end()
+    pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` })
+    db = new Kysely<Record<string, never>>({ dialect: new PostgresDialect({ pool }) })
+    await sql`create table search_tokens (
+      entity_type text not null, entity_id text not null, field text not null, token_hash text not null,
+      tenant_id uuid, organization_id uuid
+    )`.execute(db)
+    const rows = records.flatMap(([name, fields]) => {
+      const id = randomUUID()
+      byName.set(id, name)
+      return Object.entries(fields).flatMap(([field, value]) =>
+        tokenizeText(value, config).hashes.map((tokenHash) => ({
+          entity_type: ENTITY_TYPE,
+          entity_id: id,
+          field,
+          token_hash: tokenHash,
+          tenant_id: TENANT,
+          organization_id: ORG,
+        })))
+    })
+    await sql`insert into search_tokens ${sql.raw('(entity_type, entity_id, field, token_hash, tenant_id, organization_id)')}
+      select * from json_populate_recordset(null::search_tokens, ${JSON.stringify(rows)}::json)`.execute(db)
+  })
+
+  afterAll(async () => {
+    if (db) {
+      await sql.raw(`drop schema "${schema}" cascade`).execute(db)
+      await db.destroy()
+    }
+  })
+
+  async function search(query: string, limit: number) {
+    const results = await new TokenSearchStrategy(db as never).search(query, { tenantId: TENANT, organizationId: ORG, limit })
+    return results.map((result) => ({ name: byName.get(result.recordId), partial: result.partialMatch === true, score: result.score }))
+  }
+
+  it('puts every full match ahead of the partial ones, even under a limit smaller than the partial set', async () => {
+    const page = await search('Elar Dell', 3)
+
+    expect(page).toHaveLength(3)
+    expect(page.slice(0, 2).map((row) => row.name).sort()).toEqual(['full-1', 'full-2'])
+    expect(page.slice(0, 2).every((row) => !row.partial && row.score === 1)).toBe(true)
+    expect(page[2].partial).toBe(true)
+    expect(page[2].score).toBe(0.5)
+  })
+
+  it('counts a word held in several fields of one record once', async () => {
+    const page = await search('Elar Dell', 10)
+
+    expect(page.find((row) => row.name === 'full-2')?.score).toBe(1)
+  })
+
+  it('returns only partial matches, flagged, when no record holds every word', async () => {
+    const page = await search('Elar Dlel', 10)
+
+    expect(page.map((row) => row.name).sort()).toEqual(['full-1', 'full-2', 'partial-1', 'partial-2', 'partial-3'])
+    expect(page.every((row) => row.partial)).toBe(true)
+  })
+
+  it('keeps the partial matches when the only full matches are filtered out downstream', async () => {
+    const results = await new TokenSearchStrategy(db as never).search('Elar Dell', { tenantId: TENANT, organizationId: ORG, limit: 10 })
+    const hidden = new Set(['full-1', 'full-2'])
+    const visible = preferFullMatches(results.filter((result) => !hidden.has(byName.get(result.recordId) ?? '')))
+
+    expect(visible.map((result) => byName.get(result.recordId)).sort()).toEqual(['partial-1', 'partial-2', 'partial-3', 'partial-4'])
+    expect(visible.every((result) => result.partialMatch === true)).toBe(true)
+    expect(preferFullMatches(results).map((result) => byName.get(result.recordId)).sort()).toEqual(['full-1', 'full-2'])
+  })
+})

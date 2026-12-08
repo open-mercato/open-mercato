@@ -52,12 +52,19 @@ export type SearchConfig = {
    * from a document that did not come straight from the indexer.
    */
   maxTokensPerRecord?: number
+  /**
+   * Ceiling on distinct words the `tokens` search strategy looks up for one query; `0` disables it.
+   * Each word is one posting-list read, so a pasted paragraph would otherwise read hundreds of them.
+   * Words past the limit are ignored, which can only widen the result.
+   */
+  maxQueryTerms?: number
 }
 
 export const DEFAULT_SEARCH_MIN_TOKEN_LENGTH = 3
 export const DEFAULT_SEARCH_MAX_FIELD_CHARS = 20_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD = 5_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD = 20_000
+export const DEFAULT_SEARCH_MAX_QUERY_TERMS = 10
 
 export type SearchTokenLimits = {
   maxFieldChars: number
@@ -88,6 +95,12 @@ export function resolveSearchTokenLimits(config: SearchConfig): SearchTokenLimit
     maxTokensPerField: resolveLimit(config.maxTokensPerField, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD),
     maxTokensPerRecord: resolveLimit(config.maxTokensPerRecord, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD),
   }
+}
+
+export function resolveSearchMaxQueryTerms(config: SearchConfig): number {
+  const value = config.maxQueryTerms
+  if (value === undefined || !Number.isFinite(value) || value < 0) return DEFAULT_SEARCH_MAX_QUERY_TERMS
+  return Math.trunc(value)
 }
 
 function parseHashAlgorithm(raw: string | undefined): 'sha256' | 'sha1' | 'md5' {
@@ -157,6 +170,7 @@ export function resolveSearchConfig(): SearchConfig {
     maxFieldChars: parseNumber(process.env.OM_SEARCH_MAX_FIELD_CHARS, DEFAULT_SEARCH_MAX_FIELD_CHARS, 0),
     maxTokensPerField: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_FIELD, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD, 0),
     maxTokensPerRecord: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_RECORD, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD, 0),
+    maxQueryTerms: parseNumber(process.env.OM_SEARCH_MAX_QUERY_TERMS, DEFAULT_SEARCH_MAX_QUERY_TERMS, 0),
   }
 }
 

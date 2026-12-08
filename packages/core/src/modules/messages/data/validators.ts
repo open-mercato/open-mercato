@@ -3,6 +3,8 @@ import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { sanitizeRichTextHref } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
 
+export const messageRouteIdSchema = z.guid()
+
 function collectDuplicateRecipientIds(
   recipients: Array<{ userId: string }>,
 ): string[] {
@@ -267,7 +269,6 @@ export const updateDraftSchema = z.object({
   actionData: messageActionDataSchema.optional(),
   sendViaEmail: z.boolean().optional(),
   isDraft: z.literal(false).optional(),
-  /** Accepted only so the route can refuse it explicitly; zod would otherwise strip it and the send would fall back to the platform sender unnoticed. */
   senderChannelId: z.string().uuid().optional(),
 }).superRefine((value, ctx) => {
   if (value.recipients) {
