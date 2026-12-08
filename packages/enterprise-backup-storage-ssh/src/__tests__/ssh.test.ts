@@ -195,6 +195,35 @@ describe('@open-mercato/enterprise-backup-storage-ssh', () => {
     expect(res.code).toBe('unsupported_server_extension')
   })
 
+  it('refuses symlinked remote artifact directory in deleteArtifact and downloadArtifact', async () => {
+    const remoteRoot = join(workDir, 'remote-root')
+    const outsideDir = join(workDir, 'outside-secret')
+    await mkdir(remoteRoot, { mode: 0o700 })
+    await mkdir(outsideDir, { mode: 0o700 })
+    await writeFile(join(outsideDir, 'manifest.json'), '{}', { mode: 0o600 })
+    await symlink(outsideDir, join(remoteRoot, 'escaped-backup'))
+
+    const driver = createSshDriverFromSessionFactory(
+      {
+        host: 'backup.internal',
+        port: 22,
+        username: 'om',
+        remoteDir: remoteRoot,
+        privateKeyFile: '/tmp/key',
+        knownHostsFile: '/tmp/kh',
+      },
+      async () => createLocalFsSftpAdapter(true),
+    )
+
+    await expect(driver.deleteArtifact('escaped-backup')).rejects.toThrow(/symlink/i)
+    const stagingDir = join(workDir, 'staging')
+    await mkdir(stagingDir, { mode: 0o700 })
+    await expect(driver.downloadArtifact('escaped-backup', stagingDir)).rejects.toThrow(/symlink/i)
+    // Confirm outside file was NOT deleted
+    const stillThere = await lstat(join(outsideDir, 'manifest.json'))
+    expect(stillThere.isFile()).toBe(true)
+  })
+
   it('produces canonical fingerprints normalizing host case and trailing slash', () => {
     const raw = readSshSettingsFromEnv({
       OM_BACKUP_SSH_HOST: 'Backup.Internal',

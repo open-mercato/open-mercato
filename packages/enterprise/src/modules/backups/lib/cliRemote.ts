@@ -1,6 +1,6 @@
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -488,12 +488,41 @@ async function importAndInstantiateFromStaticPackage(
 ): Promise<BackupArtifactStorage> {
   const entryAbs = resolve(inspected.pkgDir, inspected.entryRelPath)
   const entryReal = await realpath(entryAbs).catch(() => null)
-  if (!entryReal || !entryReal.startsWith(inspected.pkgDir)) {
+  if (!entryReal) {
+    throw new BackupStorageDriverError(
+      'custody_permissions_unsafe',
+      `Backup storage driver entrypoint does not exist inside "${inspected.pkgDir}".`,
+    )
+  }
+  const relToPkg = relative(inspected.pkgDir, entryReal)
+  if (!relToPkg || relToPkg.startsWith('..') || isAbsolute(relToPkg)) {
     throw new BackupStorageDriverError(
       'custody_permissions_unsafe',
       `Backup storage driver entrypoint escapes package directory "${inspected.pkgDir}".`,
     )
   }
+
+  // Enforce non-symlink, owner-only write custody on every intermediate directory and the entrypoint file
+  const segments = relToPkg.split(sep).filter(Boolean)
+  let walk = inspected.pkgDir
+  for (let i = 0; i < segments.length; i += 1) {
+    walk = join(walk, segments[i]!)
+    const st = await lstat(walk).catch(() => null)
+    const isLeaf = i === segments.length - 1
+    if (!st || st.isSymbolicLink() || (isLeaf ? !st.isFile() : !st.isDirectory())) {
+      throw new BackupStorageDriverError(
+        'custody_permissions_unsafe',
+        `Backup storage driver entrypoint path "${walk}" must be a regular non-symlink ${isLeaf ? 'file' : 'directory'}.`,
+      )
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new BackupStorageDriverError(
+        'custody_permissions_unsafe',
+        `Backup storage driver entrypoint path "${walk}" must not be group- or world-writable.`,
+      )
+    }
+  }
+
   const mod = (await import(pathToFileURL(entryReal).href)) as Record<string, unknown>
   const definition = (mod.default ??
     Object.values(mod).find(
@@ -504,10 +533,20 @@ async function importAndInstantiateFromStaticPackage(
         typeof (v as { create?: unknown }).create === 'function',
     )) as BackupStorageDriverDefinition | undefined
 
-  if (!definition || definition.id !== inspected.driver.id) {
+  if (
+    !definition ||
+    definition.contractVersion !== BACKUP_STORAGE_DRIVER_CONTRACT_VERSION ||
+    definition.id !== inspected.driver.id ||
+    definition.kind !== inspected.driver.kind ||
+    definition.mode !== inspected.driver.mode ||
+    definition.edition !== inspected.driver.edition ||
+    typeof definition.create !== 'function' ||
+    !definition.settingsSchema ||
+    typeof definition.settingsSchema.safeParse !== 'function'
+  ) {
     throw new BackupStorageDriverError(
       'incompatible_driver',
-      `Backup storage driver module "${inspected.packageName}" did not export matching definition for "${inspected.driver.id}".`,
+      `Backup storage driver module "${inspected.packageName}" did not export matching metadata/definition for "${inspected.driver.id}".`,
     )
   }
 

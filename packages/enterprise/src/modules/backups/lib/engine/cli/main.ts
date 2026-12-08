@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { resolveRecoveryConfiguration, requireRecoveryDirectories, requireRecoveryCustodyFile, RecoveryConfigurationError, type RecoveryConfiguration, type RecoveryOverrides } from '@open-mercato/enterprise/lib/recovery-configuration'
 import { parseArgs } from 'node:util'
 import { createInterface } from 'node:readline/promises'
@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { BackupStorageDriverError, isBackupStorageDriverError } from '@open-mercato/shared/lib/backups/storage-driver'
 import { getBackupStatus } from '../status'
+import { manifestSchema } from '../schemas'
 import { recipientsFromFile, identitiesFromFile } from '../crypto'
 import { progressRenderer, type RenderedProgressSink } from '../progress'
 import { createCliPresentation, type CliProgressMode } from '../cli-presentation'
@@ -60,6 +61,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
   process.once('SIGINT', onInterrupt)
   process.once('SIGTERM', onTerminate)
   let timeout: NodeJS.Timeout | undefined
+  let activeRemoteStorage: CliResolvedBackupStorage | null = null
   try {
     const parsed = parseArgs({ args: argv, allowPositionals: true, strict: true, options: {
       operation:{type:'string'},json: { type: 'boolean' }, help: { type: 'boolean' }, 'source-service': { type: 'string' }, 'target-service': { type: 'string' },
@@ -156,6 +158,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       providerFlag: values['storage-provider'],
       providerModuleFlag: values['storage-provider-module'],
     })
+    activeRemoteStorage = remoteStorage
     const artifact = typeof values.artifact === 'string' ? values.artifact : parsed.positionals[1]
     const rawArtifactId = typeof values['artifact-id'] === 'string' ? values['artifact-id'] : undefined
     const rawStoragePrefix = typeof values['storage-prefix'] === 'string' ? values['storage-prefix'] : undefined
@@ -239,24 +242,27 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       await privateDirectory(stagingDir, true)
       try {
         if (mode === 'metadata-only' && remoteStorage.storage.downloadFile) {
+          const manifestPath = join(stagingDir, 'manifest.json')
           const manifestRes = await remoteStorage.storage.downloadFile(
             remotePrefix,
             'manifest.json',
-            join(stagingDir, 'manifest.json'),
+            manifestPath,
             { signal, maxDownloadBytes: 1024n * 1024n, reserveBytes: downloadReserveBytes },
           )
           if (!manifestRes) {
             throw new BackupStorageDriverError('manifest_not_found', 'Remote manifest.json not found.')
           }
-          if (identities.length > 0 || command === 'preflight') {
+          const parsedManifest = manifestSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
+          const indexRelPath = parsedManifest.index.path
+          if (identities.length > 0 || command === 'preflight' || parsedManifest.encryption.mode === 'none') {
             const indexRes = await remoteStorage.storage.downloadFile(
               remotePrefix,
-              'index.age',
-              join(stagingDir, 'index.age'),
+              indexRelPath,
+              join(stagingDir, indexRelPath),
               { signal, maxDownloadBytes: 64n * 1024n * 1024n, reserveBytes: downloadReserveBytes },
             )
             if (!indexRes && command === 'preflight') {
-              throw new BackupStorageDriverError('artifact_not_found', 'Remote index.age not found.')
+              throw new BackupStorageDriverError('artifact_not_found', `Remote ${indexRelPath} not found.`)
             }
           }
         } else {
@@ -360,48 +366,79 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
       }
       let createResume=typeof values.resume==='string'?values.resume:undefined
       if(createResume&&!/^[a-f0-9-]{36}$/.test(createResume)){const path=resolve(createResume),id=/^\.([a-f0-9-]{36})\.partial$/.exec(basename(path))?.[1];if(!id||resolve(localOutputDir)!==dirname(path))throw new BackupError('BACKUP_RESUME_PATH_MISMATCH',2);createResume=id}
-      const created = await createBackup({
-        source: (io.sourceFactory ?? createPostgresSource)(native),
-        output: localOutputDir,
-        workspace: workspacePath,
-        recipients,
-        labels,
-        jobs,
-        resumeCommand: (id, digest) => resumeCommand('create', id, digest),
-        noEncryption: values['no-encryption']===undefined?undefined:Boolean(values['no-encryption']),
-        confirmUnencrypted,
-        requireEncryption: process.env.OM_BACKUP_REQUIRE_ENCRYPTION === undefined ? false : parseBooleanToken(process.env.OM_BACKUP_REQUIRE_ENCRYPTION) !== false,
-        chunkSizeBytes: values['chunk-size-bytes']===undefined?undefined:number('chunk-size-bytes',64*1024*1024),
-        maxOutputBytes: values['max-output-bytes'] === undefined ? undefined : number('max-output-bytes', 0),
-        resume: createResume,
-        quiesced: Boolean(values.quiesced),
-        identities,
-        trustedPartialSha256: typeof values['trusted-partial-sha256'] === 'string' ? values['trusted-partial-sha256'] : undefined,
-        takeOverLock: typeof values['take-over-lock'] === 'string' ? values['take-over-lock'] : undefined,
-        chunkStorage: remoteStorage?.isRemote
-          ? {
-              upload: async (backupId, chunk, localPath) => {
-                const prefix = remoteStorage.storage.storagePrefixForBackup(backupId)
-                await remoteStorage.storage.uploadFile(prefix, chunk.path, localPath, signal)
-              },
-              verify: async (backupId, chunk) => {
-                if (!remoteStorage.storage.verifyUploadedChunk) return false
-                const prefix = remoteStorage.storage.storagePrefixForBackup(backupId)
-                return remoteStorage.storage.verifyUploadedChunk(prefix, chunk.path, chunk, signal)
-              },
-            }
-          : undefined,
-        progress,
-        signal: signal,
-      })
+      const sealedLocalDir = remoteStorage?.isRemote && createResume ? join(localOutputDir, createResume) : null
+      const hasSealedManifest = sealedLocalDir
+        ? Boolean((await lstat(join(sealedLocalDir, 'manifest.json')).catch(() => null))?.isFile()) &&
+          !(await lstat(join(sealedLocalDir, 'seal.age')).catch(() => null))?.isFile()
+        : false
+
+      let created: Awaited<ReturnType<typeof createBackup>>
+      if (hasSealedManifest && sealedLocalDir && createResume) {
+        const manifestRaw = await readFile(join(sealedLocalDir, 'manifest.json'), 'utf8')
+        const manifest = manifestSchema.parse(JSON.parse(manifestRaw))
+        const manifestSha256 = createHash('sha256').update(manifestRaw).digest('hex')
+        created = {
+          backupId: createResume,
+          artifactPath: sealedLocalDir,
+          manifestSha256,
+          consistency: manifest.consistency.mode,
+          sourceIdentityDigest: manifest.sourceIdentityDigest,
+          encryption: manifest.encryption.mode,
+        }
+      } else {
+        created = await createBackup({
+          source: (io.sourceFactory ?? createPostgresSource)(native),
+          output: localOutputDir,
+          workspace: workspacePath,
+          recipients,
+          labels,
+          jobs,
+          resumeCommand: (id, digest) => resumeCommand('create', id, digest),
+          noEncryption: values['no-encryption']===undefined?undefined:Boolean(values['no-encryption']),
+          confirmUnencrypted,
+          requireEncryption: process.env.OM_BACKUP_REQUIRE_ENCRYPTION === undefined ? false : parseBooleanToken(process.env.OM_BACKUP_REQUIRE_ENCRYPTION) !== false,
+          chunkSizeBytes: values['chunk-size-bytes']===undefined?undefined:number('chunk-size-bytes',64*1024*1024),
+          maxOutputBytes: values['max-output-bytes'] === undefined ? undefined : number('max-output-bytes', 0),
+          resume: createResume,
+          quiesced: Boolean(values.quiesced),
+          identities,
+          trustedPartialSha256: typeof values['trusted-partial-sha256'] === 'string' ? values['trusted-partial-sha256'] : undefined,
+          takeOverLock: typeof values['take-over-lock'] === 'string' ? values['take-over-lock'] : undefined,
+          chunkStorage: remoteStorage?.isRemote
+            ? {
+                upload: async (backupId, chunk, localPath) => {
+                  const prefix = remoteStorage.storage.storagePrefixForBackup(backupId)
+                  await remoteStorage.storage.uploadFile(prefix, chunk.path, localPath, signal)
+                },
+                verify: async (backupId, chunk) => {
+                  if (!remoteStorage.storage.verifyUploadedChunk) return false
+                  const prefix = remoteStorage.storage.storagePrefixForBackup(backupId)
+                  return remoteStorage.storage.verifyUploadedChunk(prefix, chunk.path, chunk, signal)
+                },
+              }
+            : undefined,
+          progress,
+          signal: signal,
+        })
+      }
       if (remoteStorage?.isRemote) {
         const storagePrefix = remoteStorage.storage.storagePrefixForBackup(created.backupId)
-        await uploadLocalArtifactToRemoteStorage({
-          storage: remoteStorage.storage,
-          storagePrefix,
-          localDir: created.artifactPath,
-          signal,
-        })
+        try {
+          await uploadLocalArtifactToRemoteStorage({
+            storage: remoteStorage.storage,
+            storagePrefix,
+            localDir: created.artifactPath,
+            signal,
+          })
+        } catch (uploadError) {
+          const mapped = mapDriverErrorToBackupError(uploadError)
+          mapped.context = {
+            ...mapped.context,
+            backupId: created.backupId,
+            resumeCommand: resumeCommand('create', created.backupId),
+          }
+          throw mapped
+        }
         await rm(created.artifactPath, { recursive: true, force: true }).catch(() => undefined)
         result = {
           ...created,
@@ -481,6 +518,7 @@ export async function runBackupCli(argv: string[], io: { stdout: (text: string) 
     }
     return failure.exitCode
   } finally {
+    await activeRemoteStorage?.storage.close?.().catch(() => undefined)
     render?.suspend()
     if (timeout) clearTimeout(timeout)
     process.removeListener('SIGINT', onInterrupt)

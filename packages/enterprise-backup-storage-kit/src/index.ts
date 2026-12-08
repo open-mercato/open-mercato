@@ -2,10 +2,13 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, realpath, rename, rm, stat, statfs } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import {
   BackupStorageDriverError,
   type BackupStorageDownloadOptions,
+  type BackupStorageDriverErrorCode,
+  type BackupStorageProbeResult,
 } from '@open-mercato/shared/lib/backups/storage-driver'
 
 export const DEFAULT_MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024
@@ -185,10 +188,9 @@ export async function writeStreamToPrivateFile(
   }
 
   const tmpPath = join(parent, `.tmp.${randomUUID()}`)
-  const ws = createWriteStream(tmpPath, { mode: 0o600, flags: 'wx' })
   let bytes = 0n
 
-  try {
+  async function* boundedSource(): AsyncIterable<Buffer> {
     for await (const chunk of stream) {
       options.signal?.throwIfAborted()
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -199,21 +201,20 @@ export async function writeStreamToPrivateFile(
           `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()}).`,
         )
       }
-      if (!ws.write(buf)) {
-        await new Promise<void>((res, rej) => {
-          ws.once('drain', res)
-          ws.once('error', rej)
-        })
-      }
+      yield buf
     }
-    await new Promise<void>((res, rej) => {
-      ws.end((err?: Error | null) => (err ? rej(err) : res()))
-    })
+  }
+
+  try {
+    await pipeline(
+      boundedSource(),
+      createWriteStream(tmpPath, { mode: 0o600, flags: 'wx' }),
+      ...(options.signal ? [{ signal: options.signal }] : []),
+    )
     await chmod(tmpPath, 0o600)
     await rename(tmpPath, destPath)
     return { bytes }
   } catch (error) {
-    ws.destroy()
     await rm(tmpPath, { force: true }).catch(() => undefined)
     throw error
   }
@@ -471,7 +472,17 @@ export class SigV4ObjectStorageClient {
       })
     } catch (error) {
       if (error instanceof BackupStorageDriverError) throw error
-      throw new BackupStorageDriverError('upload_failed', `Object storage request failed (${params.method})`, {
+      const isAbort =
+        timed.signal.aborted ||
+        (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+      const fallbackCode: BackupStorageDriverErrorCode = isAbort
+        ? 'timeout'
+        : params.method === 'GET' || params.method === 'HEAD'
+          ? 'download_failed'
+          : params.method === 'DELETE'
+            ? 'delete_failed'
+            : 'upload_failed'
+      throw new BackupStorageDriverError(fallbackCode, `Object storage request failed (${params.method})`, {
         cause: error,
       })
     } finally {
@@ -479,20 +490,31 @@ export class SigV4ObjectStorageClient {
     }
   }
 
-  async probe(operation: 'read' | 'write', signal?: AbortSignal): Promise<{ ok: boolean; detail?: string }> {
-    const res = await this.request({
-      method: 'GET',
-      key: '',
-      queryParams: { 'list-type': '2', 'max-keys': '1', prefix: `${this.config.prefix}/` },
-      signal,
-    })
-    if (res.status === 401 || res.status === 403) {
-      throw new BackupStorageDriverError('permission_denied', `Bucket access denied (HTTP ${res.status}).`)
+  async probe(operation: 'read' | 'write', signal?: AbortSignal): Promise<BackupStorageProbeResult> {
+    try {
+      const res = await this.request({
+        method: 'GET',
+        key: '',
+        queryParams: { 'list-type': '2', 'max-keys': '1', prefix: `${this.config.prefix}/` },
+        signal,
+      })
+      void res.body?.cancel().catch(() => undefined)
+      if (res.status === 401) {
+        return { ok: false, code: 'auth_failed', detail: `Bucket authentication failed (HTTP 401).` }
+      }
+      if (res.status === 403) {
+        return { ok: false, code: 'permission_denied', detail: `Bucket access denied (HTTP 403).` }
+      }
+      if (!res.ok) {
+        return { ok: false, code: 'probe_failed', detail: `Bucket probe failed (HTTP ${res.status}).` }
+      }
+      return { ok: true, detail: `Bucket ${this.config.bucket} reachable (${operation})` }
+    } catch (error) {
+      if (error instanceof BackupStorageDriverError) {
+        return { ok: false, code: error.code, detail: error.message }
+      }
+      return { ok: false, code: 'probe_failed', detail: error instanceof Error ? error.message : String(error) }
     }
-    if (!res.ok) {
-      throw new BackupStorageDriverError('probe_failed', `Bucket probe failed (HTTP ${res.status}).`)
-    }
-    return { ok: true, detail: `Bucket ${this.config.bucket} reachable (${operation})` }
   }
 
   async uploadFile(
@@ -501,8 +523,9 @@ export class SigV4ObjectStorageClient {
     localPath: string,
     signal?: AbortSignal,
   ): Promise<void> {
+    const cleanPrefix = normalizeStoragePrefix(storagePrefix, this.config.prefix)
     const cleanRel = normalizeRelativeArtifactPath(relativePath)
-    const key = `${storagePrefix.replace(/\/+$/, '')}/${cleanRel}`
+    const key = `${cleanPrefix}/${cleanRel}`
     const fileInfo = await stat(localPath)
     const contentType = cleanRel.endsWith('.json') ? 'application/json' : 'application/octet-stream'
 
@@ -523,6 +546,7 @@ export class SigV4ObjectStorageClient {
           body: buf.subarray(0, offset),
           signal,
         })
+        void res.body?.cancel().catch(() => undefined)
         if (!res.ok) {
           throw new BackupStorageDriverError('upload_failed', `PutObject failed for ${cleanRel} (HTTP ${res.status}).`)
         }
@@ -541,6 +565,7 @@ export class SigV4ObjectStorageClient {
       signal,
     })
     if (!initRes.ok) {
+      void initRes.body?.cancel().catch(() => undefined)
       throw new BackupStorageDriverError('upload_failed', `CreateMultipartUpload failed (HTTP ${initRes.status}).`)
     }
     const uploadId = extractXmlTag(await initRes.text(), 'UploadId')
@@ -562,6 +587,7 @@ export class SigV4ObjectStorageClient {
           if (bytesRead === 0) break
           readTotal += bytesRead
         }
+        if (readTotal === 0) break
         const partRes = await this.request({
           method: 'PUT',
           key,
@@ -569,6 +595,7 @@ export class SigV4ObjectStorageClient {
           body: buf.subarray(0, readTotal),
           signal,
         })
+        void partRes.body?.cancel().catch(() => undefined)
         if (!partRes.ok) {
           throw new BackupStorageDriverError(
             'upload_failed',
@@ -636,8 +663,9 @@ export class SigV4ObjectStorageClient {
   }
 
   async listUploadedPaths(storagePrefix: string, signal?: AbortSignal): Promise<Set<string>> {
-    const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
+    const normalizedPrefix = `${normalizeStoragePrefix(storagePrefix, this.config.prefix)}/`
     const paths = new Set<string>()
+    const seenTokens = new Set<string>()
     let continuationToken: string | null = null
     do {
       const queryParams: Record<string, string> = {
@@ -657,7 +685,15 @@ export class SigV4ObjectStorageClient {
         }
       }
       const isTruncated = extractXmlTag(xml, 'IsTruncated') === 'true'
-      continuationToken = isTruncated ? extractXmlTag(xml, 'NextContinuationToken') : null
+      const nextToken = isTruncated ? extractXmlTag(xml, 'NextContinuationToken') : null
+      if (isTruncated && !nextToken) {
+        throw new BackupStorageDriverError('download_failed', 'ListObjectsV2 truncated without NextContinuationToken.')
+      }
+      if (nextToken && seenTokens.has(nextToken)) {
+        throw new BackupStorageDriverError('download_failed', 'ListObjectsV2 returned duplicate continuation token.')
+      }
+      if (nextToken) seenTokens.add(nextToken)
+      continuationToken = nextToken
     } while (continuationToken)
     return paths
   }
@@ -724,6 +760,7 @@ export class SigV4ObjectStorageClient {
         key: `${normalizedPrefix}${relPath}`,
         signal,
       })
+      void res.body?.cancel().catch(() => undefined)
       if (!res.ok && res.status !== 404) {
         throw new BackupStorageDriverError('delete_failed', `DeleteObject failed (HTTP ${res.status}).`)
       }
@@ -732,26 +769,47 @@ export class SigV4ObjectStorageClient {
   }
 
   async cleanupOrphanedUploads(storagePrefix: string, signal?: AbortSignal): Promise<void> {
-    const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
-    const res = await this.request({
-      method: 'GET',
-      key: '',
-      queryParams: { uploads: '', prefix: normalizedPrefix },
-      signal,
-    })
-    if (!res.ok) return
-    const xml = await res.text()
-    for (const block of extractAllXmlTags(xml, 'Upload')) {
-      const key = extractXmlTag(block, 'Key')
-      const uploadId = extractXmlTag(block, 'UploadId')
-      if (!key || !uploadId || !key.startsWith(normalizedPrefix)) continue
-      await this.request({
-        method: 'DELETE',
-        key,
-        queryParams: { uploadId },
+    const normalizedPrefix = `${normalizeStoragePrefix(storagePrefix, this.config.prefix)}/`
+    const seenMarkers = new Set<string>()
+    let keyMarker: string | null = null
+    let uploadIdMarker: string | null = null
+    do {
+      const res = await this.request({
+        method: 'GET',
+        key: '',
+        queryParams: {
+          uploads: '',
+          prefix: normalizedPrefix,
+          ...(keyMarker ? { 'key-marker': keyMarker } : {}),
+          ...(uploadIdMarker ? { 'upload-id-marker': uploadIdMarker } : {}),
+        },
         signal,
-      }).catch(() => undefined)
-    }
+      })
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => undefined)
+        return
+      }
+      const xml = await res.text()
+      for (const block of extractAllXmlTags(xml, 'Upload')) {
+        const key = extractXmlTag(block, 'Key')
+        const uploadId = extractXmlTag(block, 'UploadId')
+        if (!key || !uploadId || !key.startsWith(normalizedPrefix)) continue
+        const abortRes = await this.request({
+          method: 'DELETE',
+          key,
+          queryParams: { uploadId },
+          signal,
+        }).catch(() => null)
+        void abortRes?.body?.cancel().catch(() => undefined)
+      }
+      const isTruncated = extractXmlTag(xml, 'IsTruncated') === 'true'
+      if (!isTruncated) break
+      keyMarker = extractXmlTag(xml, 'NextKeyMarker')
+      uploadIdMarker = extractXmlTag(xml, 'NextUploadIdMarker')
+      const cursorKey = `${keyMarker ?? ''}:${uploadIdMarker ?? ''}`
+      if (!keyMarker || seenMarkers.has(cursorKey)) break
+      seenMarkers.add(cursorKey)
+    } while (keyMarker)
   }
 }
 

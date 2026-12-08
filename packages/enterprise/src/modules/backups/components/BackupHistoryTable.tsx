@@ -152,7 +152,9 @@ export function BackupHistoryTable({
       const isBusy = busyRunId === run.id
       if (isBusy) return null
 
-      if (canManage && !run.deletionPending && run.status === 'completed' && run.verifyStatus !== 'running') {
+      const isForeign = run.matchesActiveTarget === false
+
+      if (canManage && !isForeign && !run.deletionPending && run.status === 'completed' && run.verifyStatus !== 'running') {
         items.push({
           id: 'verify',
           label:
@@ -163,7 +165,7 @@ export function BackupHistoryTable({
         })
       }
 
-      if (canManage && run.resumable && run.canResume && (run.status === 'failed' || run.status === 'interrupted')) {
+      if (canManage && !isForeign && run.resumable && run.canResume && (run.status === 'failed' || run.status === 'interrupted')) {
         items.push({
           id: 'resume',
           label: t('backups.ui.history.actions.resume', 'Resume'),
@@ -171,7 +173,7 @@ export function BackupHistoryTable({
         })
       }
 
-      if (!run.deletionPending && run.manifestSha256 && run.status === 'completed') {
+      if (!isForeign && !run.deletionPending && run.manifestSha256 && run.status === 'completed') {
         items.push({
           id: 'manifest',
           label: t('backups.ui.history.actions.downloadManifest', 'Download manifest'),
@@ -181,6 +183,7 @@ export function BackupHistoryTable({
 
       if (
         canManage &&
+        !isForeign &&
         run.status !== 'pending' &&
         run.status !== 'running' &&
         run.status !== 'deleted' &&

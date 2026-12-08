@@ -171,7 +171,7 @@ export function createGcsDriverFromClient(
           validation: 'crc32c',
           contentType: relativePath.endsWith('.json') ? 'application/json' : 'application/octet-stream',
         })
-        await pipeline(createReadStream(localPath), ws)
+        await pipeline(createReadStream(localPath), ws, ...(signal ? [{ signal }] : []))
       } catch (error) {
         throw classifyGcsError(error, 'upload_failed')
       }

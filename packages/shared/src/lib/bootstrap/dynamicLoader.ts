@@ -24,6 +24,7 @@ import {
   type PreparedKmsDriver,
 } from '../encryption/kms-driver'
 import {
+  BACKUP_STORAGE_PROVIDER_ENV,
   BackupStorageDriverError,
   registerBackupStorageProviderManifest,
   validateBackupStorageProviderRegistrations,
@@ -1074,6 +1075,11 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     }
     await prepareKmsDriverFromAppRoot(resolved.appDir)
+    if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
+      await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
+        generatedDir: resolved.generatedDir,
+      })
+    }
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),

@@ -27,11 +27,6 @@
           "envVar": "OM_BACKUP_AZURE_CONTAINER",
           "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_AZURE_CONTAINER",
           "defaultHint": "Target Azure Blob Storage container name"
-        },
-        {
-          "envVar": "OM_BACKUP_AZURE_ACCOUNT",
-          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_AZURE_ACCOUNT",
-          "defaultHint": "Azure storage account name (or set OM_BACKUP_AZURE_CONNECTION_STRING)"
         }
       ]
     }

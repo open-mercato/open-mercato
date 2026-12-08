@@ -106,4 +106,17 @@ describe('backup storage driver OSS contract', () => {
     })
     expect(driver.id).toBe('acme/custom-s3')
   })
+
+  it('sanitizes cause objects, @-in-password URLs, and bare SAS tokens in BackupStorageDriverError', () => {
+    const rawSdkErr = Object.assign(
+      new Error('Failed for https://user:p@ssword@host/path and sig=BARE_SAS_SECRET&sv=2022'),
+      { request: { headers: { authorization: 'Bearer raw' } } },
+    )
+    const wrapped = new BackupStorageDriverError('auth_failed', 'Auth failed', { cause: rawSdkErr })
+    const cause = (wrapped as { cause?: Record<string, unknown> }).cause
+    expect(cause).toBeInstanceOf(Error)
+    expect(String((cause as Error).message)).not.toContain('p@ssword')
+    expect(String((cause as Error).message)).not.toContain('BARE_SAS_SECRET')
+    expect(cause?.request).toBeUndefined()
+  })
 })

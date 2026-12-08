@@ -377,22 +377,30 @@ export const azureBlobBackupStorageDriver = defineBackupStorageDriver<AzureBlobB
     const { accountName, endpoint } = resolveAzureIdentity(settings)
 
     let serviceClient: InstanceType<typeof BlobServiceClient>
-    if (settings.connectionString) {
-      serviceClient = BlobServiceClient.fromConnectionString(settings.connectionString)
-    } else {
-      const baseUrl = (endpoint ?? `https://${accountName}.blob.core.windows.net`).replace(/\/+$/, '')
-      if (settings.sasToken) {
-        const cleanSas = settings.sasToken.startsWith('?') ? settings.sasToken : `?${settings.sasToken}`
-        serviceClient = new BlobServiceClient(`${baseUrl}${cleanSas}`)
-      } else if (settings.accountKey) {
-        serviceClient = new BlobServiceClient(
-          baseUrl,
-          new StorageSharedKeyCredential(accountName, settings.accountKey),
-        )
+    try {
+      if (settings.connectionString) {
+        serviceClient = BlobServiceClient.fromConnectionString(settings.connectionString)
       } else {
-        const { DefaultAzureCredential } = await import('@azure/identity')
-        serviceClient = new BlobServiceClient(baseUrl, new DefaultAzureCredential())
+        const baseUrl = (endpoint ?? `https://${accountName}.blob.core.windows.net`).replace(/\/+$/, '')
+        if (settings.sasToken) {
+          const cleanSas = settings.sasToken.startsWith('?') ? settings.sasToken : `?${settings.sasToken}`
+          serviceClient = new BlobServiceClient(`${baseUrl}${cleanSas}`)
+        } else if (settings.accountKey) {
+          serviceClient = new BlobServiceClient(
+            baseUrl,
+            new StorageSharedKeyCredential(accountName, settings.accountKey),
+          )
+        } else {
+          const { DefaultAzureCredential } = await import('@azure/identity')
+          serviceClient = new BlobServiceClient(baseUrl, new DefaultAzureCredential())
+        }
       }
+    } catch (error) {
+      throw new BackupStorageDriverError(
+        'invalid_settings',
+        `Invalid Azure Blob Storage client configuration: ${scrubBackupStorageSecrets(error instanceof Error ? error.message : String(error))}`,
+        { cause: error },
+      )
     }
 
     const containerClient = serviceClient.getContainerClient(settings.container)

@@ -214,6 +214,54 @@ function assertRemotePathContained(realRoot: string, candidate: string): string 
   return normalized
 }
 
+/**
+ * Walks every path segment under `realRoot` using `lstat` to reject symlinked intermediate
+ * directories or symlinked leaf directories/files, then confirms `realpath` stays contained.
+ * Returns null if the target path does not exist (ENOENT).
+ */
+async function resolveExistingRemotePathSafe(
+  sftp: SftpSessionLike,
+  realRoot: string,
+  relPath: string,
+  expectedKind: 'file' | 'directory',
+): Promise<string | null> {
+  const parts = relPath.split('/').filter(Boolean)
+  if (parts.length === 0 || parts.some((p) => p === '.' || p === '..')) {
+    throw new BackupStorageDriverError('invalid_settings', 'Unsafe remote SFTP relative path.')
+  }
+  let current = realRoot
+  for (let i = 0; i < parts.length; i += 1) {
+    current = posixPath.join(current, parts[i]!)
+    let st
+    try {
+      st = await sftp.lstat(current)
+    } catch (error) {
+      if (isSftpNotFound(error)) return null
+      throw error
+    }
+    if (st.isSymbolicLink()) {
+      throw new BackupStorageDriverError(
+        'custody_permissions_unsafe',
+        `Remote SFTP path "${current}" is a symlink and is refused.`,
+      )
+    }
+    const isLeaf = i === parts.length - 1
+    if (isLeaf) {
+      if (expectedKind === 'file' && !st.isFile()) return null
+      if (expectedKind === 'directory' && !st.isDirectory()) {
+        throw new BackupStorageDriverError(
+          'custody_permissions_unsafe',
+          `Remote SFTP path "${current}" is not a directory.`,
+        )
+      }
+    } else if (!st.isDirectory()) {
+      return null
+    }
+  }
+  const resolved = await sftp.realpath(current)
+  return assertRemotePathContained(realRoot, resolved)
+}
+
 export function createSshDriverFromSessionFactory(
   settings: SshBackupStorageSettings,
   openSession: SftpSessionFactory,
@@ -332,6 +380,7 @@ export function createSshDriverFromSessionFactory(
             await pipeline(
               Readable.from([Buffer.from('ok')]),
               sftp.createWriteStream(probeTmp, { mode: 0o600 }),
+              ...(signal ? [{ signal }] : []),
             )
             await sftp.unlink(probeTmp).catch(() => undefined)
           }
@@ -362,7 +411,11 @@ export function createSshDriverFromSessionFactory(
         const targetPath = assertRemotePathContained(realRoot, posixPath.join(targetDir, posixPath.basename(targetRel)))
         const tmpPath = assertRemotePathContained(realRoot, posixPath.join(targetDir, `.tmp.${randomUUID()}`))
         try {
-          await pipeline(createReadStream(localPath), sftp.createWriteStream(tmpPath, { mode: 0o600 }))
+          await pipeline(
+            createReadStream(localPath),
+            sftp.createWriteStream(tmpPath, { mode: 0o600 }),
+            ...(signal ? [{ signal }] : []),
+          )
           await sftp.posixRename(tmpPath, targetPath)
         } catch (error) {
           await sftp.unlink(tmpPath).catch(() => undefined)
@@ -380,13 +433,18 @@ export function createSshDriverFromSessionFactory(
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       const cleanRel = normalizeRelativeArtifactPath(relativePath)
       return withSession(signal, async (sftp, realRoot) => {
-        const remotePath = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix, cleanRel))
         try {
-          const st = await sftp.lstat(remotePath)
-          if (st.isSymbolicLink() || !st.isFile()) return false
+          const remotePath = await resolveExistingRemotePathSafe(
+            sftp,
+            realRoot,
+            `${cleanPrefix}/${cleanRel}`,
+            'file',
+          )
+          if (!remotePath) return false
           const { sha256, bytes } = await digestAsyncIterable(sftp.createReadStream(remotePath), signal)
           return sha256 === expected.sha256 && bytes.toString() === expected.cipherBytes
         } catch (error) {
+          if (error instanceof BackupStorageDriverError) throw error
           if (isSftpNotFound(error)) return false
           throw new BackupStorageDriverError(
             'download_failed',
@@ -400,7 +458,8 @@ export function createSshDriverFromSessionFactory(
     async listUploadedPaths(storagePrefix, signal) {
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       return withSession(signal, async (sftp, realRoot) => {
-        const artifactDir = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix))
+        const artifactDir = await resolveExistingRemotePathSafe(sftp, realRoot, cleanPrefix, 'directory')
+        if (!artifactDir) return new Set<string>()
         const files: string[] = []
         await walkRemoteFiles(sftp, artifactDir, '', false, files, signal)
         return new Set(files)
@@ -411,11 +470,16 @@ export function createSshDriverFromSessionFactory(
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       const cleanRel = normalizeRelativeArtifactPath(relativePath)
       return withSession(options.signal, async (sftp, realRoot) => {
-        const remotePath = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix, cleanRel))
+        let remotePath: string | null
         try {
-          const st = await sftp.lstat(remotePath)
-          if (st.isSymbolicLink() || !st.isFile()) return null
+          remotePath = await resolveExistingRemotePathSafe(
+            sftp,
+            realRoot,
+            `${cleanPrefix}/${cleanRel}`,
+            'file',
+          )
         } catch (error) {
+          if (error instanceof BackupStorageDriverError) throw error
           if (isSftpNotFound(error)) return null
           throw new BackupStorageDriverError(
             'download_failed',
@@ -423,6 +487,7 @@ export function createSshDriverFromSessionFactory(
             { cause: error },
           )
         }
+        if (!remotePath) return null
         return writeStreamToPrivateFile(destPath, sftp.createReadStream(remotePath), options)
       })
     },
@@ -431,7 +496,10 @@ export function createSshDriverFromSessionFactory(
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       const localRoot = await ensurePrivateDirectory(stagingDir)
       return withSession(options.signal, async (sftp, realRoot) => {
-        const artifactDir = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix))
+        const artifactDir = await resolveExistingRemotePathSafe(sftp, realRoot, cleanPrefix, 'directory')
+        if (!artifactDir) {
+          throw new BackupStorageDriverError('artifact_not_found', 'Backup artifact not found on SSH/SFTP host.')
+        }
         const files: string[] = []
         await walkRemoteFiles(sftp, artifactDir, '', false, files, options.signal)
         if (files.length === 0) {
@@ -439,7 +507,13 @@ export function createSshDriverFromSessionFactory(
         }
         let totalBytes = 0n
         for (const relPath of files) {
-          const remotePath = assertRemotePathContained(realRoot, posixPath.join(artifactDir, relPath))
+          const remotePath = await resolveExistingRemotePathSafe(
+            sftp,
+            realRoot,
+            `${cleanPrefix}/${relPath}`,
+            'file',
+          )
+          if (!remotePath) continue
           const localDest = await ensureContainedLocalPath(localRoot, relPath)
           const remaining =
             options.maxDownloadBytes !== undefined ? options.maxDownloadBytes - totalBytes : undefined
@@ -464,7 +538,8 @@ export function createSshDriverFromSessionFactory(
     async deleteArtifact(storagePrefix, signal) {
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       await withSession(signal, async (sftp, realRoot) => {
-        const artifactDir = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix))
+        const artifactDir = await resolveExistingRemotePathSafe(sftp, realRoot, cleanPrefix, 'directory')
+        if (!artifactDir) return
         await removeRemoteTree(sftp, artifactDir, signal)
       })
     },
@@ -472,13 +547,14 @@ export function createSshDriverFromSessionFactory(
     async cleanupOrphanedUploads(storagePrefix, signal) {
       const cleanPrefix = assertSafeBackupSegment(storagePrefix)
       await withSession(signal, async (sftp, realRoot) => {
-        const artifactDir = assertRemotePathContained(realRoot, posixPath.join(realRoot, cleanPrefix))
+        const artifactDir = await resolveExistingRemotePathSafe(sftp, realRoot, cleanPrefix, 'directory')
+        if (!artifactDir) return
         const allFiles: string[] = []
         await walkRemoteFiles(sftp, artifactDir, '', true, allFiles, signal)
         for (const rel of allFiles) {
           if (!posixPath.basename(rel).startsWith('.tmp.')) continue
-          const full = assertRemotePathContained(realRoot, posixPath.join(artifactDir, rel))
-          await sftp.unlink(full).catch(() => undefined)
+          const full = await resolveExistingRemotePathSafe(sftp, realRoot, `${cleanPrefix}/${rel}`, 'file')
+          if (full) await sftp.unlink(full).catch(() => undefined)
         }
       })
     },
@@ -502,6 +578,7 @@ async function openRealSsh2SftpSession(
     let settled = false
 
     const finishErr = (err: Error) => {
+      signal?.removeEventListener('abort', onAbort)
       if (settled) return
       settled = true
       conn.end()
@@ -509,9 +586,16 @@ async function openRealSsh2SftpSession(
     }
 
     const onAbort = () => {
+      conn.end()
       finishErr(new BackupStorageDriverError('timeout', 'SSH/SFTP operation aborted.'))
     }
     signal?.addEventListener('abort', onAbort, { once: true })
+
+    conn.on('close', () => {
+      if (!settled) {
+        finishErr(new BackupStorageDriverError('probe_failed', 'SSH connection closed before SFTP session was ready.'))
+      }
+    })
 
     conn.on('error', (err: Error) => {
       if (hostKeyOutcome === 'revoked') {

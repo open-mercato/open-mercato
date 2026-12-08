@@ -204,12 +204,26 @@ export interface BackupStorageProviderManifest {
   readonly backupStorageProviders: readonly BackupStorageProviderRegistration[]
 }
 
-/** Scrubs URL userinfo, SAS sig= query params, and Azure semicolon AccountKey/SharedAccessSignature segments. */
+/** Scrubs URL userinfo (including passwords containing @), SAS sig= query/bare params, and Azure semicolon AccountKey/SharedAccessSignature segments. */
 export function scrubBackupStorageSecrets(message: string): string {
   return message
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1[redacted]@')
-    .replace(/([?&](?:sig|signature|se|sp|sv|sr|st|token|access_token|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)=)[^&\s'"]+/gi, '$1[redacted]')
-    .replace(/((?:AccountKey|SharedAccessSignature|Password|Secret|AccessKey|SecretAccessKey)=)[^;\s'"]+/gi, '$1[redacted]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s]+)@/gi, '$1[redacted]@')
+    .replace(
+      /((?:^|[?&\s'"])(?:sig|signature|se|sp|sv|sr|st|token|access_token|X-Amz-Signature|X-Amz-Security-Token|X-Amz-Credential)=)[^&\s'"]+/gi,
+      '$1[redacted]',
+    )
+    .replace(
+      /((?:AccountKey|SharedAccessSignature|Password|Secret|AccessKey|SecretAccessKey)=)[^;\s'"]+/gi,
+      '$1[redacted]',
+    )
+}
+
+function sanitizeErrorCause(cause: unknown): Error {
+  if (cause instanceof BackupStorageDriverError) return cause
+  const rawMessage = cause instanceof Error ? cause.message : String(cause)
+  const sanitized = new Error(scrubBackupStorageSecrets(rawMessage))
+  sanitized.name = cause instanceof Error ? cause.name : 'Error'
+  return sanitized
 }
 
 export class BackupStorageDriverError extends Error {
@@ -227,7 +241,7 @@ export class BackupStorageDriverError extends Error {
     this.missing = options.missing ? [...options.missing] : []
     if (options.cause !== undefined) {
       Object.defineProperty(this, 'cause', {
-        value: options.cause,
+        value: sanitizeErrorCause(options.cause),
         enumerable: false,
         configurable: true,
       })
@@ -444,7 +458,20 @@ export function validateBackupStorageProviderRegistrations(
 ): readonly BackupStorageProviderRegistration[] {
   const seen = new Set<string>()
   for (const reg of registrations) {
-    if (!reg || typeof reg !== 'object' || typeof reg.id !== 'string' || !BACKUP_STORAGE_DRIVER_ID_PATTERN.test(reg.id)) {
+    if (
+      !reg ||
+      typeof reg !== 'object' ||
+      reg.contractVersion !== BACKUP_STORAGE_DRIVER_CONTRACT_VERSION ||
+      typeof reg.id !== 'string' ||
+      !BACKUP_STORAGE_DRIVER_ID_PATTERN.test(reg.id) ||
+      !isBackupStorageKind(reg.kind) ||
+      (reg.mode !== 'local' && reg.mode !== 'remote') ||
+      (reg.edition !== 'oss' && reg.edition !== 'enterprise') ||
+      typeof reg.packageName !== 'string' ||
+      reg.packageName.trim().length === 0 ||
+      typeof reg.load !== 'function' ||
+      typeof reg.settings !== 'function'
+    ) {
       throw new BackupStorageDriverError(
         'incompatible_driver',
         'Invalid backup storage provider registration entry.',

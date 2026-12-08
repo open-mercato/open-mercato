@@ -103,7 +103,12 @@ function validateLoadedDriverDefinition(
       `Backup storage driver "${registration.id}" uses unsupported contractVersion=${String(def.contractVersion)}.`,
     )
   }
-  if (def.id !== registration.id || def.kind !== registration.kind || def.mode !== registration.mode) {
+  if (
+    def.id !== registration.id ||
+    def.kind !== registration.kind ||
+    def.mode !== registration.mode ||
+    def.edition !== registration.edition
+  ) {
     throw new BackupStorageDriverError(
       'incompatible_driver',
       `Backup storage driver "${registration.id}" metadata does not match its package registration.`,
