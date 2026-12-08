@@ -372,4 +372,207 @@ describe('M3 & M4: search-tokens CLI validation, status collision warning, and r
     expect(errOutput).toContain('staleEntityTypes=[custom:orphan_entity, customers:customer_entity]')
     expect(dispose).toHaveBeenCalledTimes(1)
   })
+
+  it('Low-5: search-tokens:status resolves and forwards DI kmsService and tenantEncryptionService', async () => {
+    const dispose = jest.fn(async () => {})
+    const fakeEm = { id: 'em-status' }
+    const fakeKms = { id: 'kms-status' }
+    const fakeEncryption = { id: 'enc-status' }
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return fakeEm
+        if (token === 'kmsService') return fakeKms
+        if (token === 'tenantEncryptionService') return fakeEncryption
+        throw new Error(`unexpected token: ${token}`)
+      },
+      dispose,
+    } as any)
+    const statusSpy = jest.spyOn(backfillModule, 'getSearchTokensStatus').mockResolvedValue({
+      storageMode: 'compact_v2',
+      phase: 'completed',
+      tables: { hasShadowTable: false, hasLegacyTable: false },
+      dictionary: {
+        entityTypes: { count: 1, capacity: 32767, warning: false },
+        fields: { count: 1, capacity: 2147483647, warning: false },
+      },
+      shadowIndexes: [],
+      backfill: {
+        totalPartitions: 1,
+        completedPartitions: 1,
+        runningPartitions: 0,
+        failedPartitions: 0,
+        pendingPartitions: 0,
+        processedRows: 1,
+      },
+      keyVersions: [],
+      keyVersionCollisionWithOldKey: false,
+    })
+
+    await findCmd('search-tokens:status').run(['--tenant', '00000000-0000-4000-8000-000000000099'])
+
+    expect(statusSpy).toHaveBeenCalledWith(fakeEm, {
+      tenantId: '00000000-0000-4000-8000-000000000099',
+      kmsService: fakeKms,
+      encryptionService: fakeEncryption,
+    })
+    expect(process.exitCode).toBeUndefined()
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('M7: defaults --partitions to 1 in both search-tokens:backfill and search-tokens:rekey', async () => {
+    expect(backfillModule.SEARCH_TOKENS_DEFAULT_PARTITIONS).toBe(1)
+
+    const dispose = jest.fn(async () => {})
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
+      resolve: (token: string) => (token === 'em' ? {} : null),
+      dispose,
+    } as any)
+    const backfillSpy = jest.spyOn(backfillModule, 'backfillSearchTokens').mockResolvedValue({
+      storageMode: 'legacy_v1_with_shadow',
+      targetTable: 'search_tokens_v2',
+      entitiesProcessed: 1,
+      rowsScanned: 10,
+      rowsWritten: 10,
+      rowsCleared: 0,
+      catchUpRowsScanned: 0,
+      indexesBuilt: true,
+    })
+    const rekeySpy = jest.spyOn(backfillModule, 'rekeySearchTokens').mockResolvedValue({
+      tenantId: null,
+      targetKeyVersion: 3,
+      entitiesScanned: 1,
+      recordsScanned: 5,
+      recordsRekeyed: 5,
+      remainingStaleRows: 0,
+      remainingStaleEntityTypes: [],
+    })
+
+    await findCmd('search-tokens:backfill').run([])
+    expect(backfillSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        partitions: 1,
+        partitionIndex: undefined,
+      }),
+    )
+    expect(process.exitCode).toBeUndefined()
+
+    await findCmd('search-tokens:rekey').run(['--global'])
+    expect(rekeySpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: null,
+        partitions: 1,
+        partitionIndex: undefined,
+      }),
+    )
+    expect(process.exitCode).toBeUndefined()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
+  it('M7: forwards explicit --partitions N and --partition-index i for backfill and rekey', async () => {
+    const dispose = jest.fn(async () => {})
+    jest.spyOn(containerModule, 'createRequestContainer').mockResolvedValue({
+      resolve: (token: string) => (token === 'em' ? {} : null),
+      dispose,
+    } as any)
+    const backfillSpy = jest.spyOn(backfillModule, 'backfillSearchTokens').mockResolvedValue({
+      storageMode: 'legacy_v1_with_shadow',
+      targetTable: 'search_tokens_v2',
+      entitiesProcessed: 2,
+      rowsScanned: 4,
+      rowsWritten: 4,
+      rowsCleared: 0,
+      catchUpRowsScanned: 0,
+      indexesBuilt: false,
+    })
+    const rekeySpy = jest.spyOn(backfillModule, 'rekeySearchTokens').mockResolvedValue({
+      tenantId: null,
+      targetKeyVersion: 5,
+      entitiesScanned: 1,
+      recordsScanned: 2,
+      recordsRekeyed: 2,
+      remainingStaleRows: 0,
+      remainingStaleEntityTypes: [],
+    })
+
+    await findCmd('search-tokens:backfill').run(['--partitions', '4', '--partition-index', '2'])
+    expect(backfillSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        partitions: 4,
+        partitionIndex: 2,
+      }),
+    )
+    expect(logSpy.mock.calls.map((c) => c.join(' ')).join('\n')).toContain('partition=2/4')
+    expect(process.exitCode).toBeUndefined()
+
+    logSpy.mockClear()
+    await findCmd('search-tokens:rekey').run(['--global', '--partitions', '4', '--partition-index', '3'])
+    expect(rekeySpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: null,
+        partitions: 4,
+        partitionIndex: 3,
+      }),
+    )
+    expect(logSpy.mock.calls.map((c) => c.join(' ')).join('\n')).toContain('partition=3/4')
+    expect(process.exitCode).toBeUndefined()
+  })
+
+  it('M7: rejects invalid --partition-index values with exit code 1 before opening a container', async () => {
+    const containerSpy = jest.spyOn(containerModule, 'createRequestContainer')
+
+    const invalidBackfillCases: string[][] = [
+      ['--partition-index', '1'], // out of range for default --partitions 1
+      ['--partitions', '4', '--partition-index', '4'], // >= partitions
+      ['--partitions', '4', '--partition-index', '-1'], // negative
+      ['--partitions', '4', '--partition-index', '1.5'], // non-integer
+      ['--partitions', '4', '--partition-index', 'abc'], // non-numeric
+      ['--partitions', '4', '--partition-index'], // missing value
+    ]
+    for (const argv of invalidBackfillCases) {
+      process.exitCode = undefined
+      errSpy.mockClear()
+      await findCmd('search-tokens:backfill').run(argv)
+      expect(process.exitCode).toBe(1)
+      expect(errSpy.mock.calls.map((c) => c.join(' ')).join('\n')).toMatch(/--partition-index/)
+    }
+
+    const invalidRekeyCases: string[][] = [
+      ['--global', '--partition-index', '1'],
+      ['--global', '--partitions', '3', '--partition-index', '3'],
+      ['--global', '--partitions', '3', '--partition-index', '-1'],
+      ['--global', '--partitions', '3', '--partition-index', 'NaN'],
+    ]
+    for (const argv of invalidRekeyCases) {
+      process.exitCode = undefined
+      errSpy.mockClear()
+      await findCmd('search-tokens:rekey').run(argv)
+      expect(process.exitCode).toBe(1)
+      expect(errSpy.mock.calls.map((c) => c.join(' ')).join('\n')).toMatch(/--partition-index/)
+    }
+
+    expect(containerSpy).not.toHaveBeenCalled()
+  })
+
+  it('M7: programmatic backfillSearchTokens and rekeySearchTokens reject invalid partitionIndex', async () => {
+    const fakeEm = {} as unknown as EntityManager
+    await expect(
+      backfillModule.backfillSearchTokens(fakeEm, { partitions: 3, partitionIndex: 3 }),
+    ).rejects.toThrow(/Invalid partitionIndex/)
+    await expect(
+      backfillModule.backfillSearchTokens(fakeEm, { partitions: 3, partitionIndex: -1 }),
+    ).rejects.toThrow(/Invalid partitionIndex/)
+    await expect(
+      backfillModule.backfillSearchTokens(fakeEm, { partitionIndex: 1 }),
+    ).rejects.toThrow(/Invalid partitionIndex/)
+    await expect(
+      backfillModule.rekeySearchTokens(fakeEm, { tenantId: null, partitions: 2, partitionIndex: 2 }),
+    ).rejects.toThrow(/Invalid partitionIndex/)
+    await expect(
+      backfillModule.rekeySearchTokens(fakeEm, { tenantId: null, partitions: 2, partitionIndex: 0.5 }),
+    ).rejects.toThrow(/Invalid partitionIndex/)
+  })
 })

@@ -190,6 +190,29 @@ function parseExplicitPositiveIntOption(
   return { ok: true, value: undefined }
 }
 
+function parseExplicitNonNegativeIntOption(
+  args: ParsedArgs,
+  flagLabel: string,
+  maxValue: number,
+  ...keys: string[]
+): { ok: true; value: number | undefined } | { ok: false; error: string } {
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue
+    const raw = args[key]
+    if (raw === undefined) continue
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      return { ok: false, error: `Invalid ${flagLabel}: expected an integer (0..${maxValue}).` }
+    }
+    const trimmed = raw.trim()
+    const parsed = Number(trimmed)
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > maxValue) {
+      return { ok: false, error: `Invalid ${flagLabel} "${trimmed}": expected an integer (0..${maxValue}).` }
+    }
+    return { ok: true, value: parsed }
+  }
+  return { ok: true, value: undefined }
+}
+
 function strictConfirmFlag(args: ParsedArgs, ...keys: string[]): { ok: true; confirmed: boolean } | { ok: false; error: string } {
   for (const key of keys) {
     if (!Object.prototype.hasOwnProperty.call(args, key)) continue
@@ -1322,7 +1345,23 @@ const searchTokensStatus: ModuleCli = {
     const container = await createRequestContainer()
     try {
       const em = container.resolve('em') as EntityManager
-      const report = await getSearchTokensStatus(em, { tenantId })
+      let kmsService: KmsService | null = null
+      try {
+        kmsService = container.resolve('kmsService') as KmsService
+      } catch {
+        kmsService = null
+      }
+      let encryptionService: WriteKeyService | null = null
+      try {
+        encryptionService = container.resolve('tenantEncryptionService') as WriteKeyService
+      } catch {
+        encryptionService = null
+      }
+      const report = await getSearchTokensStatus(em, {
+        tenantId,
+        kmsService,
+        encryptionService: encryptionService ?? undefined,
+      })
       if (jsonOutput) {
         console.log(JSON.stringify(report, null, 2))
         return
@@ -1405,13 +1444,26 @@ const searchTokensBackfill: ModuleCli = {
       process.exitCode = 1
       return
     }
+    const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const parsedPartitionIndex = parseExplicitNonNegativeIntOption(
+      args,
+      '--partition-index',
+      partitions - 1,
+      'partition-index',
+      'partitionIndex',
+    )
+    if (!parsedPartitionIndex.ok) {
+      console.error(parsedPartitionIndex.error)
+      process.exitCode = 1
+      return
+    }
     const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', PG_INT4_MAX, 'batch', 'batchSize', 'batch-size')
     if (!parsedBatch.ok) {
       console.error(parsedBatch.error)
       process.exitCode = 1
       return
     }
-    const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const partitionIndex = parsedPartitionIndex.value
     const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
     const skipIndexes = flagEnabled(args, 'skip-indexes', 'skipIndexes')
     const resume = args.resume !== undefined ? flagEnabled(args, 'resume') : true
@@ -1443,6 +1495,7 @@ const searchTokensBackfill: ModuleCli = {
         tenantId,
         entityType,
         partitions,
+        partitionIndex,
         batchSize,
         skipIndexes,
         resume,
@@ -1456,8 +1509,9 @@ const searchTokensBackfill: ModuleCli = {
         process.exitCode = 1
         return
       }
+      const partitionInfo = partitionIndex !== undefined ? `, partition=${partitionIndex}/${partitions}` : ''
       console.log(
-        `Search tokens backfill complete (target=${result.targetTable}, entities=${result.entitiesProcessed}, ` +
+        `Search tokens backfill complete (target=${result.targetTable}, entities=${result.entitiesProcessed}${partitionInfo}, ` +
         `scanned=${result.rowsScanned}, written=${result.rowsWritten}, ` +
         `cleared=${result.rowsCleared}, catchUpScanned=${result.catchUpRowsScanned}, ` +
         `indexesBuilt=${result.indexesBuilt})`,
@@ -1622,6 +1676,19 @@ const searchTokensRekey: ModuleCli = {
     }
     const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH
     const partitions = parsedPartitions.value ?? SEARCH_TOKENS_DEFAULT_PARTITIONS
+    const parsedPartitionIndex = parseExplicitNonNegativeIntOption(
+      args,
+      '--partition-index',
+      partitions - 1,
+      'partition-index',
+      'partitionIndex',
+    )
+    if (!parsedPartitionIndex.ok) {
+      console.error(parsedPartitionIndex.error)
+      process.exitCode = 1
+      return
+    }
+    const partitionIndex = parsedPartitionIndex.value
     const resume = args.resume !== undefined ? flagEnabled(args, 'resume') : true
     const force = flagEnabled(args, 'force')
 
@@ -1651,6 +1718,7 @@ const searchTokensRekey: ModuleCli = {
         entityType,
         batchSize,
         partitions,
+        partitionIndex,
         resume,
         force,
         kmsService,
@@ -1662,13 +1730,14 @@ const searchTokensRekey: ModuleCli = {
         process.exitCode = 1
         return
       }
+      const partitionInfo = partitionIndex !== undefined ? `, partition=${partitionIndex}/${partitions}` : ''
       if (result.remainingStaleRows > 0) {
         const staleTypesInfo = result.remainingStaleEntityTypes.length > 0
           ? `, staleEntityTypes=[${result.remainingStaleEntityTypes.join(', ')}]`
           : ''
         console.error(
           `Search tokens rekey incomplete: ${result.remainingStaleRows} stale row(s) still on old key_version ` +
-          `(tenant=${result.tenantId ?? '<global>'}, targetKeyVersion=${result.targetKeyVersion}, ` +
+          `(tenant=${result.tenantId ?? '<global>'}${partitionInfo}, targetKeyVersion=${result.targetKeyVersion}, ` +
           `entities=${result.entitiesScanned}, scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}${staleTypesInfo}). ` +
           `Re-run search-tokens:rekey before retiring the previous key.`,
         )
@@ -1676,7 +1745,7 @@ const searchTokensRekey: ModuleCli = {
         return
       }
       console.log(
-        `Search tokens rekey complete (tenant=${result.tenantId ?? '<global>'}, ` +
+        `Search tokens rekey complete (tenant=${result.tenantId ?? '<global>'}${partitionInfo}, ` +
         `targetKeyVersion=${result.targetKeyVersion}, entities=${result.entitiesScanned}, ` +
         `scanned=${result.recordsScanned}, rekeyed=${result.recordsRekeyed}, remainingStaleRows=${result.remainingStaleRows})`,
       )

@@ -62,7 +62,7 @@ const logger = createLogger('query_index').child({ component: 'search-tokens-bac
 
 export const SEARCH_TOKENS_MIGRATION_SENTINEL = '__migration__'
 export const SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH = 500
-export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 5
+export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 1
 export const SEARCH_TOKENS_MAX_PARTITIONS = 32_767
 export const SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS = 5_000
 export const SEARCH_TOKENS_DEFAULT_SWAP_RETRIES = 3
@@ -132,6 +132,7 @@ export type BackfillSearchTokensOptions = {
   tenantId?: string | null
   entityType?: string | null
   partitions?: number
+  partitionIndex?: number
   batchSize?: number
   skipIndexes?: boolean
   resume?: boolean
@@ -197,6 +198,7 @@ export type RekeySearchTokensOptions = {
   entityType?: string | null
   batchSize?: number
   partitions?: number
+  partitionIndex?: number
   resume?: boolean
   force?: boolean
   kmsService?: KmsService | null
@@ -214,6 +216,60 @@ function clampPositiveInt(value: number | undefined, fallback: number, min = 1, 
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   const clamped = Math.max(min, Math.floor(value))
   return max !== undefined ? Math.min(max, clamped) : clamped
+}
+
+function validatePartitionIndex(partitionIndex: number | undefined, partitions: number): number | undefined {
+  if (partitionIndex === undefined) return undefined
+  if (
+    typeof partitionIndex !== 'number'
+    || !Number.isInteger(partitionIndex)
+    || partitionIndex < 0
+    || partitionIndex >= partitions
+  ) {
+    throw new Error(
+      `[internal] Invalid partitionIndex (${String(partitionIndex)}): expected an integer in 0..${partitions - 1} for partitions=${partitions}.`,
+    )
+  }
+  return partitionIndex
+}
+
+function bindEncryptionServiceToEm(
+  service: ReturnType<typeof resolveTenantEncryptionService>,
+  batchEm: EntityManager,
+): ReturnType<typeof resolveTenantEncryptionService> {
+  if (!service) return service
+  return new Proxy(service, {
+    get(target, prop, receiver) {
+      if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
+        return (
+          entityId: string,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+        ) => target.getEncryptedFieldNames(
+          entityId,
+          tenantId,
+          organizationId,
+          { ...options, em: options?.em ?? batchEm },
+        )
+      }
+      if (prop === 'getEncryptedFieldNamesBatch' && typeof target.getEncryptedFieldNamesBatch === 'function') {
+        return (
+          entityIds: ReadonlyArray<string>,
+          tenantId: string | null | undefined,
+          organizationId?: string | null,
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+        ) => target.getEncryptedFieldNamesBatch(
+          entityIds,
+          tenantId,
+          organizationId,
+          { ...options, em: options?.em ?? batchEm },
+        )
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 function docHasEncryptedPayload(doc: Record<string, unknown>): boolean {
@@ -545,6 +601,11 @@ async function loadBackfillDocsForChunk(params: {
       .map((row) => (target.isGlobal || row.tenant_id == null ? null : String(row.tenant_id)))
       .filter((id): id is string => id !== null),
   ))
+  const organizationIds = Array.from(new Set(
+    rows
+      .map((row) => (target.isGlobal || row.organization_id == null ? null : String(row.organization_id)))
+      .filter((id): id is string => id !== null),
+  ))
 
   let cfRows: CustomFieldRow[] = []
   if (optionalTables.hasCustomFieldValues) {
@@ -643,6 +704,14 @@ async function loadBackfillDocsForChunk(params: {
       } else {
         defQuery = defQuery.where('tenant_id' as any, 'is', null as any)
       }
+      if (organizationIds.length > 0) {
+        defQuery = defQuery.where((eb: any) => eb.or([
+          eb('organization_id', 'in', organizationIds),
+          eb('organization_id', 'is', null),
+        ]))
+      } else {
+        defQuery = defQuery.where('organization_id' as any, 'is', null as any)
+      }
       const defRows = await defQuery.execute() as Array<Record<string, any>>
       defIndex = buildCustomFieldDefinitionIndexFromRows(
         defRows.map((row): CustomFieldDefinitionRow => ({
@@ -655,6 +724,7 @@ async function loadBackfillDocsForChunk(params: {
           deletedAt: null,
           updatedAt: row.updated_at ?? null,
         })),
+        { organizationIds },
       )
     } catch (error) {
       cfDefsFailed = true
@@ -808,7 +878,11 @@ async function loadBackfillDocsForChunk(params: {
       for (const key of Object.keys(decryptedDoc)) {
         if (!key.startsWith('cf:')) continue
         const bare = key.slice(3)
-        const definitions = defIndex.get(normalizeDefinitionKey(bare)) ?? []
+        const definitions = (defIndex.get(normalizeDefinitionKey(bare)) ?? []).filter(
+          (entry) =>
+            (entry.tenantId == null || entry.tenantId === tenantId)
+            && (entry.organizationId == null || entry.organizationId === organizationId),
+        )
         const def = selectDefinitionForRecord(definitions, organizationId, tenantId)
         if (!def) continue
         const normalizedCf = `cf:${bare.toLowerCase()}`
@@ -955,6 +1029,13 @@ async function backfillLockedCandidateBatch(params: {
     recordPrewarmScope(tenantFilter, null)
   }
 
+  // Fork a batch-scoped EntityManager so policyMemo.ts memoizes pre-warmed encryption policies
+  // per batch outside request scope and automatically drops them when the batch finishes.
+  const batchEm: EntityManager = typeof (em as { fork?: () => EntityManager })?.fork === 'function'
+    ? (em as { fork: () => EntityManager }).fork()
+    : em
+  const batchEncryption = bindEncryptionServiceToEm(encryption, batchEm)
+
   const prewarmedEncryptedFields = new Map<string, Set<string> | null>()
   const prewarmedKeysByTenant = new Map<string, SearchTokenKeyMaterial>()
   for (const tenantId of prewarmTenantIds) {
@@ -962,7 +1043,7 @@ async function backfillLockedCandidateBatch(params: {
     const resolvedFields = await resolveEncryptedFieldsForTokenPolicy({
       entityType: target.entityType,
       tenantId,
-      encryption,
+      encryption: batchEncryption,
       policy,
     })
     prewarmedEncryptedFields.set(scopeKey, resolvedFields)
@@ -980,11 +1061,6 @@ async function backfillLockedCandidateBatch(params: {
       // Defer write-key errors until inside trx when tokens are actually written for this tenant.
     }
   }
-  // Fork a batch-scoped EntityManager so policyMemo.ts memoizes pre-warmed encryption policies
-  // per batch outside request scope and automatically drops them when the batch finishes.
-  const batchEm: EntityManager = typeof (em as { fork?: () => EntityManager })?.fork === 'function'
-    ? (em as { fork: () => EntityManager }).fork()
-    : em
 
   if (encryption && typeof encryption.getEncryptedFieldNames === 'function') {
     const isCustomerProfile =
@@ -1049,7 +1125,7 @@ async function backfillLockedCandidateBatch(params: {
         optionalTables,
         inTransaction: true,
         encryptedFieldsByTenant: prewarmedEncryptedFields,
-        encryption,
+        encryption: batchEncryption,
         decryptDoc,
         ciphertextGuard,
         gateQueryEngine: trxGateQueryEngine,
@@ -1412,6 +1488,10 @@ export async function backfillSearchTokens(
   em: EntityManager,
   options: BackfillSearchTokensOptions = {},
 ): Promise<BackfillSearchTokensResult> {
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
+  const targetPartitionIndex = validatePartitionIndex(options.partitionIndex, partitions)
+  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
+
   const db = getDb(em)
   const kmsService = options.kmsService ?? createKmsService()
   assertSearchTokenKeyConfigured(kmsService)
@@ -1465,8 +1545,6 @@ export async function backfillSearchTokens(
     }
   }
 
-  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
-  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
     tenantId: options.tenantId,
@@ -1533,7 +1611,13 @@ export async function backfillSearchTokens(
         .where('scope_key' as any, '<>', SEARCH_TOKENS_MIGRATION_SENTINEL)
         .where('scope_key' as any, 'not like', 'rekey:%')
         .where('entity_type' as any, '=', target.entityType)
-      if (typeof options.tenantId === 'string') {
+      if (targetPartitionIndex !== undefined) {
+        clearPartitionsQuery = clearPartitionsQuery.where(
+          'scope_key' as any,
+          '=',
+          buildBackfillScopeKey(target.entityType, targetPartitionIndex, partitions, options.tenantId),
+        )
+      } else if (typeof options.tenantId === 'string') {
         clearPartitionsQuery = clearPartitionsQuery.where('tenant_id' as any, '=', options.tenantId)
       } else if (options.tenantId === null) {
         clearPartitionsQuery = clearPartitionsQuery
@@ -1543,7 +1627,11 @@ export async function backfillSearchTokens(
       await clearPartitionsQuery.execute()
     }
 
-    for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
+    const partitionIndices = targetPartitionIndex !== undefined
+      ? [targetPartitionIndex]
+      : Array.from({ length: partitions }, (_, idx) => idx)
+
+    for (const partitionIndex of partitionIndices) {
       const scopeKey = buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)
       const existingState = await db
         .selectFrom('search_token_backfill_state' as any)
@@ -1737,6 +1825,9 @@ export async function backfillSearchTokens(
         } else if (options.tenantId === null && target.hasTenantColumn) {
           query = query.where('tenant_id' as any, 'is', null as any)
         }
+        if (partitions > 1 && targetPartitionIndex !== undefined) {
+          query = query.where(sql<boolean>`mod(abs(hashtext("id"::text)::bigint), ${partitions}) = ${targetPartitionIndex}`)
+        }
 
         const idRows = await query.execute() as Array<{ id: unknown }>
         if (!idRows.length) break
@@ -1747,7 +1838,7 @@ export async function backfillSearchTokens(
         await options.onCandidatesEnumerated?.({
           entityType: target.entityType,
           phase: 'catch_up',
-          partitionIndex: null,
+          partitionIndex: targetPartitionIndex ?? null,
           candidateIds,
         })
 
@@ -1771,7 +1862,10 @@ export async function backfillSearchTokens(
     }
   }
 
-  const isScopedBackfill = Boolean(options.entityType) || options.tenantId !== undefined
+  const isScopedBackfill =
+    Boolean(options.entityType)
+    || options.tenantId !== undefined
+    || (targetPartitionIndex !== undefined && partitions > 1)
   let indexesBuilt = false
   if (targetTable === 'search_tokens_v2' && options.skipIndexes !== true && !isScopedBackfill) {
     await buildSearchTokenIndexes(em, { concurrently: true })
@@ -2321,6 +2415,10 @@ export async function rekeySearchTokens(
   em: EntityManager,
   options: RekeySearchTokensOptions,
 ): Promise<RekeySearchTokensResult> {
+  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
+  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
+  const targetPartitionIndex = validatePartitionIndex(options.partitionIndex, partitions)
+
   const db = getDb(em)
   const kmsService = options.kmsService ?? createKmsService()
   assertSearchTokenKeyConfigured(kmsService)
@@ -2378,8 +2476,6 @@ export async function rekeySearchTokens(
     }
   }
 
-  const batchSize = clampPositiveInt(options.batchSize, SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH, 1)
-  const partitions = clampPositiveInt(options.partitions, SEARCH_TOKENS_DEFAULT_PARTITIONS, 1, SEARCH_TOKENS_MAX_PARTITIONS)
   const resume = options.resume !== false
   const targets = await resolveTargetEntities(em, {
     entityType: options.entityType,
@@ -2395,6 +2491,11 @@ export async function rekeySearchTokens(
       resetQuery = resetQuery.where('tenant_id' as any, '=', options.tenantId)
     } else {
       resetQuery = resetQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    if (targetPartitionIndex !== undefined) {
+      resetQuery = resetQuery
+        .where('partition_index' as any, '=', targetPartitionIndex)
+        .where('partition_count' as any, '=', partitions)
     }
     await resetQuery.execute()
   }
@@ -2414,7 +2515,11 @@ export async function rekeySearchTokens(
 
     const qualifiedTable = target.schema ? `${target.schema}.${target.tableName}` : target.tableName
 
-    for (let partitionIndex = 0; partitionIndex < partitions; partitionIndex += 1) {
+    const partitionIndices = targetPartitionIndex !== undefined
+      ? [targetPartitionIndex]
+      : Array.from({ length: partitions }, (_, idx) => idx)
+
+    for (const partitionIndex of partitionIndices) {
       const scopeKey = `rekey:${effectiveForce ? 'force:' : ''}${buildBackfillScopeKey(target.entityType, partitionIndex, partitions, options.tenantId)}`
       let cursorId: string | null = null
       let partitionProcessed = 0
@@ -2602,6 +2707,12 @@ export async function rekeySearchTokens(
   const tenantScopePredicate = options.tenantId === null
     ? sql<boolean>`tenant_id is null`
     : sql<boolean>`tenant_id = ${options.tenantId}::uuid`
+  const partitionPredicate = targetPartitionIndex !== undefined && partitions > 1
+    ? sql<boolean>`and mod(abs(hashtext(entity_id::text)::bigint), ${partitions}) = ${targetPartitionIndex}`
+    : sql<boolean>``
+  const partitionPredicateQualified = targetPartitionIndex !== undefined && partitions > 1
+    ? sql<boolean>`and mod(abs(hashtext(st.entity_id::text)::bigint), ${partitions}) = ${targetPartitionIndex}`
+    : sql<boolean>``
   const resolvedEntityTypeIds: number[] = []
 
   for (const target of targets) {
@@ -2626,6 +2737,7 @@ export async function rekeySearchTokens(
             where entity_type = ${entityTypeId}
               and ${tenantScopePredicate}
               and key_version <> ${targetKeyVersion}
+              ${partitionPredicate}
               ${cursorPredicate}
             order by entity_id asc
             limit ${batchSize}
@@ -2673,6 +2785,7 @@ export async function rekeySearchTokens(
       from "search_tokens"
       where ${tenantScopePredicate}
         and key_version <> ${targetKeyVersion}
+        ${partitionPredicate}
     `.execute(db)
     remainingStaleRows = Number(remainingRes.rows[0]?.count ?? 0)
     if (remainingStaleRows > 0) {
@@ -2682,6 +2795,7 @@ export async function rekeySearchTokens(
         join "search_token_entity_types" et on et.id = st.entity_type
         where ${tenantScopePredicateQualified}
           and st.key_version <> ${targetKeyVersion}
+          ${partitionPredicateQualified}
         order by et.name asc
       `.execute(db)
       remainingStaleEntityTypes = staleTypesRes.rows.map((row) => row.name)
@@ -2693,6 +2807,7 @@ export async function rekeySearchTokens(
       where entity_type = any(${sql.val(resolvedEntityTypeIds)}::smallint[])
         and ${tenantScopePredicate}
         and key_version <> ${targetKeyVersion}
+        ${partitionPredicate}
     `.execute(db)
     remainingStaleRows = Number(remainingRes.rows[0]?.count ?? 0)
     if (remainingStaleRows > 0) {
@@ -2703,6 +2818,7 @@ export async function rekeySearchTokens(
         where st.entity_type = any(${sql.val(resolvedEntityTypeIds)}::smallint[])
           and ${tenantScopePredicateQualified}
           and st.key_version <> ${targetKeyVersion}
+          ${partitionPredicateQualified}
         order by et.name asc
       `.execute(db)
       remainingStaleEntityTypes = staleTypesRes.rows.map((row) => row.name)
@@ -2729,6 +2845,11 @@ export async function rekeySearchTokens(
       cleanupQuery = cleanupQuery.where('tenant_id' as any, '=', options.tenantId)
     } else {
       cleanupQuery = cleanupQuery.where('tenant_id' as any, 'is', null as any)
+    }
+    if (targetPartitionIndex !== undefined) {
+      cleanupQuery = cleanupQuery
+        .where('partition_index' as any, '=', targetPartitionIndex)
+        .where('partition_count' as any, '=', partitions)
     }
     await cleanupQuery.execute()
   }
