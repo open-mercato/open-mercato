@@ -134,6 +134,7 @@ describe('catalog product-list decoration', () => {
   })
 
   it('joins bounded read batches before passing ordered decorations and scoped prices to pricing', async () => {
+    const firstOffer = { id: 'offer-1', product: 'product-1', channelId: 'channel-1', title: 'First offer' }
     const price = {
       id: 'price-1',
       variant: { id: 'variant-1' },
@@ -144,7 +145,7 @@ describe('catalog product-list decoration', () => {
     }
     const reads = [
       [CatalogOffer, [
-        { id: 'offer-1', product: 'product-1', channelId: 'channel-1', title: 'First offer' },
+        firstOffer,
         { id: 'offer-2', product: { id: 'product-1' }, channelId: 'channel-1', title: 'Second offer' },
       ]],
       [CatalogProductCategoryAssignment, [
@@ -152,19 +153,22 @@ describe('catalog product-list decoration', () => {
         { product: 'product-1', category: { id: 'category-2', name: 'Independent' } },
         { product: 'product-1', category: null },
       ]],
-      [CatalogProductVariant, [{ id: 'variant-1', product: { id: 'product-1' } }]],
+      [SalesChannel, [{ id: 'channel-1', name: 'Web store' }]],
       [CatalogProductCategory, [{ id: 'parent-1', name: 'Parent' }]],
-      [CatalogProductPrice, [price]],
       [CatalogProductTagAssignment, [
         { product: 'product-1', tag: { label: 'First tag' } },
         { product: 'product-1', tag: null },
         { product: 'product-1', tag: { label: 'Second tag' } },
       ]],
-      [SalesChannel, [{ id: 'channel-1', name: 'Web store' }]],
+      [CatalogProductVariant, [{ id: 'variant-1', product: { id: 'product-1' } }]],
+      [CatalogProductPrice, [price]],
       [CatalogProductUnitConversion, [{ product: 'product-1', unitCode: 'BOX', toBaseFactor: '4' }]],
     ] as const
     const gates = new Map(reads.map(([entity, rows]) => [entity, { rows, ...Promise.withResolvers<readonly unknown[]>() }]))
-    mockFindWithDecryption.mockImplementation((_em: unknown, entity: (typeof reads)[number][0]) => gates.get(entity)!.promise)
+    mockFindWithDecryption.mockImplementation((_em: unknown, entity: (typeof reads)[number][0]) => {
+      if (entity === CatalogProductPrice) firstOffer.title = 'Refreshed during price population'
+      return gates.get(entity)!.promise
+    })
     const { ctx, em, fork, resolve, resolvePriceMany } = createRequest({
       query: { quantity: '3', quantityUnit: 'box', priceDate: '2026-01-15T00:00:00Z' },
     })
@@ -198,7 +202,10 @@ describe('catalog product-list decoration', () => {
     finish(2, 3)
     await afterIoTurn()
     expect(entities()).toEqual(reads.slice(0, 6).map(([entity]) => entity))
-    finish(4, 6)
+    finish(4, 5)
+    await afterIoTurn()
+    expect(readCount()).toBe(6)
+    finish(5, 6)
     await afterIoTurn()
     expect(entities()).toEqual(reads.map(([entity]) => entity))
     expect(payload.items).toEqual([
@@ -239,7 +246,7 @@ describe('catalog product-list decoration', () => {
       { title: 'No id' },
       expect.objectContaining({
         offers: [
-          expect.objectContaining({ id: 'offer-1', channelName: 'Web store', channelCode: null }),
+          expect.objectContaining({ id: 'offer-1', title: 'First offer', channelName: 'Web store', channelCode: null }),
           expect.objectContaining({ id: 'offer-2', channelName: 'Web store', channelCode: null }),
         ],
         channelIds: ['channel-1'],
@@ -272,18 +279,22 @@ describe('catalog product-list decoration', () => {
     const { ctx, fork, em } = createRequest({ transactional, poolMax, driverOptions, query: { quantityUnit: 'box' } })
     let active = 0
     let peak = 0
+    const offer = { id: 'offer', product: 'product-1', channelId: 'channel-1', title: 'Original title' }
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       peak = Math.max(peak, ++active)
       await afterIoTurn()
       active--
-      if (entity === CatalogOffer) return [{ channelId: 'channel-1' }]
+      if (entity === CatalogOffer) return [offer]
       if (entity === CatalogProductCategoryAssignment) return [{ category: { parentId: 'parent-1' } }]
+      if (entity === CatalogProductPrice) offer.title = 'Refreshed during price population'
       return []
     })
-    await afterList({ items: [{ id: 'product-1' }] }, ctx)
-    expect(fork).toHaveBeenCalledWith({ keepTransactionContext: transactional })
+    const payload: { items: Product[] } = { items: [{ id: 'product-1' }] }
+    await afterList(payload, ctx)
+    expect(fork).toHaveBeenCalledWith()
     expect(em.fork).not.toHaveBeenCalled()
     expect(peak).toBe(1)
+    expect(payload.items[0].offers?.[0]?.title).toBe('Original title')
     expect(mockFindWithDecryption.mock.calls.map((args) => args.slice(0, 2))).toEqual([
       [em, CatalogOffer],
       [em, SalesChannel],
