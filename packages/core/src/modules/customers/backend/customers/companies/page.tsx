@@ -35,9 +35,7 @@ import {
   type CustomerDictionaryKind,
   type CustomerDictionaryMap,
 } from '../../../lib/dictionaries'
-import {
-  useCustomFieldDefs,
-} from '@open-mercato/ui/backend/utils/customFieldDefs'
+import { useCustomFieldDefinitionsPayload, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import {
   mapCustomFieldKindToFilterType,
   normalizeCustomFieldFilterOptions,
@@ -63,6 +61,8 @@ import { USER_TIMEZONE } from '../../../lib/localDay'
 import { formatInTimeZone } from 'date-fns-tz'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
+
+const EMPTY_CUSTOM_FIELD_DEFINITIONS: CustomFieldDefDto[] = []
 
 function makeCompaniesPresets(): FilterPreset[] {
   return [
@@ -333,10 +333,10 @@ export default function CustomersCompaniesPage() {
     }
   }, [fetchDictionaryEntries, scopeVersion, reloadToken])
 
-  const { data: customFieldDefs = [], isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefs(
+  const { data: fieldDefinitions, isLoading: customFieldDefsLoading, refetch: refetchCustomFieldDefs } = useCustomFieldDefinitionsPayload(
     [E.customers.customer_entity, E.customers.customer_company_profile],
-    { keyExtras: [scopeVersion] },
   )
+  const customFieldDefs = fieldDefinitions?.items ?? EMPTY_CUSTOM_FIELD_DEFINITIONS
   const currentUserId = useCurrentUserId()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const staffEnabled = useModuleEnabled('staff') === true

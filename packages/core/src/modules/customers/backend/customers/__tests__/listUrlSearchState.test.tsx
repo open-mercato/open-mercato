@@ -145,6 +145,9 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => {
     useCustomFieldDefs: (...args: Parameters<typeof actual.useCustomFieldDefs>) => mockUseRealCustomFields
       ? actual.useCustomFieldDefs(...args)
       : { data: mockCustomFieldDefs, isLoading: mockCustomFieldDefsLoading, refetch: jest.fn(async () => ({})) },
+    useCustomFieldDefinitionsPayload: (...args: Parameters<typeof actual.useCustomFieldDefinitionsPayload>) => mockUseRealCustomFields
+      ? actual.useCustomFieldDefinitionsPayload(...args)
+      : { data: { items: mockCustomFieldDefs }, isLoading: mockCustomFieldDefsLoading, refetch: jest.fn(async () => ({})) },
   }
 })
 

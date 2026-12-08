@@ -120,7 +120,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
-  useCustomFieldDefs: () => ({ data: [] }),
+  useCustomFieldDefinitionsPayload: () => ({ data: { items: [] } }),
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/customFieldColumns', () => ({
