@@ -37,6 +37,8 @@ Narrow `scripts/stryker/scope.mjs` so `readChangedLineRanges` only diffs files t
 
 ## Progress
 
+PR: #12010
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Pathspec-scoped diffing and tests
@@ -46,4 +48,4 @@ Narrow `scripts/stryker/scope.mjs` so `readChangedLineRanges` only diffs files t
 
 ### Phase 2: Verification
 
-- [ ] 2.1 Run stryker script tests and full validation gate
+- [x] 2.1 Run stryker script tests and full validation gate — `node --check` + `node --test scripts/__tests__/stryker-*.test.mjs` (133/133 passed); full monorepo `yarn` gate skipped locally due to absent `node_modules` in linked worktree (pure `scripts/` change; hosted CI running)
