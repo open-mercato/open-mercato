@@ -255,11 +255,20 @@ export async function claimBackupResume(em: EntityManager, runId: string, config
     if (activeRun) {
       return { kind: 'running' as const, activeRunId: activeRun.id }
     }
-    const run = await tx.findOne(BackupRun, { id: runId })
+    const candidate = await tx.findOne(BackupRun, { id: runId })
+    if (!candidate) {
+      return { kind: 'not_found' as const }
+    }
+    const canResume = (run: BackupRun) =>
+      !run.deletionClaim && run.resumable && (run.status === 'failed' || run.status === 'interrupted')
+    if (!canResume(candidate)) {
+      return { kind: 'not_resumable' as const }
+    }
+    const run = await findBackupRunForUpdate(tx, runId)
     if (!run) {
       return { kind: 'not_found' as const }
     }
-    if (run.deletionClaim || !run.resumable || (run.status !== 'failed' && run.status !== 'interrupted')) {
+    if (!canResume(run)) {
       return { kind: 'not_resumable' as const }
     }
     const workspace = await getResumeWorkspaceHint(config, run)
@@ -692,6 +701,7 @@ export async function executeBackupRun(
     claimed.status = 'running'
     claimed.startedAt ??= now
     claimed.finishedAt = null
+    claimed.retentionExpiresAt = null
     claimed.lastHeartbeatAt = now
     claimed.engineVersion = BACKUP_ENGINE_VERSION
     claimed.recipientSetFingerprint = config.recipientSetFingerprint
@@ -755,6 +765,7 @@ export async function executeBackupRun(
     const failure = await mutateOwnedRun((owned) => {
       owned.status = payload.resume ? 'interrupted' : 'failed'
       owned.finishedAt = new Date()
+      owned.retentionExpiresAt ??= resolveBackupRetentionExpiresAt(owned.finishedAt, config.retentionDays)
       owned.errorCode = 'backup_not_configured'
       owned.resumable = Boolean(payload.resume && owned.resumable)
       return { status: owned.status, resumable: owned.resumable }
@@ -789,6 +800,7 @@ export async function executeBackupRun(
       owned.status = payload.resume ? 'interrupted' : 'failed'
       owned.finishedAt = new Date()
       owned.lastHeartbeatAt = owned.finishedAt
+      owned.retentionExpiresAt ??= resolveBackupRetentionExpiresAt(owned.finishedAt, config.retentionDays)
       owned.errorCode = 'workspace_unavailable'
       if (matchesWorkspace) owned.resumable = false
       return { status: owned.status, resumable: owned.resumable, errorCode: owned.errorCode }
@@ -909,6 +921,15 @@ export async function executeBackupRun(
         noEncryption: false,
         reserveBytes: config.reserveBytes,
         resume: isResume && run.engineBackupId ? run.engineBackupId : undefined,
+        reserveBackupId: async (backupId) => {
+          engineBackupId = backupId
+          storagePrefix ??= storage.storagePrefixForBackup(backupId)
+          await mutateOwnedRun((owned) => {
+            owned.engineBackupId = backupId
+            owned.storagePrefix = storagePrefix
+          })
+          signal.throwIfAborted()
+        },
         identities,
         signal,
         chunkStorage: storage.kind === 's3' ? {
@@ -1085,6 +1106,7 @@ export async function executeBackupRun(
     const failedRow = await mutateOwnedRun((failedRow) => {
       failedRow.status = finalStatus
       failedRow.finishedAt = finishedAt
+      failedRow.retentionExpiresAt = resolveBackupRetentionExpiresAt(finishedAt, config.retentionDays)
       failedRow.lastHeartbeatAt = finishedAt
       if (errorBackupId) {
         failedRow.engineBackupId = errorBackupId

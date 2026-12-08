@@ -122,7 +122,7 @@ async function lockDirectoryBackupForDeletion(config: ResolvedBackupConfig, run:
 async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun) {
   const workspace = config.workspaceDir
   const backupId = run.engineBackupId
-  if (config.target?.kind !== 's3' || !workspace || !backupId || !ENGINE_BACKUP_ID.test(backupId)) {
+  if (!config.target || !workspace || !backupId || !ENGINE_BACKUP_ID.test(backupId)) {
     throw new BackupStorageError('delete_failed', 'Backup recovery workspace is unavailable')
   }
   await privateDirectory(workspace)
@@ -131,7 +131,8 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
     throw new BackupStorageError('delete_failed', 'Backup deletion job was delivered to a different recovery volume')
   }
 
-  const staging = await existingPrivatePath(await contained(workspace, 'staging'), privateDirectory)
+  const output = config.target.kind === 's3' ? await contained(workspace, 'staging') : config.target.outputDir
+  const staging = await existingPrivatePath(output, privateDirectory)
   const identity = await existingPrivatePath(await contained(workspace, `${backupId}.identity`), privateFile)
   const partial = staging
     ? await existingPrivatePath(await contained(staging, `.${backupId}.partial`), privateDirectory)
@@ -139,12 +140,12 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
   const sealed = staging
     ? await existingPrivatePath(await contained(staging, backupId), privateDirectory)
     : null
-  const releaseSealed = await acquireSealedBackupLock(workspace, backupId)
+  const releaseSealed = config.target.kind === 's3' ? await acquireSealedBackupLock(workspace, backupId) : undefined
   let releaseEngine: () => Promise<void>
   try {
     releaseEngine = await lockBackupEngineDirectories(partial, sealed)
   } catch (error) {
-    await releaseSealed()
+    await releaseSealed?.()
     throw error
   }
   return {
@@ -152,7 +153,7 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
       try {
         await releaseEngine()
       } finally {
-        await releaseSealed()
+        await releaseSealed?.()
       }
     },
     remove: async () => {
@@ -161,6 +162,31 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
       if (identity) await rm(identity, { force: true })
     },
   }
+}
+
+export async function removeBackupArtifacts(
+  tx: EntityManager,
+  run: BackupRun,
+  config: ResolvedBackupConfig,
+  workerOwned: boolean,
+  storageOverride?: Pick<BackupArtifactStorage, 'deleteArtifact'>,
+): Promise<void> {
+  const signal = await beginBoundedArchiveDeletion(tx, config)
+  const cleanup = workerOwned ? await prepareWorkerCleanup(config, run) : null
+  const releaseDirectory = workerOwned ? undefined : await lockDirectoryBackupForDeletion(config, run)
+  try {
+    signal.throwIfAborted()
+    if (run.storagePrefix && config.target) {
+      const storage = storageOverride ?? createBackupArtifactStorage(config.target)
+      await storage.deleteArtifact(run.storagePrefix, signal)
+    }
+    signal.throwIfAborted()
+    await cleanup?.remove()
+  } finally {
+    await cleanup?.release()
+    await releaseDirectory?.()
+  }
+  signal.throwIfAborted()
 }
 
 export function reportBackupDeletionError(error: unknown, runId: string, code = 'backups.delete_artifact_failed') {
@@ -180,22 +206,7 @@ export async function executeBackupDeletion(
     if (claim.workerOwned !== options.workerOwned || !matchesDeletionTarget(run, claim, config)) {
       throw new BackupStorageError('delete_failed', 'Backup deletion target or recovery worker changed')
     }
-    const signal = await beginBoundedArchiveDeletion(tx, config)
-    const cleanup = claim.workerOwned ? await prepareWorkerCleanup(config, run) : null
-    const releaseDirectory = claim.workerOwned ? undefined : await lockDirectoryBackupForDeletion(config, run)
-    try {
-      signal.throwIfAborted()
-      if (run.storagePrefix && config.target) {
-        const storage = options.storage ?? createBackupArtifactStorage(config.target)
-        await storage.deleteArtifact(run.storagePrefix, signal)
-      }
-      signal.throwIfAborted()
-      await cleanup?.remove()
-    } finally {
-      await cleanup?.release()
-      await releaseDirectory?.()
-    }
-    signal.throwIfAborted()
+    await removeBackupArtifacts(tx, run, config, claim.workerOwned, options.storage)
     run.status = 'deleted'
     run.resumable = false
     run.recoveryWorkspace = null

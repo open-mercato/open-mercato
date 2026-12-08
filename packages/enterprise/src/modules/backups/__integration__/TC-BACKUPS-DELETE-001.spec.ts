@@ -178,6 +178,53 @@ test('if resume reserves the run first, deletion leaves all recovery files intac
   })
 })
 
+test('retention expires a partial S3 backup after its live recovery lock is released', async () => {
+  await withDeleteFixture('partial', async ({ em, run, storageDir, identityPath, otherBackup, workerConfig }) => {
+    const target = workerConfig.target
+    if (target?.kind !== 's3' || !workerConfig.workspaceDir) throw new Error('[internal] Missing S3 retention fixture')
+    const now = new Date()
+    run.finishedAt = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000)
+    await em.flush()
+
+    const env = {
+      OM_BACKUP_WORKSPACE: workerConfig.workspaceDir,
+      OM_BACKUP_S3_BUCKET: target.bucket,
+      OM_BACKUP_S3_REGION: target.region,
+      OM_BACKUP_S3_ACCESS_KEY_ID: target.accessKeyId,
+      OM_BACKUP_S3_SECRET_ACCESS_KEY: target.secretAccessKey,
+      OM_BACKUP_S3_PREFIX: target.prefix,
+    }
+    const deletedPrefixes: string[] = []
+    const storage = {
+      kind: 's3' as const,
+      storagePrefixForBackup: (id: string) => id,
+      uploadFile: async () => undefined,
+      listUploadedPaths: async () => new Set<string>(),
+      readManifest: async () => null,
+      downloadArtifact: async () => '',
+      deleteArtifact: async (prefix: string) => { deletedPrefixes.push(prefix) },
+    }
+    const container = createContainer().register('em', asValue(em.fork()))
+    const sweep = () => executeBackupRetention(container, { now, env, storage })
+    const release = await acquireBackupLock(join(storageDir, 'lock'), randomUUID())
+    try {
+      await expect(sweep()).resolves.toMatchObject({ inspected: 1, expired: 0, protectedRunId: null })
+      expect(deletedPrefixes).toEqual([])
+    } finally {
+      await release()
+    }
+
+    await expect(sweep()).resolves.toMatchObject({ inspected: 1, expired: 1, protectedRunId: null })
+    expect(deletedPrefixes).toEqual([run.storagePrefix])
+    await expect(lstat(storageDir)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(identityPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(otherBackup)).resolves.toBeDefined()
+    expect(await em.fork().findOneOrFail(BackupRun, run.id)).toMatchObject({
+      status: 'expired', resumable: false, recoveryWorkspace: null,
+    })
+  })
+})
+
 test('retention waits for verification admission and keeps a live archive', async () => {
   await withDeleteFixture('partial', async ({ em }) => {
     const now = new Date()

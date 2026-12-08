@@ -32,6 +32,7 @@ export type CreateBackupOptions = EngineContext & {
   reserveBytes?: bigint
   quiesced?: boolean
   resume?: string
+  reserveBackupId?: (backupId: string) => Promise<void>
   identities?: string[]
   takeOverLock?: string
   trustedPartialSha256?: string
@@ -58,6 +59,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
   await privateDirectory(options.output, true)
   await privateDirectory(options.workspace, true)
   const backupId = options.resume ? z.string().uuid().parse(options.resume) : randomUUID()
+  await options.reserveBackupId?.(backupId)
   let partial = join(options.output, `.${backupId}.partial`)
   let alreadyPublished = false
   if (options.resume && !await lstat(partial).catch(() => null)) {

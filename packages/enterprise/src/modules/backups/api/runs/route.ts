@@ -33,17 +33,15 @@ function encodeCursor(createdAt: Date, id: string): string {
   return Buffer.from(JSON.stringify({ createdAt: createdAt.toISOString(), id }), 'utf8').toString('base64url')
 }
 
+const backupCursorSchema = z.object({ createdAt: z.string(), id: z.string().uuid() })
+
 function decodeCursor(raw: string): { createdAt: Date; id: string } | null {
   try {
-    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as {
-      createdAt?: unknown
-      id?: unknown
-    }
-    if (typeof parsed.createdAt !== 'string' || typeof parsed.id !== 'string') return null
-    const date = new Date(parsed.createdAt)
-    if (Number.isNaN(date.getTime())) return null
-    if (!/^[a-f0-9-]{36}$/i.test(parsed.id)) return null
-    return { createdAt: date, id: parsed.id }
+    const parsed = backupCursorSchema.safeParse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')))
+    if (!parsed.success) return null
+    const createdAt = new Date(parsed.data.createdAt)
+    if (Number.isNaN(createdAt.getTime())) return null
+    return { createdAt, id: parsed.data.id }
   } catch {
     return null
   }
@@ -63,9 +61,6 @@ export async function GET(req: Request) {
     })
   }
 
-  const config = await resolveBackupConfig()
-  await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
-
   const { pageSize, cursor, status } = parsed.data
   const decodedCursor = cursor ? decodeCursor(cursor) : null
   if (cursor && !decodedCursor) {
@@ -74,6 +69,9 @@ export async function GET(req: Request) {
       fieldErrors: { cursor: [translate('backups.errors.invalid_cursor', 'Invalid cursor')] },
     })
   }
+
+  const config = await resolveBackupConfig()
+  await reconcileStaleAndFindActiveRun(ctx.em, config.heartbeatStaleMs)
 
   const fork = ctx.em.fork()
   const where: Record<string, unknown> = {}

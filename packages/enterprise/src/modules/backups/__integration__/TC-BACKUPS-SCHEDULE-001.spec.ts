@@ -5,6 +5,10 @@ import { expect, test } from '@playwright/test'
 import { asValue, createContainer } from 'awilix'
 import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { ScheduledJob, SchedulerService } from '@open-mercato/scheduler'
+import { canDispatchScheduleQueueTarget, listSchedulerSafeQueueTargets } from '@open-mercato/scheduler/modules/scheduler/lib/safeQueueTargets'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { metadata as runWorker } from '@open-mercato/enterprise/modules/backups/workers/run.worker'
+import { metadata as retentionWorker } from '@open-mercato/enterprise/modules/backups/workers/retention.worker'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { resolveBackupConfig } from '@open-mercato/enterprise/modules/backups/lib/config'
 import { BACKUPS_DEFAULT_SCHEDULE_ID, listBackupSchedules, saveBackupSchedules } from '@open-mercato/enterprise/modules/backups/lib/scheduleService'
@@ -61,5 +65,32 @@ test('serializes competing schedule creations and rolls back a partial replaceme
     } finally {
       await orm.close(true)
     }
+  }
+})
+
+test('backup schedules are dispatchable by their module and hidden from interactive schedulers', () => {
+  const priorRegistry = Reflect.get(globalThis, '__openMercatoModulesRegistry__')
+  try {
+    const workers = [runWorker, retentionWorker]
+    registerModules([{
+      id: 'backups',
+      workers: workers.map((worker) => ({
+        ...worker,
+        id: worker.id ?? worker.queue,
+        concurrency: worker.concurrency ?? 1,
+        handler: async () => {},
+      })),
+    }])
+    const exposed = listSchedulerSafeQueueTargets().map(({ queue }) => queue)
+    for (const worker of workers) {
+      expect(exposed).not.toContain(worker.queue)
+      expect(canDispatchScheduleQueueTarget({
+        targetQueue: worker.queue,
+        sourceType: 'module',
+        sourceModule: 'backups',
+      })).toBe(true)
+    }
+  } finally {
+    Reflect.set(globalThis, '__openMercatoModulesRegistry__', priorRegistry)
   }
 })

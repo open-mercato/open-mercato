@@ -9,7 +9,6 @@ export const metadata: WorkerMeta = {
   queue: BACKUPS_RUN_QUEUE,
   id: 'backups:run',
   concurrency: 1,
-  schedulerSafe: true,
 }
 
 export default async function handle(

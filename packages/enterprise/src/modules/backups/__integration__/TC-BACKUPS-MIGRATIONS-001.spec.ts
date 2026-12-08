@@ -10,6 +10,7 @@ import { Migration20261208110000_backup_recovery_workspace } from '@open-mercato
 import { Migration20261208140000_backup_attempt_ownership } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208140000_backup_attempt_ownership'
 import { Migration20261208142000_backup_execution_attempt } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208142000_backup_execution_attempt'
 import { Migration20261208141000_backup_deletion_claim } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208141000_backup_deletion_claim'
+import { Migration20261208143000_backup_storage_target } from '@open-mercato/enterprise/modules/backups/migrations/Migration20261208143000_backup_storage_target'
 
 test('backup ledger migrations preserve existing data until the table migration is rolled back', async () => {
   const schema = `backup_migrate_${randomUUID().replaceAll('-', '')}`
@@ -27,6 +28,7 @@ test('backup ledger migrations preserve existing data until the table migration 
   const execution = new Migration20261208142000_backup_execution_attempt(driver, orm.config)
   const ownership = new Migration20261208140000_backup_attempt_ownership(driver, orm.config)
   const deletion = new Migration20261208141000_backup_deletion_claim(driver, orm.config)
+  const target = new Migration20261208143000_backup_storage_target(driver, orm.config)
   const apply = async (migration: Migration, direction: 'up' | 'down') => {
     migration.reset()
     await migration[direction]()
@@ -88,6 +90,17 @@ test('backup ledger migrations preserve existing data until the table migration 
     expect(await columns()).toContainEqual({ column_name: 'deletion_claim', data_type: 'jsonb', is_nullable: 'YES' })
     await apply(execution, 'up')
     expect(await columns()).toContainEqual({ column_name: 'run_attempt_id', data_type: 'uuid', is_nullable: 'YES' })
+    await assertLegacyRow()
+    await apply(target, 'up')
+    expect(await columns()).toContainEqual({ column_name: 'storage_target_fingerprint', data_type: 'text', is_nullable: 'YES' })
+    expect(await connection.execute(
+      'select storage_target_fingerprint from backup_runs where id in (?, ?)', [ledgerId, anotherRun],
+    )).toEqual([{ storage_target_fingerprint: null }, { storage_target_fingerprint: null }])
+    await connection.execute('update backup_runs set storage_target_fingerprint = ? where id = ?', ['fixture', anotherRun])
+    await apply(target, 'down')
+    expect((await columns()).some((column) => column.column_name === 'storage_target_fingerprint')).toBe(false)
+    expect(await connection.execute('select id from backup_runs where id in (?, ?)', [ledgerId, anotherRun]))
+      .toEqual(expect.arrayContaining([{ id: ledgerId }, { id: anotherRun }]))
     await assertLegacyRow()
     await apply(execution, 'down')
     expect((await columns()).some((column) => column.column_name === 'run_attempt_id')).toBe(false)

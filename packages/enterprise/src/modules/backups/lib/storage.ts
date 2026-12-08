@@ -728,7 +728,6 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
   async deleteArtifact(storagePrefix: string): Promise<void> {
     const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
     await rm(artifactRoot, { recursive: true, force: true })
-    // Also clean up any partial directory if present
     const cleanPrefix = normalizeRelativePath(storagePrefix)
     if (/^[a-f0-9-]{36}$/.test(cleanPrefix)) {
       const partialPath = await contained(this.config.outputDir, `.${cleanPrefix}.partial`).catch(ignoreMissingPath(null, 'backups.storage_partial_path_failed'))

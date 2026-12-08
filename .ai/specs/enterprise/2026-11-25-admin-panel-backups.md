@@ -33,7 +33,7 @@ Extends: .ai/specs/enterprise/2026-07-08-automated-database-backups.md
 - **Schedules** live in the existing scheduler (`schedulerService.register`, `scopeType: 'system'`, `targetType: 'queue'`, `targetQueue: 'backups-run'`, `sourceModule: 'backups'`), so cron parsing, enable/disable, BullMQ sync and local execution are reused. The Backups page edits them through a small module API instead of sending operators to the generic scheduler UI; the generic UI still shows them. Default schedule seeded disabled-until-configured: `0 2 * * *`, enabled only when a backup target and recipients are configured (otherwise the page shows setup steps).
 - **Verify** worker `backups:verify` runs the engine's offline `verifyBackup` (no DB connection) on a stored artifact; optional "verify after every scheduled backup" flag on the schedule payload.
 - **Resume**: a failed run whose engine status is `resumable` shows **Resume**, which enqueues `createBackup({ resume: backupId })` on the owning recovery volume. A single dedicated consumer or worker replicas mounting the same volume consume the queue. The API uses the recorded recovery mode and the worker validates the volume marker and required files before opening the engine.
-- **Retention** worker `backups:retention` (daily) deletes artifacts past `OM_BACKUP_RETENTION_DAYS` (default 35, the erasure-durability bound of 07-08), never the newest completed backup or an archive with a live verification attempt.
+- **Retention** worker `backups:retention` (daily) deletes artifacts past `OM_BACKUP_RETENTION_DAYS` (default 35, the erasure-durability bound of 07-08), including partial archives and orphaned multipart uploads from failed or interrupted runs. It protects the newest completed backup and skips active execution and verification attempts. Partial cleanup requires the original storage target and recovery volume. Legacy partial runs with a known target and volume but no expiry use their recorded finish time and the configured retention window.
 - **Target**: env-only (`OM_BACKUP_S3_*` or `OM_BACKUP_OUTPUT_DIR`), never editable in the UI — unchanged 07-08 decision; the page shows a read-only summary.
 
 ### Alternatives considered
@@ -151,7 +151,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 
 ### Phase 2 — Schedules & retention
 1. `GET/PUT /schedules` via `schedulerService` (soft-optional `hasRegistration`); cron validation tests.
-2. Retention worker (never deletes newest completed); tests.
+2. Retention tests cover directory recovery files, S3 chunks and multipart uploads, sweeps before the first completed backup, and the newest-completed protection. Scheduler coverage confirms both queues are available to module-owned schedules and excluded from interactive scheduling.
 
 ### Phase 3 — Verify & resume
 1. Verify worker (offline engine verify) + endpoint; resume endpoint guarded by workspace presence.

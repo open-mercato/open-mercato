@@ -169,10 +169,13 @@ describe('backups status & runs API', () => {
     expect(await response.json()).toMatchObject({ code: 'manifest_not_found' })
   })
 
-  it('returns a localized field message for an invalid cursor', async () => {
+  it.each([
+    'invalid',
+    Buffer.from(JSON.stringify({ createdAt: '2026-12-07T04:00:00.000Z', id: '-'.repeat(36) })).toString('base64url'),
+  ])('returns a localized field message for an invalid cursor (%s)', async (cursor) => {
     mockMessages = polish
     wireContainer(buildMockEm([]))
-    const response = await getRuns(new Request('http://localhost/api/backups/runs?cursor=invalid'))
+    const response = await getRuns(new Request(`http://localhost/api/backups/runs?cursor=${cursor}`))
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({
       code: 'validation_failed',
