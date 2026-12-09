@@ -8172,8 +8172,9 @@ their registered commands' known resource kinds and require a matching stored
 source type. Workflow quick completion checks current task visibility and ownership
 before running the target guards. Only the request holding the notification claim
 can run those checks and dispatch a command. Select the target organization
-before running an org-bound action. Server-side callers executing a tenant-wide action must pass an unrestricted
-organization scope explicitly as `organizationIds: null`.
+before running an org-bound action. Server-side callers executing a tenant-wide
+action must pass an unrestricted organization scope explicitly as
+`organizationIds: null`.
 Command actions without a resolvable target return the existing
 `notification_action_forbidden` error instead of executing without target guards.
 

@@ -212,6 +212,18 @@ describe('notification action route → service → target mutation guard integr
     expect((await state.run()).status).toBe(200)
   })
 
+  it('fails closed without exposing an authorization service error', async () => {
+    const state = fixture(workflowActionTarget)
+    jest.mocked(gateTaskAction).mockRejectedValueOnce(new Error('[internal] task service unavailable'))
+
+    const response = await state.run()
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({ code: 'notification_action_forbidden' })
+    expect(state.targetValidate).not.toHaveBeenCalled()
+    expect(state.commandBus.execute).not.toHaveBeenCalled()
+    expect(state.calls).toContain('notification.release')
+  })
+
   it('runs authorized target actions in order with trusted scope, original headers and guarded input', async () => {
     const state = fixture()
     state.targetValidate.mockImplementationOnce(async () => {

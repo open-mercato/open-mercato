@@ -904,8 +904,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         let commandResult: { result: unknown }
         let targetGuard: Awaited<ReturnType<typeof runRouteMutationGuards>>
         try {
-          if (target.authorize && !(await target.authorize(target.resourceId, commandCtx))) {
-            throw await actionForbidden()
+          if (target.authorize) {
+            const authorized = await target.authorize(target.resourceId, commandCtx).catch((error: unknown) => {
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'notifications',
+                code: 'notifications.action_target_authorization_failed',
+              })
+              return false
+            })
+            if (!authorized) throw await actionForbidden()
           }
           targetGuard = await runRouteMutationGuards({
             container: commandCtx.container,

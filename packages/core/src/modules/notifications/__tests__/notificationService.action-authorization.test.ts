@@ -199,7 +199,10 @@ describe('notification action authorization', () => {
       tenantId: ctx.tenantId, organizationId: ctx.organizationId, userId: ctx.userId,
       mutationPayload: expect.objectContaining({ id: sourceEntityId }),
     }))
-    expect(claimUpdates).toHaveLength(0)
+    expect(claimUpdates).toEqual([
+      expect.objectContaining({ action_taken: 'approve', status: 'actioned' }),
+      expect.objectContaining({ action_taken: null, actioned_at: null }),
+    ])
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 
