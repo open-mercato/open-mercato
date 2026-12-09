@@ -1,10 +1,12 @@
 import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { login } from '@open-mercato/core/helpers/integration/auth'
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { randomUUID } from 'node:crypto'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { ACTIVITY_TYPE_DEFAULTS } from '../lib/dictionaryDefaults'
 import type { ScopedCalendarEventType } from '../lib/calendar/eventTypeResolver'
+
+export const integrationMeta = { dependsOnModules: ['customers', 'directory', 'entities'] }
 
 const CATALOG_PATH = '/api/customers/activity-types'
 const DICTIONARY_PATH = '/api/customers/dictionaries/activity-types'
@@ -99,9 +101,10 @@ async function saveNote(page: Page, dialog: Locator, path: string) {
 }
 
 test('TC-CRM-096: first edit of a built-in activity type rejects a stale second save', async ({ page, context, request, note }) => {
-  await login(page, 'superadmin')
+  await acknowledgeGlobalNotices(page)
   const url = process.env.BASE_URL || 'http://localhost:3000'
   await context.addCookies([
+    { name: 'auth_token', value: note.token, url, httpOnly: true, sameSite: 'Lax' },
     { name: 'om_selected_tenant', value: note.tenantId, url, sameSite: 'Lax' },
     { name: 'om_selected_org', value: note.organizationId, url, sameSite: 'Lax' },
   ])
