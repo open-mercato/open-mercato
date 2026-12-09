@@ -96,17 +96,18 @@ describe('per-field search tokens honour entity-scoped blocklist entries', () =>
     expect(buildRows(PERSON, { body: 'Profile note' })).toHaveLength(0)
   })
 
-  it('no longer re-indexes blocklisted text through the aggregate field', () => {
+  it('drops synthetic search_text tokens completely while keeping non-blocklisted fields indexed', () => {
     process.env.OM_SEARCH_FIELD_BLOCKLIST = `${INTERACTION}@body`
     const doc = attachAggregateSearchField(
       { subject: 'Quarterly', body: 'Confidential' },
       { entityType: INTERACTION },
     )
-    const aggregateTokens = buildRows(INTERACTION, doc).filter((row) => row.field === 'search_text')
-    expect(aggregateTokens.length).toBeGreaterThan(0)
+    const rows = buildRows(INTERACTION, doc)
+    expect(rows.filter((row) => row.field === 'search_text')).toHaveLength(0)
+    expect(new Set(rows.map((row) => row.field))).toEqual(new Set(['subject']))
 
     const blocklistedHashes = new Set(buildRows(PERSON, { note: 'Confidential' }).map((row) => row.token_hash))
     expect(blocklistedHashes.size).toBeGreaterThan(0)
-    expect(aggregateTokens.some((row) => blocklistedHashes.has(row.token_hash))).toBe(false)
+    expect(rows.some((row) => blocklistedHashes.has(row.token_hash))).toBe(false)
   })
 })
