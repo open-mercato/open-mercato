@@ -33,11 +33,25 @@ type BackupAction = 'create' | 'verify' | 'resume' | 'delete'
 
 const MISSING_ENV_HINTS: Record<string, string> = {
   OM_BACKUP_RECIPIENTS_FILE: 'path to owner-only age X25519 public recipients file',
-  OM_BACKUP_TARGET: 'set OM_BACKUP_S3_BUCKET or OM_BACKUP_OUTPUT_DIR for encrypted archive storage',
+  OM_BACKUP_TARGET: 'set OM_BACKUP_STORAGE_PROVIDER, OM_BACKUP_S3_BUCKET, or OM_BACKUP_OUTPUT_DIR for encrypted archive storage',
+  OM_BACKUP_STORAGE_PROVIDER: 'registered backup storage provider ID (e.g. open-mercato/cloudflare-r2, open-mercato/gcs, open-mercato/azure-blob, open-mercato/ssh)',
   OM_BACKUP_OUTPUT_DIR: 'absolute path to owner-only directory target',
   OM_BACKUP_WORKSPACE: 'persistent private workspace directory for worker staging and resume',
+  OM_BACKUP_S3_BUCKET: 'target S3 bucket name',
   OM_BACKUP_S3_CREDENTIALS: 'set OM_BACKUP_S3_ACCESS_KEY_ID and OM_BACKUP_S3_SECRET_ACCESS_KEY',
   OM_BACKUP_S3_ENDPOINT: 'valid http:// or https:// endpoint URL for S3-compatible target',
+  OM_BACKUP_R2_ACCOUNT_ID: 'Cloudflare account ID for the R2 storage endpoint',
+  OM_BACKUP_R2_BUCKET: 'target Cloudflare R2 bucket name',
+  OM_BACKUP_R2_ACCESS_KEY_ID: 'Cloudflare R2 S3-API access key ID',
+  OM_BACKUP_R2_SECRET_ACCESS_KEY: 'Cloudflare R2 S3-API secret access key',
+  OM_BACKUP_GCS_BUCKET: 'target Google Cloud Storage bucket name',
+  OM_BACKUP_AZURE_CONTAINER: 'target Azure Blob Storage container name',
+  OM_BACKUP_AZURE_ACCOUNT: 'Azure storage account name (or set OM_BACKUP_AZURE_CONNECTION_STRING)',
+  OM_BACKUP_SSH_HOST: 'SSH/SFTP target hostname or IP address',
+  OM_BACKUP_SSH_USER: 'SSH username on the backup storage host',
+  OM_BACKUP_SSH_REMOTE_DIR: 'absolute remote directory path for encrypted backups',
+  OM_BACKUP_SSH_PRIVATE_KEY_FILE: 'path to 0600 SSH private key file for SFTP authentication',
+  OM_BACKUP_SSH_KNOWN_HOSTS_FILE: 'path to 0600 dedicated OpenSSH known_hosts file pinning the server host key',
   OM_BACKUP_SOURCE_SERVICE: 'PostgreSQL pg_service name for the database to back up',
 }
 
@@ -365,16 +379,21 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
                 )}
               </p>
               <ul className="list-disc space-y-1 pl-5 text-xs">
-                {status.missing.map((item) => (
-                  <li key={item} data-testid={`backups-missing-${item}`}>
-                    <code>{item}</code>
-                    {' — '}
-                    {t(
-                      `backups.ui.unconfigured.items.${item}`,
-                      MISSING_ENV_HINTS[item] ?? item,
-                    )}
-                  </li>
-                ))}
+                {status.missing.map((item) => {
+                  const dynamicHint = status.missingHints?.find((h) => h.envVar === item)
+                  const description = dynamicHint
+                    ? dynamicHint.hintKey
+                      ? t(dynamicHint.hintKey, dynamicHint.defaultHint)
+                      : dynamicHint.defaultHint
+                    : t(`backups.ui.unconfigured.items.${item}`, MISSING_ENV_HINTS[item] ?? item)
+                  return (
+                    <li key={item} data-testid={`backups-missing-${item}`}>
+                      <code>{item}</code>
+                      {' — '}
+                      {description}
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           </AlertDescription>
@@ -408,6 +427,8 @@ export function BackupsPageClient({ initialPermissions }: BackupsPageClientProps
         loadingMore={loadingMore}
         canManage={canManage}
         busyRunId={busyRunId}
+        activeProviderId={status?.target?.providerId ?? status?.destination?.providerId ?? null}
+        activeTargetMode={status?.target?.mode ?? status?.destination?.mode ?? null}
         onLoadMore={() => void handleLoadMore()}
         onVerify={(run) => void handleVerify(run)}
         onResume={(run) => void handleResume(run)}

@@ -1,4 +1,12 @@
-import { isOtlpBackend, readTelemetryEnv, resetTelemetryEnvCache } from '../env'
+import {
+  DEFAULT_METRIC_EXPORT_INTERVAL_MS,
+  DEFAULT_METRIC_EXPORT_TIMEOUT_MS,
+  MIN_METRIC_EXPORT_INTERVAL_MS,
+  MIN_METRIC_EXPORT_TIMEOUT_MS,
+  isOtlpBackend,
+  readTelemetryEnv,
+  resetTelemetryEnvCache,
+} from '../env'
 
 const SAVED = { ...process.env }
 
@@ -69,4 +77,103 @@ describe('readTelemetryEnv', () => {
     expect(readTelemetryEnv().trustInboundTrace).toBe(false)
   })
 
+  it('defaults metric export interval and timeout to OpenTelemetry defaults (60000 ms / 30000 ms)', () => {
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: undefined,
+      OTEL_METRIC_EXPORT_TIMEOUT: undefined,
+    })
+    const env = readTelemetryEnv()
+    expect(env.metricExportIntervalMs).toBe(DEFAULT_METRIC_EXPORT_INTERVAL_MS)
+    expect(env.metricExportTimeoutMs).toBe(DEFAULT_METRIC_EXPORT_TIMEOUT_MS)
+  })
+
+  it('parses valid OTEL_METRIC_EXPORT_INTERVAL and OTEL_METRIC_EXPORT_TIMEOUT values', () => {
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: '10000',
+      OTEL_METRIC_EXPORT_TIMEOUT: '5000',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: 10_000,
+      metricExportTimeoutMs: 5_000,
+    })
+
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: ' 15000 ',
+      OTEL_METRIC_EXPORT_TIMEOUT: ' 8000 ',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: 15_000,
+      metricExportTimeoutMs: 8_000,
+    })
+  })
+
+  it('clamps metric export timeout to the interval when interval is below default 30s timeout or explicit timeout', () => {
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: '10000',
+      OTEL_METRIC_EXPORT_TIMEOUT: undefined,
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: 10_000,
+      metricExportTimeoutMs: 10_000,
+    })
+
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: '10000',
+      OTEL_METRIC_EXPORT_TIMEOUT: '25000',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: 10_000,
+      metricExportTimeoutMs: 10_000,
+    })
+
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: undefined,
+      OTEL_METRIC_EXPORT_TIMEOUT: '90000',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: DEFAULT_METRIC_EXPORT_INTERVAL_MS,
+      metricExportTimeoutMs: DEFAULT_METRIC_EXPORT_INTERVAL_MS,
+    })
+  })
+
+  it('clamps positive sub-minimum values to 1000 ms and oversized values to 32-bit timer max', () => {
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: '500',
+      OTEL_METRIC_EXPORT_TIMEOUT: '250',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: MIN_METRIC_EXPORT_INTERVAL_MS,
+      metricExportTimeoutMs: MIN_METRIC_EXPORT_TIMEOUT_MS,
+    })
+
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: '3000000000',
+      OTEL_METRIC_EXPORT_TIMEOUT: '3000000000',
+    })
+    expect(readTelemetryEnv()).toMatchObject({
+      metricExportIntervalMs: 2_147_483_647,
+      metricExportTimeoutMs: 2_147_483_647,
+    })
+  })
+
+  it.each([
+    '',
+    '   ',
+    'abc',
+    '10000ms',
+    '10.5',
+    '0',
+    '-1000',
+    'NaN',
+    'Infinity',
+    '99999999999999999999',
+  ])('falls back to defaults when metric export env var is invalid (%j)', (invalidValue) => {
+    setEnv({
+      OTEL_METRIC_EXPORT_INTERVAL: invalidValue,
+      OTEL_METRIC_EXPORT_TIMEOUT: invalidValue,
+    })
+    const env = readTelemetryEnv()
+    expect(env.metricExportIntervalMs).toBe(DEFAULT_METRIC_EXPORT_INTERVAL_MS)
+    expect(env.metricExportTimeoutMs).toBe(DEFAULT_METRIC_EXPORT_TIMEOUT_MS)
+  })
 })

@@ -49,7 +49,12 @@ describe('backups config and freshness', () => {
     expect(config.missing).toEqual([])
     expect(config.recipientCount).toBe(1)
     expect(config.recipientSetFingerprint).toMatch(/^[a-f0-9]{64}$/)
-    expect(config.targetSummary).toEqual({ kind: 'directory', label: 'Directory · output' })
+    expect(config.targetSummary).toMatchObject({
+      kind: 'directory',
+      providerId: 'open-mercato/directory',
+      mode: 'local',
+      label: 'Directory · output',
+    })
     expect(config.freshnessHours).toBe(12)
     expect(config.retentionDays).toBe(14)
   })
@@ -74,7 +79,12 @@ describe('backups config and freshness', () => {
       OM_BACKUP_SOURCE_SERVICE: 'mercato',
     })
     expect(configuredS3.configured).toBe(true)
-    expect(configuredS3.targetSummary).toEqual({ kind: 's3', label: 'S3 · eu-central-1' })
+    expect(configuredS3.targetSummary).toMatchObject({
+      kind: 's3',
+      providerId: 'open-mercato/s3',
+      mode: 'remote',
+      label: 'S3 · eu-central-1',
+    })
 
     const badEndpointS3 = await resolveBackupConfig({
       OM_BACKUP_RECIPIENTS_FILE: recipientsFile,

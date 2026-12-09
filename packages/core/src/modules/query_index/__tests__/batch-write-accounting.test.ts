@@ -1,5 +1,9 @@
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { replaceSearchTokensForBatch, deleteSearchTokensForRecord } from '../lib/search-tokens'
+import {
+  replaceSearchTokensForBatch,
+  deleteSearchTokensForRecord,
+  resolveEncryptedFieldsForTokenPolicy,
+} from '../lib/search-tokens'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   upsertIndexBatch,
@@ -21,11 +25,13 @@ jest.mock('../lib/search-tokens', () => ({
   deleteSearchTokensForRecord: jest.fn(async () => undefined),
   isSearchDebugEnabled: () => false,
   resolveCiphertextGuard: jest.requireActual('../lib/search-tokens').resolveCiphertextGuard,
+  resolveEncryptedFieldsForTokenPolicy: jest.fn(async () => new Set()),
 }))
 
 const mockRecordIndexerError = recordIndexerError as jest.MockedFunction<typeof recordIndexerError>
 const mockReplaceSearchTokens = replaceSearchTokensForBatch as jest.MockedFunction<typeof replaceSearchTokensForBatch>
 const mockDeleteSearchTokens = deleteSearchTokensForRecord as jest.MockedFunction<typeof deleteSearchTokensForRecord>
+const mockResolveEncryptedFields = resolveEncryptedFieldsForTokenPolicy as jest.MockedFunction<typeof resolveEncryptedFieldsForTokenPolicy>
 
 type InsertCall = { table: string; onConflict: boolean; values: any }
 
@@ -429,6 +435,136 @@ describe('upsertIndexBatch write accounting (GSM-266)', () => {
     const result = await upsertIndexBatch(fake.db, 'example:todo', [], SCOPE)
 
     expect(result).toEqual({ attempted: 0, written: 0, failedRecordIds: [], searchTokenFailures: 0 })
+  })
+
+  it('deduplicates concurrent resolveEncryptedFieldsForTokenPolicy calls per tenant within a batch', async () => {
+    const fake = createFakeDb()
+    mockResolveEncryptedFields.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return new Set(['status'])
+    })
+
+    const rows: AnyRow[] = [
+      { id: '1', title: 'one', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '2', title: 'two', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '3', title: 'three', organization_id: 'org-1', tenant_id: 'tenant-1' },
+      { id: '4', title: 'four', organization_id: 'org-2', tenant_id: 'tenant-2' },
+    ]
+
+    await upsertIndexBatch(fake.db, 'example:todo', rows, {})
+
+    expect(mockResolveEncryptedFields).toHaveBeenCalledTimes(2)
+    expect(mockResolveEncryptedFields.mock.calls.map((call) => call[0].tenantId).sort()).toEqual(['tenant-1', 'tenant-2'])
+  })
+
+  it('caches and forwards distinct organizationId scopes to resolveEncryptedFieldsForTokenPolicy within a tenant (#11995)', async () => {
+    const fake = createFakeDb()
+    mockResolveEncryptedFields.mockImplementation(async (params) => (
+      params.organizationId === 'org-a' ? new Set(['org_secret']) : new Set()
+    ))
+
+    const rows: AnyRow[] = [
+      { id: '1', title: 'one', organization_id: 'org-a', tenant_id: 'tenant-1' },
+      { id: '2', title: 'two', organization_id: 'org-a', tenant_id: 'tenant-1' },
+      { id: '3', title: 'three', organization_id: 'org-b', tenant_id: 'tenant-1' },
+    ]
+
+    await upsertIndexBatch(fake.db, 'example:todo', rows, {})
+
+    expect(mockResolveEncryptedFields).toHaveBeenCalledTimes(2)
+    expect(mockResolveEncryptedFields.mock.calls.map((call) => call[0].organizationId).sort()).toEqual(['org-a', 'org-b'])
+    const payloads = mockReplaceSearchTokens.mock.calls.at(-1)?.[1] ?? []
+    expect(payloads.find((p) => p.recordId === '1')?.encryptedFields?.has('org_secret')).toBe(true)
+    expect(payloads.find((p) => p.recordId === '3')?.encryptedFields?.has('org_secret')).toBe(false)
+  })
+
+  it('propagates null encryptedFields and records token failure when replaceSearchTokensForBatch fails closed (#11995)', async () => {
+    const fake = createFakeDb()
+    mockResolveEncryptedFields.mockResolvedValueOnce(null)
+    mockReplaceSearchTokens.mockRejectedValueOnce(new EncryptionUnavailableError())
+
+    const result = await upsertIndexBatch(fake.db, 'example:todo', makeRows(['1', '2']), SCOPE)
+
+    expect(result.written).toBe(2)
+    expect(result.failedRecordIds).toEqual([])
+    expect(result.searchTokenFailures).toBe(1)
+    expect(mockReplaceSearchTokens).toHaveBeenCalledWith(
+      expect.anything(),
+      [
+        expect.objectContaining({ recordId: '1', encryptedFields: null }),
+        expect.objectContaining({ recordId: '2', encryptedFields: null }),
+      ],
+    )
+    expect(mockRecordIndexerError).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        source: 'fulltext',
+        handler: 'query_index:reindex-batch',
+        error: expect.any(EncryptionUnavailableError),
+      }),
+    )
+  })
+
+  it('gates custom_field_defs encrypted=true on isTenantDataEncryptionEnabled() (#11995)', async () => {
+    const previousToggle = process.env.TENANT_DATA_ENCRYPTION
+    const makeCfDb = () => {
+      const fake = createFakeDb()
+      fake.db.selectFrom = (table: unknown) => {
+        const tableName = String(table)
+        const chain: any = {
+          select: () => chain,
+          selectAll: () => chain,
+          where: () => chain,
+          execute: async () => {
+            if (tableName === 'custom_field_values') {
+              return [{
+                record_id: '1',
+                field_key: 'secret_note',
+                value_text: 'classified',
+                value_multiline: null,
+                value_int: null,
+                value_float: null,
+                value_bool: null,
+                organization_id: 'org-1',
+                tenant_id: 'tenant-1',
+              }]
+            }
+            if (tableName === 'custom_field_defs') {
+              return [{
+                key: 'secret_note',
+                kind: 'text',
+                config_json: { encrypted: true },
+                organization_id: 'org-1',
+                tenant_id: 'tenant-1',
+                deleted_at: null,
+                updated_at: new Date(),
+              }]
+            }
+            return []
+          },
+          executeTakeFirst: async () => undefined,
+        }
+        return chain
+      }
+      return fake
+    }
+
+    try {
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      mockResolveEncryptedFields.mockResolvedValueOnce(new Set())
+      await upsertIndexBatch(makeCfDb().db, 'example:todo', makeRows(['1']), SCOPE)
+      const enabledPayloads = mockReplaceSearchTokens.mock.calls.at(-1)?.[1] ?? []
+      expect(enabledPayloads[0]?.encryptedFields?.has('cf:secret_note')).toBe(true)
+
+      process.env.TENANT_DATA_ENCRYPTION = 'false'
+      mockResolveEncryptedFields.mockResolvedValueOnce(new Set())
+      await upsertIndexBatch(makeCfDb().db, 'example:todo', makeRows(['1']), SCOPE)
+      const disabledPayloads = mockReplaceSearchTokens.mock.calls.at(-1)?.[1] ?? []
+      expect(disabledPayloads[0]?.encryptedFields?.has('cf:secret_note')).toBe(false)
+    } finally {
+      if (previousToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previousToggle
+    }
   })
 })
 
