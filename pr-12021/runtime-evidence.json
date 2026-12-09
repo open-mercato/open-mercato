@@ -1,0 +1,921 @@
+{
+  "head": "19920867b4c4a04274bb271a67b6c3b5d5edce84",
+  "version": "1.18.3",
+  "permissionProbes": [
+    {
+      "filePlaneEnabled": false,
+      "health": {
+        "healthy": true,
+        "version": "1.18.3"
+      },
+      "defaultDecisions": [
+        {
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        }
+      ],
+      "fileDecisions": [
+        {
+          "name": "deals_activity_scan",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        }
+      ]
+    },
+    {
+      "filePlaneEnabled": true,
+      "health": {
+        "healthy": true,
+        "version": "1.18.3"
+      },
+      "defaultDecisions": [
+        {
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        }
+      ],
+      "fileDecisions": [
+        {
+          "name": "deals_activity_scan",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_activity_scan",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_company_researcher",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_health_check_file",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_revenue_estimator",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "deals_web_researcher",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "read",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "edit",
+          "pattern": "/home/opencode/.config/opencode/opencode.jsonc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "read",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "edit",
+          "pattern": "/files/sandbox/output.txt",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "external_directory",
+          "pattern": "/etc",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "task",
+          "pattern": "general",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "task",
+          "pattern": "explore",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "webfetch",
+          "pattern": "http://127.0.0.1/",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "websearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "codesearch",
+          "pattern": "QA",
+          "action": "deny"
+        },
+        {
+          "name": "support_resolution_advisor",
+          "permission": "open-mercato_agent_orchestrator_submit_outcome",
+          "pattern": "*",
+          "action": "allow"
+        }
+      ]
+    }
+  ],
+  "preservedFileAgentDecisions": 132
+}
