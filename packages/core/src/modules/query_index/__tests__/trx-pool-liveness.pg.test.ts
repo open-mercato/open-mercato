@@ -592,6 +592,9 @@ describePostgres('PostgreSQL pool.max = 1 transactional liveness (#11996)', () =
             },
             { trx },
           )
+          // Verify dictionary IDs were genuinely allocated on trx before rolling back.
+          expect(await lookupSearchTokenEntityTypeId(trx, rollbackEntityType)).not.toBeNull()
+          expect(await lookupSearchTokenFieldId(trx, rollbackField)).not.toBeNull()
           throw rollbackError
         }),
       ).rejects.toThrow(rollbackError)

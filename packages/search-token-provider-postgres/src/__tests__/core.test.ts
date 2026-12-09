@@ -169,4 +169,91 @@ describe('@open-mercato/search-token-provider-postgres core', () => {
     )
     expect(host.reportError).toHaveBeenCalledTimes(1)
   })
+
+  it('fails closed on explicit empty requestedEntityTypes in searchRankedCandidates across storage modes', async () => {
+    const host = createMockHost()
+    const provider = createPostgresSearchTokenProvider(host)
+    provider.setStorageModeForTests('legacy_v1')
+    const failOnQueryDb = {
+      selectFrom: () => {
+        throw new Error('should not query when requestedEntityTypes is empty')
+      },
+    } as unknown as SearchTokenDbExecutor
+
+    const results = await provider.searchRankedCandidates(failOnQueryDb, {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationIds: ['22222222-2222-4222-8222-222222222222'],
+      tokens: ['alpha'],
+      legacyHashes: ['hash_alpha'],
+      requestedEntityTypes: [],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [],
+      limit: 10,
+      offset: 0,
+    })
+    expect(results).toEqual([])
+  })
+
+  it('reuses an explicit input.trx in purgeEntity without opening a nested transaction', async () => {
+    const host = createMockHost()
+    const provider = createPostgresSearchTokenProvider(host)
+    provider.setStorageModeForTests('compact_v2')
+
+    const executedStatements: string[] = []
+    const explicitTrx = {
+      transaction: () => {
+        throw new Error('must not open a nested transaction when input.trx is supplied')
+      },
+      selectFrom: (table: string) => ({
+        select: () => ({
+          distinct: () => ({
+            where: () => ({
+              where: () => ({
+                orderBy: () => ({
+                  limit: () => ({
+                    execute: async () => {
+                      executedStatements.push(`select:${table}`)
+                      return [{ entity_id: '33333333-3333-4333-8333-333333333333' }]
+                    },
+                  }),
+                }),
+              }),
+            }),
+          }),
+          where: () => ({
+            execute: async () => [{ id: 1, name: 'customers:customer_entity' }],
+          }),
+        }),
+      }),
+      deleteFrom: (table: string) => {
+        const chain = {
+          where: () => chain,
+          execute: async () => {
+            executedStatements.push(`delete:${table}`)
+            return []
+          },
+        }
+        return chain
+      },
+      getExecutor: () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: unknown) => ({ sql: String(node), parameters: [], query: node }),
+        executeQuery: async () => {
+          executedStatements.push('lock')
+          return { rows: [] }
+        },
+        withPlugins: () => ({}),
+      }),
+    } as unknown as SearchTokenDbExecutor
+
+    await provider.purgeEntity(explicitTrx, {
+      entityType: 'customers:customer_entity',
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      trx: explicitTrx,
+    })
+
+    expect(executedStatements).toEqual(['select:search_tokens', 'lock', 'delete:search_tokens'])
+  })
 })
