@@ -26,19 +26,21 @@ require.extensions['.ts'] = (loadedModule, filename) => {
 }
 
 const input = 'a'.repeat(10_000)
-let matched
+let match
 if (paths.matcher === 'regex') {
   const { regex } = require(paths.text)
-  matched = regex.score({ output: input }, null, {
+  match = () => regex.score({ output: input }, null, {
     pattern: '^(.|.)*\\x00$',
     caseInsensitive: false,
   }).passed
 } else if (paths.matcher === 'glob') {
   const { matchesNameOrPattern } = require(paths.shared)
-  matched = matchesNameOrPattern(input, undefined, `${'*a'.repeat(100)}b`)
+  match = () => matchesNameOrPattern(input, undefined, `${'*a'.repeat(100)}b`)
 } else {
   throw new Error('[internal] unknown regex regression scenario')
 }
 
-if (matched !== false) throw new Error('[internal] unexpected adversarial match verdict')
-process.stdout.write('false')
+process.stdout.write('ready\n', () => {
+  if (match() !== false) throw new Error('[internal] unexpected adversarial match verdict')
+  process.stdout.write('false')
+})

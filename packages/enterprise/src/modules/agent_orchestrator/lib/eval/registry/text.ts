@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
 import type { Json, ScorerDefinition, ScorerVerdict } from '../types'
 import { SKIP_REASON, skipped } from '../types'
-import { baseConfigSchema, resolvePath, sourceSchema, toText, verdict } from './shared'
+import { MAX_EVAL_PATTERN_LENGTH, baseConfigSchema, resolvePath, sourceSchema, toText, verdict } from './shared'
 
 const I18N = 'agent_orchestrator.evalAssertions.scorer'
 
@@ -85,7 +85,11 @@ export const startsWith = textScorer('starts_with', `${I18N}.starts_with.field.v
 )
 
 const regexConfig = baseConfigSchema.extend({
-  pattern: z.string().min(1).max(500),
+  pattern: z.string().min(1).superRefine((pattern, ctx) => {
+    if (pattern.length > MAX_EVAL_PATTERN_LENGTH) {
+      ctx.addIssue({ code: 'too_big', origin: 'string', maximum: MAX_EVAL_PATTERN_LENGTH, inclusive: true })
+    }
+  }),
   path: z.string().optional(),
   caseInsensitive: z.boolean().default(false),
 })
@@ -110,10 +114,11 @@ export const regex: ScorerDefinition<RegexConfig> = {
   ],
   needsExpected: () => false,
   score: (run, _expected, config) => {
+    if (!config.pattern) return skipped(SKIP_REASON.invalidConfig)
     const actual = toText(resolvePath(run.output, config.path))
     const flags = config.caseInsensitive ? '(?i)' : ''
     const result = testLinearRegex(`${flags}${config.pattern}`, actual, {
-      maxPatternLength: 500 + flags.length,
+      maxPatternLength: MAX_EVAL_PATTERN_LENGTH + flags.length,
     })
     if (!result.ok) {
       return skipped(SKIP_REASON.invalidConfig, { pattern: config.pattern, reason: result.reason })

@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
 import type { Json, ScorerVerdict } from '../types'
 
+export const MAX_EVAL_PATTERN_LENGTH = 500
+
 /** Every threshold-bearing scorer states its direction explicitly — never per-type folklore. */
 export const directionSchema = z.enum(['gte', 'lte'])
 export type ThresholdDirection = z.infer<typeof directionSchema>
@@ -201,10 +203,10 @@ export function matchesNameOrPattern(candidate: string, name?: string, pattern?:
   // No selector matches nothing rather than everything: a blank step in a
   // `tool_sequence` must not silently match any tool. Callers that mean "all"
   // skip this helper entirely.
-  if (!pattern) return false
+  if (!pattern || pattern.length + 2 > MAX_EVAL_PATTERN_LENGTH) return false
   // Glob-style: `*` matches any run of characters. Anchored so `search*` does not
   // accidentally match `research_tool`.
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
-  const result = testLinearRegex(`^${escaped}$`, candidate)
+  const result = testLinearRegex(`^${escaped}$`, candidate, { maxPatternLength: MAX_EVAL_PATTERN_LENGTH })
   return result.ok && result.matched
 }

@@ -330,13 +330,15 @@ To roll back, redeploy the previous version and keep the migration; older versio
 ## Agent evaluation regex safety (#9160)
 
 **Assertion authors and API clients:** regex assertions now use the existing
-RE2-compatible linear matcher. JavaScript backreferences, lookaround and `\uNNNN`
-escapes are unsupported and produce a skipped `invalid_config` verdict. Replace
-Unicode escapes with the intended literal character, rewrite unsupported
-constructs, and preview each assertion against both passing and failing examples.
-POST/PUT assertion writes reject patterns longer than 500 characters with 422;
-shorten patterns before saving. A stored oversized pattern is skipped when scored.
-The limit counts UTF-16 code units, before adding case-insensitive mode.
+RE2-compatible linear matcher. Single-digit backreferences such as `\1`,
+lookaround and JavaScript `\uNNNN` escapes produce a skipped `invalid_config`
+verdict. A multidigit backreference such as `\10` can compile as an octal
+character and produce a different verdict. Rewrite backreferences, use RE2
+escapes such as `\x{2028}` for Unicode literals, and preview both passing and
+failing examples. Creation, config-changing updates and preview reject raw regex
+patterns longer than 500 UTF-16 code units with HTTP 422. Scoring skips oversized
+stored patterns. Unrelated edits to legacy assertions can still be saved.
+Case-insensitive mode keeps the full 500-unit budget.
 
 RE2 character classes and case folding differ from JavaScript: `\s` excludes a
 non-breaking space, `.` matches a carriage return, and case-insensitive `\w` can
@@ -349,10 +351,12 @@ explicit case-sensitive alphabet instead of Unicode case folding).
 case-level overrides, before deploying. Preview the inventory on representative
 and negative outputs using the new matcher, repair incompatible patterns through
 the scoped assertion UI/API, and rerun affected evaluation suites. Selected output
-longer than 10,000 UTF-16 code units now skips with `input_too_long`; select a
-smaller output `path`. Tool glob selectors use the same limits after escaping and
-anchoring (500 compiled characters, 10,000 input characters); shorten selectors or
-use exact tool names if they stop matching.
+longer than 10,000 UTF-16 code units now skips with `evidence.reason` set to
+`invalid_config` and `evidence.detail.reason` set to `input_too_long`. Select a
+smaller output `path`. A tool glob matches no candidate if its escaped and anchored
+pattern exceeds 500 code units, or if the candidate exceeds 10,000. This can
+make a maximum-count assertion pass with zero matches. Shorten the glob or use
+an exact tool name where the scorer supports one.
 
 Skipped gates are excluded from online and replay aggregation. A formerly failing
 assertion can therefore stop blocking a mixed set of gates; a successful aggregate

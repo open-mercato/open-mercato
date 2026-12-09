@@ -660,19 +660,22 @@ database migration is introduced.
 
 | Contract surface | Before | After |
 |---|---|---|
-| STABLE POST/PUT `/api/agent_orchestrator/eval-assertions` regex config | Nonempty pattern without length cap | Raw pattern at most 500 UTF-16 code units; oversized writes return 422 |
-| STABLE saved/preview regex verdicts | JavaScript backtracking semantics | RE2-compatible semantics; unsupported syntax or oversized pattern/input skips as `invalid_config` |
-| STABLE tool-name glob helper behavior | Escaped, anchored JavaScript regex without bounds | Same glob construction with the linear helper's 500 compiled-pattern and 10,000 input limits; rejection returns false |
+| STABLE regex config on assertion create, config-changing update and preview | Nonempty pattern without length cap | A raw pattern over 500 UTF-16 code units returns HTTP 422. Unrelated updates can preserve a legacy config. |
+| STABLE regex verdicts | JavaScript backtracking semantics | Unsupported syntax and oversized input skip as `invalid_config`. Scoring also skips oversized stored patterns. |
+| STABLE tool-name glob helper behavior | Escaped, anchored JavaScript regex without bounds | A glob returns false when its escaped, anchored pattern exceeds 500 UTF-16 code units or its candidate exceeds 10,000. |
 
-Case-insensitive decoration does not consume the raw 500-character pattern budget.
+Case-insensitive matching allows the full 500-code-unit raw pattern.
 Matching input is the selected output path converted to text, including JSON
-serialization for structured values; the 10,000-character limit applies afterward.
-Negation preserves a skipped verdict. Exact tool-name matching keeps its existing
-precedence and does not use the glob matcher.
+serialization for structured values. An input over 10,000 UTF-16 code units sets
+`evidence.detail.reason` to `input_too_long`.
+Negation preserves a skipped verdict. The legacy `getScorer('regex')` adapter
+reports skips as `passed: false` on its boolean interface. An exact tool name
+takes precedence over a glob.
 
-**Semantic changes and migration.** Backreferences, lookaround and JavaScript
-`\uNNNN` escapes no longer compile. Use literal Unicode characters and rewrite
-unsupported constructs. Even accepted patterns can change results: `^\s+$` on
+**Semantic changes and migration.** Single-digit backreferences such as `\1`,
+lookaround and JavaScript `\uNNNN` escapes fail compilation. Multidigit references
+such as `\10` can compile as octal literals. Use RE2 Unicode escapes such as
+`\x{2028}` and rewrite backreferences. Even accepted patterns can change results: `^\s+$` on
 NBSP changes true → false, `^a.$` on `a` plus CR changes false → true, and
 case-insensitive `^\w+$` on the Kelvin sign changes false → true. Use explicit
 character classes and positive/negative fixtures for business-specific alphabets
@@ -683,8 +686,10 @@ Clients must shorten oversized patterns before saving and handle the existing 42
 configuration-error response. Operators must inventory enabled assertions and
 case overrides, preview them on representative and negative outputs, update them
 through the tenant-scoped UI/API, and rerun affected suites before trusting gates.
-Use a narrower output `path` for oversized input; shorten oversized glob selectors
-or use exact tool names. Skipped gates are excluded from online and replay
+Eval-set import checks definitions and merged case overrides before saving them.
+Direct case edits validate the override's shape, then scoring validates the merged config.
+Use a narrower output `path` for oversized input. Shorten oversized glob selectors
+or use exact tool names where supported. Skipped gates are excluded from online and replay
 aggregation: a previously failing gate can disappear from a mixed verdict set.
 Hold downstream release/action approval until every required assertion evaluates
 under the new semantics. Existing result rows remain unchanged historical data.
@@ -708,8 +713,9 @@ A **named human maintainer must explicitly approve waiver of steps 1–3 on PR
 stored/invalid/unsupported configs, input limits, case-insensitive mode, path/JSON
 conversion, negation, explicit RE2 semantic differences and glob selectors. Two
 disposable-process tests run the 10,000-character issue payload and repeated-glob
-payload against the actual production helpers, each with a 10-second timeout that
-kills only its child. The old matcher must time out and the new matcher must return
+payload against the actual production helpers. Each child has a separate startup
+deadline and a 10-second matching deadline. A timeout kills only that child.
+The old matcher must time out and the new matcher must return
 false. Existing eval-registry, scorer and assertion-resolution suites cover their
 consumers. Assertion save/preview and completed-run persistence remain manual QA
 steps before approval. Residual risk is a migrated assertion changing a business
