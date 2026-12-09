@@ -20,10 +20,6 @@ jest.mock('@open-mercato/core/modules/query_index/lib/search-scope', () => {
   }
 })
 
-jest.mock('@open-mercato/core/modules/query_index/lib/search-entity-policy', () => ({
-  listSearchTokenExcludedEntityTypes: () => [],
-}))
-
 const databaseUrl = process.env.OM_SEARCH_TOKENS_PG_URL
 const describePostgres = databaseUrl ? describe : describe.skip
 
