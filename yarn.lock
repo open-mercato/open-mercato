@@ -576,6 +576,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@aws-sdk/client-kms@npm:3.1170.0":
+  version: 3.1170.0
+  resolution: "@aws-sdk/client-kms@npm:3.1170.0"
+  dependencies:
+    "@aws-sdk/core": "npm:^3.981.0"
+    "@aws-sdk/credential-provider-node": "npm:^3.972.97"
+    "@aws-sdk/types": "npm:^3.975.1"
+    "@smithy/core": "npm:^3.40.0"
+    "@smithy/fetch-http-handler": "npm:^5.8.1"
+    "@smithy/node-http-handler": "npm:^4.14.2"
+    "@smithy/types": "npm:^4.20.0"
+    tslib: "npm:^2.6.2"
+  checksum: 10/158663983b111a04eb74ff959446d4a82294f2e6c1aa3078f2129d57b245ecd16ed3556993250c956861e195654b722a824b02039f71125873377a291d0cf4a3
+  languageName: node
+  linkType: hard
+
 "@aws-sdk/client-s3@npm:^3.1085.0":
   version: 3.1091.0
   resolution: "@aws-sdk/client-s3@npm:3.1091.0"
@@ -1272,7 +1288,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure-rest/core-client@npm:^2.7.0":
+"@azure-rest/core-client@npm:^2.3.3, @azure-rest/core-client@npm:^2.7.0":
   version: 2.9.0
   resolution: "@azure-rest/core-client@npm:2.9.0"
   dependencies:
@@ -1295,7 +1311,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-auth@npm:^1.10.0, @azure/core-auth@npm:^1.10.1, @azure/core-auth@npm:^1.9.0":
+"@azure/core-auth@npm:^1.10.0, @azure/core-auth@npm:^1.10.1, @azure/core-auth@npm:^1.3.0, @azure/core-auth@npm:^1.9.0":
   version: 1.11.0
   resolution: "@azure/core-auth@npm:1.11.0"
   dependencies:
@@ -1333,7 +1349,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-lro@npm:^2.2.0":
+"@azure/core-lro@npm:^2.2.0, @azure/core-lro@npm:^2.7.2":
   version: 2.7.2
   resolution: "@azure/core-lro@npm:2.7.2"
   dependencies:
@@ -1361,7 +1377,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0":
+"@azure/core-rest-pipeline@npm:^1.17.0, @azure/core-rest-pipeline@npm:^1.19.0, @azure/core-rest-pipeline@npm:^1.19.1, @azure/core-rest-pipeline@npm:^1.22.0, @azure/core-rest-pipeline@npm:^1.24.0, @azure/core-rest-pipeline@npm:^1.8.0":
   version: 1.25.1
   resolution: "@azure/core-rest-pipeline@npm:1.25.1"
   dependencies:
@@ -1385,7 +1401,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/core-util@npm:^1.11.0, @azure/core-util@npm:^1.13.0, @azure/core-util@npm:^1.13.1, @azure/core-util@npm:^1.2.0":
+"@azure/core-util@npm:^1.10.0, @azure/core-util@npm:^1.11.0, @azure/core-util@npm:^1.13.0, @azure/core-util@npm:^1.13.1, @azure/core-util@npm:^1.2.0":
   version: 1.14.0
   resolution: "@azure/core-util@npm:1.14.0"
   dependencies:
@@ -1423,6 +1439,41 @@ __metadata:
     open: "npm:^11.0.0"
     tslib: "npm:^2.2.0"
   checksum: 10/c1b6cb9fa210661b79b8413522a6e7527e376a72d120b0931a643bfae6fb27417296700d65ddb5a0a7f54e8e9213aae7f91f48e21532f8dd5da30abbd60d9755
+  languageName: node
+  linkType: hard
+
+"@azure/keyvault-common@npm:^2.1.0":
+  version: 2.1.1
+  resolution: "@azure/keyvault-common@npm:2.1.1"
+  dependencies:
+    "@azure-rest/core-client": "npm:^2.3.3"
+    "@azure/abort-controller": "npm:^2.0.0"
+    "@azure/core-auth": "npm:^1.3.0"
+    "@azure/core-rest-pipeline": "npm:^1.8.0"
+    "@azure/core-tracing": "npm:^1.0.0"
+    "@azure/core-util": "npm:^1.10.0"
+    "@azure/logger": "npm:^1.1.4"
+    tslib: "npm:^2.2.0"
+  checksum: 10/46cd8cb720abb7550d2b8732a5c5e59ddfd2318584869a11143f399cfe8905cb5cda4f507584bbb9697dd8fd844781a8861317141940ad393fde8af0e253b73a
+  languageName: node
+  linkType: hard
+
+"@azure/keyvault-keys@npm:4.11.0":
+  version: 4.11.0
+  resolution: "@azure/keyvault-keys@npm:4.11.0"
+  dependencies:
+    "@azure-rest/core-client": "npm:^2.3.3"
+    "@azure/abort-controller": "npm:^2.1.2"
+    "@azure/core-auth": "npm:^1.9.0"
+    "@azure/core-lro": "npm:^2.7.2"
+    "@azure/core-paging": "npm:^1.6.2"
+    "@azure/core-rest-pipeline": "npm:^1.19.0"
+    "@azure/core-tracing": "npm:^1.2.0"
+    "@azure/core-util": "npm:^1.11.0"
+    "@azure/keyvault-common": "npm:^2.1.0"
+    "@azure/logger": "npm:^1.1.4"
+    tslib: "npm:^2.8.1"
+  checksum: 10/bb4a1d22df2cf9daf0d0bf07751e21bc5c1f14e764b209b7834d14000adc9a93fcbe39d5c78a98de8549764ab4d7eaec8a3e1b29ec245be8cdd9fb6b3263283a
   languageName: node
   linkType: hard
 
@@ -6602,6 +6653,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@google-cloud/kms@npm:6.3.0":
+  version: 6.3.0
+  resolution: "@google-cloud/kms@npm:6.3.0"
+  dependencies:
+    google-gax: "npm:^6.0.0"
+  checksum: 10/9032442a0aa0a7c0019cf46280f5148facc2a307a289abe2fd702d72448f38b1a67ab868ae576a8b286e0584007fa5fd403b3bdf6bf80547f4d26a92252714df
+  languageName: node
+  linkType: hard
+
 "@google-cloud/paginator@npm:^5.0.0":
   version: 5.0.2
   resolution: "@google-cloud/paginator@npm:5.0.2"
@@ -11608,6 +11668,68 @@ __metadata:
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/kms-driver-aws@workspace:packages/kms-driver-aws":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-aws@workspace:packages/kms-driver-aws"
+  dependencies:
+    "@aws-sdk/client-kms": "npm:3.1170.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/kms-driver-azure@workspace:packages/kms-driver-azure":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-azure@workspace:packages/kms-driver-azure"
+  dependencies:
+    "@azure/identity": "npm:4.14.1"
+    "@azure/keyvault-keys": "npm:4.11.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/kms-driver-gcp@workspace:packages/kms-driver-gcp":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-gcp@workspace:packages/kms-driver-gcp"
+  dependencies:
+    "@google-cloud/kms": "npm:6.3.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/kms-driver-openbao@workspace:packages/kms-driver-openbao"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    testcontainers: "npm:^12.0.3"
+    tsx: "npm:^4.23.0"
+    typescript: "npm:7.0.2"
   languageName: unknown
   linkType: soft
 

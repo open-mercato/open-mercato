@@ -104,6 +104,10 @@ COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlit
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/kms-driver-aws/package.json ./packages/kms-driver-aws/
+COPY packages/kms-driver-gcp/package.json ./packages/kms-driver-gcp/
+COPY packages/kms-driver-azure/package.json ./packages/kms-driver-azure/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -264,6 +268,10 @@ COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlit
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/kms-driver-aws/package.json ./packages/kms-driver-aws/
+COPY packages/kms-driver-gcp/package.json ./packages/kms-driver-gcp/
+COPY packages/kms-driver-azure/package.json ./packages/kms-driver-azure/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -474,6 +482,10 @@ COPY --from=builder /app/packages/cache-provider-sqlite/package.json ./packages/
 COPY --from=builder /app/packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY --from=builder /app/packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY --from=builder /app/packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY --from=builder /app/packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY --from=builder /app/packages/kms-driver-aws/package.json ./packages/kms-driver-aws/
+COPY --from=builder /app/packages/kms-driver-gcp/package.json ./packages/kms-driver-gcp/
+COPY --from=builder /app/packages/kms-driver-azure/package.json ./packages/kms-driver-azure/
 COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
 COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/

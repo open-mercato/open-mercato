@@ -22,6 +22,7 @@ import {
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 import { readSelectedKmsDriverId } from './kms-driver'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
+import { assertScopeProvisioningBinding } from './scopeProvisioning'
 import { createLogger } from '../logger'
 import { tryGetModules } from '../modules/registry'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -843,6 +844,19 @@ export class TenantDataEncryptionService {
     }
     if (preview) return null
     return answerMissingWriteDek(keyId, options, cause, this.strictProvider)
+  }
+
+  async provisionNewScopeDek(keyId: string): Promise<TenantDek | null> {
+    if (!isTenantDataEncryptionEnabled()) return null
+    if (!this.kms.provisionNewScopeDek) return this.requireWriteDek(keyId, { provisionFirst: true })
+    try {
+      if (this.kms.scopeProvisioningIdentity) {
+        await assertScopeProvisioningBinding(this.em, this.kms.scopeProvisioningIdentity)
+      }
+      return await this.kms.provisionNewScopeDek(keyId)
+    } catch (error) {
+      return answerMissingWriteDek(keyId, { secret: true }, error, this.strictProvider)
+    }
   }
 
   /**
