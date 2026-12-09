@@ -246,6 +246,11 @@ const organizationScopeRequiredResponseSchema = z.object({
   code: z.literal(ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE),
 })
 
+const invalidPayloadResponseSchema = z.object({
+  error: z.string(),
+  details: z.unknown().optional(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Entities',
   summary: 'Manage encryption maps',
@@ -265,7 +270,11 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: upsertEncryptionMapSchema },
       responses: [
         { status: 200, description: 'Saved', schema: z.object({ ok: z.boolean(), updatedAt: z.string().nullable().optional() }) },
-        { status: 400, description: 'Organization-restricted caller has no selected organization', schema: organizationScopeRequiredResponseSchema },
+        {
+          status: 400,
+          description: 'Invalid payload, or an organization-restricted caller has no selected organization (`organization_scope_required`)',
+          schema: z.union([organizationScopeRequiredResponseSchema, invalidPayloadResponseSchema]),
+        },
         { status: 403, description: 'Caller can see no organization', schema: forbiddenResponseSchema },
         { status: 409, description: 'Optimistic-lock conflict (stale write)', schema: conflictResponseSchema },
         { status: 422, description: 'Selected organization is unavailable', schema: organizationSelectionInvalidResponseSchema },

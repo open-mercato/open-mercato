@@ -378,9 +378,16 @@ describe('entities/encryption API', () => {
       expect(mockEncSvc.invalidateMap).toHaveBeenCalledWith('auth:user', 't-1', null)
     })
 
-    it('documents the organization-required response in OpenAPI', () => {
+    it('documents both 400 responses in OpenAPI: invalid payload and organization required', async () => {
       const response = openApi.methods.POST?.responses?.find((entry) => entry.status === 400)
+      const invalidPayload = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify({ fields: [] }),
+        headers: { 'content-type': 'application/json' },
+      }))
 
+      expect(invalidPayload.status).toBe(400)
+      expect(response?.schema?.safeParse(await invalidPayload.json()).success).toBe(true)
       expect(response?.schema?.safeParse({
         error: 'Select an organization to access this resource',
         code: 'organization_scope_required',
