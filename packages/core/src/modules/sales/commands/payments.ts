@@ -69,6 +69,7 @@ export type PaymentAllocationSnapshot = {
 
 export type PaymentSnapshot = {
   id: string
+  createdAt?: string
   orderId: string | null
   organizationId: string
   tenantId: string
@@ -194,6 +195,7 @@ export async function loadPaymentSnapshot(em: EntityManager, id: string, scope?:
     customFields && Object.keys(customFields).length ? customFields : null
   return {
     id: payment.id,
+    createdAt: payment.createdAt?.toISOString(),
     orderId: typeof payment.order === 'string' ? payment.order : payment.order?.id ?? null,
     organizationId: payment.organizationId,
     tenantId: payment.tenantId,
@@ -247,7 +249,7 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
   } satisfies RequiredEntityData<SalesPaymentWithTimestampDefaults>
   const entity = existing
     ? Object.assign(existing, values)
-    : em.create<SalesPaymentWithTimestampDefaults>(SalesPayment, { id: snapshot.id, createdAt: restoredAt, ...values })
+    : em.create<SalesPaymentWithTimestampDefaults>(SalesPayment, { id: snapshot.id, createdAt: snapshot.createdAt ? new Date(snapshot.createdAt) : restoredAt, ...values })
   await em.flush()
 
   if (snapshot.customFields !== undefined) {
