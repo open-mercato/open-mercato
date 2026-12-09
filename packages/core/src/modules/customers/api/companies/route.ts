@@ -211,13 +211,6 @@ const crud = makeCrudRoute({
                 {
                   entityType: E.customers.customer_company_profile,
                   fields: [
-                    'display_name',
-                    'primary_email',
-                    'primary_phone',
-                    'description',
-                    'status',
-                    'lifecycle_stage',
-                    'source',
                     'legal_name',
                     'brand_name',
                     'domain',
