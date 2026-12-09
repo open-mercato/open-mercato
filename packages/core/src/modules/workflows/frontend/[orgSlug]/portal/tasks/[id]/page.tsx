@@ -7,6 +7,11 @@
  * portal admin reading a company member's task gets `false` and sees the work
  * read-only. The completion route enforces the same answer independently, so
  * hiding the form is a courtesy and never the control.
+ *
+ * A host-owned task (issue #7179, `completion.surface: 'host'`) is finished in
+ * its host module's own flow, so the generic form is never offered. The host
+ * link is shown only when it is a portal path; otherwise the page says where the
+ * work happens rather than linking a customer to a backend screen.
  */
 
 import * as React from 'react'
@@ -16,11 +21,13 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { PortalPageHeader } from '@open-mercato/ui/portal/components/PortalPageHeader'
 import { PortalCard } from '@open-mercato/ui/portal/components/PortalCard'
 import { usePortalAppEvent } from '@open-mercato/ui/portal/hooks/usePortalAppEvent'
 import { PortalTaskForm, type PortalTaskFormValue } from '../../../../../components/portal/PortalTaskForm'
 import { flattenTaskText } from '../../../../../lib/task-resolution'
+import { readTaskCompletion, resolvePortalTaskCompletionHref } from '../../../../../lib/task-completion'
 
 type PortalTaskDetail = {
   id: string
@@ -31,6 +38,7 @@ type PortalTaskDetail = {
   formSchema: unknown
   formData: unknown
   entityBindings: unknown[] | null
+  completion?: unknown
 }
 
 type PortalTaskDetailResponse = {
@@ -39,6 +47,7 @@ type PortalTaskDetailResponse = {
   decisions?: Array<{ id: string; label: unknown }>
   formKey?: string | null
   canComplete?: boolean
+  completionGuard?: { guardId: string; code: string; messageKey: string | null } | null
   error?: string
 }
 
@@ -153,6 +162,8 @@ export default function PortalTaskDetailPage({ params }: Props) {
 
   const isOpen = OPEN_STATUSES.includes(task.status)
   const canComplete = detail.canComplete === true && isOpen
+  const hostOwned = readTaskCompletion(task.completion) !== null
+  const hostHref = resolvePortalTaskCompletionHref(task.completion, params.orgSlug)
 
   return (
     <div className="flex flex-col gap-8">
@@ -168,7 +179,31 @@ export default function PortalTaskDetailPage({ params }: Props) {
       />
 
       <PortalCard>
-        {canComplete ? (
+        {canComplete && hostOwned ? (
+          <div
+            data-testid="portal-task-host-completion"
+            className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p className="text-sm text-muted-foreground">
+              {hostHref
+                ? t(
+                    'workflows.portal.tasks.detail.hostCompletion.description',
+                    'This task is completed on its own page, not here. Open it to finish.',
+                  )
+                : t(
+                    'workflows.portal.tasks.detail.hostCompletion.unavailable',
+                    'This task is completed outside this portal, so there is nothing to submit here. Contact us if you are unsure how to proceed.',
+                  )}
+            </p>
+            {hostHref ? (
+              <Button asChild size="sm">
+                <Link href={hostHref} data-testid="portal-task-host-completion-link">
+                  {t('workflows.portal.tasks.detail.hostCompletion.open', 'Open to complete')}
+                </Link>
+              </Button>
+            ) : null}
+          </div>
+        ) : canComplete ? (
           <PortalTaskForm
             taskId={task.id}
             taskName={task.taskName}
@@ -185,8 +220,20 @@ export default function PortalTaskDetailPage({ params }: Props) {
             onSubmit={handleSubmit}
           />
         ) : (
-          <p className="text-sm text-muted-foreground">
-            {isOpen
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid={isOpen && detail.completionGuard ? 'portal-task-completion-guard' : 'portal-task-read-only'}
+            data-guard-code={isOpen && detail.completionGuard ? detail.completionGuard.code : undefined}
+          >
+            {isOpen && detail.completionGuard
+              ? t(
+                  detail.completionGuard.messageKey ?? 'workflows.portal.tasks.detail.completionGuard',
+                  t(
+                    'workflows.portal.tasks.detail.completionGuard',
+                    'This task cannot be completed yet because a precondition is not met.',
+                  ),
+                )
+              : isOpen
               ? t(
                   'workflows.portal.tasks.detail.readOnly',
                   'You can see this task because it belongs to your company. Only the person it is assigned to can complete it.',

@@ -1,7 +1,12 @@
 /** @jest-environment node */
-import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from '../dictionaries'
+import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue, resolveSalesStatusValue } from '../dictionaries'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
+import type { EntityManager } from '@mikro-orm/postgresql'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (em: EntityManager, entity: never, where: never) => em.findOne(entity, where),
+}))
 
 jest.mock('@open-mercato/core/modules/dictionaries/data/entities', () => ({
   Dictionary: 'Dictionary',
@@ -10,6 +15,10 @@ jest.mock('@open-mercato/core/modules/dictionaries/data/entities', () => ({
 
 // The tenant scoping of the cache key is the cache service's job (runWithCacheTenant); here we only
 // need it to run the callback, and we assert it is invoked with the caller's tenant id.
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
 jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: jest.fn((_tenantId: string | null, fn: () => unknown) => fn()),
 }))
@@ -91,6 +100,23 @@ describe('resolveDictionaryEntryValue tenant scoping (issue #2740)', () => {
     expect(value).toBeNull()
     expect(findOne).not.toHaveBeenCalled()
   })
+
+  it('rejects an entry in a sibling organization when organization scope is supplied', async () => {
+    const { em, findOne } = createEntityManager(rows)
+    expect(await resolveDictionaryEntryValue(em, 'entry-a', {
+      tenantId: TENANT_A, organizationId: 'org-other',
+    })).toBeNull()
+    expect(findOne).toHaveBeenCalledWith('DictionaryEntry', {
+      id: 'entry-a', tenantId: TENANT_A, organizationId: 'org-other',
+    })
+  })
+
+  it('resolves an entry in the supplied organization', async () => {
+    const { em } = createEntityManager(rows)
+    expect(await resolveDictionaryEntryValue(em, 'entry-a', {
+      tenantId: TENANT_A, organizationId: 'org-a',
+    })).toBe('Approved (A)')
+  })
 })
 
 describe('resolveCachedDictionaryEntryValue', () => {
@@ -131,6 +157,20 @@ describe('resolveCachedDictionaryEntryValue', () => {
     expect(setOptions?.tags).toEqual([buildRecordTag('dictionaries.entry', TENANT_A, 'entry-a')])
   })
 
+  it('tags organization-scoped values for eviction by both generic and Sales status commands', async () => {
+    const { em } = createEntityManager(rows)
+    const cache = createCache()
+    await resolveCachedDictionaryEntryValue(em, 'entry-a', { tenantId: TENANT_A, organizationId: 'org-a' },
+      cache as unknown as import('@open-mercato/cache').CacheStrategy)
+    expect(cache.set).toHaveBeenCalledWith(expect.any(String), 'Approved (A)', expect.objectContaining({
+      tags: expect.arrayContaining([
+        buildRecordTag('dictionaries.entry', TENANT_A, 'entry-a'),
+        buildRecordTag('sales.order-status', TENANT_A, 'entry-a'),
+        buildRecordTag('sales.payment-status', TENANT_A, 'entry-a'),
+      ]),
+    }))
+  })
+
   it('does not cache a missing entry (re-reads on the next lookup)', async () => {
     const { em, findOne } = createEntityManager(rows)
     const cache = createCache()
@@ -140,5 +180,22 @@ describe('resolveCachedDictionaryEntryValue', () => {
     expect(second).toBeNull()
     expect(findOne).toHaveBeenCalledTimes(2)
     expect(cache.set).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('resolveSalesStatusValue', () => {
+  const orgA = { tenantId: TENANT_A, organizationId: 'org-a' }
+  const siblingOrg = { tenantId: TENANT_A, organizationId: 'org-b' }
+
+  it('only accepts status entries in the document organization', async () => {
+    const { em } = createEntityManager([
+      { id: 'status-a', ...orgA, value: 'Approved' },
+    ])
+    const cache = createCache() as unknown as import('@open-mercato/cache').CacheStrategy
+
+    await expect(resolveSalesStatusValue(em, 'status-a', orgA, cache)).resolves.toBe('Approved')
+    await expect(resolveSalesStatusValue(em, 'status-a', siblingOrg, cache)).rejects.toMatchObject({ status: 400 })
+    await expect(resolveSalesStatusValue(em, null, siblingOrg, cache)).resolves.toBeNull()
   })
 })

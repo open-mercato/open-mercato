@@ -79,6 +79,7 @@ export async function GET(req: Request) {
     }
     const id = extractFormId(req)
     if (!id) return jsonError(400, 'forms.errors.invalid_id')
+    if (!z.string().uuid().safeParse(id).success) return jsonError(404, 'forms.errors.form_not_found')
 
     const em = ctx.container.resolve('em') as EntityManager
     const form = await loadForm(em, id, tenantId, organizationId)
@@ -143,14 +144,17 @@ export async function PATCH(req: Request) {
       operation: 'update',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? formRenameCommandSchema.parse({ ...renameInput, ...modifiedPayload, id, organizationId, tenantId })
+          : renameInput
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<
           FormRenameCommandInput,
           { formId: string; updatedAt: string }
         >(
           'forms.form.rename',
-          { input: renameInput, ctx },
+          { input: commandInput, ctx },
         )
         const response = NextResponse.json({ ok: true, updatedAt: result?.updatedAt })
         return attachOperationMetadata(response, logEntry, FORM_RESOURCE_KIND, result?.formId ?? id)

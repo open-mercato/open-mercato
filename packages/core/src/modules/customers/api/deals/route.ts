@@ -1,10 +1,13 @@
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { NextResponse } from 'next/server'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import {
   applyEntityIdRestriction,
@@ -21,11 +24,13 @@ import {
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { fetchStuckDealIds } from '../../lib/stuckDeals'
+import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
+import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('customers')
 
@@ -33,10 +38,7 @@ const rawBodySchema = z.object({}).passthrough()
 
 const stringOrStringArray = z.union([z.string(), z.array(z.string())])
 const OPEN_DEAL_STATUSES = ['open', 'in_progress'] as const
-// Tree operators whose `status` values are rewritten through the canonical vocabulary.
-// Text (`contains`/`starts_with`/…) and range (`between`) operators are left untouched
-// so a URL-supplied rule keeps its scalar semantics.
-const STATUS_TREE_OPERATORS = new Set([
+const ALIAS_TREE_OPERATORS = new Set([
   'is',
   'equals',
   'is_not',
@@ -46,6 +48,7 @@ const STATUS_TREE_OPERATORS = new Set([
   'is_none_of',
   'has_none_of',
 ])
+const ALIAS_TREE_LIST_OPERATORS = new Set(['is_any_of', 'has_any_of', 'is_none_of', 'has_none_of'])
 const booleanQueryParam = z.preprocess((value) => {
   const parsed = parseBooleanFromUnknown(value)
   return parsed === null ? value : parsed
@@ -67,6 +70,7 @@ export const dealListQuerySchema = z
     isStuck: booleanQueryParam,
     isOverdue: booleanQueryParam,
     needsAttention: booleanQueryParam,
+    hasExpectedCloseAt: booleanQueryParam,
     valueCurrency: stringOrStringArray.optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
@@ -123,6 +127,16 @@ function normalizeStringList(value: unknown): string[] {
   return Array.from(set)
 }
 
+function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
+  const where = ['tenant_id = ?', 'deleted_at IS NULL']
+  const values = [tenantId]
+  if (organizationIds) {
+    where.unshift(`organization_id IN (${organizationIds.map(() => '?').join(',')})`)
+    values.unshift(...organizationIds)
+  }
+  return { where, values }
+}
+
 function parseDateInput(value: unknown): Date | null {
   if (!(typeof value === 'string') || value.trim().length === 0) return null
   const date = new Date(value)
@@ -143,18 +157,13 @@ function parseDateInput(value: unknown): Date | null {
  */
 async function fetchDealIdsMatchingAssociations(
   em: EntityManager,
-  organizationId: string,
+  organizationIds: string[] | null,
   tenantId: string,
   personIds: string[],
   companyIds: string[],
 ): Promise<string[]> {
   if (!personIds.length && !companyIds.length) return []
-  const where: string[] = [
-    'organization_id = ?',
-    'tenant_id = ?',
-    'deleted_at IS NULL',
-  ]
-  const values: Array<string | number> = [organizationId, tenantId]
+  const { where, values } = buildDealIdScope(organizationIds, tenantId)
   if (personIds.length) {
     const placeholders = personIds.map(() => '?').join(',')
     where.push(
@@ -178,39 +187,47 @@ async function fetchDealIdsMatchingAssociations(
 
 async function fetchNeedAttentionDealIds(
   em: EntityManager,
-  organizationId: string,
+  organizationIds: string[] | null,
   tenantId: string,
 ): Promise<string[]> {
   const connection = em.getConnection()
+  const { where, values } = buildDealIdScope(organizationIds, tenantId)
+  const scopedWhere = where.join(' AND ')
   const overdueRows = await connection.execute<Array<{ id: string }>>(
     `SELECT id FROM customer_deals
-      WHERE organization_id = ?
-        AND tenant_id = ?
-        AND deleted_at IS NULL
+      WHERE ${scopedWhere}
         AND status = 'open'
         AND expected_close_at IS NOT NULL
         AND expected_close_at < CURRENT_DATE`,
-    [organizationId, tenantId],
+    values,
   )
 
   const attentionIds = new Set(overdueRows.map((row) => row.id))
-  const stuckIds = await fetchStuckDealIds(em, organizationId, tenantId)
+  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
   if (stuckIds.length > 0) {
     const idPlaceholders = stuckIds.map(() => '?').join(',')
     const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
     const openStuckRows = await connection.execute<Array<{ id: string }>>(
       `SELECT id FROM customer_deals
-        WHERE organization_id = ?
-          AND tenant_id = ?
-          AND deleted_at IS NULL
+        WHERE ${scopedWhere}
           AND status IN (${statusPlaceholders})
           AND id IN (${idPlaceholders})`,
-      [organizationId, tenantId, ...OPEN_DEAL_STATUSES, ...stuckIds],
+      [...values, ...OPEN_DEAL_STATUSES, ...stuckIds],
     )
     for (const row of openStuckRows) attentionIds.add(row.id)
   }
 
   return Array.from(attentionIds)
+}
+
+function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
+  if (ctx.organizationIds?.length === 0) return []
+  const selectedId = ctx.organizationScope
+    ? ctx.organizationScope.selectedId
+    : ctx.selectedOrganizationId ?? ctx.auth?.orgId
+  if (selectedId) return [selectedId]
+  if (ctx.organizationIds) return ctx.organizationIds
+  return ctx.organizationScope?.tenantId === tenantId && ctx.organizationScope.allowedIds === null ? null : []
 }
 
 function normalizeCurrencyList(value: unknown): string[] {
@@ -258,24 +275,54 @@ function normalizeUuidList(values: Array<unknown>): string[] {
   return Array.from(set)
 }
 
-export async function buildDealListFilters(query: DealListQuery, ctx?: import('@open-mercato/shared/lib/crud/factory').CrudCtx) {
-  const advancedFilterTree = consumeAdvancedFilterState(query)
+function expandPipelineStageAliases(values: string[]): string[] {
+  return Array.from(new Set(values.flatMap((value) => {
+    const defaultStage = findDefaultPipelineStage(value)
+    return defaultStage ? [value, defaultStage.value, defaultStage.label] : [value]
+  })))
+}
+
+const dealListFields = [
+  'id',
+  'title',
+  'description',
+  'status',
+  'pipeline_stage',
+  'pipeline_id',
+  'pipeline_stage_id',
+  'value_amount',
+  'value_currency',
+  'probability',
+  'expected_close_at',
+  'owner_user_id',
+  'created_by_user_id',
+  'source',
+  'closure_outcome',
+  'loss_reason_id',
+  'loss_notes',
+  'organization_id',
+  'tenant_id',
+  'created_at',
+  'updated_at',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  dealListFields, undefined,
+  { allowCustomFields: true },
+)
+
+export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
   if (advancedFilterTree) {
-    // Expand status aliases in the advanced-filter tree so List (tree path) and
-    // Kanban (plain ?status=) share the same canonical vocabulary (#5107). Only
-    // set-membership operators are rewritten — text/range operators on `status`
-    // keep their pre-existing scalar semantics instead of being corrupted.
     const walk = (node: FilterGroup | FilterRule): void => {
-      if (node.type === 'rule' && node.field === 'status' && STATUS_TREE_OPERATORS.has(node.operator)) {
-        const listOperators = new Set(['is_any_of', 'has_any_of', 'is_none_of', 'has_none_of'])
+      if (node.type === 'rule' && (node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {
         const rawValues: string[] = Array.isArray(node.value)
           ? (node.value as unknown[]).filter((v): v is string => typeof v === 'string')
           : typeof node.value === 'string'
             ? [node.value]
             : []
         if (rawValues.length === 0) return
-        const expanded = expandDealStatusAliases(rawValues)
-        if (listOperators.has(node.operator)) {
+        const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues) : expandPipelineStageAliases(rawValues)
+        if (ALIAS_TREE_LIST_OPERATORS.has(node.operator)) {
           node.value = expanded
         } else if (expanded.length === 1) {
           node.value = expanded[0]
@@ -355,7 +402,16 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
   }
 
   if (query.pipelineStage) {
-    filters.pipeline_stage = { $eq: query.pipelineStage }
+    const defaultStage = findDefaultPipelineStage(query.pipelineStage)
+    if (defaultStage) {
+      filters.$and = [{
+        $or: [defaultStage.value, defaultStage.label].map((stage) => ({
+          pipeline_stage: { $ilike: escapeLikePattern(stage) },
+        })),
+      }]
+    } else {
+      filters.pipeline_stage = { $eq: query.pipelineStage }
+    }
   }
 
   const pipelineIds = query.pipelineId ? normalizeUuidList([query.pipelineId]) : []
@@ -407,27 +463,14 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
     filters.expected_close_at = existingRange
   }
 
-  if (query.isStuck && !query.needsAttention && ctx) {
-    const tenantId = ctx.auth?.tenantId
-    // CrudCtx.auth carries `orgId` (not `organizationId`). The previous code referenced
-    // `organizationId` which is always `undefined`, so the typeof check below silently
-    // skipped the entire isStuck branch — `?isStuck=true` was a no-op on this endpoint.
-    const organizationId = ctx.auth?.orgId
-    if (typeof tenantId === 'string' && typeof organizationId === 'string') {
-      const em = ctx.container.resolve<EntityManager>('em')
-      const stuckIds = await fetchStuckDealIds(em, organizationId, tenantId)
-      intersectIds(stuckIds)
-    }
-  }
-
-  if (query.needsAttention && ctx) {
-    const tenantId = ctx.auth?.tenantId
-    const organizationId = ctx.auth?.orgId
-    if (typeof tenantId === 'string' && typeof organizationId === 'string') {
-      const em = ctx.container.resolve<EntityManager>('em')
-      const attentionIds = await fetchNeedAttentionDealIds(em, organizationId, tenantId)
-      intersectIds(attentionIds)
-    }
+  if (query.hasExpectedCloseAt === true && filters.expected_close_at === undefined) {
+    filters.expected_close_at = { $ne: null }
+  } else if (query.hasExpectedCloseAt === false) {
+    const existing = filters.expected_close_at
+    filters.expected_close_at =
+      existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? { ...(existing as Record<string, unknown>), $eq: null }
+        : { $eq: null }
   }
 
   // Pre-pagination association filter. Must run on the FULL dataset (before pagination),
@@ -445,23 +488,28 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
   }
   const selectedPersonIds = normalizeUuidList(personCandidates)
   const selectedCompanyIds = normalizeUuidList(companyCandidates)
-  if ((selectedPersonIds.length > 0 || selectedCompanyIds.length > 0) && ctx) {
-    const tenantId = ctx.auth?.tenantId
-    // `ctx.auth` exposes `orgId` (see AuthContext in @open-mercato/shared/lib/auth/server).
-    // Read it under the correct key — the previous code's `organizationId` would always be
-    // `undefined`, silently disabling association filtering on the deals list endpoint.
-    const organizationId = ctx.auth?.orgId
-    if (typeof tenantId === 'string' && typeof organizationId === 'string') {
+  const filterByTiming = query.isStuck || query.needsAttention
+  const filterByAssociation = selectedPersonIds.length > 0 || selectedCompanyIds.length > 0
+  const tenantId = ctx?.auth?.tenantId
+  if (ctx && tenantId && (filterByTiming || filterByAssociation)) {
+    const organizationIds = resolveDealFilterOrganizationIds(ctx, tenantId)
+    if (organizationIds?.length === 0) {
+      intersectIds([])
+    } else {
       const em = ctx.container.resolve<EntityManager>('em')
-      const matchedIds = await fetchDealIdsMatchingAssociations(
-        em,
-        organizationId,
-        tenantId,
-        selectedPersonIds,
-        selectedCompanyIds,
-      )
-      // intersectIds with empty array → no rows; collapses the page to zero, total stays correct.
-      intersectIds(matchedIds)
+      if (filterByTiming) {
+        const findTimingMatches = query.needsAttention ? fetchNeedAttentionDealIds : fetchScopedStuckDealIds
+        intersectIds(await findTimingMatches(em, organizationIds, tenantId))
+      }
+      if (filterByAssociation) {
+        intersectIds(await fetchDealIdsMatchingAssociations(
+          em,
+          organizationIds,
+          tenantId,
+          selectedPersonIds,
+          selectedCompanyIds,
+        ))
+      }
     }
   }
 
@@ -484,6 +532,8 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: import('@
   return filters
 }
 
+const DEAL_MONEY_FIELDS = ['valueAmount'] as const
+
 const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   metadata: routeMetadata,
   orm: {
@@ -500,28 +550,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   list: {
     schema: dealListQuerySchema,
     entityId: E.customers.customer_deal,
-    fields: [
-      'id',
-      'title',
-      'description',
-      'status',
-      'pipeline_stage',
-      'pipeline_id',
-      'pipeline_stage_id',
-      'value_amount',
-      'value_currency',
-      'probability',
-      'expected_close_at',
-      'owner_user_id',
-      'source',
-      'closure_outcome',
-      'loss_reason_id',
-      'loss_notes',
-      'organization_id',
-      'tenant_id',
-      'created_at',
-      'updated_at',
-    ],
+    fields: dealListFields,
     decorateCustomFields: {
       entityIds: E.customers.customer_deal,
     },
@@ -532,6 +561,11 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       value: 'value_amount',
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
+      status: 'status',
+      pipelineStage: 'pipeline_stage',
+      pipelineId: 'pipeline_id',
+      valueAmount: 'value_amount',
+      ownerUserId: 'owner_user_id',
     },
     buildFilters: buildDealListFilters,
   },
@@ -541,7 +575,11 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(dealCreateSchema, raw ?? {}, ctx, translate)
+        return withExactAmounts(
+          parseScopedCommandInput(dealCreateSchema, raw ?? {}, ctx, translate),
+          raw,
+          DEAL_MONEY_FIELDS,
+        )
       },
       response: ({ result }) => ({ id: result?.dealId ?? result?.id ?? null }),
       status: 201,
@@ -551,9 +589,18 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(dealUpdateSchema, raw ?? {}, ctx, translate)
+        return withExactAmounts(
+          parseScopedCommandInput(dealUpdateSchema, raw ?? {}, ctx, translate),
+          raw,
+          DEAL_MONEY_FIELDS,
+        )
       },
-      response: () => ({ ok: true }),
+      // The list above emits snake_case (`closure_outcome`, `loss_notes`,
+      // `owner_user_id`), so a caller updating a deal it had just read sent keys
+      // Zod stripped, and got `{ ok: true }` for a write that changed nothing.
+      // `parseScopedCommandInput` now aliases those onto the declared camelCase
+      // names and reports whatever it still cannot write.
+      response: ({ input }) => withIgnoredFieldsReport({ ok: true }, input),
     },
     delete: {
       commandId: 'customers.deals.delete',
@@ -687,6 +734,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
             const organizationId = organizationIdRaw && organizationIdRaw.trim().length ? organizationIdRaw.trim() : null
             return {
               ...data,
+              created_by_user_id: data.created_by_user_id ?? null,
               personIds: people.map((entry) => entry.id),
               people,
               companyIds: companies.map((entry) => entry.id),
@@ -710,6 +758,8 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
           if (!item || typeof item !== 'object') return item
           return {
             ...(item as Record<string, unknown>),
+            created_by_user_id:
+              (item as Record<string, unknown>).created_by_user_id ?? null,
             _associations: {
               ok: false,
               reason: err instanceof Error ? err.message : 'unknown',
@@ -724,7 +774,43 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+
+export type DealListQueryContradiction = 'undated_with_close_date_range' | 'undated_with_overdue'
+
+const DEAL_LIST_CONTRADICTION_MESSAGES: Record<DealListQueryContradiction, { key: string; fallback: string }> = {
+  undated_with_close_date_range: {
+    key: 'customers.errors.deal_list_undated_with_close_date_range',
+    fallback: 'Deals without a close date cannot be filtered by a close date range.',
+  },
+  undated_with_overdue: {
+    key: 'customers.errors.deal_list_undated_with_overdue',
+    fallback: 'Deals without a close date cannot be filtered as overdue.',
+  },
+}
+
+export function findDealListQueryContradiction(searchParams: URLSearchParams): DealListQueryContradiction | null {
+  const hasExpectedCloseAt = parseBooleanFromUnknown(searchParams.get('hasExpectedCloseAt'))
+  if (hasExpectedCloseAt !== false) return null
+  if (parseDateInput(searchParams.get('expectedCloseAtFrom')) || parseDateInput(searchParams.get('expectedCloseAtTo'))) {
+    return 'undated_with_close_date_range'
+  }
+  const isOverdue = parseBooleanFromUnknown(searchParams.get('isOverdue'))
+  const needsAttention = parseBooleanFromUnknown(searchParams.get('needsAttention'))
+  if (isOverdue === true && needsAttention !== true) {
+    return 'undated_with_overdue'
+  }
+  return null
+}
+
+export async function GET(request: Request) {
+  const contradiction = findDealListQueryContradiction(new URL(request.url).searchParams)
+  if (contradiction) {
+    const { t } = await resolveTranslations()
+    const message = DEAL_LIST_CONTRADICTION_MESSAGES[contradiction]
+    return NextResponse.json({ error: t(message.key, message.fallback), code: contradiction }, { status: 400 })
+  }
+  return crud.GET(request)
+}
 
 const dealAssociationSchema = z.object({
   id: z.string().uuid(),
@@ -745,6 +831,12 @@ const dealListItemSchema = z
     probability: z.number().nullable().optional(),
     expected_close_at: z.string().nullable().optional(),
     owner_user_id: z.string().uuid().nullable().optional(),
+    created_by_user_id: z
+      .string()
+      .uuid()
+      .nullable()
+      .optional()
+      .describe('Read-only server-assigned creator attribution.'),
     source: z.string().nullable().optional(),
     organization_id: z.string().uuid().nullable().optional(),
     tenant_id: z.string().uuid().nullable().optional(),
@@ -763,7 +855,7 @@ const dealCreateResponseSchema = z.object({
   id: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+const dealsCrudOpenApi = createCustomersCrudOpenApi({
   resourceName: 'Deal',
   querySchema: dealListQuerySchema,
   listResponseSchema: createPagedListResponseSchema(dealListItemSchema),
@@ -783,3 +875,31 @@ export const openApi = createCustomersCrudOpenApi({
     description: 'Deletes a deal by `id`. The identifier may be provided in the body or query parameters.',
   },
 })
+
+const dealListContradictionErrorSchema = z.object({
+  error: z.string(),
+  code: z.enum(['undated_with_close_date_range', 'undated_with_overdue']),
+})
+
+export const openApi: OpenApiRouteDoc = {
+  ...dealsCrudOpenApi,
+  methods: {
+    ...dealsCrudOpenApi.methods,
+    ...(dealsCrudOpenApi.methods?.GET
+      ? {
+          GET: {
+            ...dealsCrudOpenApi.methods.GET,
+            errors: [
+              ...(dealsCrudOpenApi.methods.GET.errors ?? []),
+              {
+                status: 400,
+                description:
+                  'Contradictory close-date filters: `hasExpectedCloseAt=false` combined with a close-date range, or with `isOverdue` while `needsAttention` is not `true`.',
+                schema: dealListContradictionErrorSchema,
+              },
+            ],
+          },
+        }
+      : {}),
+  },
+}

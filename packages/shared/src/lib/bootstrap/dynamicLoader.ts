@@ -1,9 +1,40 @@
 import { asValue } from 'awilix'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
+import { defineProcessDiRegistrar } from '../di/process-registrar'
 import { findAppRoot, type AppRoot } from './appResolver'
 import { registerEntityIds } from '../encryption/entityIds'
 import { createLogger } from '../logger'
+import { getTelemetryRuntime } from '../telemetry/runtime'
+import {
+  CacheProviderError,
+  readCacheProviderManifest,
+  readSelectedCacheProviderId,
+  setCacheProviderRegistrations,
+  type CacheProviderRegistration,
+} from '../cache/providers'
+import {
+  getKmsDatabaseBindingChecker,
+  KmsDriverError,
+  prepareKmsDriver,
+  readKmsDriverManifest,
+  readKmsMaintenanceProfiles,
+  readSelectedKmsDriverId,
+  setKmsDriverManifestLoader,
+  setKmsDriverRegistrations,
+  setKmsMaintenanceProfiles,
+  type KmsDriverManifest,
+  type KmsMaintenanceProfile,
+  type PreparedKmsDriver,
+} from '../encryption/kms-driver'
+import {
+  BACKUP_STORAGE_PROVIDER_ENV,
+  BackupStorageDriverError,
+  registerBackupStorageProviderManifest,
+  validateBackupStorageProviderRegistrations,
+  type BackupStorageProviderManifest,
+  type BackupStorageProviderRegistration,
+} from '../backups/storage-driver'
 import {
   applyModuleOverridesFromEnabledModules,
   type ModuleEntryWithOverrides,
@@ -12,6 +43,7 @@ import {
   ensureMikroOrmV7GeneratedCacheCompatibility,
   recoverMikroOrmV7GeneratedCacheFromImportError,
 } from './generatedCacheRecovery'
+import { markBootstrapRegistrationsFailed } from './bootstrapRegistrations'
 import { CLIENT_ONLY_STUB_NAMESPACE, createClientOnlyStubPlugin } from './clientOnlyModules'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -414,6 +446,7 @@ type CompileAndImportOptions = {
   appRoot?: string
   outFile?: string
   allowRecovery?: boolean
+  silent?: boolean
 }
 
 /**
@@ -428,6 +461,7 @@ export type CompileAppSourceOptions = {
   appRoot: string
   outFile: string
   format?: 'esm' | 'cjs'
+  silent?: boolean
 }
 
 /**
@@ -496,6 +530,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     bundle: true,
     metafile: true,
     format,
+    ...(options.silent ? { logLevel: 'silent' } : {}),
     platform: 'node',
     target: 'node18',
     tsconfig: appTsconfig,
@@ -534,7 +569,7 @@ async function compileAndImport(
   const jsPath = options.outFile ?? tsPath.replace(/\.ts$/, '.mjs')
   const appRoot = options.appRoot ?? path.dirname(path.dirname(path.dirname(tsPath)))
 
-  await compileAppSourceFile(tsPath, { appRoot, outFile: jsPath })
+  await compileAppSourceFile(tsPath, { appRoot, outFile: jsPath, silent: options.silent })
 
   // Import the compiled JavaScript
   try {
@@ -566,24 +601,29 @@ async function compileAndImport(
  * a registrar built from the same generated file keeps both processes in step.
  */
 function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegistrars'][number] {
-  return (container) => {
+  return defineProcessDiRegistrar((container) => {
     container.register({ [key]: asValue(value) })
-  }
+  })
 }
 
 /**
  * Load a generated registry that older apps may not have generated yet.
  *
  * An absent source file is the supported compatibility case and resolves to
- * `fallback` quietly. Any other failure — a compile error, a broken import, a
+ * `fallback` with a debug log. Any other failure — a compile error, a broken import, a
  * runtime throw at module scope — still resolves to `fallback` so bootstrap
  * keeps working, but is reported at error level: a registry that silently
  * degrades to nothing is exactly how command interceptors stopped applying in
  * worker/CLI processes (#4327, #4491).
+ *
+ * `onLoadFailure` runs for a broken file; `onMissing` runs for an absent one, for
+ * registries whose absence must not read as "nothing registered".
  */
 async function loadOptionalGeneratedModule(
   tsPath: string,
   fallback: Record<string, unknown>,
+  onLoadFailure?: (error: unknown) => void,
+  onMissing?: () => void,
 ): Promise<Record<string, unknown>> {
   try {
     return await compileAndImport(tsPath)
@@ -592,6 +632,7 @@ async function loadOptionalGeneratedModule(
       logger.debug('Optional generated registry not present, using empty fallback', {
         file: path.basename(tsPath),
       })
+      onMissing?.()
       return fallback
     }
 
@@ -600,8 +641,21 @@ async function loadOptionalGeneratedModule(
       filePath: tsPath,
       err: error,
     })
+    onLoadFailure?.(error)
     return fallback
   }
+}
+
+function recordBootstrapRegistrationsFailure(error: unknown): void {
+  markBootstrapRegistrationsFailed()
+  getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.bootstrap_registrations_load_failed' })
+}
+
+function recordBootstrapRegistrationsMissing(): void {
+  markBootstrapRegistrationsFailed()
+  logger.warn('Generated bootstrap registrations are missing; registries that protect data fail closed until `yarn generate` runs', {
+    file: 'bootstrap-registrations.generated.ts',
+  })
 }
 
 function resolveAppRootOrThrow(appRoot?: string): AppRoot {
@@ -756,6 +810,169 @@ async function loadAppModuleOverrides(appDir: string): Promise<void> {
   applyModuleOverridesFromEnabledModules(enabledModules as ModuleEntryWithOverrides[])
 }
 
+const CACHE_PROVIDERS_GENERATED_FILE = 'cache-providers.generated.ts'
+
+/**
+ * Load the app's generated infrastructure registration in plain Node processes.
+ * Both dynamic app bootstrap and bootstrap-free maintenance commands use this path.
+ */
+export async function loadCacheProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: {
+    generatedDir?: string
+    format?: 'esm' | 'cjs'
+  } = {},
+): Promise<CacheProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, CACHE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) {
+    setCacheProviderRegistrations([])
+    return []
+  }
+
+  const outFile = path.join(generatedDir, `cache-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  let loaded: Record<string, unknown>
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile)
+    } else {
+      loaded = await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+    }
+  } catch (error) {
+    throw new CacheProviderError(
+      'load_failed',
+      'The cache provider manifest could not be loaded. Check src/providers/cache.ts.',
+      { cause: error },
+    )
+  }
+
+  const registrations = readCacheProviderManifest(loaded)
+  setCacheProviderRegistrations(registrations)
+  return registrations
+}
+
+const KMS_DRIVERS_GENERATED_FILE = 'kms-drivers.generated.ts'
+
+type NodeKmsManifestOptions = { generatedDir?: string; format?: 'esm' | 'cjs' }
+
+async function readNodeKmsManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<KmsDriverManifest> {
+  const manifestPath = path.join(generatedDir, KMS_DRIVERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { kmsDrivers: [] }
+
+  const outFile = path.join(generatedDir, `kms-drivers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`)
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return await compileAndImport(manifestPath, { appRoot: appDir, outFile, allowRecovery: false, silent: true })
+  } catch (error) {
+    throw new KmsDriverError(
+      'load_failed',
+      '[internal] The KMS driver manifest could not be loaded. Check src/providers/kms.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated manifest explicitly, including for CommonJS consumers. */
+export async function loadKmsDriverManifestFromAppRoot(appDir: string, options?: NodeKmsManifestOptions): Promise<unknown[]> {
+  const manifest = await readNodeKmsManifest(appDir, options)
+  const registrations = readKmsDriverManifest(manifest)
+  const maintenanceProfiles = readKmsMaintenanceProfiles(manifest)
+  setKmsDriverRegistrations(registrations)
+  setKmsMaintenanceProfiles(maintenanceProfiles)
+  return registrations
+}
+
+/** Load and register both drivers and optional maintenance profiles for maintenance CLIs. */
+export async function loadKmsMaintenanceManifestFromAppRoot(
+  appRoot?: string,
+  options?: NodeKmsManifestOptions,
+): Promise<{ kmsDrivers: unknown[]; kmsMaintenanceProfiles: Record<string, KmsMaintenanceProfile> }> {
+  const resolved = resolveAppRootOrThrow(appRoot)
+  const manifest = await readNodeKmsManifest(resolved.appDir, {
+    generatedDir: options?.generatedDir ?? resolved.generatedDir,
+    format: options?.format,
+  })
+  const kmsDrivers = readKmsDriverManifest(manifest)
+  const kmsMaintenanceProfiles = readKmsMaintenanceProfiles(manifest)
+  setKmsDriverRegistrations(kmsDrivers)
+  setKmsMaintenanceProfiles(kmsMaintenanceProfiles)
+  return { kmsDrivers, kmsMaintenanceProfiles }
+}
+
+const BACKUP_STORAGE_PROVIDERS_GENERATED_FILE = 'backup-storage-providers.generated.ts'
+
+async function readNodeBackupStorageProviderManifest(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<BackupStorageProviderManifest> {
+  const manifestPath = path.join(generatedDir, BACKUP_STORAGE_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return { backupStorageProviders: [] }
+
+  const outFile = path.join(
+    generatedDir,
+    `backup-storage-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      return requireManifest(outFile)
+    }
+    return (await compileAndImport(manifestPath, {
+      appRoot: appDir,
+      outFile,
+      allowRecovery: false,
+      silent: true,
+    })) as unknown as BackupStorageProviderManifest
+  } catch (error) {
+    throw new BackupStorageDriverError(
+      'incompatible_driver',
+      '[internal] The backup storage provider manifest could not be loaded. Check src/providers/backup-storage.ts.',
+      { cause: error },
+    )
+  }
+}
+
+/** Load and register the generated backup storage provider manifest from an app checkout. */
+export async function loadBackupStorageProviderManifestFromAppRoot(
+  appDir: string,
+  options?: NodeKmsManifestOptions,
+): Promise<readonly BackupStorageProviderRegistration[]> {
+  const loaded = await readNodeBackupStorageProviderManifest(appDir, options)
+  const list = Array.isArray(loaded?.backupStorageProviders) ? loaded.backupStorageProviders : []
+  const validated = validateBackupStorageProviderRegistrations(list)
+  registerBackupStorageProviderManifest(validated)
+  return validated
+}
+
+/**
+ * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
+ * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
+ * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
+ * starts the selected driver.
+ */
+export async function prepareKmsDriverFromAppRoot(appRoot?: string): Promise<PreparedKmsDriver> {
+  const selectedId = readSelectedKmsDriverId(process.env)
+  if (!selectedId) {
+    if (!getKmsDatabaseBindingChecker()) return { kind: 'legacy' }
+    return prepareKmsDriver()
+  }
+  const resolved = resolveAppRootOrThrow(appRoot)
+  setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+  return prepareKmsDriver()
+}
+
 /**
  * Dynamically load bootstrap data from a resolved app directory.
  *
@@ -786,16 +1003,16 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
   // modules.cli.generated.ts excludes Next.js-dependent code (routes, APIs, widgets)
   const [
     modulesModule,
-    entitiesModule,
     diModule,
     searchModule,
     commandLoadersModule,
     webResearchModule,
     commandInterceptorsModule,
     workflowsModule,
+    eventsModule,
+    crudFormSectionModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts')),
-    compileAndImport(path.join(generatedDir, 'entities.generated.ts')),
     compileAndImport(path.join(generatedDir, 'di.generated.ts')),
     loadOptionalGeneratedModule(path.join(generatedDir, 'search.generated.ts'), { searchModuleConfigs: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-loaders.generated.ts'), { commandLoaderEntries: [] }),
@@ -806,11 +1023,24 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       commandInterceptorEntries: [],
     }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
+    loadOptionalGeneratedModule(path.join(generatedDir, 'events.generated.ts'), {}),
+    loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
+      crudFormSectionServerModules: [],
+    }),
   ])
+  const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
+    ? null
+    : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+  const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
+  const entityOwnershipEntries = (
+    crudFormSectionModule.crudFormSectionOrmEntityOwnership
+    ?? entitiesModule?.entityOwnershipEntries
+  ) as BootstrapData['entityOwnershipEntries'] | undefined
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
-    entities: entitiesModule.entities as BootstrapData['entities'],
+    entities: entities as BootstrapData['entities'],
+    ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [
       ...(diModule.diRegistrars as BootstrapData['diRegistrars']),
       appValueRegistrar('webResearchAdapterEntries', webResearchModule.webResearchAdapterEntries ?? []),
@@ -827,6 +1057,8 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       []) as BootstrapData['commandInterceptorEntries'],
     // Code workflow definitions are needed by workers to resume code-defined instances
     codeWorkflows: (workflowsModule.allCodeWorkflows ?? []) as BootstrapData['codeWorkflows'],
+    eventModuleConfigs: eventsModule.eventModuleConfigs as BootstrapData['eventModuleConfigs'],
+    crudFormSectionServerModules: (crudFormSectionModule.crudFormSectionServerModules ?? []) as BootstrapData['crudFormSectionServerModules'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
@@ -868,12 +1100,23 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     // and `registerCliModules` in the mercato bin right after this function returns;
     // both read the override side-registry this populates.
     await loadAppModuleOverrides(resolved.appDir)
+    if (readSelectedCacheProviderId(process.env)) {
+      await loadCacheProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+    }
+    await prepareKmsDriverFromAppRoot(resolved.appDir)
+    if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
+      await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
+        generatedDir: resolved.generatedDir,
+      })
+    }
     const data = await loadBootstrapData(resolved.appDir)
     const [appDiRegistrar, bootstrapRegistrationsModule] = await Promise.all([
       loadAppDiRegistrar(resolved.appDir),
       loadOptionalGeneratedModule(
         path.join(resolved.generatedDir, 'bootstrap-registrations.generated.ts'),
         { runBootstrapRegistrations: () => undefined },
+        recordBootstrapRegistrationsFailure,
+        recordBootstrapRegistrationsMissing,
       ),
     ])
     return {

@@ -24,7 +24,7 @@ See [`.ai/specs/implemented/2026-05-08-staff-decouple-from-core.md`](../../../..
 | `timeRoundingResolver` | Server entry point to the rounding registry (EP-32). `resolveStrategy(ctx?)` returns the strategy a scoped call site should run; `roundMinutes(raw, settings, ctx?)` is the module function. See § Time-tracking strategy registries. |
 | `timeRateResolver` | Server entry point to the rate resolver chain (EP-33). `resolveRate(ctx)`. |
 | `timeBillabilityResolver` | Server entry point to the billability chain (EP-34). `resolveBillability(ctx)`. |
-| `timeCapacityResolver` | Server entry point to the capacity provider (EP-40). `resolveCapacity(staffMemberId, dateRange, ctx)`. |
+| `timeCapacityResolver` | Server entry point to the capacity provider (EP-40). `resolveCapacityAsync(staffMemberId, dateRange, ctx)` → `{ …CapacityResult, providerId, isBuiltIn }` (used by `GET /api/staff/timesheets/capacity` and My Work); `resolveCapacity` is the deprecated synchronous form. |
 | `timeOverlapPolicyResolver` | Server entry point to the overlap policy (EP-38). `evaluate(spans, ctx)`. |
 | `timeProjectCodeResolver` | Server entry point to the project code generator (EP-39). `generate(name, taken, ctx?)`. |
 | `timeTrackingAccessResolver` | The single project-access resolver every time-tracking route consults (board, tasks, entries, timesheets, reports). Returns `{ canManageAll, projectIds, staffMemberId }` plus optional `assignmentWindows` (#6988); omitting it places no entry-date bound. `canManageAll: true` (holder of `staff.timesheets.projects.manage`, wildcard-aware) means **unrestricted** — `projectIds` is then empty and MUST NOT be read as "no projects". Otherwise `projectIds` lists the projects with an active, non-deleted `staff_time_project_members` row for the caller. A caller with no staff profile is a normal outcome (`staffMemberId: null`, empty `projectIds`) that drives the no-access screen, never an error. Every query is scoped by `tenantId` + `organizationId`; a request missing either fails closed. |
@@ -407,7 +407,7 @@ Pinned by `lib/time-tracking-ui/__tests__/TimeEntryDialog.test.tsx` →
 | `detail:staff:staff_time_report:{header,status-badges,footer}` | `backend/staff/time-tracking/reports/[id]/page.tsx` | `{ entityId, recordId, reportId, reference, isClosed, periodFrom, periodTo, retryLastMutation }` |
 | `staff.time_report.sheet:{before-lines,after-totals}` | `lib/time-tracking-ui/ReportSheet.tsx` | `{ entityId, recordId, reportId, reference, periodLabel, currencyCode }` |
 | `staff.timesheet:toolbar` | `backend/staff/time-tracking/timesheet/page.tsx` | `{ staffMemberId, periodKind, periodFrom, periodTo, view, readOnly, retryLastMutation }` |
-| `staff.timesheet:period-footer` | `lib/time-tracking-ui/TimesheetPeriodFooter.tsx` | `{ workingDays, dailyHours }` |
+| `staff.timesheet:period-footer` | `lib/time-tracking-ui/TimesheetPeriodFooter.tsx` | `{ workingDays, dailyHours, periodFrom, periodTo, staffMemberId, capacityProviderId }` — `staffMemberId` is the person on screen, not necessarily the caller |
 | `staff.timesheet:day-cell-actions` | `lib/time-tracking-ui/TimesheetCalendar.tsx` | `{ date, isToday, isWeekend, totalMinutes }` |
 | `staff.time_task.board:toolbar` | `lib/time-tracking-ui/KanbanBoard.tsx` | `{ timeProjectId, projectName, statusIds }` |
 | `staff.time_task.board:column-header` | `lib/time-tracking-ui/KanbanColumn.tsx` | `{ statusId, statusName, isDone, total, loggedMinutes }` |
@@ -474,14 +474,14 @@ in [`extension-points.ts`](./extension-points.ts).
 | EP | Registry id / host | Register with | Built-in default | Resolution |
 |---|---|---|---|---|
 | 32 | `staff.time_tracking.rounding` | `registerTimeRoundingStrategy({ id, labelKey, priority?, round(raw, ctx) })` — [`lib/time-tracking/rounding.ts`](./lib/time-tracking/rounding.ts) | `staff.time_tracking.rounding.unit` (`up`/`nearest` × `0\|5\|10\|15`) | single winner |
-| 33 | `staff.time_tracking.rate` | `registerTimeRateResolver({ id, priority?, resolve(ctx): number \| null })` — [`lib/time-tracking/cost.ts`](./lib/time-tracking/cost.ts) | `staff.time_tracking.rate.entry_override_then_project` | chain, first non-null |
+| 33 | `staff.time_tracking.rate` | `registerTimeRateResolver({ id, priority?, resolve(ctx): number \| null, resolveExact?(ctx): string \| null })` - [`lib/time-tracking/cost.ts`](./lib/time-tracking/cost.ts); `ctx.entry.rateOverrideAmount` and `ctx.project.hourlyRate` stay `number \| null` (float copies), with optional exact decimal siblings `rateOverrideAmountExact` / `hourlyRateExact`; `resolveExact`, when present, is asked instead of `resolve` | `staff.time_tracking.rate.entry_override_then_project` | chain, first non-null |
 | 34 | `staff.time_tracking.billability` | `registerBillabilityResolver({ id, priority?, resolve(ctx): boolean \| null })` — [`lib/time-tracking/billability.ts`](./lib/time-tracking/billability.ts) | `staff.time_tracking.billability.project_then_tenant` | chain, first non-null |
 | 35 | `staff.time_tracking.report_export_format` | `registerReportExportFormat({ id, labelKey, mimeType, extension, serialize(input) })` — [`lib/timesheets-reports/reportExportFormats.ts`](./lib/timesheets-reports/reportExportFormats.ts) | `pdf`, `csv`, `xlsx` | keyed by id |
 | 36 | `staff.time_tracking.report_grouping` | `registerReportGrouping({ id, labelKey, groupOf(entry), labelOf(key, ctx), sort })` — [`lib/timesheets-reports/reportGroupings.ts`](./lib/timesheets-reports/reportGroupings.ts) | `project_task`, `project_person`, `project_day` | keyed by id |
 | 37 | `staff.time_tracking.time_entry_source` | `registerTimeEntrySource({ id, labelKey, icon, editable })` — [`lib/time-tracking/timeEntrySources.ts`](./lib/time-tracking/timeEntrySources.ts) | `manual`, `timer`, `kiosk`, `mobile` | keyed by id |
 | 38 | `staff.time_tracking.overlap_policy` | `registerOverlapPolicy({ id, priority?, evaluate(spans, ctx) })` — [`lib/time-tracking/overlap.ts`](./lib/time-tracking/overlap.ts) | `staff.time_tracking.overlap.warn_when_enabled` | max severity |
 | 39 | `staff.time_tracking.project_code_generator` | `registerProjectCodeGenerator({ id, priority?, generate(name, taken, ctx) })` — [`lib/time-tracking/projectCode.ts`](./lib/time-tracking/projectCode.ts) | `staff.time_tracking.project_code.initials` | single winner |
-| 40 | `staff.time_tracking.capacity_provider` | `registerCapacityProvider({ id, priority?, resolve(staffMemberId, dateRange, ctx) })` — [`lib/time-tracking/capacity.ts`](./lib/time-tracking/capacity.ts) | `staff.time_tracking.capacity.flat_daily_hours` | single winner |
+| 40 | `staff.time_tracking.capacity_provider` | `registerCapacityProvider({ id, priority?, resolve(staffMemberId, dateRange, ctx) })` — optional `resolveAsync` for data-backed providers, optional `label`/`labelKey`; answers are validated by `normalizeCapacityResult`; drives the Timesheet footer, load bars, default expanded day and My Work KPIs — [`lib/time-tracking/capacity.ts`](./lib/time-tracking/capacity.ts) | `staff.time_tracking.capacity.flat_daily_hours` | single winner |
 | 41 | `staff.time_tracking.report_approval_policy` | `registerReportApprovalPolicy({ id, priority?, canClose?, canUnlock?, onClosed? })` — [`lib/timesheets-reports/reportApprovalPolicies.ts`](./lib/timesheets-reports/reportApprovalPolicies.ts) | `staff.time_tracking.report_approval.acl_only` | conjunction, first refusal |
 | 42 | `staff.time_tracking.setting_key` | `registerTimeTrackingSettingKey({ group, key, schema, default, labelKey, priority? })` — [`lib/time-tracking/settingKeys.ts`](./lib/time-tracking/settingKeys.ts) | the frozen built-in keys | keyed by `<group>.<key>` |
 | 51 | `staff.time_tracking.recalculation` | `registerTimeTrackingRecalculation({ id, labelKey, priority?, run(ctx) })` — [`lib/time-tracking/recalculations.ts`](./lib/time-tracking/recalculations.ts) | `staff.time_tracking.recalculation.rounding` | keyed by id, run in order |
@@ -714,39 +714,23 @@ value only when a row exists for the request locale.
 
 EP-46…EP-49 and EP-51. Four contribution surfaces plus the recalculation hook.
 
-### Search (EP-46) — and the one thing it cannot do
+### Search (EP-46)
 
-[`search.ts`](./search.ts) indexes all five time-tracking entities. **Read this
-before adding a sixth.** An entity's `aclFeatures` is the *only* authorization the
-search pipeline applies. It is enforced twice per query — `resolveReadableEntityTypes`
-narrows the entity list before the query, `filterSearchResultsByEntityAccess`
-filters the results after it — but both decide **per entity type**.
-`SearchEntityConfig` has no row-level hook and `SearchOptions` has no record-id
-allowlist, so a search gate cannot reproduce the per-project membership
-intersection `resolveProjectAccess` applies on every time-tracking route.
-
-So each gate names the feature set whose holder already sees **every** record of
-that entity through the API:
-
-| Entity | `aclFeatures` | Why |
-|---|---|---|
-| `staff:staff_time_project` | `staff.timesheets.projects.view` | Unchanged; the projects list is not membership-narrowed |
-| `staff:staff_time_task` | `tasks.view` **+** `projects.manage` | `projects.manage` is what makes `resolveProjectAccess` answer `canManageAll` |
-| `staff:staff_time_report` | `reports.view` **+** `projects.manage` | Same; the reports list intersects with project membership otherwise |
-| `staff:staff_time_tag` | `staff.timesheets.view` | Tags are organization-global on their own route; exact match |
-| `staff:staff_time_entry` | `staff.timesheets.view` **+** `projects.manage` | Entry notes are the most sensitive text the module holds |
-
-A project member without `projects.manage` therefore gets **no** task, report or
-entry hits — including for their own records. That is deliberate: the gate cannot
-express "own", and half a gate would disclose other clients' work. Money columns
-are `fieldPolicy.excluded`, not merely left out of `searchable`. The tag entity
-resolves no URL — there is no tag detail screen and the entries list deep-links
-only `taskId` and `ids`, so an unlinked hit is more honest than a wrong link.
+[`search.ts`](./search.ts) indexes the five time-tracking entities. Project hits
+require `staff.timesheets.projects.view` and the `filterVisibleTimeProjects`
+record policy, which verifies the current tenant-scoped project and checks active
+membership or `staff.timesheets.projects.manage` in its organization. Entry, task
+and report hits still require their respective view grant plus
+`staff.timesheets.projects.manage`. Tags use `staff.timesheets.view` because tags
+are organization-global. Money columns are excluded by each `fieldPolicy`.
 
 ### Analytics (EP-47)
 
 [`analytics.ts`](./analytics.ts) declares `staff:staff_time_entries`,
-`staff:staff_time_tasks`, `staff:staff_time_projects` and `staff:staff_time_reports`.
+`staff:staff_time_tasks`, `staff:staff_time_projects` and `staff:staff_time_reports`. Dashboard
+requests apply active project membership unless the caller manages the organization.
+Reports contribute only when all their projects are accessible. Both single and
+batch widgets apply this server-side filter before aggregating.
 
 - **No money column is mapped.** An `AnalyticsEntityConfig` carries one
   `requiredFeatures` list for the whole entity, so there is no shape in which

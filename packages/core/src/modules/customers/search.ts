@@ -7,9 +7,19 @@ import type {
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CUSTOMER_INTERACTION_TASK_SOURCE, EXAMPLE_TODO_SOURCE } from './lib/interactionCompatibility'
+import {
+  buildCompanyCitationLabel,
+  buildCustomerHref,
+  buildDealCitationLabel,
+  buildDealEditHref,
+  buildDealHref,
+  buildPersonCitationLabel,
+} from './lib/recordLinks'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { defaultEncryptionMaps } from './encryption'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
@@ -369,19 +379,13 @@ async function getLinkedTodo(ctx: SearchContext) {
 // URL and Formatting Helpers
 // =============================================================================
 
-function buildCustomerUrl(kind: string | null | undefined, id?: string | null): string | null {
-  if (!id) return null
-  const encoded = encodeURIComponent(id)
-  if (kind === 'person') return `/backend/customers/people-v2/${encoded}`
-  if (kind === 'company') return `/backend/customers/companies-v2/${encoded}`
-  return `/backend/customers/companies-v2/${encoded}`
-}
-
 function formatDealValue(record: Record<string, unknown>): string | undefined {
   const amount = record.value_amount ?? record.valueAmount
   if (!amount) return undefined
   const currency = record.value_currency ?? record.valueCurrency ?? ''
-  return currency ? `${amount} ${currency}` : String(amount)
+  const parsedAmount = parseDecimal(amount)
+  const amountText = parsedAmount ? decimalToString(parsedAmount) : String(amount)
+  return currency ? `${amountText} ${currency}` : amountText
 }
 
 function snippet(text: unknown, max = 140): string | undefined {
@@ -547,12 +551,13 @@ function resolvePersonPresenter(
   customFields = selectProfileSearchFields(customFields, 'person')
   const firstName = record.first_name ?? record.firstName ?? customFields.first_name ?? customFields.firstName ?? ''
   const lastName = record.last_name ?? record.lastName ?? customFields.last_name ?? customFields.lastName ?? ''
-  const nameParts = [firstName, lastName].filter(Boolean).join(' ')
   const title =
-    (pickValue(entity, 'display_name', 'displayName') as string | undefined) ??
-    (record.preferred_name as string | undefined) ??
-    (record.preferredName as string | undefined) ??
-    (nameParts.length ? nameParts : undefined) ??
+    buildPersonCitationLabel({
+      display_name: pickValue(entity, 'display_name', 'displayName'),
+      preferred_name: record.preferred_name ?? record.preferredName,
+      first_name: firstName,
+      last_name: lastName,
+    }) ??
     fallbackEntityId ??
     (record.id as string | undefined) ??
     translate('customers.search.fallback.person', 'Person')
@@ -569,7 +574,7 @@ function resolvePersonPresenter(
   if (summary) subtitlePieces.push(summary)
   return {
     title: String(title),
-    subtitle: subtitlePieces.length ? subtitlePieces.join(' · ') : undefined,
+    subtitle: subtitlePieces.length ? subtitlePieces.join(', ') : undefined,
     icon: 'user',
     badge: pickValue(entity, 'display_name', 'displayName')
       ? translate('customers.search.badge.person', 'Person')
@@ -588,15 +593,15 @@ function resolveCompanyPresenter(
   entity = entity ? { id: entity.id, ...selectProfileSearchFields(entity, 'company', { customerEntity: true }) } : null
   customFields = selectProfileSearchFields(customFields, 'company')
   const title =
-    (pickValue(entity, 'display_name', 'displayName') as string | undefined) ??
-    (customFields.display_name as string | undefined) ??
-    (customFields.displayName as string | undefined) ??
-    (record.brand_name as string | undefined) ??
-    (record.legal_name as string | undefined) ??
-    (record.domain as string | undefined) ??
-    (record.brandName as string | undefined) ??
-    (record.legalName as string | undefined) ??
-    (entity?.id && entity?.display_name ? entity.display_name as string : undefined) ??
+    buildCompanyCitationLabel({
+      display_name: pickValue(entity, 'display_name', 'displayName') ?? customFields.display_name,
+      displayName: customFields.displayName,
+      brand_name: record.brand_name,
+      legal_name: record.legal_name,
+      domain: record.domain,
+      brandName: record.brandName,
+      legalName: record.legalName,
+    }) ??
     fallbackEntityId ??
     (record.id as string | undefined) ??
     translate('customers.search.fallback.company', 'Company')
@@ -623,7 +628,7 @@ function resolveCompanyPresenter(
   }
   return {
     title: String(title),
-    subtitle: subtitlePieces.length ? subtitlePieces.join(' · ') : undefined,
+    subtitle: subtitlePieces.length ? subtitlePieces.join(', ') : undefined,
     icon: 'building',
     badge: pickValue(entity, 'display_name', 'displayName')
       ? translate('customers.search.badge.company', 'Company')
@@ -661,6 +666,7 @@ export const searchConfig: SearchModuleConfig = {
     {
       entityId: 'customers:customer_person_profile',
       enabled: true,
+      strategies: ['fulltext', 'tokens'],
       priority: 10,
 
       buildSource: async (ctx: SearchBuildContext): Promise<SearchIndexSource | null> => {
@@ -702,7 +708,7 @@ export const searchConfig: SearchModuleConfig = {
         const presenterLabel = pickLabel(presenter.title) ?? t('customers.search.link.openPerson', 'Open person')
         const links: SearchResultLink[] = []
         if (entityId) {
-          const href = buildCustomerUrl('person', entityId)
+          const href = buildCustomerHref('person', entityId)
           if (href) {
             links.push({ href, label: presenterLabel, kind: 'primary' })
           }
@@ -725,14 +731,14 @@ export const searchConfig: SearchModuleConfig = {
 
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         const entityId = resolveCustomerEntityId(ctx.record)
-        return buildCustomerUrl('person', entityId)
+        return buildCustomerHref('person', entityId)
       },
 
       resolveLinks: async (ctx: SearchBuildContext): Promise<SearchResultLink[] | null> => {
         const { t } = await resolveTranslations()
         const entityId = resolveCustomerEntityId(ctx.record)
         if (!entityId) return null
-        const href = buildCustomerUrl('person', entityId)
+        const href = buildCustomerHref('person', entityId)
         if (!href) return null
         return [{ href: `${href}/edit`, label: t('customers.search.link.edit', 'Edit'), kind: 'secondary' }]
       },
@@ -751,6 +757,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['primary_email', 'primary_phone', 'personal_email'],
         excluded: ['date_of_birth', 'government_id', 'ssn', 'tax_id'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_people',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.people.view'],
     },
@@ -761,6 +791,7 @@ export const searchConfig: SearchModuleConfig = {
     {
       entityId: 'customers:customer_company_profile',
       enabled: true,
+      strategies: ['fulltext', 'tokens'],
       priority: 10,
 
       buildSource: async (ctx: SearchBuildContext): Promise<SearchIndexSource | null> => {
@@ -786,7 +817,7 @@ export const searchConfig: SearchModuleConfig = {
         const primaryLabel = pickLabel(presenter.title) ?? t('customers.search.link.openCompany', 'Open company')
         const links: SearchResultLink[] = []
         if (entityId) {
-          const href = buildCustomerUrl('company', entityId)
+          const href = buildCustomerHref('company', entityId)
           if (href) {
             links.push({ href, label: primaryLabel, kind: 'primary' })
           }
@@ -809,14 +840,14 @@ export const searchConfig: SearchModuleConfig = {
 
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         const entityId = resolveCustomerEntityId(ctx.record)
-        return buildCustomerUrl('company', entityId)
+        return buildCustomerHref('company', entityId)
       },
 
       resolveLinks: async (ctx: SearchBuildContext): Promise<SearchResultLink[] | null> => {
         const { t } = await resolveTranslations()
         const entityId = resolveCustomerEntityId(ctx.record)
         if (!entityId) return null
-        const href = buildCustomerUrl('company', entityId)
+        const href = buildCustomerHref('company', entityId)
         if (!href) return null
         return [{ href: `${href}/edit`, label: t('customers.search.link.edit', 'Edit'), kind: 'secondary' }]
       },
@@ -834,6 +865,30 @@ export const searchConfig: SearchModuleConfig = {
         ],
         hashOnly: ['tax_id', 'registration_number'],
         excluded: ['bank_account', 'billing_info', 'credit_info'],
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      tokenParentSource: {
+        entityId: 'customers:customer_entity',
+        joinTable: 'customer_companies',
+        profileIdColumn: 'id',
+        parentIdColumn: 'entity_id',
+        parentFields: [
+          'kind',
+          'display_name',
+          'description',
+          'primary_email',
+          'primary_phone',
+          'status',
+          'lifecycle_stage',
+          'source',
+          'temperature',
+          'renewal_quarter',
+          'next_interaction_name',
+          'next_interaction_icon',
+          'next_interaction_color',
+        ],
       },
       aclFeatures: ['customers.companies.view'],
     },
@@ -852,8 +907,6 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         if (parent?.display_name) lines.push(`Customer: ${parent.display_name}`)
         lines.push(`Note: ${ctx.record.body ?? ''}`)
-        if (ctx.record.appearance_icon) lines.push(`Icon: ${ctx.record.appearance_icon}`)
-        if (ctx.record.appearance_color) lines.push(`Color: ${ctx.record.appearance_color}`)
 
         const presenter: SearchResultPresenter | undefined = parent?.display_name
           ? {
@@ -889,7 +942,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         assertTenantContext(ctx)
         const parent = await getCustomerEntity(ctx, ctx.record.entity_id as string ?? ctx.record.entityId as string)
-        const base = buildCustomerUrl(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
+        const base = buildCustomerHref(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
         return base ? `${base}#notes` : null
       },
 
@@ -898,12 +951,12 @@ export const searchConfig: SearchModuleConfig = {
         const { t } = await resolveTranslations()
         const links: SearchResultLink[] = []
         const parent = await getCustomerEntity(ctx, ctx.record.entity_id as string ?? ctx.record.entityId as string)
-        const parentUrl = buildCustomerUrl(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
+        const parentUrl = buildCustomerHref(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
         if (parentUrl) {
           links.push({ href: parentUrl, label: (parent?.display_name as string | undefined) ?? t('customers.search.link.viewCustomer', 'View customer'), kind: 'primary' })
         }
         if (ctx.record.deal_id) {
-          const dealUrl = `/backend/customers/deals/${encodeURIComponent(ctx.record.deal_id as string)}`
+          const dealUrl = buildDealHref(ctx.record.deal_id as string) as string
           links.push({ href: dealUrl, label: t('customers.search.link.openDeal', 'Open deal'), kind: 'secondary' })
         }
         return links.length ? links : null
@@ -913,6 +966,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['body'],
         hashOnly: [],
         excluded: [],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -946,7 +1001,7 @@ export const searchConfig: SearchModuleConfig = {
           text: lines,
           presenter: {
             title: String(record.title ?? t('customers.search.fallback.deal', 'Deal')),
-            subtitle: subtitleParts.join(' · ') || undefined,
+            subtitle: subtitleParts.join(', ') || undefined,
             icon: 'briefcase',
             badge: t('customers.search.badge.deal', 'Deal'),
           },
@@ -962,7 +1017,7 @@ export const searchConfig: SearchModuleConfig = {
       formatResult: async (ctx: SearchBuildContext): Promise<SearchResultPresenter | null> => {
         const { t } = await resolveTranslations()
         const { record } = ctx
-        const title = pickString(record.title as string, t('customers.search.fallback.deal', 'Deal'))
+        const title = buildDealCitationLabel(record) ?? pickString(t('customers.search.fallback.deal', 'Deal'))
         const subtitleParts: string[] = []
         if (record.pipeline_stage) subtitleParts.push(String(record.pipeline_stage))
         if (record.status) subtitleParts.push(String(record.status))
@@ -974,7 +1029,7 @@ export const searchConfig: SearchModuleConfig = {
 
         return {
           title: title ?? t('customers.search.fallback.deal', 'Deal'),
-          subtitle: subtitleParts.length ? subtitleParts.join(' · ') : undefined,
+          subtitle: subtitleParts.length ? subtitleParts.join(', ') : undefined,
           icon: 'briefcase',
           badge: t('customers.search.badge.deal', 'Deal'),
         }
@@ -983,7 +1038,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         const id = ctx.record.id
         if (!id) return null
-        return `/backend/customers/deals/${encodeURIComponent(String(id))}`
+        return buildDealHref(String(id))
       },
 
       resolveLinks: async (ctx: SearchBuildContext): Promise<SearchResultLink[] | null> => {
@@ -992,7 +1047,7 @@ export const searchConfig: SearchModuleConfig = {
         if (!id) return null
         return [
           {
-            href: `/backend/customers/deals/${encodeURIComponent(String(id))}/edit`,
+            href: buildDealEditHref(String(id)) as string,
             label: t('customers.search.link.edit', 'Edit'),
             kind: 'secondary',
           },
@@ -1003,6 +1058,8 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['title', 'description', 'pipeline_stage', 'status', 'source'],
         hashOnly: [],
         excluded: ['value_amount', 'value_currency'],
+        enumFields: ['status', 'pipeline_stage', 'source', 'value_currency'],
+        longTextFields: ['description', 'loss_notes'],
       },
       aclFeatures: ['customers.deals.view'],
     },
@@ -1066,7 +1123,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         assertTenantContext(ctx)
         const parent = await getCustomerEntity(ctx, ctx.record.entity_id as string ?? ctx.record.entityId as string)
-        const base = buildCustomerUrl(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
+        const base = buildCustomerHref(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
         return base ? `${base}#activity-${ctx.record.id ?? ctx.record.activity_id ?? ''}` : null
       },
 
@@ -1075,7 +1132,7 @@ export const searchConfig: SearchModuleConfig = {
         const links: SearchResultLink[] = []
         if (ctx.record.deal_id) {
           links.push({
-            href: `/backend/customers/deals/${encodeURIComponent(ctx.record.deal_id as string)}`,
+            href: buildDealHref(ctx.record.deal_id as string) as string,
             label: t('customers.search.link.openDeal', 'Open deal'),
             kind: 'secondary',
           })
@@ -1087,6 +1144,9 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['subject', 'body', 'activity_type'],
         hashOnly: [],
         excluded: [],
+        enumFields: ['activity_type'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },
@@ -1137,14 +1197,14 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx: SearchBuildContext): Promise<string | null> => {
         assertTenantContext(ctx)
         const parent = await getCustomerEntity(ctx, ctx.record.entity_id as string ?? ctx.record.entityId as string)
-        const base = buildCustomerUrl(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
+        const base = buildCustomerHref(parent?.kind as string ?? null, (parent?.id ?? ctx.record.entity_id ?? ctx.record.entityId) as string)
         return base ? `${base}#tasks` : null
       },
 
       resolveLinks: async (ctx: SearchBuildContext): Promise<SearchResultLink[] | null> => {
         const { t } = await resolveTranslations()
         const todoId = ctx.record.todo_id ?? ctx.record.todoId
-        if (!todoId) return null
+        if (!todoId || (hasEnabledModulesRegistry() && !isModuleEnabled('example'))) return null
         return [{
           href: `/backend/todos/${encodeURIComponent(todoId as string)}/edit`,
           label: t('customers.search.link.openTodo', 'Open todo'),
@@ -1156,6 +1216,30 @@ export const searchConfig: SearchModuleConfig = {
         searchable: [],
         hashOnly: [],
         excluded: [],
+      },
+      aclFeatures: ['customers.activities.view'],
+    },
+
+    // =========================================================================
+    // Policy-Only Entities (excluded from global Cmd+K / fulltext / vector)
+    // =========================================================================
+    {
+      entityId: 'customers:customer_entity',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['kind', 'status', 'lifecycle_stage', 'source', 'temperature'],
+        longTextFields: ['description'],
+        nonSearchableMetadataFields: ['next_interaction_icon', 'next_interaction_color'],
+      },
+      aclFeatures: ['customers.people.view'],
+    },
+    {
+      entityId: 'customers:customer_interaction',
+      enabled: false,
+      fieldPolicy: {
+        enumFields: ['interaction_type', 'body_format', 'channel_provider_key', 'status', 'source', 'visibility'],
+        longTextFields: ['body'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
       aclFeatures: ['customers.activities.view'],
     },

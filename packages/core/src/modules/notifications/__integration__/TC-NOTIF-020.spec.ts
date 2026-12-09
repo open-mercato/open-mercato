@@ -17,6 +17,8 @@ import {
   deleteStaffEntityIfExists,
 } from '@open-mercato/core/helpers/integration/staffFixtures'
 
+export const integrationMeta = { dependsOnModules: ['wms'] }
+
 /**
  * TC-NOTIF-020: notification actions keep the target command's authorization boundary (#7215)
  *

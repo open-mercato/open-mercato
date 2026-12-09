@@ -1,12 +1,22 @@
+import { customerAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
+import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
+import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
+import type { AttachmentService } from '../attachments/lib/attachment-service'
+import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerReferenceReader } from './services/customerReferenceReader'
+import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 
 const RESOURCE_KIND_COMPANY = 'customers.company'
 // The CRUD factory derives resourceKind via singularize-the-second-segment of
@@ -67,15 +77,27 @@ registerOptimisticLockReaders({
   [RESOURCE_KIND_PEOPLE]: readCustomerPersonUpdatedAt,
 })
 
+registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
+  registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   container.register({
+    customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
+    'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
+    customerReferenceReader: asValue(customerReferenceReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
+    inboundEmailContactLookup: asScopedService((container) =>
+      createInboundEmailContactLookup(
+        container.resolve<EntityManager>('em'),
+        container.resolve<TenantDataEncryptionService>('tenantEncryptionService', { allowUnregistered: true }),
+      ),
+    ),
     calendarEventTypeRegistry: asValue(calendarEventTypeRegistry),
-    calendarEventTypeCatalogService: asValue({
+    calendarEventTypeCatalogService: asScopedService((container) => ({
       async resolveBehavior(input: { tenantId: string; organizationId: string; key: string }) {
         const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService
         const ancestors = await hierarchy.resolveAncestorIds({ tenantId: input.tenantId, organizationId: input.organizationId })
@@ -89,10 +111,28 @@ export function register(container: AppContainer) {
         })
         return resolveCatalogEventType(catalog, input.key)?.behavior ?? null
       },
+    })),
+    // Registers this module's implementation of `audit_logs`'s generic
+    // `ActionLogRedactionProvider` extension point (see
+    // `audit_logs/lib/actionLogRedaction.ts`). The optional consumer
+    // (`customers`) owns this glue and resolves the peer's generic DI key —
+    // `audit_logs` never imports, resolves, or names `customers` (see
+    // `packages/core/AGENTS.md` § Cross-Module Coupling).
+    actionLogRedactionProvider: asValue({
+      loadContext: loadCustomerAuditRedactionContext,
+      redactEntry: redactCustomerAuditEntry,
     }),
+    customersPrivacyHandler: asScopedService((container) =>
+      createCustomersPrivacyHandler(
+        container.resolve<EntityManager>('em'),
+        container.resolve<AttachmentService>('attachmentService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
   // `crudMutationGuardService` is registered platform-wide in the shared
   // DI bootstrap (`packages/shared/src/lib/di/container.ts`). It already
   // resolves the hand-wired readers above from the global store, so this
   // module no longer needs its own DI binding.
 }
+
+defineProcessDiRegistrar(register)

@@ -5,6 +5,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'inbox_ops',
     entityType: 'inbox_email',
+    previewRequiredFeatures: ['inbox_ops.proposals.view'],
     messageTypes: ['inbox_ops.email', 'inbox_ops.reply'],
     labelKey: 'inbox_ops.title',
     icon: 'mail-open',

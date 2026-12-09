@@ -58,6 +58,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-collector>:4318
 OTEL_EXPORTER_OTLP_HEADERS=<auth-header>=<key>
 OTEL_SERVICE_NAME=open-mercato
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+# OTEL_METRIC_EXPORT_INTERVAL=60000  # ms (default 60000, min 1000; set 10000 to match the 10s runtime sampler)
+# OTEL_METRIC_EXPORT_TIMEOUT=30000   # ms (default 30000, min 1000, clamped <= OTEL_METRIC_EXPORT_INTERVAL)
 ```
 
 `otlp`, `signoz`, and `newrelic` select the same OTLP provider and differ
@@ -292,6 +294,16 @@ telemetry starts no interval or event-loop monitor. The sampler also invokes
 shared metric collectors, which lets the primary PostgreSQL pool report state
 without making `@open-mercato/shared` depend on this package.
 
+Under an OTLP backend, `PeriodicExportingMetricReader` defaults to OpenTelemetry's
+60,000 ms export interval (`OTEL_METRIC_EXPORT_INTERVAL`) and 30,000 ms timeout
+(`OTEL_METRIC_EXPORT_TIMEOUT`) so existing deployments do not incur higher OTLP
+metric-ingestion costs by default. For high-resolution monitoring or load testing
+(where 10-second saturation spikes or 1-minute Prometheus `rate()` windows matter),
+set `OTEL_METRIC_EXPORT_INTERVAL=10000` to align OTLP export with the 10-second
+sampler. Both variables accept positive integer milliseconds (minimum 1,000 ms;
+invalid or non-positive values fall back to their defaults), and the timeout is
+clamped to at most the export interval so startup never fails.
+
 | Metric | Kind | Unit | Labels |
 | --- | --- | --- | --- |
 | `om.db.pool.connections` | gauge | `{connection}` | `pool=primary`, `state=idle\|used` |
@@ -302,6 +314,14 @@ without making `@open-mercato/shared` depend on this package.
 | `nodejs.eventloop.delay.p50` / `p90` / `p99` | gauge | `s` | none |
 | `process.memory.usage` | gauge | `By` | none |
 | `v8js.memory.heap.used` | gauge | `By` | `v8js.heap.space.name` |
+| `om.audit_logs.pending_writes` | gauge | `{task}` | `stage=crud_dispatch` or `stage=service_write` |
+| `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
+| `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
+
+Access-log gauges join the process sampler only while a stage has accepted
+pending work and emit a final zero before unregistering. Capacity rejections
+increment `om.audit_logs.dropped` immediately. The two fixed stages are bounded
+independently and metric labels never include request or record data.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
@@ -399,6 +419,13 @@ consumer.
   fields, span attributes, and metric labels.
 - Postgres parameter-value capture is locked off with
   `enhancedDatabaseReporting: false`.
+- Postgres statement text (`db.query.text` / `db.statement`) keeps the query
+  shape only. MikroORM inlines parameter values into the SQL before it reaches
+  `pg`, so a pg `requestHook` replaces every string, numeric and boolean
+  literal with `?` and drops comments. A statement that cannot be tokenized is
+  exported as `[redacted]` rather than as-is.
+- Not yet covered: the error message of a failed query (span status and
+  exception event) can still quote a value, e.g. a duplicate-key detail.
 - Metric labels must remain low-cardinality and must never contain tenant,
   organization, or user IDs.
 

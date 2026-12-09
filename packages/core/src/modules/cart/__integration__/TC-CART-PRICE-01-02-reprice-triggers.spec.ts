@@ -3,6 +3,7 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
   CART_LINES_PATH,
   backdateCartTotalsComputedAt,
+  setCatalogPriceAmounts,
   cartStorefrontRequest,
   cleanupCartProductFixture,
   cleanupCartStorefrontFixture,
@@ -117,12 +118,18 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
     // drifted, isolating trigger 4.
     const thirtyOneMinutesAgo = new Date(Date.now() - 31 * 60 * 1000).toISOString();
     await backdateCartTotalsComputedAt(cart.cartId, thirtyOneMinutesAgo);
+    // `priceChanges` lists only lines whose price actually changed (§5.3, TC-CART-PRICE-07).
+    await setCatalogPriceAmounts(product.priceId, '11', '13.2');
 
-    const third = await cartStorefrontRequest(store.hostname, '/api/cart/current', { method: 'GET', cartToken: cart.token });
-    expect(third.status, third.text).toBe(200);
-    const thirdBody = third.body as { versionBumpReason?: string; priceChanges?: Array<{ reason: string }> };
-    expect(thirdBody.versionBumpReason).toBe('repricing');
-    expect(thirdBody.priceChanges).toEqual([expect.objectContaining({ reason: 'stale_snapshot' })]);
+    try {
+      const third = await cartStorefrontRequest(store.hostname, '/api/cart/current', { method: 'GET', cartToken: cart.token });
+      expect(third.status, third.text).toBe(200);
+      const thirdBody = third.body as { versionBumpReason?: string; priceChanges?: Array<{ reason: string }> };
+      expect(thirdBody.versionBumpReason).toBe('repricing');
+      expect(thirdBody.priceChanges).toEqual([expect.objectContaining({ reason: 'stale_snapshot' })]);
+    } finally {
+      await setCatalogPriceAmounts(product.priceId, '10', '12');
+    }
   });
 
   // TC-CART-PRICE-02: a real currency change and a real locale change each, independently,
@@ -143,6 +150,7 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
 
     try {
       await updateStoreLocaleAndCurrency(request, token, store.storeId, { defaultCurrencyCode: 'USD' });
+      await setCatalogPriceAmounts(product.priceId, '11', '13.2');
 
       const response = await cartStorefrontRequest(store.hostname, '/api/cart/current', { method: 'GET', cartToken: cart.token });
       expect(response.status, response.text).toBe(200);
@@ -152,7 +160,19 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
         priceChanges?: Array<{ reason: string }>;
       };
       expect(body.versionBumpReason).toBe('repricing');
-      expect(body.priceChanges).toEqual([expect.objectContaining({ reason: 'buyer_context_changed' })]);
+      // `buyer_context_changed` only refreshes buyer-identity fields (never `currencyCode`
+      // itself — see the gap below), so the same EUR price row resolves again — but
+      // `setCatalogPriceAmounts` above bumped that very row's own amount, so the re-price
+      // still finds (and discloses) a genuine change, itemized under `buyer_context_changed`.
+      expect(body.priceChanges).toEqual([
+        expect.objectContaining({
+          reason: 'buyer_context_changed',
+          oldUnitPriceNet: '10',
+          newUnitPriceNet: '11',
+          oldUnitPriceGross: '12',
+          newUnitPriceGross: '13.2',
+        }),
+      ]);
       // Genuine gap (this file's header finding, not fixed here): the cart's OWN
       // `currencyCode` is never actually synced to the fresh value once `buyer_context_changed`
       // — not `currency_changed` — wins the precedence race, which a real request always does.
@@ -160,6 +180,7 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
       expect(body.cart.locale).toBe('en');
     } finally {
       await updateStoreLocaleAndCurrency(request, token, store.storeId, { defaultCurrencyCode: 'EUR' });
+      await setCatalogPriceAmounts(product.priceId, '10', '12');
     }
   });
 
@@ -174,13 +195,14 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
     expect((baseline.body as { cart: { locale: string; currencyCode: string } }).cart.locale).toBe('en');
 
     await updateStoreLocaleAndCurrency(request, token, store.storeId, { supportedLocales: ['en', 'de'] });
+    await setCatalogPriceAmounts(product.priceId, '11', '13.2');
 
     // `?locale=de` is honored only because it is now in `store.supportedLocales` — the
     // currency stays untouched.
     const response = await cartStorefrontRequest(store.hostname, '/api/cart/current?locale=de', {
       method: 'GET',
       cartToken: cart.token,
-    });
+    }).finally(() => setCatalogPriceAmounts(product.priceId, '10', '12'));
     expect(response.status, response.text).toBe(200);
     const body = response.body as {
       cart: { currencyCode: string; locale: string };
@@ -188,7 +210,19 @@ test.describe('TC-CART-PRICE-01/02: re-price triggers 3 and 4 over real HTTP', (
       priceChanges?: Array<{ reason: string }>;
     };
     expect(body.versionBumpReason).toBe('repricing');
-    expect(body.priceChanges).toEqual([expect.objectContaining({ reason: 'buyer_context_changed' })]);
+    // Same reasoning as TC-CART-PRICE-02a: `buyer_context_changed` never touches
+    // `currencyCode`/pricing-relevant fields here either, but `setCatalogPriceAmounts`
+    // above bumped the resolved EUR row's own amount, so the re-price still discloses
+    // that genuine change, itemized under `buyer_context_changed`.
+    expect(body.priceChanges).toEqual([
+      expect.objectContaining({
+        reason: 'buyer_context_changed',
+        oldUnitPriceNet: '10',
+        newUnitPriceNet: '11',
+        oldUnitPriceGross: '12',
+        newUnitPriceGross: '13.2',
+      }),
+    ]);
     // Genuine gap (this file's header finding, not fixed here): the cart's OWN `locale` is
     // never actually synced to the fresh value once `buyer_context_changed` — not
     // `locale_changed` — wins the precedence race, which a real request always does.
