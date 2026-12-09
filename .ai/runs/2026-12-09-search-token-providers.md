@@ -82,9 +82,9 @@
 
 ### Phase 4: App Registration, CLI Generator, Bootstrap & Standalone Packaging
 
-- [ ] 4.1 Add CLI search-token-providers generator, watch wiring, and CLI tests
-- [ ] 4.2 Add app/template provider registration, bootstrap wiring, and bootstrap tests
-- [ ] 4.3 Add packed shared-only smoke test, extend standalone kernel boot, and verify dep/template checks
+- [x] 4.1 Add CLI search-token-providers generator, watch wiring, and CLI tests — a344f96c8b
+- [x] 4.2 Add app/template provider registration, bootstrap wiring, and bootstrap tests — 507d75121b
+- [x] 4.3 Add packed shared-only smoke test, extend standalone kernel boot, and verify dep/template checks — 8f65e207c2
 
 ### Phase 5: Documentation, Backward Compatibility & Delta Archive
 
