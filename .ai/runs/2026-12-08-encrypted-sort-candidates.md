@@ -30,3 +30,7 @@ PR: #11930
 ### Phase 2: Validation
 
 - [x] 2.1 Verify parity and record before/after timings.
+
+### Phase 3: Reconcile with main
+
+- [x] 3.1 Adopt #11954's superseding implementation after merging `main`. That change builds the phase-1 candidate scan from the count shape whenever no `cf:` sort is present, which removes every unused index and profile join (a superset of 1.2), and its cached alias lookup and direct no-envelope return cover 1.1. This PR keeps the PostgreSQL integration test and the alias-precedence unit test as coverage of the merged implementation.
