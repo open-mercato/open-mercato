@@ -47,6 +47,7 @@ async function transferAttachments(req: Request) {
   if (!organizationId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const em = container.resolve<EntityManager>('em')
   const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, operation: 'update', payload: parsed.data })
   const effective = transferSchema.safeParse(guard.modifiedPayload ?? parsed.data)
@@ -84,8 +85,8 @@ async function transferAttachments(req: Request) {
           ? { ...assignment, id: destinationId } : assignment
       )) ?? []
       const storageMetadata = mergeAttachmentMetadata(record.storageMetadata, { assignments })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: record, action: 'reassign', persistProtection: true })
-      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth, attachment: { ...record, recordId: destinationId, storageMetadata }, action: 'reassign' })
+      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: record, action: 'reassign', persistProtection: true })
+      await assertAttachmentOwnerAccess({ em: tx, context: accessContext, auth: scopedAuth, attachment: { ...record, recordId: destinationId, storageMetadata }, action: 'reassign' })
       changes.push({ record, storageMetadata, destinationId, guard: recordGuard })
     }
     for (const { record, storageMetadata, destinationId } of changes) {

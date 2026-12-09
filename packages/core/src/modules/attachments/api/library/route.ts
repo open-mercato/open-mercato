@@ -84,6 +84,7 @@ async function listAttachments(req: Request) {
   if (!organizationId && !auth.isSuperAdmin) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
   const em = resolve('em') as EntityManager
   await ensureDefaultPartitions(em)
@@ -128,14 +129,14 @@ async function listAttachments(req: Request) {
   let authorizedTags: string[] | null = null
   if (protectedScan) {
     const scanned = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, offset, limit: pageSize, deadline,
+      auth: scopedAuth, context: accessContext, partitions, offset, limit: pageSize, deadline,
       loadBatch: (batchOffset, limit) => qb.clone().limit(limit).offset(batchOffset).getResultList(),
     })
     records = scanned.records
     total = scanned.total
     const facetQuery = em.createQueryBuilder(Attachment, 'a').where(baseFilter).orderBy({ 'a.id': 'asc' })
     const facets = await scanAuthorizedAttachments({
-      auth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
+      auth: scopedAuth, context: accessContext, partitions, limit: 0, collectTags: true, deadline,
       loadBatch: (batchOffset, limit) => facetQuery.clone().limit(limit).offset(batchOffset).getResultList(),
     })
     authorizedTags = facets.tags
@@ -173,7 +174,7 @@ async function listAttachments(req: Request) {
   const allAssignments = items.flatMap((item) => item.assignments ?? [])
   const enrichments = await resolveAssignmentEnrichments(allAssignments, {
     queryEngine,
-    authorization: { auth, container },
+    authorization: { auth: scopedAuth, container },
     tenantId: auth.tenantId,
     organizationId,
   })
