@@ -61,7 +61,7 @@ and is out of scope here.
   holds its `scripts/` folder (`dev.mjs` and `dev-ephemeral.ts` both live in
   `<project>/scripts/`); the resolver walks up to the nearest directory with a
   `package.json` and falls back to the sanitized launch directory. This yields
-  the monorepo root for `yarn dev` / `yarn dev:greenfield` /
+  the monorepo root for `yarn setup`, `yarn dev`, `yarn dev:greenfield` and
   `yarn dev:ephemeral`, the app root for a generated app (`yarn setup` /
   `yarn dev`), and the worktree root when run from a git worktree.
 - Duplicate clicks: the client ignores clicks while a request is in flight,
