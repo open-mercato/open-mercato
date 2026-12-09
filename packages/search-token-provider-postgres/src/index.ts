@@ -28,6 +28,7 @@ import {
   isSchemaMismatchError,
   setStorageModeForTests,
 } from './storageMode'
+import { createPostgresReadService } from './read'
 import type {
   SearchTokenHostCallbacks,
   SearchTokenPostgresSupport,
@@ -108,6 +109,13 @@ export function createPostgresSearchTokenProvider(
     withStorageModeRetry: storageMode.withStorageModeRetry,
     lookupEntityTypeId: dictionary.lookupEntityTypeId,
   })
+  const read = createPostgresReadService(host, {
+    detectStorageMode: storageMode.detectStorageMode,
+    withStorageModeRetry: storageMode.withStorageModeRetry,
+    lookupEntityTypeId: dictionary.lookupEntityTypeId,
+    lookupEntityTypeIds: dictionary.lookupEntityTypeIds,
+    lookupFieldIds: dictionary.lookupFieldIds,
+  })
 
   const postgresSupport: SearchTokenPostgresSupport = {
     lookupEntityTypeId: dictionary.lookupEntityTypeId,
@@ -140,12 +148,12 @@ export function createPostgresSearchTokenProvider(
     createAvailability: availability.createAvailability,
     hasTokens: availability.hasTokens,
 
-    prepareReadContext: () => notImplemented('prepareReadContext'),
-    buildPositiveSubquery: () => notImplemented('buildPositiveSubquery'),
-    buildPositivePredicate: () => notImplemented('buildPositivePredicate'),
-    buildExclusionPredicate: () => notImplemented('buildExclusionPredicate'),
-    findEntityIds: () => notImplemented('findEntityIds'),
-    findEntityIdsAcrossSources: () => notImplemented('findEntityIdsAcrossSources'),
+    prepareReadContext: read.prepareReadContext,
+    buildPositiveSubquery: read.buildPositiveSubquery,
+    buildPositivePredicate: read.buildPositivePredicate,
+    buildExclusionPredicate: read.buildExclusionPredicate,
+    findEntityIds: read.findEntityIds,
+    findEntityIdsAcrossSources: read.findEntityIdsAcrossSources,
     searchRankedCandidates: () => notImplemented('searchRankedCandidates'),
     replaceForRecord: () => notImplemented('replaceForRecord'),
     replaceForBatch: () => notImplemented('replaceForBatch'),
