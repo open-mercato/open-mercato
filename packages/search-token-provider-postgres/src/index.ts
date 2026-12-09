@@ -30,6 +30,8 @@ import {
 } from './storageMode'
 import { createPostgresReadService } from './read'
 import { createPostgresRankedService } from './ranked'
+import { createPostgresWriteService } from './write'
+import { createPostgresMaintenanceService } from './maintenance'
 import type {
   SearchTokenHostCallbacks,
   SearchTokenPostgresSupport,
@@ -94,10 +96,6 @@ export const postgresSearchTokenProviderSettingsSchema = {
   },
 }
 
-function notImplemented(method: string): never {
-  throw new Error(`[internal] PostgresSearchTokenProvider.${method} is not implemented yet`)
-}
-
 export function createPostgresSearchTokenProvider(
   host: SearchTokenHostCallbacks,
 ): SearchTokenProvider {
@@ -121,6 +119,18 @@ export function createPostgresSearchTokenProvider(
     withStorageModeRetry: storageMode.withStorageModeRetry,
     lookupEntityTypeId: dictionary.lookupEntityTypeId,
     lookupEntityTypeIds: dictionary.lookupEntityTypeIds,
+  })
+  const write = createPostgresWriteService(host, {
+    withStorageModeRetry: storageMode.withStorageModeRetry,
+    lookupEntityTypeId: dictionary.lookupEntityTypeId,
+    lookupFieldIds: dictionary.lookupFieldIds,
+    ensureEntityTypeId: dictionary.ensureEntityTypeId,
+    ensureFieldIds: dictionary.ensureFieldIds,
+  })
+  const maintenance = createPostgresMaintenanceService({
+    tableExists: availability.tableExists,
+    withStorageModeRetry: storageMode.withStorageModeRetry,
+    lookupEntityTypeId: dictionary.lookupEntityTypeId,
   })
 
   const postgresSupport: SearchTokenPostgresSupport = {
@@ -161,12 +171,12 @@ export function createPostgresSearchTokenProvider(
     findEntityIds: read.findEntityIds,
     findEntityIdsAcrossSources: read.findEntityIdsAcrossSources,
     searchRankedCandidates: ranked.searchRankedCandidates,
-    replaceForRecord: () => notImplemented('replaceForRecord'),
-    replaceForBatch: () => notImplemented('replaceForBatch'),
-    deleteForRecord: () => notImplemented('deleteForRecord'),
+    replaceForRecord: write.replaceForRecord,
+    replaceForBatch: write.replaceForBatch,
+    deleteForRecord: write.deleteForRecord,
     purgeEntity: ranked.purgeEntity,
-    purgeOrphans: () => notImplemented('purgeOrphans'),
-    retireScopedCatalogue: () => notImplemented('retireScopedCatalogue'),
+    purgeOrphans: maintenance.purgeOrphans,
+    retireScopedCatalogue: maintenance.retireScopedCatalogue,
   }
 }
 

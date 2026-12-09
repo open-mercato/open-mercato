@@ -337,13 +337,15 @@ export interface LogicalRecordWriteInput {
   organizationId: string | null
   tenantId: string | null
   tokens: readonly LogicalNormalizedToken[]
-  legacyRows: readonly LogicalLegacyTokenRow[]
+  legacyRows?: readonly LogicalLegacyTokenRow[]
+  buildLegacyRows?: () => readonly LogicalLegacyTokenRow[]
   docFields: readonly string[]
   compactDeleteCandidateFields: readonly string[]
   preservedFields: readonly string[]
   scopeDeleteToDocFields?: boolean
   trx?: SearchTokenDbExecutor
   keyDeps?: SearchTokenKeyDeps
+  assertCompactPolicy?: () => void
   onNonUuidSkip?: (entityType: string) => void
 }
 
@@ -353,10 +355,12 @@ export interface LogicalBatchRecordEntry {
   organizationId: string | null
   tenantId: string | null
   tokens: readonly LogicalNormalizedToken[]
-  legacyRows: readonly LogicalLegacyTokenRow[]
+  legacyRows?: readonly LogicalLegacyTokenRow[]
+  buildLegacyRows?: () => readonly LogicalLegacyTokenRow[]
   docFields: readonly string[]
   compactDeleteCandidateFields: readonly string[]
   keyDeps?: SearchTokenKeyDeps
+  assertCompactPolicy?: () => void
 }
 
 export interface LogicalExcludedBatchRecord {
