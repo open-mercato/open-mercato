@@ -387,17 +387,6 @@ describe('compileAndImportGenerated', () => {
       ].join('\n'))
 
       const loaderUrl = pathToFileURL(path.resolve(__dirname, '../generated-registry-loader.ts')).href
-      const packagesDir = path.resolve(__dirname, '../../../../../..')
-      const tsxConfig = path.join(appRoot, 'tsx.json')
-      fs.writeFileSync(tsxConfig, JSON.stringify({
-        compilerOptions: {
-          paths: {
-            '@open-mercato/shared/*': [path.join(packagesDir, 'shared/src/*')],
-            '@open-mercato/cache/*': [path.join(packagesDir, 'cache/src/*')],
-            '@open-mercato/cache-provider-kit/*': [path.join(packagesDir, 'cache-provider-kit/src/*')],
-          },
-        },
-      }))
       const script = `
         import assert from 'node:assert/strict'
         import { rmSync, writeFileSync } from 'node:fs'
@@ -440,8 +429,8 @@ describe('compileAndImportGenerated', () => {
         process.execPath,
         ['--import', 'tsx', '--input-type=module', '-e', script, generatedPath, sourceDir],
         {
-          cwd: path.dirname(packagesDir),
-          env: { ...process.env, TSX_TSCONFIG_PATH: tsxConfig },
+          cwd: path.resolve(__dirname, '../../../../..'),
+          env: { ...process.env },
           timeout: 15_000,
         },
       )
