@@ -144,6 +144,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
       },
+      {
+        path: 'src/__tests__/privacy-table-coverage.test.ts',
+        scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
+      },
     ],
   },
   {
@@ -315,6 +319,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/security/__tests__/enterprise-notification-category-labels.test.ts',
         scans: 'every packages/* and apps/* module i18n dictionary — translated notification category headings for enterprise notification types (#7095)',
+      },
+      {
+        path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
+        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
       },
     ],
   },

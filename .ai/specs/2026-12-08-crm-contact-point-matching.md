@@ -55,6 +55,7 @@ When the gate fails, secondary linking is declined and `customers.contact_point_
 - `findPeopleByAddresses`: the primary match wins; remaining addresses are resolved in one batched query, and exactly one distinct verified person per address links.
 - `createInboundEmailContactLookup`: unclaimed addresses resolved at each message's link decision.
 - `check-phone`: after the primary algorithm finds nothing, valid phone points are looked up by digest or plaintext; the gate does not apply to a warning.
+- `customersPrivacyHandler.findSubjects` (GDPR subject export, `lib/privacy.ts`): an `email` or `phone` identifier also resolves a person through that person's contact points. Until this ships, the subject lookup matches the primary fields only, while the export of a found person already includes every contact point.
 
 **Maintenance.** `mercato customers contact-point-digests:backfill --tenant <uuid> --org <uuid> [--dry-run]` recomputes `value_hash` and `value_hash_key` in keyset batches, beside `lookup-hashes:backfill` and `phone-digests:backfill`.
 
@@ -88,3 +89,4 @@ Not yet assessed; this draft is not ready for review.
 ## Changelog
 
 - 2026-12-08: Created from the matching design removed from contact points (council round 4), with that round's matching findings as open questions.
+- 2026-12-09: Added the GDPR subject lookup (`customersPrivacyHandler.findSubjects`, from #11885) as a consumer.
