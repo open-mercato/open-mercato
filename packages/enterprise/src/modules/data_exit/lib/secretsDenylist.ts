@@ -19,6 +19,11 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   agent_run_sessions: 'Agent run session tokens.',
   record_locks: 'Ephemeral edit locks with lock tokens.',
   search_tokens: 'Derived search token index (rebuildable).',
+  search_tokens_v2: 'Derived search token shadow backfill index (rebuildable).',
+  search_tokens_legacy: 'Legacy derived search token index retained pending drop-legacy.',
+  search_token_entity_types: 'Global search_tokens entity-type dictionary metadata.',
+  search_token_fields: 'Global search_tokens field-name dictionary metadata.',
+  search_token_backfill_state: 'Operational search_tokens backfill/rekey cursor state.',
 }
 
 export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
