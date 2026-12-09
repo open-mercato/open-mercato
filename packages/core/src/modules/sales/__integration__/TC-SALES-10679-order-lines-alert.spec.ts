@@ -3,6 +3,8 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
+
 test.use({ viewport: { width: 1366, height: 768 } })
 
 test('reveals and focuses the missing-lines alert every time an empty order is submitted', async ({ page, request }) => {
@@ -20,8 +22,15 @@ test('reveals and focuses the missing-lines alert every time an empty order is s
   try {
     await login(page, 'admin')
     await page.goto('/backend/sales/documents/create?kind=order')
-    await page.getByPlaceholder('Search customers…').fill(customerName)
-    await page.getByRole('option').getByText(customerName, { exact: true }).click()
+    await expect(page.getByRole('textbox', { name: /Document number/ })).not.toHaveValue('', { timeout: 15_000 })
+    const search = page.getByPlaceholder('Search customers…')
+    const customer = page.getByRole('option').getByText(customerName, { exact: true })
+    await expect(async () => {
+      await search.fill('')
+      await search.fill(customerName)
+      await expect(customer).toBeVisible({ timeout: 2_000 })
+    }).toPass({ timeout: 15_000 })
+    await customer.click()
 
     const createButtons = page.getByRole('main').getByRole('button', { name: 'Create', exact: true })
     await expect(createButtons).toHaveCount(2)
@@ -37,7 +46,9 @@ test('reveals and focuses the missing-lines alert every time an empty order is s
       await expect(createButton).toBeFocused()
       await createButton.click()
       await expect(alert).toBeFocused()
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
       await expect(alert).toBeInViewport({ ratio: 1 })
+      await expect(alert).toBeFocused()
     }
 
     expect(orderCreateRequests).toBe(0)

@@ -177,7 +177,16 @@ export function SalesOrderDraftLines({
           {t('sales.documents.items.add', 'Add item')}
         </Button>
       </div>
-      {error ? <p ref={errorRef} className="text-sm text-status-error-text" role="alert" tabIndex={-1}>{error}</p> : null}
+      {error ? (
+        <p
+          ref={errorRef}
+          role="alert"
+          tabIndex={-1}
+          className="scroll-mt-24 text-sm text-status-error-text focus-visible:outline-none focus-visible:shadow-focus"
+        >
+          {error}
+        </p>
+      ) : null}
       <div className="min-w-0 overflow-x-auto">
         <DataTable
           columns={columns}
