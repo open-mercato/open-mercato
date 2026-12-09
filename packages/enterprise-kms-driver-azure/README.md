@@ -1,4 +1,4 @@
-# `@open-mercato/kms-driver-azure`
+# `@open-mercato/enterprise-kms-driver-azure`
 
 Enterprise Azure Key Vault envelope driver (`open-mercato/azure-key-vault`) for Open Mercato tenant data encryption.
 
@@ -12,13 +12,13 @@ Enterprise Azure Key Vault envelope driver (`open-mercato/azure-key-vault`) for 
 ## Registration (`src/providers/kms.ts`)
 
 ```ts
-import azureKvPackageMetadata from '@open-mercato/kms-driver-azure/package.json'
+import azureKvPackageMetadata from '@open-mercato/enterprise-kms-driver-azure/package.json'
 import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
 
 export const kmsDrivers = [
   defineKmsDriverRegistration({
     packageMetadata: azureKvPackageMetadata,
-    load: () => import('@open-mercato/kms-driver-azure').then(({ kmsDriver }) => kmsDriver),
+    load: () => import('@open-mercato/enterprise-kms-driver-azure').then(({ kmsDriver }) => kmsDriver),
     settings: () => ({
       keyUri: process.env.OM_AZURE_KV_KEY_URI,
       allowedVaultOrigins: process.env.OM_AZURE_KV_ALLOWED_ORIGINS?.split(',').filter(Boolean),

@@ -1,6 +1,6 @@
 # Enterprise Module License
 
-`@open-mercato/kms-driver-gcp` is commercial software.
+`@open-mercato/enterprise-kms-driver-gcp` is commercial software.
 
 ## Allowed without a commercial license
 

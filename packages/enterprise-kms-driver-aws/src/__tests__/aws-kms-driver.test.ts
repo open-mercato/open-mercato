@@ -90,7 +90,7 @@ function createLocalAwsKmsServer() {
   return { server, keys, state }
 }
 
-describe('@open-mercato/kms-driver-aws', () => {
+describe('@open-mercato/enterprise-kms-driver-aws', () => {
   let server: http.Server
   let endpoint: string
   let state: ReturnType<typeof createLocalAwsKmsServer>['state']

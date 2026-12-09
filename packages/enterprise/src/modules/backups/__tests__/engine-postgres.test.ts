@@ -311,7 +311,7 @@ integration('native PostgreSQL backup transport (isolated fixture only)', () => 
           createAdapter: () => ({ driverId, settingsRevision, unwrap, close() {} }),
         }
         const kmsDrivers = [kmsDriver.defineKmsDriverRegistration({
-          packageMetadata: { name: '@open-mercato/kms-driver-fixture', openMercato: { kmsDriver: definition } },
+          packageMetadata: { name: '@open-mercato/enterprise-kms-driver-fixture', openMercato: { kmsDriver: definition } },
           settings: () => ({}),
           load: async () => definition,
         })]

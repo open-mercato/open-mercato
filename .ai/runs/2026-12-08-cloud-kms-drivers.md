@@ -8,14 +8,14 @@ Engine: om-auto-create-pr (steps: 15, --loop: no)
 
 ## Goal
 
-Complete the remaining deliverables of #9344 across all specified KMS providers: finish OSS Phase 2 (`@open-mercato/kms-driver-openbao` with Testcontainers QA runner, Compose examples, and host optional DB binding check), build the Enterprise `encryption_keys` module and shared cloud envelope lifecycle (PostgreSQL binding/scope/envelope/checkpoint tables, rewrap/status CLI, protected rotation maintenance profile integration with full cache isolation, backup/restore custody quarantine), and ship all three Enterprise cloud KMS driver packages (`@open-mercato/kms-driver-aws`, `@open-mercato/kms-driver-gcp`, `@open-mercato/kms-driver-azure`) with thorough local, container, and protocol-level verification.
+Complete the remaining deliverables of #9344 across all specified KMS providers: finish OSS Phase 2 (`@open-mercato/kms-driver-openbao` with Testcontainers QA runner, Compose examples, and host optional DB binding check), build the Enterprise `encryption_keys` module and shared cloud envelope lifecycle (PostgreSQL binding/scope/envelope/checkpoint tables, rewrap/status CLI, protected rotation maintenance profile integration with full cache isolation, backup/restore custody quarantine), and ship all three Enterprise cloud KMS driver packages (`@open-mercato/enterprise-kms-driver-aws`, `@open-mercato/enterprise-kms-driver-gcp`, `@open-mercato/enterprise-kms-driver-azure`) with thorough local, container, and protocol-level verification.
 
 ## Scope
 
 - **OSS Host & CLI (`packages/shared`, `packages/cli`)**: Provider-neutral optional DB binding check hook in KMS startup, maintenance profile registration (`kmsMaintenanceProfiles`) and generator re-export, and regression coverage proving `isolatedKeyCache` bypasses all 4 serving DEK/in-flight maps.
 - **OSS OpenBao Driver (`packages/kms-driver-openbao`, Compose templates)**: Transit AES-256-GCM + KV v2 CAS driver (`open-mercato/openbao`), fail-closed provisioning policy, executable Testcontainers QA runner, and commented opt-in Compose guidance in monorepo & `create-app` templates.
 - **Enterprise Shared Lifecycle (`packages/enterprise/src/modules/encryption_keys`, `packages/enterprise/src/modules/backups`)**: Additive DB schema + migrations/snapshots, independent narrow `pg` connection pool, canonical versioned scope context, envelope runtime (`defineEnterpriseEnvelopeKmsDriver`), `mercato encryption_keys rewrap` & `status` CLI, `#9334` rotation coordinator maintenance profile resolution & cache-isolated verification, and `#9333` backup custody inventory + restore quarantine checks.
-- **Enterprise Cloud Drivers (`packages/kms-driver-aws`, `packages/kms-driver-gcp`, `packages/kms-driver-azure`)**: Independent commercial packages (`open-mercato/aws-kms`, `open-mercato/gcp-kms`, `open-mercato/azure-key-vault`) using official SDKs with workload/managed identity, strict canonical key/origin allowlists, integrity checks (GCP CRC32C, Azure context frame), redacted telemetry, deployment guides, and unit + local HTTP protocol integration suites.
+- **Enterprise Cloud Drivers (`packages/enterprise-kms-driver-aws`, `packages/enterprise-kms-driver-gcp`, `packages/enterprise-kms-driver-azure`)**: Independent commercial packages (`open-mercato/aws-kms`, `open-mercato/gcp-kms`, `open-mercato/azure-key-vault`) using official SDKs with workload/managed identity, strict canonical key/origin allowlists, integrity checks (GCP CRC32C, Azure context frame), redacted telemetry, deployment guides, and unit + local HTTP protocol integration suites.
 - **Docs & Capability Archive**: Operator encryption/provider docs and living capability specs `.ai/specs/capabilities/pluggable-kms-drivers.md` and `.ai/specs/enterprise/capabilities/enterprise-cloud-kms.md`.
 
 ### Non-goals
@@ -53,9 +53,9 @@ Complete the remaining deliverables of #9344 across all specified KMS providers:
 - **4.3** Extend `#9333` Enterprise backup snapshot & restore (`packages/enterprise/src/modules/backups/lib/engine/`) with `encryption_keys` table inclusion, authenticated custody manifest/digest (no plaintext DEKs, old manifest compat), and restore quarantine custody verification with tests.
 
 ### Phase 5: Enterprise Cloud KMS Driver Packages (AWS, GCP, Azure)
-- **5.1** Implement `@open-mercato/kms-driver-aws` (`open-mercato/aws-kms`) using `@aws-sdk/client-kms` with workload identity, canonical ARN/region validation, context-digest `EncryptionContext`, allowlist, README/guide, and unit + local HTTP protocol tests.
-- **5.2** Implement `@open-mercato/kms-driver-gcp` (`open-mercato/gcp-kms`) using `@google-cloud/kms` with ADC/WIF, primary/explicit `CryptoKeyVersion`, canonical AAD, CRC32C verification, allowlist, README/guide, and unit + protocol tests.
-- **5.3** Implement `@open-mercato/kms-driver-azure` (`open-mercato/azure-key-vault`) using `@azure/keyvault-keys` + `@azure/identity` with Managed/Workload Identity, versioned RSA key URI + allowlisted origin, `RSA-OAEP-256` with context-bound fixed-length frame, README/guide, and unit + local HTTP protocol tests.
+- **5.1** Implement `@open-mercato/enterprise-kms-driver-aws` (`open-mercato/aws-kms`) using `@aws-sdk/client-kms` with workload identity, canonical ARN/region validation, context-digest `EncryptionContext`, allowlist, README/guide, and unit + local HTTP protocol tests.
+- **5.2** Implement `@open-mercato/enterprise-kms-driver-gcp` (`open-mercato/gcp-kms`) using `@google-cloud/kms` with ADC/WIF, primary/explicit `CryptoKeyVersion`, canonical AAD, CRC32C verification, allowlist, README/guide, and unit + protocol tests.
+- **5.3** Implement `@open-mercato/enterprise-kms-driver-azure` (`open-mercato/azure-key-vault`) using `@azure/keyvault-keys` + `@azure/identity` with Managed/Workload Identity, versioned RSA key URI + allowlisted origin, `RSA-OAEP-256` with context-bound fixed-length frame, README/guide, and unit + local HTTP protocol tests.
 
 ### Phase 6: Packaging Isolation, Live Verification, Docs & Capability Archive
 - **6.1** Wire workspace configs (`yarn.lock`, `Dockerfile`, `jest.config.cjs`, `check:dep-versions`), verify stock OSS/Enterprise artifacts omit cloud SDKs, and run live Docker PostgreSQL + OpenBao + Vault + packed-consumer + protocol verification.
@@ -91,9 +91,9 @@ PR: #11937
 
 ### Phase 5: Enterprise Cloud KMS Driver Packages
 
-- [x] 5.1 Implement @open-mercato/kms-driver-aws driver package with unit and protocol tests — bb35e53cea
-- [x] 5.2 Implement @open-mercato/kms-driver-gcp driver package with unit and protocol tests — dcff4a4ffc
-- [x] 5.3 Implement @open-mercato/kms-driver-azure driver package with unit and protocol tests — edc51b07f7
+- [x] 5.1 Implement @open-mercato/enterprise-kms-driver-aws driver package with unit and protocol tests — bb35e53cea
+- [x] 5.2 Implement @open-mercato/enterprise-kms-driver-gcp driver package with unit and protocol tests — dcff4a4ffc
+- [x] 5.3 Implement @open-mercato/enterprise-kms-driver-azure driver package with unit and protocol tests — edc51b07f7
 
 ### Phase 6: Packaging Isolation, Live Verification, Docs & Capability Archive
 

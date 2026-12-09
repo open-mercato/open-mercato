@@ -25,9 +25,9 @@ function allDeps(pkg: Record<string, unknown>): string[] {
 
 const FORBIDDEN_IN_STOCK = [
   '@open-mercato/kms-driver-openbao',
-  '@open-mercato/kms-driver-aws',
-  '@open-mercato/kms-driver-gcp',
-  '@open-mercato/kms-driver-azure',
+  '@open-mercato/enterprise-kms-driver-aws',
+  '@open-mercato/enterprise-kms-driver-gcp',
+  '@open-mercato/enterprise-kms-driver-azure',
   '@aws-sdk/client-kms',
   '@google-cloud/kms',
   '@azure/keyvault-keys',
@@ -64,9 +64,9 @@ describe('KMS driver package isolation and static metadata contract', () => {
     const manifests = [
       { path: 'packages/kms-driver-vault/package.json', id: 'open-mercato/vault', edition: 'oss' },
       { path: 'packages/kms-driver-openbao/package.json', id: 'open-mercato/openbao', edition: 'oss' },
-      { path: 'packages/kms-driver-aws/package.json', id: 'open-mercato/aws-kms', edition: 'enterprise' },
-      { path: 'packages/kms-driver-gcp/package.json', id: 'open-mercato/gcp-kms', edition: 'enterprise' },
-      { path: 'packages/kms-driver-azure/package.json', id: 'open-mercato/azure-key-vault', edition: 'enterprise' },
+      { path: 'packages/enterprise-kms-driver-aws/package.json', id: 'open-mercato/aws-kms', edition: 'enterprise' },
+      { path: 'packages/enterprise-kms-driver-gcp/package.json', id: 'open-mercato/gcp-kms', edition: 'enterprise' },
+      { path: 'packages/enterprise-kms-driver-azure/package.json', id: 'open-mercato/azure-key-vault', edition: 'enterprise' },
     ]
     const loaders = manifests.map(() => jest.fn())
     const registrations = manifests.map((item, idx) =>

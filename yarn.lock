@@ -11391,6 +11391,55 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-aws@workspace:packages/enterprise-kms-driver-aws"
+  dependencies:
+    "@aws-sdk/client-kms": "npm:3.1170.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kms-driver-azure@workspace:packages/enterprise-kms-driver-azure":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-azure@workspace:packages/enterprise-kms-driver-azure"
+  dependencies:
+    "@azure/identity": "npm:4.14.1"
+    "@azure/keyvault-keys": "npm:4.11.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/enterprise-kms-driver-gcp@workspace:packages/enterprise-kms-driver-gcp":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/enterprise-kms-driver-gcp@workspace:packages/enterprise-kms-driver-gcp"
+  dependencies:
+    "@google-cloud/kms": "npm:6.3.0"
+    "@open-mercato/enterprise": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage":
   version: 0.0.0-use.local
   resolution: "@open-mercato/enterprise-queue-azure-storage@workspace:packages/enterprise-queue-azure-storage"
@@ -11668,55 +11717,6 @@ __metadata:
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/kms-driver-aws@workspace:packages/kms-driver-aws":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/kms-driver-aws@workspace:packages/kms-driver-aws"
-  dependencies:
-    "@aws-sdk/client-kms": "npm:3.1170.0"
-    "@open-mercato/enterprise": "workspace:*"
-    "@open-mercato/shared": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    jest: "npm:^30.4.2"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/kms-driver-azure@workspace:packages/kms-driver-azure":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/kms-driver-azure@workspace:packages/kms-driver-azure"
-  dependencies:
-    "@azure/identity": "npm:4.14.1"
-    "@azure/keyvault-keys": "npm:4.11.0"
-    "@open-mercato/enterprise": "workspace:*"
-    "@open-mercato/shared": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    jest: "npm:^30.4.2"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/kms-driver-gcp@workspace:packages/kms-driver-gcp":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/kms-driver-gcp@workspace:packages/kms-driver-gcp"
-  dependencies:
-    "@google-cloud/kms": "npm:6.3.0"
-    "@open-mercato/enterprise": "workspace:*"
-    "@open-mercato/shared": "workspace:*"
-    "@types/jest": "npm:^30.0.0"
-    "@types/node": "npm:^26.4.0"
-    jest: "npm:^30.4.2"
-    ts-jest: "npm:^29.4.12"
-    typescript: "npm:7.0.2"
-    zod: "npm:^4.6.6"
   languageName: unknown
   linkType: soft
 

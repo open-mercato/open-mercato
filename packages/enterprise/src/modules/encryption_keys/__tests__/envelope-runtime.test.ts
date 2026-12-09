@@ -256,7 +256,7 @@ describe('EnterpriseEnvelopeKmsService PostgreSQL lifecycle', () => {
       registerEntityIds({ auth: { user: 'auth:user', user_acl: 'auth:user_acl' } })
       setKmsDriverRegistrations([defineKmsDriverRegistration({
         packageMetadata: {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           openMercato: { kmsDriver: { contractVersion: 1, id: driver.id, edition: 'enterprise' } },
         },
         load: async () => driver,

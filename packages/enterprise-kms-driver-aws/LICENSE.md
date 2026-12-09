@@ -1,6 +1,6 @@
 # Enterprise Module License
 
-`@open-mercato/kms-driver-azure` is commercial software.
+`@open-mercato/enterprise-kms-driver-aws` is commercial software.
 
 ## Allowed without a commercial license
 

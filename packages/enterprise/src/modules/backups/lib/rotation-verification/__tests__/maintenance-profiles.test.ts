@@ -62,7 +62,7 @@ describe('rotation-verification registered maintenance profiles', () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({
         packageMetadata: {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           version: '0.11.0',
           openMercato: {
             kmsDriver: { contractVersion: 1, id: 'open-mercato/aws-kms', edition: 'enterprise' },
@@ -161,7 +161,7 @@ describe('rotation-verification registered maintenance profiles', () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({
         packageMetadata: {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           version: '0.11.0',
           openMercato: { kmsDriver: { contractVersion: 1, id: 'open-mercato/aws-kms', edition: 'enterprise' } },
         },
@@ -205,7 +205,7 @@ describe('rotation-verification registered maintenance profiles', () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({
         packageMetadata: {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           version: '0.11.0',
           openMercato: {
             kmsDriver: { contractVersion: 1, id: 'open-mercato/aws-kms', edition: 'enterprise' },

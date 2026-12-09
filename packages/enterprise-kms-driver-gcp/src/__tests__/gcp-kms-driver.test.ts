@@ -89,7 +89,7 @@ function createFakeGcpKmsClient() {
   return { client, state }
 }
 
-describe('@open-mercato/kms-driver-gcp', () => {
+describe('@open-mercato/enterprise-kms-driver-gcp', () => {
   beforeEach(() => {
     process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
   })
