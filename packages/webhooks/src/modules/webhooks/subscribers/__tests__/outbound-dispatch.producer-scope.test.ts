@@ -61,6 +61,7 @@ jest.mock('../../lib/integration-state', () => ({
 
 import handler, { metadata as dispatchMetadata } from '../outbound-dispatch'
 import { createEventBus, registerGlobalEventTap } from '@open-mercato/events/bus'
+import handleQueuedEvent from '@open-mercato/events/modules/events/workers/events.worker'
 import { createNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
 import { getScopedNotificationRecipientUserIds } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
 import { NOTIFICATION_SSE_EVENTS } from '@open-mercato/core/modules/notifications/lib/events'
@@ -69,7 +70,7 @@ import { DELETE as deleteAdminUser } from '@open-mercato/core/modules/customer_a
 import { DELETE as deletePortalUser } from '@open-mercato/core/modules/customer_accounts/api/portal/users/[id]'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { eventScopeProvenanceVersion, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { POST as submitPayLink } from '@open-mercato/checkout/modules/checkout/api/pay/[slug]/submit/route'
 import '@open-mercato/checkout/modules/checkout/commands/transactions'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
@@ -304,6 +305,34 @@ describe('outbound dispatch through a real producer', () => {
       expect.stringContaining('no trusted scope'),
       expect.objectContaining({ eventId: 'sales.order.confirmed' }),
     )
+  })
+
+  it.each([
+    ['legacy', {}, []],
+    ['stamped', { scopeProvenance: eventScopeProvenanceVersion }, ['matching', 'other-org']],
+  ] as const)('routes a %s tenant-only queued event to its authorized webhook subscriptions', async (kind, stamp, expectedWebhooks) => {
+    const tenantId = 'tenant-1'
+    const event = 'test.tenant.announced'
+    const payload = { organizationId: 'outside-org', scopeProvenance: eventScopeProvenanceVersion }
+    const bus = setUpIsolatedSubscriptions({ tenantId, organizationId: 'org-1' })
+    const otherSubscriber = jest.fn()
+    bus.on(event, otherSubscriber, { persistent: true })
+    const services: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+
+    await handleQueuedEvent({
+      id: kind,
+      createdAt: new Date().toISOString(),
+      payload: { event, payload, options: { tenantId }, ...stamp },
+    }, {
+      jobId: kind,
+      queueName: 'events',
+      attemptNumber: 1,
+      resolve: <T,>(name: string) => services[name] as T,
+    })
+
+    expect(otherSubscriber).toHaveBeenCalledWith(payload, expect.objectContaining({ tenantId, organizationId: null }))
+    expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => delivery.webhook.id).sort()).toEqual(expectedWebhooks)
+    expect(enqueueWebhookDelivery).toHaveBeenCalledTimes(expectedWebhooks.length)
   })
 
   it.each([false, true])('preserves notification and webhook audiences with tenant database runtime %s', async (tenantRuntime) => {

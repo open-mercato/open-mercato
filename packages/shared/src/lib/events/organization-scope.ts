@@ -21,7 +21,10 @@ export function matchingOrganizationEventScope(
   return organizationEventScope(matches ? source : null)
 }
 
-/** @internal Queue-serializable provenance for a tenant supplied only by the database invocation. */
+/** @internal Events job envelope version whose producer marks database-inferred tenants. */
+export const eventScopeProvenanceVersion = 1
+
+/** @internal Marks a tenant that lacks proven producer scope, including a database-inferred tenant. */
 export const databaseTenantInferred = { databaseTenantInferred: true } as const
 
 /** @internal Read only from emit options or subscriber context, never the event payload. */
