@@ -47,6 +47,7 @@ import { useAutoDiscoveredFields } from '@open-mercato/ui/backend/utils/useAutoD
 import { useAdvancedFilterTree } from '@open-mercato/ui/backend/hooks/useAdvancedFilter'
 import { AdvancedFilterPanel } from '@open-mercato/ui/backend/filters/AdvancedFilterPanel'
 import { ActiveFilterChips } from '@open-mercato/ui/backend/filters/ActiveFilterChips'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { FilterPreset } from '@open-mercato/ui/backend/filters/QuickFilters'
 import { useQueryClient } from '@tanstack/react-query'
@@ -205,6 +206,21 @@ function mapApiItem(item: Record<string, unknown>): PersonRow | null {
   }, item)
 }
 
+const IDS_FILTER_LIMIT = 100
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function parseIdsFilterParam(value: string | null | undefined): string[] {
+  if (!value) return []
+  const unique = new Set<string>()
+  for (const entry of value.split(',')) {
+    const id = entry.trim().toLowerCase()
+    if (!UUID_PATTERN.test(id)) continue
+    unique.add(id)
+    if (unique.size >= IDS_FILTER_LIMIT) break
+  }
+  return Array.from(unique)
+}
+
 export default function CustomersPeoplePage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { payload: chrome } = useBackendChrome()
@@ -220,6 +236,11 @@ export default function CustomersPeoplePage() {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [search, setSearch] = React.useState(() => searchParams?.get('search')?.trim() ?? '')
+  const [idsFilter, setIdsFilter] = React.useState<string[]>(() => parseIdsFilterParam(searchParams?.get('ids')))
+  const clearIdsFilter = React.useCallback(() => {
+    setIdsFilter([])
+    setPage(1)
+  }, [])
   // One-shot URL hydration used as the hook's initial value. The hook is the
   // single source of truth from this point on — the page MUST NOT keep a
   // parallel `useState<AdvancedFilterTree>` (see spec "Migration & Backward
@@ -360,12 +381,13 @@ export default function CustomersPeoplePage() {
     params.set('pageSize', String(pageSize))
     appendCustomerListSortParams(params, sorting)
     if (search.trim()) params.set('search', search.trim())
+    if (idsFilter.length) params.set('ids', idsFilter.join(','))
     const advancedParams = serializeTree(expandCreatedAtDayRules(advancedFilterState, USER_TIMEZONE))
     for (const [key, val] of Object.entries(advancedParams)) {
       params.set(key, val)
     }
     return params.toString()
-  }, [advancedFilterState, page, pageSize, search, sorting])
+  }, [advancedFilterState, idsFilter, page, pageSize, search, sorting])
 
   const currentParams = React.useMemo(() => Object.fromEntries(new URLSearchParams(queryParams)), [queryParams])
 
@@ -379,6 +401,7 @@ export default function CustomersPeoplePage() {
     if (!pathname) return
     const params = new URLSearchParams()
     if (search.trim().length) params.set('search', search.trim())
+    if (idsFilter.length) params.set('ids', idsFilter.join(','))
     if (page > 1) params.set('page', String(page))
     appendCustomerListSortParams(params, sorting)
     const advancedParams = serializeTree(advancedFilterState)
@@ -389,7 +412,7 @@ export default function CustomersPeoplePage() {
     if (queryRef.current === next) return
     queryRef.current = next
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [pathname, router, page, search, sorting, advancedFilterState])
+  }, [pathname, router, page, search, idsFilter, sorting, advancedFilterState])
 
   const exportConfig = React.useMemo(() => ({
     view: {
@@ -970,19 +993,34 @@ export default function CustomersPeoplePage() {
             },
           }}
           activeFilterChips={(
-            <ActiveFilterChips
-              tree={filterPanel.appliedTree}
-              fields={advancedFilterFields}
-              popoverOpen={filtersOpen}
-              onRemoveNode={(id) => filterPanel.dispatch({ type: 'removeNode', nodeId: id })}
-              onOpen={() => setFiltersOpen(true)}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              {idsFilter.length ? (
+                <Tag
+                  variant="info"
+                  data-testid="customers-people-ids-filter-chip"
+                  onRemove={clearIdsFilter}
+                  removeAriaLabel={t('customers.people.list.importedPeopleChipRemove', 'Show all people')}
+                >
+                  {t('customers.people.list.importedPeopleChip', 'Imported people ({count})', { count: idsFilter.length })}
+                </Tag>
+              ) : null}
+              <ActiveFilterChips
+                tree={filterPanel.appliedTree}
+                fields={advancedFilterFields}
+                popoverOpen={filtersOpen}
+                onRemoveNode={(id) => filterPanel.dispatch({ type: 'removeNode', nodeId: id })}
+                onOpen={() => setFiltersOpen(true)}
+              />
+            </div>
           )}
           filterAwareEmptyState={{
-            active: advancedFilterState.root.children.length > 0,
+            active: advancedFilterState.root.children.length > 0 || idsFilter.length > 0,
             entityNamePlural: t('customers.people.entityPlural', 'people'),
             canRemoveLast: filterPanel.tree.root.children.length > 0,
-            onClearAll: handleAdvancedFilterClear,
+            onClearAll: () => {
+              clearIdsFilter()
+              handleAdvancedFilterClear()
+            },
             onRemoveLast: () => filterPanel.dispatch({ type: 'removeLast' }),
           }}
           emptyState={(

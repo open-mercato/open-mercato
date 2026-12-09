@@ -7,6 +7,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 110,
     },
   ],
+  'data-table:customers.people.list:toolbar': [
+    {
+      widgetId: 'channel_ms365.injection.contacts-import-button',
+      priority: 60,
+    },
+  ],
 }
 
 export default injectionTable

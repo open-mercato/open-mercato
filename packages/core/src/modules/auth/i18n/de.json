@@ -131,6 +131,7 @@
   "auth.acl.features.channel_imap.configure": "Configure IMAP channel defaults",
   "auth.acl.features.channel_imap.view": "View IMAP channel configuration",
   "auth.acl.features.channel_ms365.configure": "Microsoft 365 OAuth-Standardeinstellungen konfigurieren",
+  "auth.acl.features.channel_ms365.contacts.import": "Kontakte aus Microsoft 365 importieren",
   "auth.acl.features.channel_ms365.view": "Microsoft 365-Kanalkonfiguration anzeigen",
   "auth.acl.features.channel_resend.configure": "Configure Resend channel defaults",
   "auth.acl.features.channel_resend.view": "View Resend channel configuration",
