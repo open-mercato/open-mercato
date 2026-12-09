@@ -1,5 +1,11 @@
 import { z } from 'zod'
 import { MAX_DASHBOARD_PRESETS } from '../lib/layoutState'
+import {
+  MAX_BLOCK_FILTERS,
+  MAX_PERSONAL_VIEW_FILTER_SETS,
+  MAX_STORED_FILTER_VALUES,
+  MAX_VIEW_FILTERS,
+} from '@open-mercato/shared/modules/dashboard/blockQuery'
 
 export const MAX_DASHBOARD_LAYOUT_ITEMS = 100
 export const MAX_DASHBOARD_WIDGET_ASSIGNMENTS = 200
@@ -45,6 +51,33 @@ function isoDateToUtcMs(value: string): number | null {
   return date.getTime()
 }
 
+const dashboardFilterValueSchema = z.union([z.string().max(200), z.number().finite(), z.boolean()])
+
+const dashboardDeclaredFilterShape = {
+  operator: z.enum(['in', 'not_in']),
+  values: z.array(dashboardFilterValueSchema).max(MAX_STORED_FILTER_VALUES),
+  includeEmpty: z.boolean().optional(),
+}
+
+export const dashboardBlockFilterSchema = z.object({
+  filterId: z.string().min(1).max(120),
+  ...dashboardDeclaredFilterShape,
+})
+
+export const dashboardViewFilterSchema = z.object({
+  dimension: z.string().min(1).max(120),
+  ...dashboardDeclaredFilterShape,
+})
+
+const dashboardViewFiltersSchema = z.array(dashboardViewFilterSchema).max(MAX_VIEW_FILTERS)
+
+export const dashboardBlockQuerySchema = z.object({
+  entityType: z.string().min(1).max(120),
+  filters: z.array(dashboardBlockFilterSchema).max(MAX_BLOCK_FILTERS).optional(),
+  dateField: z.string().min(1).max(120).optional(),
+  sort: z.object({ by: z.enum(['value', 'label']), direction: z.enum(['asc', 'desc']) }).optional(),
+})
+
 export const dashboardLayoutItemSchema = z.object({
   id: z.string().uuid(),
   widgetId: dashboardWidgetIdSchema,
@@ -54,6 +87,7 @@ export const dashboardLayoutItemSchema = z.object({
   height: dashboardWidgetHeightSchema.optional(),
   accent: dashboardWidgetAccentSchema.optional(),
   settings: z.unknown().optional(),
+  query: dashboardBlockQuerySchema.optional(),
 })
 
 export const dashboardLayoutPreferencesSchema = z.object({
@@ -79,6 +113,13 @@ export const dashboardLayoutPreferencesSchema = z.object({
       if (from !== null && to !== null && from > to) {
         ctx.addIssue({ code: 'custom', path: ['from'], message: 'Custom date range start must be before end' })
       }
+    })
+    .optional(),
+  filters: dashboardViewFiltersSchema.optional(),
+  viewFilters: z
+    .record(z.string().min(1).max(120), dashboardViewFiltersSchema)
+    .refine((sets) => Object.keys(sets).length <= MAX_PERSONAL_VIEW_FILTER_SETS, {
+      message: 'Too many personal view filter sets',
     })
     .optional(),
 })
@@ -124,6 +165,7 @@ export const dashboardViewShareUpdateSchema = z.object({
   presetId: z.string().min(1).max(120),
   userIds: z.array(z.string().uuid()).max(MAX_DASHBOARD_VIEW_SHARE_USERS).default([]),
   roleIds: z.array(z.string().uuid()).max(MAX_DASHBOARD_VIEW_SHARE_ROLES).default([]),
+  everyone: z.boolean().default(false),
   isDefault: z.boolean().default(false),
 })
 

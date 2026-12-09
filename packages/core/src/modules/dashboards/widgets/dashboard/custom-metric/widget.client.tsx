@@ -3,13 +3,16 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { parseBucketDate } from '../../../lib/bucketDate'
 import { formatGroupValueLabel } from '../../../lib/groupValueLabel'
 import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { BarChart, KpiCard, LineChart, PieChart, TileHeader, TopNTable, type TopNTableColumn } from '@open-mercato/ui/backend/charts'
 import { MetricIcon } from '../../../lib/metricIcon'
 import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
+import { fillTimeSeriesGaps } from '../../../lib/seriesGaps'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
-import { DEFAULT_SETTINGS, hydrateSettings, type CustomMetricSettings } from './config'
+import { DEFAULT_SETTINGS, hydrateSettings, isBlockVisualization, type CustomMetricSettings } from './config'
+import { BreakdownBlock, FunnelBlock, LeaderBlock, StatusStripBlock, TargetBlock } from '../generated-view/blocks'
 import { buildRequest, findField, normalizeSettings, useCustomMetricCatalog } from './lib'
 import type { DateGranularity } from '../../../lib/aggregations'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
@@ -33,17 +36,17 @@ function formatGroupLabel(value: unknown, fallback: string): string {
 function formatDateGroup(value: unknown, granularity: DateGranularity | null, locale?: string): string {
   const raw = formatGroupLabel(value, '')
   if (!raw) return ''
-  const date = new Date(raw)
-  if (Number.isNaN(date.getTime())) return raw
+  const date = parseBucketDate(value)
+  if (!date) return raw
   switch (granularity) {
     case 'month':
-      return date.toLocaleDateString(locale, { month: 'short', year: 'numeric' })
+      return date.toLocaleDateString(locale, { timeZone: 'UTC', month: 'short', year: 'numeric' })
     case 'quarter':
-      return `Q${Math.floor(date.getMonth() / 3) + 1} ${date.getFullYear()}`
+      return `Q${Math.floor(date.getUTCMonth() / 3) + 1} ${date.getUTCFullYear()}`
     case 'year':
-      return date.toLocaleDateString(locale, { year: 'numeric' })
+      return date.toLocaleDateString(locale, { timeZone: 'UTC', year: 'numeric' })
     default:
-      return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+      return date.toLocaleDateString(locale, { timeZone: 'UTC', month: 'short', day: 'numeric' })
   }
 }
 
@@ -75,7 +78,8 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
   const loadError = t('dashboards.widgets.customMetric.errors.loadCatalog')
 
   const refresh = React.useCallback(async () => {
-    if (!request || mode !== 'view') return
+    // Block forms load their own data through the shared block hook.
+    if (!request || mode !== 'view' || isBlockVisualization(normalized.visualization)) return
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
@@ -87,7 +91,7 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [fetchWidgetData, loadError, mode, onRefreshStateChange, request])
+  }, [fetchWidgetData, loadError, mode, normalized.visualization, onRefreshStateChange, request])
 
   React.useEffect(() => {
     if (mode === 'view') refresh().catch(() => {})
@@ -99,16 +103,33 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
     return <EmptyState size="sm" title={t('dashboards.widgets.customMetric.title')} description={t('dashboards.widgets.customMetric.description')} />
   }
 
+  if (isBlockVisualization(normalized.visualization)) {
+    const block = { title: displayTitle, settings: normalized, context, refreshToken }
+    switch (normalized.visualization) {
+      case 'funnel': return <FunnelBlock {...block} />
+      case 'leader': return <LeaderBlock {...block} />
+      case 'statusStrip': return <StatusStripBlock {...block} />
+      case 'target':
+        return normalized.target
+          ? <TargetBlock {...block} target={normalized.target} />
+          : <EmptyState size="sm" title={displayTitle} description={t('dashboards.widgets.customMetric.targetMissing')} />
+      default: return <BreakdownBlock {...block} />
+    }
+  }
+
   const currency = normalized.aggregate !== 'count' ? data?.metadata?.currency ?? null : null
   const formatNumber = currency
     ? (value: number) => (normalized.aggregate === 'avg' ? formatCurrencyWithDecimals(value, { currency, locale }) : formatCurrency(value, { currency, locale }))
     : createNumberFormatter(locale)
+  const formatAxis = (value: number) => new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
   const unknownLabel = t('dashboards.analytics.labels.unknown')
   const groupLabel = selectedGroup?.label ?? t('dashboards.widgets.customMetric.settings.groupBy')
   const valueLabel = selectedMetric?.label ?? t('dashboards.analytics.labels.value')
   const groupedRows = data?.data ?? []
-  const chartRows: ChartRow[] = groupedRows.map((item) => ({
-    group: selectedGroup?.kind === 'timestamp' ? formatDateGroup(item.groupKey, normalized.granularity, locale) : formatGroupValueLabel(item.groupLabel ?? item.groupKey, t, unknownLabel),
+  // A trend has a point for every day of the period, also the quiet ones; see `fillTimeSeriesGaps`.
+  const seriesRows = selectedGroup?.kind === 'timestamp' ? fillTimeSeriesGaps(groupedRows, request) ?? groupedRows : groupedRows
+  const chartRows: ChartRow[] = seriesRows.map((item) => ({
+    group: selectedGroup?.kind === 'timestamp' ? formatDateGroup(item.groupKey, normalized.granularity, locale) : formatGroupValueLabel(('groupLabel' in item ? item.groupLabel : null) ?? item.groupKey, t, unknownLabel),
     [VALUE_KEY]: item.value ?? 0,
   }))
   const tableRows: TableRow[] = groupedRows.map((item, index) => ({
@@ -132,9 +153,9 @@ const CustomMetricWidgetClient: React.FC<DashboardWidgetComponentProps<CustomMet
   }
   const emptyMessage = t('dashboards.widgets.customMetric.description')
   const body = normalized.visualization === 'line'
-    ? <LineChart bare data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
+    ? <LineChart bare data={chartRows} index="group" categories={[VALUE_KEY]} categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} axisValueFormatter={formatAxis} emptyMessage={emptyMessage} />
     : normalized.visualization === 'bar'
-      ? <BarChart data={chartRows} index="group" categories={[VALUE_KEY]} highlight="last" categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
+      ? <BarChart data={chartRows} index="group" categories={[VALUE_KEY]} highlight="last" categoryLabels={{ [VALUE_KEY]: valueLabel }} loading={loading} error={error} colors={['indigo']} valueFormatter={formatNumber} axisValueFormatter={formatAxis} emptyMessage={emptyMessage} />
       : normalized.visualization === 'donut'
         ? <PieChart data={tableRows.map((row) => ({ name: row.label, value: row.value }))} loading={loading} error={error} variant="donut" colors={['indigo', 'teal', 'orange', 'cyan', 'rose']} valueFormatter={formatNumber} emptyMessage={emptyMessage} />
         : <TopNTable bare data={tableRows} columns={tableColumns} loading={loading} error={error} emptyMessage={emptyMessage} />

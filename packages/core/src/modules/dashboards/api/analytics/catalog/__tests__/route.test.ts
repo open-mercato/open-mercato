@@ -168,4 +168,50 @@ describe('dashboards analytics catalog route', () => {
     expect(requestedKeys).toContain('dashboards.catalog.fields.id')
     expect(requestedKeys).toContain('dashboards.catalog.fields.demo:orders.id')
   })
+
+  test('lists declared dates and filter fields with translated labels', async () => {
+    const registry = createAnalyticsRegistry([
+      {
+        entities: [
+          {
+            ...analyticsConfig.entities[0],
+            fieldMappings: {
+              ...analyticsConfig.entities[0].fieldMappings,
+              ownerUserId: { dbColumn: 'owner_user_id', type: 'uuid' },
+              closedAt: { dbColumn: 'closed_at', type: 'timestamp' },
+            },
+            dateFields: [
+              { field: 'createdAt', labelKey: 'demo.dates.createdAt', labelFallback: 'Created date' },
+              { field: 'closedAt', labelKey: 'demo.dates.closedAt', labelFallback: 'Closed date' },
+            ],
+            filterFields: [
+              { id: 'owner', field: 'ownerUserId', kind: 'user', dimension: 'owner', labelKey: 'demo.filters.owner', labelFallback: 'Owner' },
+              { id: 'status', field: 'status', kind: 'option', labelKey: 'demo.filters.status', labelFallback: 'Order status' },
+              { id: 'payload', field: 'payload', kind: 'option', labelKey: 'demo.filters.payload', labelFallback: 'Payload' },
+            ],
+          },
+          analyticsConfig.entities[1],
+        ],
+      },
+    ])
+
+    const response = await buildAnalyticsCatalogResponse(
+      registry,
+      async () => true,
+      (key, fallback) => (key === 'demo.filters.owner' ? 'Opiekun' : fallback ?? key),
+    )
+    const orders = response.entities.find((entity) => entity.entityType === 'demo:orders')
+    const events = response.entities.find((entity) => entity.entityType === 'secret:events')
+
+    expect(orders?.dateFields).toEqual([
+      { field: 'createdAt', label: 'Created date', isDefault: true },
+      { field: 'closedAt', label: 'Closed date', isDefault: false },
+    ])
+    expect(orders?.filterFields).toEqual([
+      { id: 'owner', kind: 'user', label: 'Opiekun', dimension: 'owner', shared: true, via: false },
+      { id: 'status', kind: 'option', label: 'Order status', dimension: 'demo:orders.status', shared: false, via: false },
+    ])
+    expect(events?.dateFields).toEqual([{ field: 'createdAt', label: 'Date', isDefault: true }])
+    expect(events?.filterFields).toEqual([])
+  })
 })

@@ -15,6 +15,11 @@ export const CUSTOM_METRIC_WIDGET_ID = 'dashboards.analytics.customMetric'
 export const SECTION_HEADER_WIDGET_ID = 'dashboards.layout.sectionHeader'
 
 /** The part of a widget the composer may see: identity, purpose and composition hints. */
+/** Demo widgets of the example module are scaffolding for developers; they never belong in a composed view. */
+export function isComposableWidgetId(id: string): boolean {
+  return !id.startsWith('example.')
+}
+
 export type ComposerWidget = {
   id: string
   title: string

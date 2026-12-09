@@ -25,6 +25,7 @@ import {
   validateComposition,
   type ComposeRepairNote,
   type SettingsSanitizer,
+  isComposableWidgetId,
 } from '../../lib/compose'
 
 const logger = createLogger('dashboards').child({ component: 'compose-api' })
@@ -146,7 +147,7 @@ export async function POST(req: Request) {
   ))
   const { locale, translate } = await resolveTranslations()
   const composerWidgets = widgets
-    .filter((widget) => allowedIds.has(widget.metadata.id) && !HOST_ONLY_WIDGETS.has(widget.metadata.id))
+    .filter((widget) => allowedIds.has(widget.metadata.id) && !HOST_ONLY_WIDGETS.has(widget.metadata.id) && isComposableWidgetId(widget.metadata.id))
     .map((widget) => toComposerWidget(widget.metadata, translate))
 
   const analyticsCatalog = await buildAnalyticsCatalogResponse(

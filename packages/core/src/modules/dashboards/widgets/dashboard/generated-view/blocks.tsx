@@ -6,7 +6,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { BarChart3, CheckCircle2, CircleDot, Clock, Filter, HelpCircle, Minus, Target, TrendingDown, TrendingUp, Trophy, XCircle, type LucideIcon } from 'lucide-react'
-import { TileHeader } from '@open-mercato/ui/backend/charts'
+import { BreakdownList, TileHeader } from '@open-mercato/ui/backend/charts'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
@@ -14,6 +14,7 @@ import type { CustomMetricSettings } from '../custom-metric/config'
 import { buildRequest, findField, normalizeSettings, useCustomMetricCatalog } from '../custom-metric/lib'
 import type { WidgetDataResponse } from '../../../services/widgetDataService'
 import type { DateGranularity } from '../../../lib/aggregations'
+import { parseBucketDate } from '../../../lib/bucketDate'
 import { formatGroupValueLabel } from '../../../lib/groupValueLabel'
 import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
 
@@ -38,14 +39,14 @@ function formatPercent(value: number, locale?: string): string {
 }
 
 function formatDateGroup(value: unknown, granularity: DateGranularity | null, locale?: string): string {
-  const date = typeof value === 'string' || value instanceof Date ? new Date(value) : null
-  if (!date || Number.isNaN(date.getTime())) return String(value ?? '')
+  const date = parseBucketDate(value)
+  if (!date) return String(value ?? '')
   const options: Intl.DateTimeFormatOptions = granularity === 'year'
     ? { year: 'numeric' }
     : granularity === 'month' || granularity === 'quarter'
       ? { month: 'short', year: 'numeric' }
       : { day: 'numeric', month: 'short' }
-  return new Intl.DateTimeFormat(locale, options).format(date)
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(date)
 }
 
 /** Raw status keys (snake_case, no resolved label) read as words; resolved labels pass through untouched. */
@@ -328,7 +329,7 @@ export function LeaderBlock({ title, settings, context, refreshToken }: QueryBlo
             </div>
           ) : null}
         </div>
-      ) : null}
+      ) : <p className="text-base text-muted-foreground">{t('dashboards.widgets.blocks.noData')}</p>}
     </BlockFrame>
   )
 }
@@ -336,25 +337,9 @@ export function LeaderBlock({ title, settings, context, refreshToken }: QueryBlo
 export function BreakdownBlock({ title, settings, context, refreshToken }: QueryBlockProps) {
   const locale = useLocale()
   const state = useQueryBlockData(settings, context, refreshToken)
-  const sorted = React.useMemo(() => [...state.rows].sort((left, right) => right.value - left.value), [state.rows])
-  const total = sorted.reduce((sum, row) => sum + row.value, 0)
-  const max = sorted[0]?.value ?? 0
   return (
     <BlockFrame title={title} icon={<BarChart3 />} state={state}>
-      <ul className="space-y-2">
-        {sorted.map((row, index) => (
-          <li key={row.key || index} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
-            <span className="truncate text-base text-foreground" title={row.label}>{row.label}</span>
-            <span className="text-base tabular-nums text-foreground">
-              {state.format(row.value)}
-              {total > 0 ? <span className="ml-2 text-xs text-muted-foreground">{formatPercent(row.value / total, locale)}</span> : null}
-            </span>
-            <div className="col-span-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-chart-1" style={{ width: `${max > 0 ? Math.max(2, Math.round((row.value / max) * 100)) : 0}%` }} />
-            </div>
-          </li>
-        ))}
-      </ul>
+      <BreakdownList rows={state.rows} formatValue={state.format} locale={locale} />
     </BlockFrame>
   )
 }

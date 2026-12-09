@@ -4,10 +4,12 @@ import * as React from 'react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { ArrowDown, ArrowUp, Minus } from 'lucide-react'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { Sparkline, type SparklineBand } from './Sparkline'
 import { TileHeader } from './TileHeader'
+import { MetricDelta } from './MetricDelta'
+import { SignalBadge, type SignalKind } from './SignalBadge'
 
 export type KpiTrend = {
   value: number
@@ -17,6 +19,8 @@ export type KpiTrend = {
 export type KpiSignal = {
   variant: StatusBadgeVariant
   label: string
+  /** Drives the badge icon; omit for a routine signal. */
+  kind?: SignalKind
   description?: string
   band?: SparklineBand
   completeCount?: number
@@ -103,12 +107,6 @@ function BadgeDelta({ direction, value, unit = '%', className = '', title }: Bad
 
 export const DeltaBadge = BadgeDelta
 
-const DELTA_TEXT_CLASS: Record<KpiTrend['direction'], string> = {
-  up: 'text-status-success-text',
-  down: 'text-status-error-text',
-  unchanged: 'text-muted-foreground',
-}
-
 export function KpiCard({
   title,
   icon,
@@ -131,11 +129,12 @@ export function KpiCard({
   signal,
   axisLabels,
 }: KpiCardProps) {
-  const wrapperClass = className
+  const minimal = appearance === 'minimal'
+  // Default tiles are self-contained cards (CRM KPI bars, form analytics); minimal tiles sit inside a host card.
+  const wrapperClass = !minimal && title ? cn('rounded-lg border bg-card p-4', className) : className
   const sparklineValues = Array.isArray(trend) ? trend : undefined
   const deltaTrend = delta ?? (Array.isArray(trend) ? undefined : trend)
 
-  const minimal = appearance === 'minimal'
   const iconBadge = icon ? (
     <span
       className="flex size-10 flex-none items-center justify-center rounded-full bg-muted text-muted-foreground"
@@ -205,20 +204,13 @@ export function KpiCard({
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
             {visibleSignal ? (
               <SimpleTooltip content={visibleSignal.description ?? visibleSignal.label}>
-                <span data-slot="kpi-signal" tabIndex={0} className="inline-flex rounded-full"><StatusBadge variant={visibleSignal.variant}>{visibleSignal.label}</StatusBadge></span>
+                <span data-slot="kpi-signal" tabIndex={0} className="inline-flex rounded-full"><SignalBadge variant={visibleSignal.variant} label={visibleSignal.label} kind={visibleSignal.kind} /></span>
               </SimpleTooltip>
             ) : null}
-            {deltaTrend || comparisonLabel ? (
-              <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                {deltaTrend ? (
-                  <span className={cn('inline-flex items-center gap-0.5 tabular-nums', DELTA_TEXT_CLASS[deltaTrend.direction])}>
-                    {deltaTrend.direction === 'up' ? <ArrowUp className="size-3.5" aria-hidden="true" /> : deltaTrend.direction === 'down' ? <ArrowDown className="size-3.5" aria-hidden="true" /> : null}
-                    {deltaTrend.direction === 'up' ? '+' : deltaTrend.direction === 'down' ? '-' : ''}{formatPercentageChange(deltaTrend.value)}
-                  </span>
-                ) : null}
-                {comparisonLabel}
-              </span>
-            ) : null}
+            <MetricDelta
+              deltaPct={deltaTrend ? (deltaTrend.direction === 'down' ? -1 : deltaTrend.direction === 'up' ? 1 : 0) * Math.abs(deltaTrend.value) / 100 : null}
+              label={comparisonLabel}
+            />
           </div>
         ) : null
       ) : signal ? (
@@ -226,12 +218,12 @@ export function KpiCard({
           {signal.description ? (
             <SimpleTooltip content={signal.description}>
               <span data-slot="kpi-signal" tabIndex={0} className="inline-flex rounded-full">
-                <StatusBadge variant={signal.variant} dot>{signal.label}</StatusBadge>
+                <SignalBadge variant={signal.variant} label={signal.label} kind={signal.kind} />
               </span>
             </SimpleTooltip>
           ) : (
             <span data-slot="kpi-signal" className="inline-flex">
-              <StatusBadge variant={signal.variant} dot>{signal.label}</StatusBadge>
+              <SignalBadge variant={signal.variant} label={signal.label} kind={signal.kind} />
             </span>
           )}
           {(deltaTrend || comparisonLabel) && (

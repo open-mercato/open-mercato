@@ -3,13 +3,14 @@ import { type DateRangePreset, isValidDateRangePreset } from '@open-mercato/ui/b
 export type OrdersByStatusSettings = {
   dateRangeMode: 'global' | 'custom'
   dateRange: DateRangePreset
-  variant: 'pie' | 'donut'
+  /** `bars` lists the statuses as rows with a bar; `donut` and `pie` keep the round chart. */
+  variant: 'bars' | 'pie' | 'donut'
 }
 
 export const DEFAULT_SETTINGS: OrdersByStatusSettings = {
   dateRangeMode: 'global',
   dateRange: 'this_month',
-  variant: 'donut',
+  variant: 'bars',
 }
 
 export function hydrateSettings(raw: unknown): OrdersByStatusSettings {
@@ -18,6 +19,6 @@ export function hydrateSettings(raw: unknown): OrdersByStatusSettings {
   return {
     dateRangeMode: obj.dateRangeMode === 'custom' ? 'custom' : 'global',
     dateRange: isValidDateRangePreset(obj.dateRange) ? obj.dateRange : DEFAULT_SETTINGS.dateRange,
-    variant: obj.variant === 'pie' || obj.variant === 'donut' ? obj.variant : DEFAULT_SETTINGS.variant,
+    variant: obj.variant === 'pie' || obj.variant === 'donut' || obj.variant === 'bars' ? obj.variant : DEFAULT_SETTINGS.variant,
   }
 }

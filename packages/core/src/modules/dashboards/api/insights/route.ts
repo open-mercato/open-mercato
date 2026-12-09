@@ -6,6 +6,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveOptionalBaseCurrencyResolver } from '../../lib/optionalBaseCurrency'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
@@ -113,14 +115,6 @@ function isoDateToUtcMs(value: string): number | null {
   return date.getTime()
 }
 
-function resolveOrganizationIds(scope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>, authOrgId?: string | null): string[] | undefined {
-  if (scope?.selectedId) return [scope.selectedId]
-  if (Array.isArray(scope?.filterIds) && scope.filterIds.length > 0) return scope.filterIds
-  if (scope?.allowedIds === null) return undefined
-  if (authOrgId) return [authOrgId]
-  return undefined
-}
-
 function buildInsightsScope(tenantId: string, organizationIds: string[] | undefined): InsightsScope {
   return {
     tenantId,
@@ -158,9 +152,12 @@ export async function GET(req: Request) {
   })
 
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationIds = resolveOrganizationIds(orgScope, auth.orgId)
+  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
+  if (organizationIds?.length === 0) {
+    return NextResponse.json({ metrics: [], findings: [], digest: null, aiAvailable: false, cached: false })
+  }
   const cache = container.resolve<CacheStrategy>('cache')
-  const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache)
+  const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache, resolveOptionalBaseCurrencyResolver(container))
   const { locale, translate } = await resolveTranslations()
 
   try {
@@ -173,7 +170,7 @@ export async function GET(req: Request) {
           if (features.length === 0) return Promise.resolve(true)
           return rbacService.userHasAllFeatures(String(auth.sub ?? ''), features, {
             tenantId,
-            organizationId: auth.orgId ?? null,
+            organizationId: rbacOrganizationId,
           })
         },
         cache,

@@ -2,8 +2,9 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ChevronRight } from 'lucide-react'
+import { ArrowRight, ChevronRight } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 
 export type WidgetListRowTimestamp = {
   date: string
@@ -30,6 +31,8 @@ export type WidgetListRowProps = {
   /** Small marker rendered beside the title, e.g. a "New" Tag; kept outside the truncated span. */
   titleBadge?: React.ReactNode
   subtitle?: React.ReactNode
+  /** Main figure of the row, e.g. an amount; shown right-aligned above the timestamp. */
+  value?: React.ReactNode
   timestamp?: WidgetListRowTimestamp | null
   timestampFallback?: string
   /** Extra line under the time, e.g. a relative "za 2 dni" label. */
@@ -46,6 +49,7 @@ export function WidgetListRow({
   title,
   titleBadge,
   subtitle,
+  value,
   timestamp,
   timestampFallback,
   timeSecondary,
@@ -57,16 +61,17 @@ export function WidgetListRow({
       {leading ? <span className="flex-none">{leading}</span> : null}
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 truncate text-sm font-medium text-foreground">{title}</span>
+          <span className="min-w-0 truncate text-sm text-foreground">{title}</span>
           {titleBadge ? <span className="flex-none">{titleBadge}</span> : null}
         </span>
         {subtitle ? <span className="mt-0.5 block truncate text-xs text-muted-foreground">{subtitle}</span> : null}
       </span>
       <span className="flex flex-none items-center gap-2">
         <span className="text-right">
+          {value ? <span className="block text-sm tabular-nums text-foreground">{value}</span> : null}
           {timestamp ? (
             <>
-              <span className="block text-xs font-medium tabular-nums text-foreground">{timestamp.date}</span>
+              <span className={cn('block text-xs tabular-nums', value ? 'text-muted-foreground' : 'text-foreground')}>{timestamp.date}</span>
               <span className="block tabular-nums text-xs text-muted-foreground">{timestamp.time}</span>
             </>
           ) : timestampFallback ? (
@@ -77,7 +82,7 @@ export function WidgetListRow({
         {trailingAccessory}
         {href ? (
           <ChevronRight
-            className="size-4 flex-none text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+            className="size-4 flex-none text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
             aria-hidden="true"
           />
         ) : null}
@@ -98,5 +103,22 @@ export function WidgetListRow({
       )}
       {footer ? <div className="px-2 pb-2 text-xs">{footer}</div> : null}
     </li>
+  )
+}
+
+export type WidgetSeeAllLinkProps = {
+  href: string
+  label: string
+}
+
+/** Link under a widget list that opens the full list page of those records. */
+export function WidgetSeeAllLink({ href, label }: WidgetSeeAllLinkProps) {
+  return (
+    <LinkButton asChild size="sm">
+      <Link href={href}>
+        {label}
+        <ArrowRight aria-hidden="true" />
+      </Link>
+    </LinkButton>
   )
 }

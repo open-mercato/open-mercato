@@ -1,3 +1,4 @@
+import { parseBucketDate } from './bucketDate'
 import type { DateGranularity } from '@open-mercato/shared/modules/analytics'
 import { analyzeProcessBehavior, type ProcessBehaviorResult } from '@open-mercato/shared/lib/analytics/processBehavior'
 import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
@@ -92,9 +93,8 @@ export function buildSeriesBuckets(
 ): KpiSeriesBuckets {
   const byBucket = new Map<string, number>()
   for (const item of response.data) {
-    if (item.groupKey === null || item.groupKey === undefined) continue
-    const date = new Date(String(item.groupKey))
-    if (Number.isNaN(date.getTime())) continue
+    const date = parseBucketDate(item.groupKey)
+    if (!date) continue
     const key = toIsoDay(startOfBucket(date, window.granularity))
     byBucket.set(key, (byBucket.get(key) ?? 0) + (item.value ?? 0))
   }
@@ -133,9 +133,10 @@ export function toKpiSignal(
     return undefined
   }
   const band = { lower: result.lower, upper: result.upper, centre: result.centre }
+  // The tooltip states the measured limits only; the badge label already names what was found.
   const limits = t(
     'dashboards.analytics.signal.limits',
-    'Typical range {lower} - {upper} (average {centre}), from {count} complete periods.',
+    'Typical range {lower} – {upper}, average {centre}, from {count} complete periods',
     { lower: formatValue(result.lower), upper: formatValue(result.upper), centre: formatValue(result.centre), count: buckets.completeCount },
   )
   const highlightIndexes = Array.from(new Set([...result.outsideIndexes, ...result.signalIndexes])).sort((left, right) => left - right)
@@ -145,7 +146,7 @@ export function toKpiSignal(
       ...base,
       variant: 'neutral',
       label: t('dashboards.analytics.signal.routine', 'Within normal range'),
-      description: `${t('dashboards.analytics.signal.routineHint', 'Changes in this window are routine variation, not a trend.')} ${limits}`,
+      description: limits,
     }
   }
   const up = result.direction === 'up'
@@ -153,21 +154,21 @@ export function toKpiSignal(
     return {
       ...base,
       variant: up ? 'success' : 'warning',
+      kind: up ? 'shift-up' : 'shift-down',
       label: up
         ? t('dashboards.analytics.signal.shiftUp', 'Sustained rise')
         : t('dashboards.analytics.signal.shiftDown', 'Sustained drop'),
-      description: `${t('dashboards.analytics.signal.shiftHint', 'Eight or more periods in a row on the same side of the average.')} ${limits}`,
+      description: limits,
     }
   }
   return {
     ...base,
     variant: up ? 'success' : 'error',
+    kind: up ? 'spike-up' : 'spike-down',
     label: up
       ? t('dashboards.analytics.signal.spikeUp', 'Unusual high')
       : t('dashboards.analytics.signal.spikeDown', 'Unusual low'),
-    description: `${result.rule === 'near-limit'
-      ? t('dashboards.analytics.signal.nearLimitHint', 'Three of the last four periods sit close to the edge of the typical range.')
-      : t('dashboards.analytics.signal.outsideHint', 'At least one period falls outside the typical range.')} ${limits}`,
+    description: limits,
   }
 }
 

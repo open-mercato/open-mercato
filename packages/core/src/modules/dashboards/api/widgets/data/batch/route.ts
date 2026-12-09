@@ -13,7 +13,8 @@ import {
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
 } from '../../../../services/widgetDataService'
-import { runWidgetDataBatch } from '../../../../lib/widgetDataBatch'
+import { runWidgetDataBatch, type WidgetDataBatchPreparation } from '../../../../lib/widgetDataBatch'
+import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
@@ -28,6 +29,7 @@ export const metadata = {
 }
 
 const MAX_BATCH_SIZE = 50
+const WIDGET_DATA_ROUTE_PATH = 'dashboards/widgets/data'
 
 const widgetDataBatchRequestSchema = z.object({
   requests: z
@@ -116,6 +118,38 @@ export async function POST(req: Request) {
     ) => Promise<boolean>
   }>('rbacService')
 
+  const userFeatures = Array.isArray(auth.features)
+    ? auth.features.filter((value): value is string => typeof value === 'string')
+    : []
+  const headers: Record<string, string> = {}
+  req.headers.forEach((value, key) => {
+    headers[key] = value
+  })
+
+  const prepareRequest = async (request: WidgetDataRequest): Promise<WidgetDataBatchPreparation> => {
+    const intercepted = await runApiInterceptorsBefore({
+      routePath: WIDGET_DATA_ROUTE_PATH,
+      method: 'POST',
+      request: { method: 'POST', url: req.url, headers, body: request as unknown as Record<string, unknown> },
+      context: {
+        em,
+        container,
+        userId: auth.sub ?? '',
+        tenantId,
+        organizationId: rbacOrganizationId ?? '',
+        userFeatures,
+      },
+    })
+    if (!intercepted.ok) {
+      const message = intercepted.body?.error
+      return { ok: false, error: typeof message === 'string' && message.length > 0 ? message : 'Forbidden' }
+    }
+    if (!intercepted.request.body) return { ok: true, request }
+    const rewritten = widgetDataRequestSchema.safeParse(intercepted.request.body)
+    if (!rewritten.success) return { ok: false, error: 'Invalid request payload' }
+    return { ok: true, request: rewritten.data as WidgetDataRequest }
+  }
+
   try {
     const results = await runWidgetDataBatch(parsed.data.requests as Array<{ id: string; request: WidgetDataRequest }>, {
       getRequiredFeatures: (entityType) => analyticsRegistry.getRequiredFeatures(entityType),
@@ -127,6 +161,7 @@ export async function POST(req: Request) {
         })
       },
       fetchOne: (request) => service.fetchWidgetData(request),
+      prepareRequest,
       describeError: (error) =>
         error instanceof WidgetDataValidationError
         || error instanceof WidgetDataScanLimitError
@@ -147,7 +182,7 @@ export async function POST(req: Request) {
 const widgetDataBatchPostDoc: OpenApiMethodDoc = {
   summary: 'Fetch aggregated data for multiple dashboard widgets in one request',
   description:
-    'Resolves a batch of widget data requests with a single authentication, RBAC, organization-scope, and database-context setup. Each request is keyed by an opaque widget id and resolved independently, so a failure in one widget does not fail the batch.',
+    'Resolves a batch of widget data requests with a single authentication, RBAC, organization-scope, and database-context setup. Each request is keyed by an opaque widget id and resolved independently, so a failure in one widget does not fail the batch. Every request passes the API interceptors registered on the single widget-data route, so row narrowing declared by other modules applies here as well; a request an interceptor refuses is returned as that entry error.',
   tags: [dashboardsTag],
   requestBody: {
     contentType: 'application/json',

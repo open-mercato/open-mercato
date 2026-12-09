@@ -33,6 +33,15 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         customerEntityId: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
         channelId: { table: 'sales_channels', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'placedAt', labelKey: 'sales.analytics.dates.orderDate', labelFallback: 'Order date' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.orderStatus', labelFallback: 'Order status' },
+        { id: 'fulfillmentStatus', field: 'fulfillmentStatus', kind: 'option', labelKey: 'sales.analytics.filters.fulfillmentStatus', labelFallback: 'Fulfillment status' },
+        { id: 'paymentStatus', field: 'paymentStatus', kind: 'option', labelKey: 'sales.analytics.filters.paymentStatus', labelFallback: 'Payment status' },
+        { id: 'channel', field: 'channelId', kind: 'reference', dimension: 'salesChannel', labelKey: 'sales.analytics.filters.channel', labelFallback: 'Sales channel' },
+      ],
     },
     {
       entityId: 'sales:order_lines',
@@ -59,6 +68,12 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         productId: { table: 'catalog_products', idColumn: 'id', labelColumn: 'title' },
         productVariantId: { table: 'catalog_product_variants', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'sales.analytics.dates.createdAt', labelFallback: 'Created date' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.lineStatus', labelFallback: 'Line status' },
+      ],
     },
     {
       entityId: 'sales:quotes',
@@ -94,6 +109,14 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         customerEntityId: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
         channelId: { table: 'sales_channels', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'sales.analytics.dates.createdAt', labelFallback: 'Created date' },
+        { field: 'validUntil', labelKey: 'sales.analytics.dates.validUntil', labelFallback: 'Valid until' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.quoteStatus', labelFallback: 'Quote status' },
+        { id: 'channel', field: 'channelId', kind: 'reference', dimension: 'salesChannel', labelKey: 'sales.analytics.filters.channel', labelFallback: 'Sales channel' },
+      ],
     },
   ],
   attention: [

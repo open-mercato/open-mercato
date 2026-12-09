@@ -11,10 +11,17 @@ import { DashboardHeader } from '../v2/DashboardHeader'
 import { DashboardToolbar } from '../v2/DashboardToolbar'
 import { DashboardScreenV2, reorderLayoutItems } from '../v2/DashboardScreenV2'
 import { sizeToSpanClass } from '../v2/GridLayout'
+import { dismissRecordConflict, getRecordConflictForTest } from '../../conflicts'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
+
+const mockScopedHeaders: Array<Record<string, string>> = []
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
+  withScopedApiRequestHeaders: async (headers: Record<string, string>, run: () => Promise<unknown>) => {
+    mockScopedHeaders.push(headers)
+    return run()
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -70,6 +77,7 @@ const dict = {
   'dashboard.v2.toolbar.editLayout': 'Edit layout',
   'dashboard.v2.views.setDefault': 'Open by default',
   'dashboard.v2.views.isDefault': 'Opens by default',
+  'dashboard.v2.views.unsetDefault': 'Stop opening by default',
   'dashboard.v2.views.label': 'Views',
   'dashboard.v2.views.add': 'New view',
 }
@@ -189,6 +197,69 @@ describe('DashboardScreenV2', () => {
     expect(screen.queryByText('Draft')).not.toBeInTheDocument()
   })
 
+  it('sends the loaded layout version with a save and shows the conflict bar when another tab saved first', async () => {
+    mockScopedHeaders.length = 0
+    dismissRecordConflict()
+    ;(apiCall as jest.Mock).mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return { ok: false, status: 409, result: { error: 'record_modified', code: 'optimistic_lock_conflict', currentUpdatedAt: '2026-11-10T10:00:00.000Z', expectedUpdatedAt: '2026-11-10T09:00:00.000Z' } }
+      }
+      return { ok: true, status: 200, result: { ...layoutResponse, updatedAt: '2026-11-10T09:00:00.000Z' } }
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => null })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Widget actions' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove widget' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(getRecordConflictForTest()).not.toBeNull()
+    })
+    expect(mockScopedHeaders).toContainEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-11-10T09:00:00.000Z' })
+    expect(screen.queryByText('Save failed')).not.toBeInTheDocument()
+    dismissRecordConflict()
+  })
+
+  it('keeps the mounted blocks through a background reload and asks them to refresh', async () => {
+    let mounts = 0
+    const seenRefreshTokens: number[] = []
+    function MockWidget(props: DashboardWidgetComponentProps) {
+      React.useEffect(() => {
+        mounts += 1
+      }, [])
+      seenRefreshTokens.push(props.refreshToken)
+      return <div data-testid="widget-body">Widget body</div>
+    }
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: MockWidget,
+    })
+    const layoutReads = () => (apiCall as jest.Mock).mock.calls.filter(([url, init]) => url === '/api/dashboards/layout' && !init?.method).length
+
+    const { rerender } = renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByTestId('widget-body')).toBeInTheDocument()
+    expect(mounts).toBe(1)
+    const tokenBeforeReload = seenRefreshTokens[seenRefreshTokens.length - 1]
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+
+    const readsBeforeReload = layoutReads()
+    mockOrganizationScopeVersion = 1
+    rerender(<DashboardScreenV2 />)
+
+    await waitFor(() => expect(layoutReads()).toBe(readsBeforeReload + 1))
+    await waitFor(() => expect(seenRefreshTokens[seenRefreshTokens.length - 1]).toBeGreaterThan(tokenBeforeReload))
+    expect(mounts).toBe(1)
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+    expect(screen.getByTestId('widget-body')).toBeInTheDocument()
+  })
+
   it('cancel without changes exits editing without a confirmation or a save', async () => {
     ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
@@ -234,6 +305,49 @@ describe('DashboardScreenV2', () => {
     expect(screen.queryByRole('heading')).not.toBeInTheDocument()
   })
 
+  it('lists the default view first in the view switcher, the brief right after it', async () => {
+    Element.prototype.scrollIntoView = jest.fn()
+    const views = [
+      { id: 'pipeline', name: 'Pipeline review', items: [], preferences: null },
+      { id: 'crm', name: 'CRM', items: [], preferences: null },
+    ]
+    const renderSwitcher = (homeDefault: string | null) => renderWithProviders(
+      <DashboardHeader
+        dateRange={{ ...range }}
+        canConfigure
+        editing={false}
+        presets={views}
+        activePresetId="crm"
+        maxPresets={12}
+        onSelectPreset={jest.fn()}
+        onCreateView={jest.fn()}
+        onDateRangeChange={jest.fn()}
+        onRefreshAll={jest.fn()}
+        editingName={null}
+        sharedViews={[]}
+        activeSharedKey={null}
+        onSelectShared={jest.fn()}
+        homeMode="grid"
+        briefAvailable
+        onSelectBrief={jest.fn()}
+        homeDefault={homeDefault}
+      />,
+      { dict: { ...dict, 'dashboard.v2.views.label': 'View', 'dashboard.v2.mode.brief': 'Brief' } },
+    )
+    const listed = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'View: CRM' }))
+      const options = await screen.findAllByRole('option')
+      return options.map((option) => option.textContent)
+    }
+
+    const withCrmDefault = renderSwitcher('crm')
+    expect(await listed()).toEqual(['CRM', 'Brief', 'Pipeline review'])
+    withCrmDefault.unmount()
+
+    renderSwitcher(null)
+    expect(await listed()).toEqual(['Brief', 'Pipeline review', 'CRM'])
+  })
+
   it('offers view tools in the toolbar and editing tools while a draft is open', () => {
     const onStartEditing = jest.fn()
     const { rerender } = renderWithProviders(
@@ -244,6 +358,11 @@ describe('DashboardScreenV2', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     expect(onStartEditing).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Open by default' })).toBeEnabled()
+
+    const onUnsetDefault = jest.fn()
+    rerender(<DashboardToolbar mode="view" isDefault onUnsetDefault={onUnsetDefault} onSetDefault={jest.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop opening by default' }))
+    expect(onUnsetDefault).toHaveBeenCalledTimes(1)
 
     rerender(<DashboardToolbar mode="edit" isDefault={false} dirty={false} canUndo={false} canRedo={false} onSaveDraft={jest.fn()} onCancelEditing={jest.fn()} />)
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()

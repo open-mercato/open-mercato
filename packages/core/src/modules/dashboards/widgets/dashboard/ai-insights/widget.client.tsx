@@ -1,14 +1,15 @@
 "use client"
 
 import * as React from 'react'
-import { ArrowDown, ArrowUp, Banknote, Receipt, ShoppingCart, Sparkles, Users } from 'lucide-react'
+import { Banknote, Receipt, ShoppingCart, Sparkles, Users } from 'lucide-react'
 import { format } from 'date-fns/format'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { cn } from '@open-mercato/shared/lib/utils'
+import { MetricDelta } from '@open-mercato/ui/backend/charts'
+import { formatDayRange } from '../brief/PeriodSummary'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   DateRangeSelect,
@@ -92,14 +93,6 @@ function formatMetricValue(metric: InsightMetric, value: number, locale?: string
 function formatMetricValueCompact(metric: InsightMetric, value: number, locale?: string): string {
   if (metric.key === 'revenue' || metric.key === 'aov') return formatCurrencyCompact(value, { locale, currency: metric.currency })
   return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
-}
-
-function formatRangeLabel(range: ActiveRange, locale?: string): string {
-  const formatter = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-  const from = new Date(`${range.from}T00:00:00.000Z`)
-  const to = new Date(`${range.to}T00:00:00.000Z`)
-  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return `${range.from} - ${range.to}`
-  return formatter.formatRange(from, to)
 }
 
 async function fetchInsights(range: ActiveRange): Promise<InsightsResult> {
@@ -226,10 +219,12 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
   }
 
   const findings = data.findings ?? []
-  const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' })
+  const comparisonLabel = activeRange.compare === 'previous_year'
+    ? t('dashboards.analytics.comparison.vsLastYear')
+    : activeRange.compare === 'none' ? t('dashboards.analytics.comparison.noComparison') : t('dashboards.analytics.comparison.vsPreviousPeriod')
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="@container space-y-6">
+      <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2 @3xl:grid-cols-4">
         {data.metrics.map((metric) => {
           const MetricIcon = METRIC_ICONS[metric.key] ?? Sparkles
           const label = t(metric.label, METRIC_FALLBACKS[metric.key])
@@ -239,7 +234,6 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
                 value: formatMetricValue(metric, metric.previousValue, locale),
               })}`
             : exactValue
-          const direction = metric.deltaPct === null ? null : metric.deltaPct > 0 ? 'up' : metric.deltaPct < 0 ? 'down' : 'flat'
           return (
             <div key={metric.key} className="flex min-w-0 flex-col gap-4 rounded-xl bg-muted/40 p-4">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -249,20 +243,10 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
                 <p className="min-w-0 truncate text-base leading-tight text-muted-foreground" title={label}>{label}</p>
               </div>
               <div className="space-y-2">
-                <p className="truncate text-3xl tabular-nums tracking-tight text-foreground" title={valueTitle}>
+                <p className="truncate text-2xl tabular-nums tracking-tight text-foreground @3xl:text-3xl" title={valueTitle}>
                   {formatMetricValueCompact(metric, metric.value, locale)}
                 </p>
-                <p className="flex min-h-5 flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
-                  {direction ? (
-                    <>
-                      <span className={cn('inline-flex items-center gap-0.5 tabular-nums', direction === 'up' ? 'text-status-success-text' : direction === 'down' ? 'text-status-error-text' : 'text-foreground')}>
-                        {direction === 'up' ? <ArrowUp className="size-3.5" aria-hidden="true" /> : direction === 'down' ? <ArrowDown className="size-3.5" aria-hidden="true" /> : null}
-                        {percent.format(metric.deltaPct ?? 0)}
-                      </span>
-                      {t('dashboards.analytics.comparison.vsPreviousPeriod', 'vs previous period')}
-                    </>
-                  ) : null}
-                </p>
+                <MetricDelta className="min-h-5" deltaPct={metric.deltaPct} label={metric.deltaPct !== null ? comparisonLabel : null} locale={locale} />
               </div>
             </div>
           )
@@ -278,7 +262,7 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
               const metric = data.metrics.find((entry) => entry.key === key)
               return metric ? t(metric.label, METRIC_FALLBACKS[key]) : METRIC_FALLBACKS[key]
             }}
-            rangeLabel={formatRangeLabel(activeRange, locale)}
+            rangeLabel={formatDayRange(activeRange.from, activeRange.to, locale)}
           />
         </div>
       ) : null}

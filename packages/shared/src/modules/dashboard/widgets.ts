@@ -83,6 +83,39 @@ export type DashboardWidgetMetadata = {
   intent?: DashboardWidgetIntent
 }
 
+export type DashboardDeclaredFilterValue = string | number | boolean
+
+/**
+ * A filter over one declared analytics filter field. The selected set is `values` plus, with
+ * `includeEmpty`, the empty value; `in` keeps rows inside the set and `not_in` rows outside it.
+ */
+export type DashboardDeclaredFilter = {
+  operator: 'in' | 'not_in'
+  values: DashboardDeclaredFilterValue[]
+  includeEmpty?: boolean
+}
+
+/** A block filter names a filter field of the block's entity by its id. */
+export type DashboardBlockFilter = DashboardDeclaredFilter & { filterId: string }
+
+/** A view filter names a dimension: a shared one, or `<entityId>.<filterId>` for a field of one entity. */
+export type DashboardViewFilter = DashboardDeclaredFilter & { dimension: string }
+
+export type DashboardGroupSort = {
+  by: 'value' | 'label'
+  direction: 'asc' | 'desc'
+}
+
+/** How one block narrows and orders its own data, on top of the dashboard date range. */
+export type DashboardBlockQuery = {
+  /** Analytics entity the filters and the date field belong to. */
+  entityType: string
+  filters?: DashboardBlockFilter[]
+  /** Analytics date field the block counts by; absent means the date the block asks for itself. */
+  dateField?: string
+  sort?: DashboardGroupSort
+}
+
 export type DashboardLayoutItem = {
   id: string
   widgetId: string
@@ -92,6 +125,7 @@ export type DashboardLayoutItem = {
   height?: DashboardWidgetHeight
   accent?: DashboardWidgetAccent
   settings?: unknown
+  query?: DashboardBlockQuery
 }
 
 export type DashboardWidgetRenderMode = 'view' | 'settings'

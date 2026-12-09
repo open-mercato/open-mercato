@@ -18,6 +18,8 @@ export type LineChartProps = {
   colors?: string[]
   showArea?: boolean
   valueFormatter?: (value: number) => string
+  /** Shorter formatter for the value axis (e.g. compact numbers); the tooltip keeps `valueFormatter`. */
+  axisValueFormatter?: (value: number) => string
   showLegend?: boolean
   showGridLines?: boolean
   curveType?: 'linear' | 'natural' | 'monotone' | 'step'
@@ -58,6 +60,7 @@ export function LineChart({
   colors,
   showArea = false,
   valueFormatter = defaultValueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   curveType = 'monotone',
@@ -111,6 +114,7 @@ export function LineChart({
           colors={colors}
           showArea={showArea}
           valueFormatter={valueFormatter}
+          axisValueFormatter={axisValueFormatter}
           showLegend={showLegend}
           showGridLines={showGridLines}
           curveType={curveType}

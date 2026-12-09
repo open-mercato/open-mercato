@@ -3,8 +3,9 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { format } from 'date-fns/format'
-import { AlertTriangle, ArrowDown, ArrowDownRight, ArrowRight, ArrowUp, ArrowUpRight, CircleAlert, CircleDollarSign, Info, Receipt, ShoppingCart, TrendingDown, TrendingUp, UserPlus, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ArrowUpRight, CircleAlert, CircleDollarSign, Info, Maximize2, Receipt, Search, ShoppingCart, UserPlus, type LucideIcon } from 'lucide-react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -12,13 +13,10 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
-import { Sparkline, type KpiSignal } from '@open-mercato/ui/backend/charts'
+import { MetricDelta, SignalBadge, Sparkline, type KpiSignal, type SignalKind } from '@open-mercato/ui/backend/charts'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { IconButton } from '@open-mercato/ui/primitives/icon-button'
-import { Textarea } from '@open-mercato/ui/primitives/textarea'
-import { Kbd } from '@open-mercato/ui/primitives/kbd'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import type { InsightFinding, InsightMetric, InsightMetricSignal, InsightsResult } from '../../../lib/insights'
 import type { AttentionResult } from '../../../lib/attention'
@@ -26,19 +24,20 @@ import { formatShortDate, formatCurrency, formatCurrencyWithDecimals } from '../
 import { buildKpiSeriesRequest, type KpiKey } from '../../../lib/kpiRequests'
 import { resolveKpiSignal } from '../../../lib/kpiSignal'
 import type { WidgetDataRequest, WidgetDataResponse } from '../../../services/widgetDataService'
-import { FINDING_RECORDS_HREF, describeFinding } from '../ai-insights/InsightFindings'
-import { MetricDetailDialog, describeSeriesPeriod, type MetricDetail } from './MetricDetailDialog'
+import { FindingLine, describeFinding } from '../ai-insights/InsightFindings'
+import { MetricExplorerDialog } from './MetricExplorerDialog'
 import { AiOrb } from '@open-mercato/ui/backend/dashboard/v2/AiOrb'
-import { AI_PROMPT_FOCUS_CLASS } from '@open-mercato/ui/backend/dashboard/v2/EmptyViewCreator'
+import { PromptComposer } from '@open-mercato/ui/backend/dashboard/v2/PromptComposer'
 import { ASK_STARTER_ICONS, ASK_STARTER_KEYS, useRotatingPlaceholder } from './useRotatingPlaceholder'
-import { AskSession, ASK_SUBMIT_BUTTON_CLASS } from './AskSession'
+import { asksAboutDrop, captureInvestigation, type BriefInvestigation } from '../../../lib/briefInvestigation'
+import { OrderWatch, isOrderWatchGoal } from './OrderWatch'
+import { AskSession } from './AskSession'
 
 const logger = createLogger('dashboards').child({ component: 'brief-widget' })
 
 type BriefData = {
   insights: InsightsResult | null
   attention: AttentionResult | null
-  generatedAt: Date
 }
 
 type BriefRange = { from: string; to: string; compare: 'previous_period' | 'previous_year' | 'none' }
@@ -47,7 +46,7 @@ type SeriesEntry = { request: WidgetDataRequest; response: WidgetDataResponse }
 
 type ResolvedSeries = { values: number[]; signal?: KpiSignal; request: WidgetDataRequest }
 
-type SignalBadge = { variant: StatusBadgeVariant; label: string; Icon: LucideIcon }
+type BriefSignalBadge = { variant: StatusBadgeVariant; label: string; kind: SignalKind }
 
 const METRIC_FALLBACKS: Record<KpiKey, string> = {
   revenue: 'Revenue',
@@ -69,7 +68,13 @@ const SEVERITY_ICON: Record<'high' | 'medium' | 'low', { Icon: LucideIcon; class
   low: { Icon: Info, className: 'text-status-info-icon' },
 }
 
-const TILE_BUTTON_CLASS = 'block h-auto w-full whitespace-normal rounded-2xl bg-card p-5 text-left font-normal shadow-xs hover:bg-card hover:shadow-sm'
+const COMPARE_LABEL_KEY: Record<BriefRange['compare'], string> = {
+  previous_period: 'dashboards.analytics.comparison.vsPreviousPeriod',
+  previous_year: 'dashboards.analytics.comparison.vsLastYear',
+  none: 'dashboards.analytics.comparison.noComparison',
+}
+
+const TILE_BUTTON_CLASS = 'block h-auto w-full whitespace-normal rounded-2xl border border-border bg-card p-5 text-left font-normal shadow-xs transition-shadow hover:bg-card hover:shadow-md dark:hover:bg-card'
 
 function resolveRange(context: DashboardWidgetComponentProps<Record<string, never>>['context']): BriefRange {
   if (context.dateRange) {
@@ -79,24 +84,10 @@ function resolveRange(context: DashboardWidgetComponentProps<Record<string, neve
   return { from: format(range.start, 'yyyy-MM-dd'), to: format(range.end, 'yyyy-MM-dd'), compare: 'previous_period' }
 }
 
-function formatRange(range: BriefRange, locale?: string): string {
-  const formatter = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
-  const from = new Date(`${range.from}T00:00:00.000Z`)
-  const to = new Date(`${range.to}T00:00:00.000Z`)
-  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return `${range.from} - ${range.to}`
-  return formatter.formatRange(from, to)
-}
-
 function formatMetricValue(key: KpiKey, value: number, locale?: string, currency?: string | null): string {
   if (key === 'revenue') return formatCurrency(value, { locale, currency })
   if (key === 'aov') return formatCurrencyWithDecimals(value, { locale, currency })
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value)
-}
-
-function firstName(value: string | null | undefined): string | null {
-  const trimmed = value?.trim()
-  if (!trimmed) return null
-  return trimmed.split(/\s+/)[0] ?? null
 }
 
 /** Renders a translated sentence with its `{accent}` placeholder replaced by an emphasised span. */
@@ -111,25 +102,18 @@ function stripTrailingCount(label: string): string {
   return label.replace(/\s*[:—–-]\s*[\d\s., ]+$/, '')
 }
 
-function greetingKey(now: Date): 'morning' | 'afternoon' | 'evening' {
-  const hour = now.getHours()
-  if (hour < 12) return 'morning'
-  if (hour < 18) return 'afternoon'
-  return 'evening'
-}
-
-/** Signal badge with an icon instead of a dot: trend arrows for shifts, diagonal arrows for spikes, a dash for routine. */
-function signalBadge(signal: InsightMetricSignal | null | undefined, t: ReturnType<typeof useT>): SignalBadge | null {
+/** Label, colour and kind of a metric signal; routine variation shows no badge. */
+function signalBadge(signal: InsightMetricSignal | null | undefined, t: ReturnType<typeof useT>): BriefSignalBadge | null {
   if (!signal || signal.status === 'routine') return null
   const up = signal.direction === 'up'
   if (signal.status === 'shift') {
     return up
-      ? { variant: 'success', label: t('dashboards.analytics.signal.shiftUp', 'Sustained rise'), Icon: TrendingUp }
-      : { variant: 'warning', label: t('dashboards.analytics.signal.shiftDown', 'Sustained drop'), Icon: TrendingDown }
+      ? { variant: 'success', label: t('dashboards.analytics.signal.shiftUp', 'Sustained rise'), kind: 'shift-up' }
+      : { variant: 'warning', label: t('dashboards.analytics.signal.shiftDown', 'Sustained drop'), kind: 'shift-down' }
   }
   return up
-    ? { variant: 'success', label: t('dashboards.analytics.signal.spikeUp', 'Unusual high'), Icon: ArrowUpRight }
-    : { variant: 'error', label: t('dashboards.analytics.signal.spikeDown', 'Unusual low'), Icon: ArrowDownRight }
+    ? { variant: 'success', label: t('dashboards.analytics.signal.spikeUp', 'Unusual high'), kind: 'spike-up' }
+    : { variant: 'error', label: t('dashboards.analytics.signal.spikeDown', 'Unusual low'), kind: 'spike-down' }
 }
 
 async function loadBrief(range: BriefRange): Promise<BriefData> {
@@ -144,12 +128,11 @@ async function loadBrief(range: BriefRange): Promise<BriefData> {
   return {
     insights: insightsCall.ok ? insightsCall.result ?? null : null,
     attention: attentionCall.ok ? attentionCall.result ?? null : null,
-    generatedAt: new Date(),
   }
 }
 
 function Surface({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <div className={cn('rounded-2xl bg-card p-5 shadow-xs', className)}>{children}</div>
+  return <div className={cn('rounded-2xl border border-border bg-card p-5 shadow-xs', className)}>{children}</div>
 }
 
 function SurfaceHeader({ id, title, count, aside }: { id: string; title: string; count?: number; aside?: React.ReactNode }) {
@@ -163,7 +146,7 @@ function SurfaceHeader({ id, title, count, aside }: { id: string; title: string;
   )
 }
 
-const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, never>>> = ({
+const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>> = ({
   context,
   refreshToken,
   onRefreshStateChange,
@@ -178,10 +161,13 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
   const [error, setError] = React.useState<string | null>(null)
   const [detailKey, setDetailKey] = React.useState<KpiKey | null>(null)
   const [askGoal, setAskGoal] = React.useState('')
-  const [session, setSession] = React.useState<string | null>(null)
+  const [session, setSession] = React.useState<{ goal: string; title?: string; investigation?: BriefInvestigation } | null>(null)
+  const [choices, setChoices] = React.useState<KpiKey[]>([])
+  const latestRequest = React.useRef(0)
   const rotatingPlaceholder = useRotatingPlaceholder(askGoal.trim().length === 0)
 
   const refresh = React.useCallback(async () => {
+    const requestId = ++latestRequest.current
     onRefreshStateChange?.(true)
     setLoading(true)
     setError(null)
@@ -199,14 +185,18 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
           }
         })),
       ])
+      if (requestId !== latestRequest.current) return
       setData(brief)
       setSeries(Object.fromEntries(seriesEntries.filter((entry): entry is readonly [KpiKey, SeriesEntry] => entry[1] !== null)))
     } catch (err) {
+      if (requestId !== latestRequest.current) return
       logger.error('Failed to load brief', { err })
       setError(t('dashboards.widgets.brief.error', 'Failed to prepare the brief'))
     } finally {
-      setLoading(false)
-      onRefreshStateChange?.(false)
+      if (requestId === latestRequest.current) {
+        setLoading(false)
+        onRefreshStateChange?.(false)
+      }
     }
   }, [fetchWidgetData, onRefreshStateChange, range, t])
 
@@ -253,21 +243,33 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
   const findings = data.insights?.findings ?? []
   const metrics = data.insights?.metrics ?? []
   const digest = data.insights?.digest ?? null
-  const rangeLabel = formatRange(range, locale)
+  const rangePreset = context.dateRange && context.dateRange.from === range.from && context.dateRange.to === range.to ? context.dateRange.preset : null
   const metricLabel = (key: KpiKey) => {
     const metric = metrics.find((entry) => entry.key === key)
     return metric ? t(metric.label, METRIC_FALLBACKS[key]) : METRIC_FALLBACKS[key]
   }
-  const percent = (value: number) => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' }).format(value)
-  const periodCaption = (resolved: ResolvedSeries | undefined) => (resolved ? describeSeriesPeriod(resolved.request, rangeLabel, t) : rangeLabel)
-  const hasDecisions = attentionItems.length > 0
-  const heroTemplate = hasDecisions ? t('dashboards.widgets.brief.hero.decisions') : t('dashboards.widgets.brief.hero.calm')
-  const heroAccent = hasDecisions ? t('dashboards.widgets.brief.hero.decisionsAccent') : t('dashboards.widgets.brief.hero.calmAccent')
-  const greetingBase = t(`dashboards.widgets.ask.greeting.${greetingKey(data.generatedAt)}`)
-  const name = firstName(context.userName)
-  const greeting = name ? t('dashboards.widgets.ask.greeting.named', { greeting: greetingBase, name }) : greetingBase
+  const comparisonLabel = t(COMPARE_LABEL_KEY[range.compare])
+  const heroTemplate = t('dashboards.widgets.brief.hero.calm')
+  const heroAccent = t('dashboards.widgets.brief.hero.calmAccent')
   const canAsk = askGoal.trim().length >= 3
-  const startSession = (request: string) => { setSession(request.trim()); setAskGoal('') }
+  const startSession = (request: string, selected?: KpiKey, title?: string) => {
+    let focus = selected
+    if (!focus && asksAboutDrop(request)) {
+      const named = metrics.filter(({ key }) => request.toLocaleLowerCase().includes(metricLabel(key).toLocaleLowerCase()))
+      const drops = metrics.filter((metric) => metric.signal?.direction === 'down' || (metric.deltaPct ?? 0) < 0)
+      const candidates = named.length ? named : drops
+      if (candidates.length > 1) {
+        setAskGoal(request)
+        setChoices(candidates.map(({ key }) => key))
+        return
+      }
+      focus = candidates[0]?.key
+    }
+    setChoices([])
+    setSession({ goal: request.trim(), title, investigation: focus ? captureInvestigation(focus, range, metrics) : undefined })
+    setDetailKey(null)
+    setAskGoal('')
+  }
   const submitAsk = () => { if (canAsk) startSession(askGoal) }
   const severityLabel = (severity: 'high' | 'medium' | 'low') => severity === 'high'
     ? t('dashboards.widgets.attention.severity.high', 'High')
@@ -275,67 +277,34 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
       ? t('dashboards.widgets.attention.severity.medium', 'Medium')
       : t('dashboards.widgets.attention.severity.low', 'Low')
 
-  const detail: MetricDetail | null = (() => {
-    if (!detailKey) return null
-    const metric = metrics.find((entry) => entry.key === detailKey)
-    const resolved = resolvedSeries[detailKey]
-    if (!metric || !resolved) return null
-    const badge = signalBadge(metric.signal, t)
-    return {
-      title: metricLabel(detailKey),
-      periodLabel: periodCaption(resolved),
-      valueLabel: formatMetricValue(detailKey, metric.value, locale, metric.currency),
-      deltaLabel: metric.deltaPct !== null ? t('dashboards.widgets.brief.delta', '{delta} versus the previous period', { delta: percent(metric.deltaPct) }) : null,
-      badge: badge ? { variant: badge.variant, label: badge.label } : null,
-      values: resolved.values,
-      signal: resolved.signal,
-      request: resolved.request,
-      reportHref: FINDING_RECORDS_HREF[detailKey],
-    }
-  })()
-
   return (
     <article className="mx-auto max-w-6xl space-y-6 py-2" data-slot="dashboard-brief">
+      {session ? null : (
       <header className="mx-auto flex w-full max-w-3xl flex-col items-center gap-5 pb-2 pt-4 text-center">
         <AiOrb className="size-20" />
         <h2 className="text-3xl leading-tight tracking-tight text-foreground md:whitespace-nowrap md:text-4xl">
-          {greeting}. <AccentSentence template={heroTemplate} accent={heroAccent} />
+          <AccentSentence template={heroTemplate} accent={heroAccent} />
         </h2>
-        {session ? null : (
           <div className="w-full space-y-3">
-            <form className="relative w-full" onSubmit={(event) => { event.preventDefault(); submitAsk() }}>
-              <Textarea
-                value={askGoal}
-                rows={1}
-                autoResize
-                placeholder={rotatingPlaceholder}
-                aria-label={t('dashboards.widgets.brief.hero.askPlaceholder')}
-                onChange={(event) => setAskGoal(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Tab' && !event.shiftKey && askGoal.trim().length === 0 && rotatingPlaceholder) {
-                    event.preventDefault()
-                    setAskGoal(rotatingPlaceholder)
-                    return
-                  }
-                  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submitAsk() }
-                }}
-                className={cn('min-h-16 max-h-40 rounded-2xl py-5 pl-5 pr-32 text-base leading-6 shadow-xs md:text-lg md:leading-7', AI_PROMPT_FOCUS_CLASS)}
-              />
-              <div className="absolute inset-y-0 right-3 flex items-center gap-2">
-                {askGoal.trim().length === 0 ? <Kbd className="hidden sm:inline-flex">Tab</Kbd> : null}
-                <IconButton
-                  type="submit"
-                  size="lg"
-                  variant="ghost"
-                  disabled={!canAsk}
-                  aria-label={t('dashboards.widgets.ask.submit')}
-                  title={t('dashboards.widgets.ask.submit')}
-                  className={cn('size-11 rounded-xl transition-colors', canAsk ? ASK_SUBMIT_BUTTON_CLASS.ready : ASK_SUBMIT_BUTTON_CLASS.idle)}
-                >
-                  <ArrowUp className="size-5" aria-hidden="true" />
-                </IconButton>
+            <PromptComposer
+              size="lg"
+              value={askGoal}
+              onValueChange={(value) => { setAskGoal(value); setChoices([]) }}
+              onSubmit={submitAsk}
+              placeholder={rotatingPlaceholder}
+              ariaLabel={t('dashboards.widgets.brief.hero.askPlaceholder')}
+              submitLabel={t('dashboards.widgets.ask.submit')}
+              canSubmit={canAsk}
+              suggestion={rotatingPlaceholder}
+            />
+            {choices.length > 0 ? (
+              <div role="group" aria-label={t('dashboards.investigation.clarify')} className="space-y-2">
+                <p className="text-sm">{t('dashboards.investigation.clarify')}</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {choices.map((key) => <Button key={key} type="button" variant="outline" size="sm" onClick={() => startSession(askGoal, key)}>{metricLabel(key)}</Button>)}
+                </div>
               </div>
-            </form>
+            ) : null}
             <div className="flex flex-wrap justify-center gap-2">
               {ASK_STARTER_KEYS.map((key) => {
                 const Icon = ASK_STARTER_ICONS[key]
@@ -345,7 +314,7 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => startSession(t(`dashboards.widgets.ask.prompts.${key}.prompt`))}
+                    onClick={() => startSession(t(`dashboards.widgets.ask.prompts.${key}.prompt`), undefined, t(`dashboards.widgets.ask.prompts.${key}.title`))}
                     title={t(`dashboards.widgets.ask.prompts.${key}.prompt`)}
                     className="rounded-full bg-card font-normal text-foreground shadow-xs"
                   >
@@ -356,13 +325,16 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
               })}
             </div>
           </div>
-        )}
       </header>
+      )}
 
-      {session ? (
-        <AskSession initialGoal={session} context={context} refreshToken={refreshToken} onRefreshStateChange={onRefreshStateChange} onExit={() => setSession(null)} />
+      {session && isOrderWatchGoal(session.goal) ? (
+        <OrderWatch mode="ask" context={context} goal={session.goal} onExit={() => setSession(null)} />
+      ) : session ? (
+        <AskSession initialGoal={session.goal} initialTitle={session.title} investigation={session.investigation} context={context} refreshToken={refreshToken} onRefreshStateChange={onRefreshStateChange} onExit={() => setSession(null)} />
       ) : (
         <>
+      <OrderWatch mode="brief" context={context} refreshToken={refreshToken} />
       {metrics.length > 0 ? (
         <section aria-label={t('dashboards.widgets.brief.sections.numbers', 'The numbers')}>
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -379,31 +351,19 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
                 className={TILE_BUTTON_CLASS}
                 disabled={!resolved}
                 onClick={() => setDetailKey(metric.key)}
-                aria-label={t('dashboards.widgets.brief.detail.enlarge')}
-                title={t('dashboards.widgets.brief.detail.enlarge')}
+                title={t('dashboards.explorer.open', { metric: label })}
               >
                 <span className="flex h-full min-w-0 flex-col gap-4">
                   <span className="flex items-center gap-2.5">
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><Icon className="size-4" aria-hidden="true" /></span>
-                    <span className="min-w-0 text-base leading-tight text-muted-foreground">{label}</span>
+                    <span className="hidden size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground sm:flex"><Icon className="size-4" aria-hidden="true" /></span>
+                    <span className="min-w-0 flex-1 text-base leading-tight text-muted-foreground">{label}</span>
+                    <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </span>
                   <span className="block space-y-2">
                     <span className="block text-3xl tabular-nums tracking-tight text-foreground">{formatMetricValue(metric.key, metric.value, locale, metric.currency)}</span>
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      {badge ? (
-                        <StatusBadge variant={badge.variant}>
-                          <span className="inline-flex items-center gap-1"><badge.Icon className="size-3" aria-hidden="true" />{badge.label}</span>
-                        </StatusBadge>
-                      ) : null}
-                      {metric.deltaPct !== null ? (
-                        <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
-                          <span className={cn('inline-flex items-center gap-0.5 tabular-nums', metric.deltaPct > 0 ? 'text-status-success-text' : metric.deltaPct < 0 ? 'text-status-error-text' : 'text-foreground')}>
-                            {metric.deltaPct > 0 ? <ArrowUp className="size-3.5" aria-hidden="true" /> : metric.deltaPct < 0 ? <ArrowDown className="size-3.5" aria-hidden="true" /> : null}
-                            {percent(metric.deltaPct)}
-                          </span>
-                          {t('dashboards.analytics.comparison.vsPreviousPeriod', 'vs previous period')}
-                        </span>
-                      ) : null}
+                      {badge ? <SignalBadge variant={badge.variant} label={badge.label} kind={badge.kind} /> : null}
+                      <MetricDelta deltaPct={metric.deltaPct} label={metric.deltaPct !== null ? comparisonLabel : null} locale={locale} />
                     </span>
                   </span>
                   {resolved && resolved.values.length > 1 ? (
@@ -439,11 +399,11 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
           ) : (
             <ul className="space-y-2" aria-labelledby="brief-attention">
               {attentionItems.map((item) => (
-                <li key={item.id} className="flex items-center gap-4 rounded-xl bg-muted/50 px-4 py-3">
+                <li key={item.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl bg-muted/50 px-4 py-3">
                   {React.createElement(SEVERITY_ICON[item.severity].Icon, { className: cn('size-4 shrink-0', SEVERITY_ICON[item.severity].className), 'aria-hidden': true })}
                   <span className="sr-only">{severityLabel(item.severity)}</span>
-                  <p className="min-w-0 flex-1 text-base text-foreground">{stripTrailingCount(t(item.labelKey, item.labelFallback, { count: item.count }))}</p>
-                  <span className="text-xl tabular-nums tracking-tight text-foreground">{new Intl.NumberFormat(locale).format(item.count)}</span>
+                  <p className="min-w-0 flex-1 basis-3/4 text-base text-foreground sm:basis-0">{stripTrailingCount(t(item.labelKey, item.labelFallback, { count: item.count }))}</p>
+                  <span className="ml-8 mr-auto text-xl tabular-nums tracking-tight text-foreground sm:mx-0">{new Intl.NumberFormat(locale).format(item.count)}</span>
                   <Button asChild size="sm" variant="ghost">
                     <Link href={item.href}>
                       {t('dashboards.widgets.attention.actions.review', 'Review')}
@@ -463,48 +423,41 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
               {t('dashboards.widgets.aiInsights.findings.none', 'No meaningful changes in this range. Every metric stays within its typical range.')}
             </p>
           ) : (
-            <ul className="space-y-2" aria-labelledby="brief-changes">
+            <ul className="space-y-3" aria-labelledby="brief-changes">
               {findings.map((finding: InsightFinding) => {
                 const label = metricLabel(finding.metricKey)
                 const sentence = describeFinding(finding, label, t, locale)
                 const resolved = resolvedSeries[finding.metricKey]
-                const DirectionIcon = finding.direction === 'up' ? TrendingUp : TrendingDown
-                const directionClass = finding.direction === 'up' ? 'text-status-success-icon' : 'text-status-warning-icon'
                 return (
-                  <li key={finding.id} data-finding-id={finding.id}>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      className="block h-auto w-full whitespace-normal rounded-xl bg-muted/50 p-4 text-left font-normal shadow-none hover:bg-muted/80"
-                      disabled={!resolved}
-                      onClick={() => setDetailKey(finding.metricKey)}
-                      aria-label={t('dashboards.widgets.brief.detail.enlarge')}
-                      title={t('dashboards.widgets.brief.detail.enlarge')}
-                    >
-                      <span className="block space-y-3">
-                        <span className="flex items-start gap-3">
-                          <DirectionIcon className={cn('mt-0.5 size-4 shrink-0', directionClass)} aria-hidden="true" />
-                          <span className="text-base leading-snug text-foreground">{sentence}</span>
-                        </span>
-                        {resolved && resolved.values.length > 1 ? (
-                          <span className="block space-y-1.5">
-                            <span className="block h-9 w-full text-chart-1">
-                              <Sparkline
-                                values={resolved.values}
-                                band={resolved.signal?.band}
-                                completeCount={resolved.signal?.completeCount}
-                                highlightIndexes={resolved.signal?.highlightIndexes}
-                                width={240}
-                                height={36}
-                                className="size-full"
-                                ariaLabel={label}
-                              />
-                            </span>
-                            <span className="flex justify-between text-xs tabular-nums text-muted-foreground" aria-hidden="true"><span>{formatShortDate(range.from, locale)}</span><span>{formatShortDate(range.to, locale)}</span></span>
-                          </span>
-                        ) : null}
-                      </span>
-                    </Button>
+                  <li key={finding.id} data-finding-id={finding.id} className="space-y-4 rounded-xl bg-muted/40 p-5">
+                    <FindingLine direction={finding.direction} sentence={sentence} />
+                    {resolved && resolved.values.length > 1 ? (
+                      <div className="space-y-1.5">
+                        <div className="h-24 w-full text-chart-1">
+                          <Sparkline
+                            values={resolved.values}
+                            band={resolved.signal?.band}
+                            completeCount={resolved.signal?.completeCount}
+                            highlightIndexes={resolved.signal?.highlightIndexes}
+                            width={480}
+                            height={96}
+                            className="size-full"
+                            ariaLabel={label}
+                          />
+                        </div>
+                        <div className="flex justify-between text-xs tabular-nums text-muted-foreground" aria-hidden="true"><span>{formatShortDate(range.from, locale)}</span><span>{formatShortDate(range.to, locale)}</span></div>
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button type="button" size="sm" variant="outline" onClick={() => startSession(t('dashboards.investigation.action'), finding.metricKey)}>
+                        <Search className="size-4" aria-hidden="true" />
+                        {t('dashboards.investigation.action')}
+                      </Button>
+                      <Button type="button" size="sm" variant="outline" disabled={!resolved} onClick={() => setDetailKey(finding.metricKey)}>
+                        <Maximize2 className="size-4" aria-hidden="true" />
+                        {t('dashboards.widgets.brief.detail.enlarge')}
+                      </Button>
+                    </div>
                   </li>
                 )
               })}
@@ -532,9 +485,20 @@ const BriefWidgetClient: React.FC<DashboardWidgetComponentProps<Record<string, n
         </>
       )}
 
-      <MetricDetailDialog detail={detail} onOpenChange={(open) => { if (!open) setDetailKey(null) }} />
+      <MetricExplorerDialog
+        metricKey={detailKey}
+        title={detailKey ? metricLabel(detailKey) : ''}
+        range={{ from: range.from, to: range.to, compare: range.compare, preset: rangePreset }}
+        onInvestigate={() => { if (detailKey) startSession(t('dashboards.investigation.action'), detailKey) }}
+        onOpenChange={(open) => { if (!open) setDetailKey(null) }}
+      />
     </article>
   )
 }
 
-export default BriefWidgetClient
+export default function BriefWidgetClient(props: DashboardWidgetComponentProps<Record<string, never>>) {
+  const { tenantId, organizationId, userId, dateRange } = props.context
+  const scopeVersion = useOrganizationScopeVersion()
+  const scopeKey = JSON.stringify([scopeVersion, tenantId, organizationId, userId, dateRange?.from, dateRange?.to, dateRange?.compare])
+  return <ScopedBrief key={scopeKey} {...props} />
+}

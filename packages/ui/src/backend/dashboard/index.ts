@@ -2,7 +2,8 @@ export { DashboardScreen } from './DashboardScreen'
 export { DashboardScreenV2 } from './v2/DashboardScreenV2'
 export { DashboardScreenLegacy } from './legacy/DashboardScreenLegacy'
 export { WidgetDataBatchProvider, useWidgetData, type WidgetDataFetcher } from './widgetData'
-export { WidgetListRow, formatWidgetRowTimestamp, type WidgetListRowTimestamp, type WidgetListRowProps } from './WidgetListRow'
+export { WidgetListRow, WidgetSeeAllLink, formatWidgetRowTimestamp, type WidgetListRowTimestamp, type WidgetListRowProps, type WidgetSeeAllLinkProps } from './WidgetListRow'
+export { formatGroupValueLabel, humanizeSlug } from './valueLabel'
 export { WidgetPageSizeField, WIDGET_PAGE_SIZE_OPTIONS, type WidgetPageSizeFieldProps } from './WidgetPageSizeField'
 export {
   DASHBOARD_PIN_WIDGET_EVENT,

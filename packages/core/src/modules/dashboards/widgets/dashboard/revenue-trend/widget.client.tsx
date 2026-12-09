@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
+import { useWidgetData } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { LineChart, type LineChartDataItem } from '@open-mercato/ui/backend/charts'
 import {
@@ -20,19 +20,19 @@ import {
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import type { DateGranularity } from '@open-mercato/shared/modules/analytics'
 import { DEFAULT_SETTINGS, hydrateSettings, type RevenueTrendSettings } from './config'
-import type { WidgetDataResponse } from '../../../services/widgetDataService'
+import type { WidgetDataRequest, WidgetDataResponse } from '../../../services/widgetDataService'
+import { fillTimeSeriesGaps } from '../../../lib/seriesGaps'
 import { createCurrencyFormatters } from '../../../lib/formatters'
 import { UnlabelledAmountNotice } from '../../../components/UnlabelledAmountNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'revenue-trend' })
 
-async function fetchRevenueTrendData(
+function buildRevenueTrendRequest(
   settings: RevenueTrendSettings,
   context: DashboardWidgetComponentProps<RevenueTrendSettings>['context'],
-  fetchWidgetData: WidgetDataFetcher,
-): Promise<WidgetDataResponse> {
-  const body = {
+): WidgetDataRequest {
+  return {
     entityType: 'sales:orders',
     metric: {
       field: 'grandTotalGrossAmount',
@@ -45,9 +45,7 @@ async function fetchRevenueTrendData(
     dateRange: settings.dateRangeMode === 'global' && context.dateRange
       ? { field: 'placedAt', from: context.dateRange.from, to: context.dateRange.to }
       : { field: 'placedAt', preset: settings.dateRange },
-  }
-
-  return fetchWidgetData<WidgetDataResponse>(body)
+  } as WidgetDataRequest
 }
 
 function formatDate(dateStr: string | null, granularity: DateGranularity, locale?: string): string {
@@ -132,8 +130,10 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
     setLoading(true)
     setError(null)
     try {
-      const result = await fetchRevenueTrendData(hydrated, context, fetchWidgetData)
-      const sortedData = [...result.data].sort((a, b) => {
+      const request = buildRevenueTrendRequest(hydrated, context)
+      const result = await fetchWidgetData<WidgetDataResponse>(request)
+      // Every bucket of the period gets a point, zero where nothing was sold; see `fillTimeSeriesGaps`.
+      const sortedData = fillTimeSeriesGaps(result.data, request) ?? [...result.data].sort((a, b) => {
         const aTime = new Date(a.groupKey as string || 0).getTime()
         const bTime = new Date(b.groupKey as string || 0).getTime()
         return aTime - bTime
@@ -238,6 +238,7 @@ const RevenueTrendWidget: React.FC<DashboardWidgetComponentProps<RevenueTrendSet
         error={error}
         showArea={hydrated.showArea}
         valueFormatter={money.formatCompact}
+        axisValueFormatter={(value) => new Intl.NumberFormat(locale ?? undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value)}
         colors={['indigo']}
         emptyMessage={t('dashboards.analytics.widgets.revenueTrend.empty', 'No revenue data for this period')}
       />

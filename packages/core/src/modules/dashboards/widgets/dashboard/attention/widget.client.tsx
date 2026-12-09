@@ -159,7 +159,7 @@ const AttentionWidgetClient: React.FC<DashboardWidgetComponentProps<Record<strin
                     : t('dashboards.widgets.attention.severity.low', 'Low')}
               </span>
             </StatusBadge>
-            <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
+            <p className="min-w-0 flex-1 basis-40 text-sm text-foreground">
               {t(item.labelKey, item.labelFallback, { count: item.count })}
             </p>
             <div className="flex flex-wrap items-center gap-1.5">

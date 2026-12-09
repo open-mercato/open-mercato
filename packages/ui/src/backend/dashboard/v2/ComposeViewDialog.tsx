@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { FancyButton } from '@open-mercato/ui/primitives/fancy-button'
 import { Kbd } from '@open-mercato/ui/primitives/kbd'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Tag } from '@open-mercato/ui/primitives/tag'
+import { AiBuiltMark } from './AiBuiltMark'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { VisualizationIllustration, type WidgetIllustrationKind } from '@open-mercato/ui/backend/charts'
 import type { DashboardWidgetCatalogItem } from './WidgetCardV2'
@@ -197,9 +197,7 @@ export function ComposeViewDialog({ open, onOpenChange, catalog, titleFor, illus
                   <p className="text-base text-foreground">{view.name}</p>
                   {view.summary ? <p className="mt-0.5 text-sm text-muted-foreground">{view.summary}</p> : null}
                 </div>
-                <Tag variant={result?.source === 'model' ? 'brand' : 'neutral'}>
-                  {result?.source === 'model' ? t('dashboard.v2.compose.sourceModel') : t('dashboard.v2.compose.sourceHeuristic')}
-                </Tag>
+                {result?.source === 'model' ? <AiBuiltMark label={t('dashboard.v2.compose.sourceModel')} /> : null}
               </div>
               <ul className="divide-y divide-border rounded-xl border border-border">
                 {view.items.map((item) => {

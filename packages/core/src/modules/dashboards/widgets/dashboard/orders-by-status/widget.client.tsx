@@ -3,8 +3,8 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { BreakdownList, PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
 import {
   DateRangeSelect,
   InlineDateRangeSelect,
@@ -74,6 +74,7 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
   onRefreshStateChange,
 }) => {
   const t = useT()
+  const locale = useLocale()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [data, setData] = React.useState<PieChartDataItem[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -142,12 +143,13 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
           </label>
           <Select
             value={hydrated.variant}
-            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as 'pie' | 'donut' })}
+            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as OrdersByStatusSettings['variant'] })}
           >
             <SelectTrigger id="orders-by-status-variant" size="sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="bars">{t('dashboards.analytics.chartVariant.bars', 'Bars')}</SelectItem>
               <SelectItem value="donut">{t('dashboards.analytics.chartVariant.donut', 'Donut')}</SelectItem>
               <SelectItem value="pie">{t('dashboards.analytics.chartVariant.pie', 'Pie')}</SelectItem>
             </SelectContent>
@@ -168,14 +170,18 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
         </div>
       )}
       <div className="flex-1 min-h-0">
-        <PieChart
-          data={data}
-          loading={loading}
-          error={error}
-          variant={hydrated.variant}
-          colors={['indigo', 'teal', 'orange', 'cyan', 'rose', 'violet']}
-          emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
-        />
+        {hydrated.variant === 'bars' && !loading && !error && data.length > 0 ? (
+          <BreakdownList rows={data.map((item) => ({ label: item.name, value: item.value }))} locale={locale} />
+        ) : (
+          <PieChart
+            data={data}
+            loading={loading}
+            error={error}
+            variant={hydrated.variant === 'pie' ? 'pie' : 'donut'}
+            colors={['indigo', 'teal', 'orange', 'cyan', 'rose', 'violet']}
+            emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
+          />
+        )}
       </div>
     </div>
   )

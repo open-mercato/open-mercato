@@ -3,7 +3,7 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { WidgetListRow, WidgetPageSizeField, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
+import { WidgetListRow, WidgetPageSizeField, WidgetSeeAllLink, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
 import {
   Select,
   SelectContent,
@@ -12,7 +12,6 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   DEFAULT_SETTINGS,
@@ -172,7 +171,6 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
               key={item.id}
               href={resolveDetailHref(item)}
               title={item.displayName ?? t('customers.widgets.common.unknown')}
-              titleBadge={<Tag variant="info">{t('customers.widgets.newCustomers.badge')}</Tag>}
               subtitle={formatKind(item.kind, t)}
               timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
               timestampFallback={t('customers.widgets.common.unknownDate')}
@@ -180,6 +178,7 @@ const CustomerNewCustomersWidget: React.FC<DashboardWidgetComponentProps<Custome
           ))}
         </ul>
       )}
+      {!error && !loading && items.length > 0 ? <WidgetSeeAllLink href="/backend/customers/people" label={t('customers.widgets.common.viewAll')} /> : null}
     </div>
   )
 }

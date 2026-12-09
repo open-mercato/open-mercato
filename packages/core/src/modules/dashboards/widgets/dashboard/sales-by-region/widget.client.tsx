@@ -4,7 +4,7 @@ import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { StackedFlowChart, type StackedFlowChartBucket } from '@open-mercato/ui/backend/charts'
+import { BreakdownList, StackedFlowChart, type StackedFlowChartBucket } from '@open-mercato/ui/backend/charts'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { DateRangeSelect, resolveDateRange, type DateRangePreset } from '@open-mercato/ui/backend/date-range'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -236,6 +236,20 @@ const SalesByRegionWidget: React.FC<DashboardWidgetComponentProps<SalesByRegionS
           />
         )}
         <div className="space-y-1.5">
+          <label htmlFor="sales-by-region-variant" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.analytics.settings.chartVariant', 'Chart Style')}
+          </label>
+          <Select value={hydrated.variant} onValueChange={(variant) => onSettingsChange({ ...hydrated, variant: variant as SalesByRegionSettings['variant'] })}>
+            <SelectTrigger id="sales-by-region-variant" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="bars">{t('dashboards.analytics.chartVariant.bars', 'Bars')}</SelectItem>
+              <SelectItem value="flow">{t('dashboards.analytics.chartVariant.flow', 'Flow over time')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
           <label
             htmlFor="sales-by-region-limit"
             className="text-xs font-semibold uppercase text-muted-foreground"
@@ -272,17 +286,24 @@ const SalesByRegionWidget: React.FC<DashboardWidgetComponentProps<SalesByRegionS
   }
 
   const otherLabel = t('dashboards.analytics.labels.other', 'Other')
+  const regionTotals = chart.series
+    .map((region) => ({ label: region, value: chart.buckets.reduce((sum, bucket) => sum + (bucket.values[region] ?? 0), 0) }))
+    .filter((row) => row.value > 0)
 
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 min-h-0">
-        <StackedFlowChart
-          data={chart.buckets}
-          series={chart.series}
-          colors={{ [otherLabel]: 'var(--muted-foreground)' }}
-          valueFormatter={money.formatCompact}
-          emptyMessage={t('dashboards.analytics.widgets.salesByRegion.empty', 'No regional sales data for this period')}
-        />
+        {hydrated.variant === 'bars' && regionTotals.length > 0 ? (
+          <BreakdownList rows={regionTotals} formatValue={money.formatCompact} locale={locale} />
+        ) : (
+          <StackedFlowChart
+            data={chart.buckets}
+            series={chart.series}
+            colors={{ [otherLabel]: 'var(--muted-foreground)' }}
+            valueFormatter={money.formatCompact}
+            emptyMessage={t('dashboards.analytics.widgets.salesByRegion.empty', 'No regional sales data for this period')}
+          />
+        )}
       </div>
       <UnlabelledAmountNotice currency={currency} loading={loading} error={error} />
     </div>

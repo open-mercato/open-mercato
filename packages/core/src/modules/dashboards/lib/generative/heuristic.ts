@@ -1,6 +1,8 @@
 import { CUSTOM_METRIC_WIDGET_ID, SECTION_HEADER_WIDGET_ID, composeHeuristically, heuristicViewName, type ComposerWidget } from '../compose'
 import type { GenerativeSpec } from './catalog'
 
+const INSIGHTS_WIDGET_ID = 'dashboards.analytics.aiInsights'
+
 const EXCLUDED_WIDGETS: ReadonlySet<string> = new Set([CUSTOM_METRIC_WIDGET_ID, SECTION_HEADER_WIDGET_ID, 'dashboards.brief', 'dashboards.generated'])
 
 /**
@@ -16,7 +18,8 @@ export function buildHeuristicSpec(goal: string, widgets: ComposerWidget[]): Gen
   if (picked.length === 0) return { root: '', elements: {} }
 
   const tiles = picked.filter((widget) => widget.visualization === 'kpi')
-  const rest = picked.filter((widget) => widget.visualization !== 'kpi')
+  // The insights widget opens with the same four numbers, so next to two or more KPI tiles it only repeats them.
+  const rest = picked.filter((widget) => widget.visualization !== 'kpi' && !(tiles.length >= 2 && widget.id === INSIGHTS_WIDGET_ID))
   const elements: GenerativeSpec['elements'] = {}
   const sectionChildren: string[] = []
 

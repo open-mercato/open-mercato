@@ -27,8 +27,11 @@ type ShareViewDialogProps = {
 type ShareState = {
   userIds: string[]
   roleIds: string[]
+  /** The view is open to every member of the organization. */
+  everyone?: boolean
   isDefault: boolean
   canSetDefault: boolean
+  canShareEveryone?: boolean
 }
 
 function RecipientList({ label, options, selected, onToggle }: {
@@ -66,6 +69,8 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
   const [selectedRoles, setSelectedRoles] = React.useState<Set<string>>(new Set())
   const [isDefault, setIsDefault] = React.useState(false)
   const [canSetDefault, setCanSetDefault] = React.useState(false)
+  const [everyone, setEveryone] = React.useState(false)
+  const [canShareEveryone, setCanShareEveryone] = React.useState(false)
 
   React.useEffect(() => {
     if (!open) return
@@ -88,6 +93,8 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         setSelectedRoles(new Set(sharesCall.result.roleIds ?? []))
         setIsDefault(!!sharesCall.result.isDefault)
         setCanSetDefault(!!sharesCall.result.canSetDefault)
+        setEveryone(!!sharesCall.result.everyone)
+        setCanShareEveryone(!!sharesCall.result.canShareEveryone)
         setUsers((usersCall.result?.items ?? []).map((user) => ({ id: user.id, label: user.name || user.email, sublabel: user.name ? user.email : null })))
         setRoles((rolesCall.result?.items ?? []).map((role) => ({ id: role.id, label: role.name })))
       } catch (err) {
@@ -126,6 +133,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         presetId,
         userIds: [...selectedUsers],
         roleIds: [...selectedRoles],
+        everyone: canShareEveryone ? everyone : false,
         isDefault: canSetDefault ? isDefault : false,
       }
       await runMutation({
@@ -141,7 +149,8 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         context: { entityId: 'dashboards.viewShares', operation: 'update', retryLastMutation },
         mutationPayload: payload,
       })
-      flash(t('dashboard.v2.share.saved', { name: presetName }), 'success')
+      const shared = payload.everyone || payload.userIds.length > 0 || payload.roleIds.length > 0
+      flash(shared ? t('dashboard.v2.share.saved', { name: presetName }) : t('dashboard.v2.share.unshared', { name: presetName }), 'success')
       onShared?.()
       onOpenChange(false)
     } catch (err) {
@@ -150,7 +159,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
     } finally {
       setSaving(false)
     }
-  }, [canSetDefault, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t])
+  }, [canSetDefault, canShareEveryone, everyone, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t])
 
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -171,8 +180,20 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
           <p className="text-sm text-destructive">{error}</p>
         ) : (
           <div className="space-y-4">
-            <RecipientList label={t('dashboard.v2.share.roles')} options={roles} selected={selectedRoles} onToggle={toggleRole} />
-            <RecipientList label={t('dashboard.v2.share.users')} options={users} selected={selectedUsers} onToggle={toggleUser} />
+            {canShareEveryone || everyone ? (
+              <SwitchField
+                label={t('dashboard.v2.share.everyone')}
+                checked={everyone}
+                disabled={!canShareEveryone}
+                onCheckedChange={setEveryone}
+              />
+            ) : null}
+            {everyone ? null : (
+              <>
+                <RecipientList label={t('dashboard.v2.share.roles')} options={roles} selected={selectedRoles} onToggle={toggleRole} />
+                <RecipientList label={t('dashboard.v2.share.users')} options={users} selected={selectedUsers} onToggle={toggleUser} />
+              </>
+            )}
             {canSetDefault ? (
               <SwitchField
                 label={t('dashboard.v2.share.defaultToggle')}

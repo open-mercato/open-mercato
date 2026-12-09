@@ -4,7 +4,7 @@ import * as React from 'react'
 import type { DashboardWidgetRenderContext } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { DateRangePreset } from '@open-mercato/ui/backend/date-range'
-import type { CustomMetricSettings, CustomMetricVisualization } from './config'
+import { isScalarVisualization, type CustomMetricSettings, type CustomMetricVisualization } from './config'
 import type { AggregateFunction, DateGranularity } from '../../../lib/aggregations'
 import type { WidgetDataRequest } from '../../../services/widgetDataService'
 
@@ -27,7 +27,7 @@ type CatalogResponse = { entities: CatalogEntity[] }
 
 export const DEFAULT_DATE_RANGE_PRESET: DateRangePreset = 'last_30_days'
 export const GRANULARITY_OPTIONS: DateGranularity[] = ['day', 'week', 'month', 'quarter', 'year']
-export const VISUALIZATIONS: CustomMetricVisualization[] = ['kpi', 'line', 'bar', 'donut', 'table']
+export const VISUALIZATIONS: CustomMetricVisualization[] = ['kpi', 'line', 'bar', 'donut', 'table', 'breakdown', 'leader', 'funnel', 'statusStrip', 'target']
 
 export function clampLimit(limit: number): number {
   return Math.min(20, Math.max(1, Math.floor(limit)))
@@ -47,7 +47,7 @@ export function metricFields(entity: CatalogEntity | null, aggregate: AggregateF
 }
 
 export function groupFields(entity: CatalogEntity | null, visualization: CustomMetricVisualization): CatalogField[] {
-  if (!entity || visualization === 'kpi') return []
+  if (!entity || isScalarVisualization(visualization)) return []
   if (visualization === 'line') return entity.fields.filter((field) => field.groupable && field.kind === 'timestamp')
   if (visualization === 'bar') return entity.fields.filter((field) => isCategoricalField(field) || isTimestampField(field))
   return entity.fields.filter(isCategoricalField)
@@ -84,7 +84,7 @@ export function normalizeSettings(settings: CustomMetricSettings, catalog: Catal
     next.metricField = firstMetricField(entity, next.aggregate)
   }
 
-  if (next.visualization === 'kpi') {
+  if (isScalarVisualization(next.visualization)) {
     next.groupByField = null
     next.granularity = null
     return next
@@ -136,7 +136,7 @@ export function buildRequest(
     dateRange: buildDateRange(settings, entity, context),
     comparison: buildComparison(settings, context),
   }
-  if (settings.visualization !== 'kpi') {
+  if (!isScalarVisualization(settings.visualization)) {
     if (!settings.groupByField || !groupField) return null
     request.groupBy = groupField?.kind === 'timestamp'
       ? { field: settings.groupByField, granularity: settings.granularity ?? 'day' }

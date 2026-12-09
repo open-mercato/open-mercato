@@ -2,8 +2,9 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { ListChecks, MessageSquareText, Pin } from 'lucide-react'
+import { ListChecks, MessageSquareText, Pin, TrendingDown, TrendingUp } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { cn } from '@open-mercato/shared/lib/utils'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { AI_ASSISTANT_LAUNCHER_OPEN_EVENT, type AiAssistantLauncherOpenDetail } from '@open-mercato/ui/ai'
 import { requestDashboardWidgetPin } from '@open-mercato/ui/backend/dashboard'
@@ -50,6 +51,17 @@ export function describeFinding(finding: InsightFinding, metricLabel: string, t:
   return up
     ? t('dashboards.widgets.aiInsights.findings.outside.up', '{metric}: the latest period is unusually high, outside the typical range.', params)
     : t('dashboards.widgets.aiInsights.findings.outside.down', '{metric}: the latest period is unusually low, outside the typical range.', params)
+}
+
+/** One finding as a line: a trend icon in the status colour and the sentence. Shared by the brief and the insights widget. */
+export function FindingLine({ direction, sentence, className }: { direction: InsightFinding['direction']; sentence: string; className?: string }) {
+  const Icon = direction === 'up' ? TrendingUp : TrendingDown
+  return (
+    <span className={cn('flex min-w-0 items-start gap-3', className)} data-slot="finding-line">
+      <Icon className={cn('mt-0.5 size-4 shrink-0', direction === 'up' ? 'text-status-success-icon' : 'text-status-warning-icon')} aria-hidden="true" />
+      <span className="min-w-0 text-base leading-snug text-foreground">{sentence}</span>
+    </span>
+  )
 }
 
 function buildAskDetail(sentence: string, metricLabel: string, rangeLabel: string, t: TranslateFn): AiAssistantLauncherOpenDetail {
@@ -111,22 +123,10 @@ export function InsightFindings({ findings, metricLabel, rangeLabel }: InsightFi
       {findings.map((finding) => {
         const label = metricLabel(finding.metricKey)
         const sentence = describeFinding(finding, label, t, locale)
-        const detector = finding.detector === 'process_behavior'
-          ? t('dashboards.widgets.aiInsights.findings.detector.processBehavior', 'Typical range (XmR)')
-          : t('dashboards.widgets.aiInsights.findings.detector.periodChange', 'Change vs previous period')
         return (
-          <li key={finding.id} className="group flex items-start justify-between gap-3 rounded-xl bg-muted/40 px-4 py-3" data-finding-id={finding.id}>
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-foreground">{sentence}</p>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                {t('dashboards.widgets.aiInsights.findings.meta', '{provenance}, {detector}, {range}', {
-                  provenance: t('dashboards.widgets.aiInsights.findings.provenance.computed', 'Computed from data'),
-                  detector,
-                  range: rangeLabel,
-                })}
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+          <li key={finding.id} className="flex items-start justify-between gap-3 rounded-xl bg-muted/50 p-4" data-finding-id={finding.id}>
+            <FindingLine direction={finding.direction} sentence={sentence} className="min-w-0" />
+            <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
               <IconButton asChild variant="ghost" size="sm" aria-label={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')} title={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')}>
                 <Link href={FINDING_RECORDS_HREF[finding.metricKey]}>
                   <ListChecks className="size-4" aria-hidden="true" />

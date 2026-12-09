@@ -10,11 +10,14 @@ import {
 import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardViewShareUpdateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { normalizeLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import { isOrganizationShare, planViewShares, summarizeViewShares } from '@open-mercato/core/modules/dashboards/lib/viewShares'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../openapi'
 
 const SHARE_FEATURE = 'dashboards.views.share'
 const SET_DEFAULT_FEATURE = 'dashboards.views.set-default'
+const SHARE_ORGANIZATION_FEATURE = 'dashboards.views.share-organization'
 const RESOURCE_KIND = 'dashboards.viewShares'
 
 export const metadata = {
@@ -53,7 +56,8 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url)
   const presetId = url.searchParams.get('presetId')
-  if (!presetId) return NextResponse.json({ error: 'presetId is required' }, { status: 400 })
+  const listAll = !presetId && parseBooleanToken(url.searchParams.get('all')) === true
+  if (!presetId && !listAll) return NextResponse.json({ error: 'presetId is required' }, { status: 400 })
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
@@ -64,13 +68,28 @@ export async function GET(req: Request) {
   }
 
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
+  if (!presetId) {
+    const ownRows = await em.find(DashboardViewShare, {
+      ownerUserId: String(auth.sub),
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      hiddenAt: null,
+      deletedAt: null,
+    })
+    return NextResponse.json({
+      views: summarizeViewShares(ownRows),
+      canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
+    })
+  }
   const rows = await loadOwnerShareRows(em, String(auth.sub), presetId, scope)
   return NextResponse.json({
     presetId,
     userIds: rows.map((row) => row.recipientUserId).filter((value): value is string => !!value),
     roleIds: rows.map((row) => row.recipientRoleId).filter((value): value is string => !!value),
+    everyone: rows.some(isOrganizationShare),
     isDefault: rows.some((row) => row.isDefault),
     canSetDefault: await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope),
+    canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
   })
 }
 
@@ -101,6 +120,8 @@ export async function PUT(req: Request) {
 
   const canSetDefault = await rbac.userHasAllFeatures(ownerUserId, [SET_DEFAULT_FEATURE], rbacScope)
   const isDefault = canSetDefault ? parsed.data.isDefault : false
+  const canShareEveryone = await rbac.userHasAllFeatures(ownerUserId, [SHARE_ORGANIZATION_FEATURE], rbacScope)
+  const everyone = canShareEveryone ? parsed.data.everyone : false
 
   const guardResult = await validateCrudMutationGuard(container, {
     tenantId: scope.tenantId ?? '',
@@ -118,25 +139,27 @@ export async function PUT(req: Request) {
   }
 
   const existing = await loadOwnerShareRows(em, ownerUserId, parsed.data.presetId, scope)
-  const nextUserIds = new Set(parsed.data.userIds.filter((id) => id !== ownerUserId))
-  const nextRoleIds = new Set(parsed.data.roleIds)
+  const plan = planViewShares(existing, {
+    userIds: parsed.data.userIds.filter((id) => id !== ownerUserId),
+    roleIds: parsed.data.roleIds,
+    everyone,
+  })
+  for (const row of plan.remove) em.remove(row)
+  for (const row of plan.keep) row.isDefault = isDefault
 
-  for (const row of existing) {
-    const keep = row.recipientUserId
-      ? nextUserIds.has(row.recipientUserId)
-      : row.recipientRoleId
-        ? nextRoleIds.has(row.recipientRoleId)
-        : false
-    if (!keep) {
-      em.remove(row)
-      continue
-    }
-    row.isDefault = isDefault
-    if (row.recipientUserId) nextUserIds.delete(row.recipientUserId)
-    if (row.recipientRoleId) nextRoleIds.delete(row.recipientRoleId)
+  if (plan.addEveryone) {
+    em.persist(em.create(DashboardViewShare, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      ownerUserId,
+      presetId: parsed.data.presetId,
+      recipientUserId: null,
+      recipientRoleId: null,
+      isDefault,
+      createdAt: new Date(),
+    }))
   }
-
-  for (const userId of nextUserIds) {
+  for (const userId of plan.addUserIds) {
     em.persist(em.create(DashboardViewShare, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
@@ -148,7 +171,7 @@ export async function PUT(req: Request) {
       createdAt: new Date(),
     }))
   }
-  for (const roleId of nextRoleIds) {
+  for (const roleId of plan.addRoleIds) {
     em.persist(em.create(DashboardViewShare, {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
@@ -181,14 +204,16 @@ export async function PUT(req: Request) {
     presetId: parsed.data.presetId,
     userIds: parsed.data.userIds.filter((id) => id !== ownerUserId),
     roleIds: parsed.data.roleIds,
+    everyone,
     isDefault,
     canSetDefault,
+    canShareEveryone,
   })
 }
 
 const sharesGetDoc: OpenApiMethodDoc = {
   summary: 'List recipients of a shared dashboard view',
-  description: 'Returns the users and roles the authenticated owner shared the given view with.',
+  description: 'Returns the users and roles the authenticated owner shared the given view with, and whether it is open to the whole organization. With `all=true` instead of `presetId` it returns `views`, a map of every shared view of the owner to its audience (`organization` or `selected`), and `canShareEveryone`.',
   tags: [dashboardsTag],
   responses: [
     { status: 200, description: 'Current share recipients for the view.' },
@@ -202,7 +227,7 @@ const sharesGetDoc: OpenApiMethodDoc = {
 
 const sharesPutDoc: OpenApiMethodDoc = {
   summary: 'Replace recipients of a shared dashboard view',
-  description: 'Declaratively sets the recipient users/roles and the default flag for one of the owner\'s saved views.',
+  description: 'Declaratively sets the recipient users/roles, the whole-organization flag (needs `dashboards.views.share-organization`, otherwise ignored) and the default flag for one of the owner\'s saved views.',
   tags: [dashboardsTag],
   requestBody: {
     contentType: 'application/json',

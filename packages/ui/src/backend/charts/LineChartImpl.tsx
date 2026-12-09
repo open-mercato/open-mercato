@@ -24,6 +24,7 @@ type ImplProps = Pick<
   | 'colors'
   | 'showArea'
   | 'valueFormatter'
+  | 'axisValueFormatter'
   | 'showLegend'
   | 'showGridLines'
   | 'curveType'
@@ -42,6 +43,7 @@ export default function LineChartImpl({
   colors,
   showArea = false,
   valueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   curveType = 'monotone',
@@ -53,7 +55,7 @@ export default function LineChartImpl({
   const ChartComponent = showArea ? RechartsAreaChart : RechartsLineChart
   // Recharts calls tickFormatter(value, index); shield formatters whose second
   // parameter means something else (e.g. a currency symbol) from the index.
-  const formatTick = (value: number) => valueFormatter(value)
+  const formatTick = (value: number) => (axisValueFormatter ?? valueFormatter)(value)
 
   return (
     <ResponsiveContainer width="100%" height="100%">

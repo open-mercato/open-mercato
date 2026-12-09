@@ -126,7 +126,7 @@ describe('#5041: dashboards layout PUT with an empty widget registry', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body).toEqual({ ok: true })
+    expect(body).toEqual({ ok: true, updatedAt: expect.any(String) })
     expect((storedLayout.layoutJson as any).items.map((item: any) => item.widgetId)).toEqual(['sales-summary'])
     expect(em.flush).toHaveBeenCalledTimes(1)
   })

@@ -24,6 +24,7 @@ type ImplProps = Pick<
   | 'colors'
   | 'layout'
   | 'valueFormatter'
+  | 'axisValueFormatter'
   | 'showLegend'
   | 'showGridLines'
   | 'categoryLabels'
@@ -42,6 +43,7 @@ export default function BarChartImpl({
   colors,
   layout = 'vertical',
   valueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   categoryLabels,
@@ -52,7 +54,7 @@ export default function BarChartImpl({
   const getBarColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
   // Recharts calls tickFormatter(value, index); shield formatters whose second
   // parameter means something else (e.g. a currency symbol) from the index.
-  const formatTick = (value: number) => valueFormatter(value)
+  const formatTick = (value: number) => (axisValueFormatter ?? valueFormatter)(value)
   // Selective emphasis: one bar keeps the series color, the rest fade to a
   // quiet tint of the same hue. Single-series charts only.
   const highlightIndex = React.useMemo(() => {

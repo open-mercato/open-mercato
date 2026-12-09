@@ -22,6 +22,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import {
   type AggregateFunction,
   type DateGranularity,
+  type GroupSort,
   buildAggregationQuery,
   buildDistinctCurrencyQuery,
   buildGroupSourceRowsQuery,
@@ -35,6 +36,13 @@ import {
   exactDecimalToNumber,
   parseExactDecimal,
 } from '../lib/exactDecimal'
+import {
+  DeclaredFilterError,
+  resolveDeclaredFilters,
+  type DeclaredCondition,
+  type FieldFilterInput,
+  type ViewFilterInput,
+} from '../lib/declaredFilters'
 import type { AnalyticsRegistry } from './analyticsRegistry'
 import type { BaseCurrencyResolver } from '../lib/optionalBaseCurrency'
 
@@ -213,6 +221,26 @@ function compareWidgetDataItemsByValueDesc(
   return right.value - left.value
 }
 
+function compareWidgetDataItemsByValueAsc(
+  left: { value: number | null },
+  right: { value: number | null },
+): number {
+  if (left.value === null && right.value === null) return 0
+  if (left.value === null) return 1
+  if (right.value === null) return -1
+  return left.value - right.value
+}
+
+function groupItemLabel(item: WidgetDataItem): string {
+  if (item.groupLabel) return item.groupLabel
+  return item.groupKey === null || item.groupKey === undefined ? '' : String(item.groupKey)
+}
+
+function sortGroupsByLabel(data: WidgetDataItem[], direction: GroupSort['direction']): WidgetDataItem[] {
+  const factor = direction === 'asc' ? 1 : -1
+  return [...data].sort((left, right) => factor * groupItemLabel(left).localeCompare(groupItemLabel(right)))
+}
+
 export type WidgetDataRequest = {
   entityType: string
   metric: {
@@ -224,12 +252,17 @@ export type WidgetDataRequest = {
     granularity?: DateGranularity
     limit?: number
     resolveLabels?: boolean
+    sort?: GroupSort
   }
   filters?: Array<{
     field: string
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  /** Dashboard view filters, matched to the entity's declared filter fields by dimension. */
+  viewFilters?: ViewFilterInput[]
+  /** Dashboard block filters on the entity's declared filter fields. */
+  fieldFilters?: FieldFilterInput[]
   dateRange?: {
     field: string
     preset: DateRangePreset
@@ -262,6 +295,8 @@ export type WidgetDataResponse = {
     recordCount: number
     currency?: string | null
   }
+  /** Dimensions of view filters the entity has no filter field for; the result is not narrowed by them. */
+  skippedViewFilters?: string[]
 }
 
 export type WidgetDataScope = {
@@ -303,8 +338,21 @@ export class WidgetDataService {
     return ['widget-data', `widget-data:${entityType}`]
   }
 
+  private resolveDeclared(request: WidgetDataRequest): { conditions: DeclaredCondition[]; skippedViewFilters: string[] } {
+    try {
+      return resolveDeclaredFilters(this.registry, request.entityType, {
+        viewFilters: request.viewFilters,
+        fieldFilters: request.fieldFilters,
+      })
+    } catch (err) {
+      if (err instanceof DeclaredFilterError) throw new WidgetDataValidationError(err.message)
+      throw err
+    }
+  }
+
   async fetchWidgetData(request: WidgetDataRequest): Promise<WidgetDataResponse> {
     this.validateRequest(request)
+    const declared = this.resolveDeclared(request)
 
     if (this.cache) {
       const cacheKey = this.buildCacheKey(request)
@@ -342,11 +390,11 @@ export class WidgetDataService {
       shouldFetchComparison && comparisonRange ? [dateRangeResolved, comparisonRange] : [dateRangeResolved]
 
     const [mainResult, comparisonResult, currency] = await Promise.all([
-      this.executeQuery(request, dateRangeResolved),
+      this.executeQuery(request, declared.conditions, dateRangeResolved),
       shouldFetchComparison && comparisonRange
-        ? this.executeQuery(request, comparisonRange)
+        ? this.executeQuery(request, declared.conditions, comparisonRange)
         : Promise.resolve<{ value: number | null; data: WidgetDataItem[] } | undefined>(undefined),
-      this.resolveCurrencyLabel(request, aggregatedRanges),
+      this.resolveCurrencyLabel(request, declared.conditions, aggregatedRanges),
     ])
 
     const response: WidgetDataResponse = {
@@ -357,6 +405,10 @@ export class WidgetDataService {
         recordCount: mainResult.data.length || (mainResult.value !== null ? 1 : 0),
         currency,
       },
+    }
+
+    if (declared.skippedViewFilters.length > 0) {
+      response.skippedViewFilters = declared.skippedViewFilters
     }
 
     if (comparisonResult && mainResult.value !== null && comparisonResult.value !== null) {
@@ -397,6 +449,7 @@ export class WidgetDataService {
    */
   private async resolveCurrencyLabel(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     aggregatedRanges: Array<{ start: Date; end: Date } | undefined>,
   ): Promise<string | null> {
     const baseCurrency = await this.resolveBaseCurrency()
@@ -404,7 +457,7 @@ export class WidgetDataService {
 
     try {
       for (const range of aggregatedRanges) {
-        const uniform = await this.rowsShareCurrency(request, range, baseCurrency)
+        const uniform = await this.rowsShareCurrency(request, declaredConditions, range, baseCurrency)
         if (!uniform) return null
       }
       return baseCurrency
@@ -427,6 +480,7 @@ export class WidgetDataService {
    */
   private async rowsShareCurrency(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     dateRange: { start: Date; end: Date } | undefined,
     expectedCode: string,
   ): Promise<boolean> {
@@ -434,6 +488,7 @@ export class WidgetDataService {
       entityType: request.entityType,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       scope: this.scope,
       registry: this.registry,
     })
@@ -530,12 +585,13 @@ export class WidgetDataService {
 
   private async executeQuery(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     dateRange?: { start: Date; end: Date },
   ): Promise<{ value: number | null; data: WidgetDataItem[] }> {
     if (request.groupBy) {
       const encryptedSource = await this.resolveEncryptedGroupSource(request.entityType, request.groupBy)
       if (encryptedSource) {
-        return this.executeEncryptedGroupQuery(request, encryptedSource, dateRange)
+        return this.executeEncryptedGroupQuery(request, declaredConditions, encryptedSource, dateRange)
       }
     }
 
@@ -545,6 +601,7 @@ export class WidgetDataService {
       groupBy: request.groupBy,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       scope: this.scope,
       registry: this.registry,
     })
@@ -564,6 +621,9 @@ export class WidgetDataService {
 
       if (request.groupBy.resolveLabels) {
         data = await this.resolveGroupLabels(data, request.entityType, request.groupBy.field)
+      }
+      if (request.groupBy.sort?.by === 'label' && !this.isTimeSeriesGroup(request)) {
+        data = sortGroupsByLabel(data, request.groupBy.sort.direction)
       }
 
       const totalValue = data.reduce((sum: number, item: WidgetDataItem) => sum + (item.value ?? 0), 0)
@@ -639,8 +699,14 @@ export class WidgetDataService {
    * decrypted, and only the resulting plaintext keys are grouped. Values that cannot be decrypted
    * collapse into the null ("Unknown") bucket so ciphertext never reaches the response.
    */
+  private isTimeSeriesGroup(request: WidgetDataRequest): boolean {
+    if (!request.groupBy?.granularity) return false
+    return this.registry.getFieldMapping(request.entityType, request.groupBy.field)?.type === 'timestamp'
+  }
+
   private async executeEncryptedGroupQuery(
     request: WidgetDataRequest,
+    declaredConditions: DeclaredCondition[],
     source: EncryptedGroupSource,
     dateRange?: { start: Date; end: Date },
   ): Promise<{ value: number | null; data: WidgetDataItem[] }> {
@@ -649,6 +715,7 @@ export class WidgetDataService {
       metric: request.metric,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      declaredConditions,
       scope: this.scope,
       registry: this.registry,
       groupColumn: source.dbColumn,
@@ -717,7 +784,11 @@ export class WidgetDataService {
 
     let data: WidgetDataItem[] = Array.from(buckets.entries())
       .map(([groupKey, bucket]) => ({ groupKey, value: aggregateBucket(request.metric.aggregate, bucket) }))
-      .sort(compareWidgetDataItemsByValueDesc)
+      .sort(
+        request.groupBy?.sort?.by === 'value' && request.groupBy.sort.direction === 'asc'
+          ? compareWidgetDataItemsByValueAsc
+          : compareWidgetDataItemsByValueDesc,
+      )
 
     if (request.groupBy?.limit && request.groupBy.limit > 0) {
       data = data.slice(0, Math.min(request.groupBy.limit, 100))
@@ -725,6 +796,9 @@ export class WidgetDataService {
 
     if (request.groupBy?.resolveLabels) {
       data = await this.resolveGroupLabels(data, request.entityType, request.groupBy.field)
+    }
+    if (request.groupBy?.sort?.by === 'label') {
+      data = sortGroupsByLabel(data, request.groupBy.sort.direction)
     }
 
     const totalValue = data.reduce((sum: number, item: WidgetDataItem) => sum + (item.value ?? 0), 0)
@@ -795,10 +869,15 @@ export class WidgetDataService {
     assertSafeIdentifier(config.table, 'table name')
     assertSafeIdentifier(config.idColumn, 'id column')
     assertSafeIdentifier(config.labelColumn, 'label column')
+    const fallbackColumn = config.fallbackLabelColumn ?? null
+    if (fallbackColumn) assertSafeIdentifier(fallbackColumn, 'fallback label column')
+    const scopeToOrganizations = !config.tenantScoped
+      && Boolean(this.scope.organizationIds && this.scope.organizationIds.length > 0)
 
     const meta = this.resolveEntityMetadata(config.table)
     const idProp = meta ? this.resolveEntityPropertyName(meta, config.idColumn) : null
     const labelProp = meta ? this.resolveEntityPropertyName(meta, config.labelColumn) : null
+    const fallbackProp = meta && fallbackColumn ? this.resolveEntityPropertyName(meta, fallbackColumn) : null
     const tenantProp = meta
       ? (this.resolveEntityPropertyName(meta, 'tenant_id') ?? this.resolveEntityPropertyName(meta, 'tenantId'))
       : null
@@ -812,7 +891,7 @@ export class WidgetDataService {
         [idProp]: { $in: uniqueIds },
         [tenantProp]: this.scope.tenantId,
       }
-      if (organizationProp && this.scope.organizationIds && this.scope.organizationIds.length > 0) {
+      if (organizationProp && scopeToOrganizations) {
         where[organizationProp] = { $in: this.scope.organizationIds }
       }
 
@@ -821,7 +900,7 @@ export class WidgetDataService {
           this.em,
           entityName,
           where,
-          { fields: [idProp, labelProp, tenantProp, organizationProp].filter(Boolean) },
+          { fields: [idProp, labelProp, fallbackProp, tenantProp, organizationProp].filter(Boolean) },
           { tenantId: this.scope.tenantId, organizationId: this.resolveOrganizationId() },
         )
 
@@ -830,21 +909,25 @@ export class WidgetDataService {
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
+        const readLabel = (raw: unknown): unknown => {
+          if (typeof raw === 'string' && this.isEncryptedPayload(raw)) {
+            hasEncryptedLabels = true
+            if (!dek?.key) return null
+            const decrypted = this.decryptWithDek(raw, dek.key)
+            if (decrypted === null) return null
+            hasDecryptedLabels = true
+            return decrypted
+          }
+          if (raw != null && raw !== '') hasDecryptedLabels = true
+          return raw
+        }
+
         const labelMap = new Map<string, string>()
         for (const record of records as Array<Record<string, unknown>>) {
           const id = record[idProp]
-          let labelValue = record[labelProp]
-          if (typeof labelValue === 'string' && this.isEncryptedPayload(labelValue)) {
-            hasEncryptedLabels = true
-            if (dek?.key) {
-              const decrypted = this.decryptWithDek(labelValue, dek.key)
-              if (decrypted !== null) {
-                labelValue = decrypted
-                hasDecryptedLabels = true
-              }
-            }
-          } else if (labelValue != null && labelValue !== '') {
-            hasDecryptedLabels = true
+          let labelValue = readLabel(record[labelProp])
+          if ((labelValue == null || labelValue === '') && fallbackProp) {
+            labelValue = readLabel(record[fallbackProp])
           }
 
           if (typeof id === 'string' && labelValue != null && labelValue !== '') {
@@ -868,12 +951,13 @@ export class WidgetDataService {
     const clauses = [`"${config.idColumn}" = ANY(?::uuid[])`, 'tenant_id = ?']
     const params: unknown[] = [`{${uniqueIds.join(',')}}`, this.scope.tenantId]
 
-    if (this.scope.organizationIds && this.scope.organizationIds.length > 0) {
+    if (scopeToOrganizations) {
       clauses.push('organization_id = ANY(?::uuid[])')
-      params.push(`{${this.scope.organizationIds.join(',')}}`)
+      params.push(`{${(this.scope.organizationIds ?? []).join(',')}}`)
     }
 
-    const sql = `SELECT "${config.idColumn}" as id, "${config.labelColumn}" as label, tenant_id, organization_id FROM "${config.table}" WHERE ${clauses.join(
+    const fallbackSelect = fallbackColumn ? `, "${fallbackColumn}" as fallback_label` : ''
+    const sql = `SELECT "${config.idColumn}" as id, "${config.labelColumn}" as label${fallbackSelect}, tenant_id, organization_id FROM "${config.table}" WHERE ${clauses.join(
       ' AND ',
     )}`
 
@@ -884,28 +968,34 @@ export class WidgetDataService {
       const organizationId = this.resolveOrganizationId()
       const dek = encryptionService?.isEnabled() ? await encryptionService.getDek(this.scope.tenantId) : null
 
-      const labelMap = new Map<string, string>()
-      for (const row of labelRows as Array<{ id: string; label: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
-        let labelValue = row.label
-        if (entityId && encryptionService?.isEnabled() && labelValue != null) {
-          const rowOrgId = row.organization_id ?? organizationId ?? null
+      const readColumn = async (column: string, raw: string | null | undefined, rowOrgId: string | null): Promise<string | null> => {
+        let value = raw ?? null
+        if (entityId && encryptionService?.isEnabled() && value != null) {
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,
-            { [config.labelColumn]: labelValue },
+            { [column]: value },
             this.scope.tenantId,
             rowOrgId,
           )
-          const resolved = decrypted[config.labelColumn]
+          const resolved = decrypted[column]
           if (typeof resolved === 'string' || typeof resolved === 'number') {
-            labelValue = String(resolved)
+            value = String(resolved)
           }
         }
+        if (value && dek?.key && this.isEncryptedPayload(value)) {
+          const decrypted = this.decryptWithDek(value, dek.key)
+          if (decrypted !== null) value = decrypted
+        }
+        if (value && this.isEncryptedPayload(value)) return null
+        return value
+      }
 
-        if (labelValue && dek?.key && this.isEncryptedPayload(labelValue)) {
-          const decrypted = this.decryptWithDek(labelValue, dek.key)
-          if (decrypted !== null) {
-            labelValue = decrypted
-          }
+      const labelMap = new Map<string, string>()
+      for (const row of labelRows as Array<{ id: string; label: string | null; fallback_label?: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
+        const rowOrgId = row.organization_id ?? organizationId ?? null
+        let labelValue = await readColumn(config.labelColumn, row.label, rowOrgId)
+        if ((labelValue == null || labelValue === '') && fallbackColumn) {
+          labelValue = await readColumn(fallbackColumn, row.fallback_label, rowOrgId)
         }
 
         if (row.id && labelValue != null && labelValue !== '') {

@@ -46,6 +46,8 @@ export const dashboardContextSchema = z.object({
 })
 
 export const dashboardLayoutStateSchema = z.object({
+  /** Version of the stored layout; send it back as the optimistic-lock header when saving. */
+  updatedAt: z.string().nullable().optional(),
   layout: dashboardLayoutSchema,
   allowedWidgetIds: z.array(dashboardWidgetIdSchema),
   canConfigure: z.boolean(),
@@ -56,6 +58,7 @@ export const dashboardLayoutStateSchema = z.object({
 export const dashboardLayoutItemUpdateSchema = dashboardLayoutItemPatchSchema.omit({ id: true })
 
 export const dashboardLayoutUpdateResponseSchema = dashboardsOkSchema.safeExtend({
+  updatedAt: z.string().nullable().optional(),
   preferences: dashboardLayoutPreferencesSchema.optional(),
 })
 

@@ -22,7 +22,7 @@ import { DateRangeSelect } from '@open-mercato/ui/backend/date-range'
 import { WidgetDataBatchProvider } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { VisualizationPicker } from '@open-mercato/ui/backend/charts'
 import CustomMetricWidgetClient from './widget.client'
-import { DEFAULT_SETTINGS, hydrateSettings, type CustomMetricSettings, type CustomMetricVisualization } from './config'
+import { DEFAULT_SETTINGS, hydrateSettings, isScalarVisualization, type CustomMetricSettings, type CustomMetricVisualization } from './config'
 import {
   DEFAULT_DATE_RANGE_PRESET,
   GRANULARITY_OPTIONS,
@@ -211,12 +211,28 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
             ? t('dashboards.widgets.customMetric.wizard.needsDate', 'Needs a date field to group by')
             : visualization === 'bar' && !hasBarGroup
               ? t('dashboards.widgets.customMetric.wizard.needsGroup', 'Needs a field to group by')
-              : (visualization === 'donut' || visualization === 'table') && !hasCategoricalGroup
+              : !isScalarVisualization(visualization) && visualization !== 'line' && visualization !== 'bar' && !hasCategoricalGroup
                 ? t('dashboards.widgets.customMetric.wizard.needsCategory', 'Needs a category field to group by')
                 : null,
         }))}
       />
-      {draft.visualization !== 'kpi' ? (
+      {draft.visualization === 'target' ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="wizard-target" className={labelClass}>{t('dashboards.widgets.customMetric.settings.target')}</Label>
+          <Input
+            id="wizard-target"
+            type="number"
+            min={0}
+            className="w-40"
+            value={draft.target ?? ''}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              updateDraft({ ...draft, target: Number.isFinite(next) && next > 0 ? next : null })
+            }}
+          />
+        </div>
+      ) : null}
+      {!isScalarVisualization(draft.visualization) ? (
         <div className="space-y-1.5">
           <Label htmlFor="wizard-group-by" className={labelClass}>{t('dashboards.widgets.customMetric.settings.groupBy')}</Label>
           <Select value={draft.groupByField ?? undefined} disabled={!currentGroupFields.length} onValueChange={(value) => { if (!value) return; updateDraft({ ...draft, groupByField: value }) }}>

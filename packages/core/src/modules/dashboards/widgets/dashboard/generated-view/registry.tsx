@@ -38,7 +38,7 @@ const GRID_COLUMNS: Record<number, string> = {
 }
 
 function Block({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn('flex h-full min-w-0 flex-col rounded-2xl bg-card p-5 shadow-xs', className)}>{children}</div>
+  return <div className={cn('flex h-full min-w-0 flex-col rounded-2xl border border-border bg-card p-5 shadow-xs has-[[data-slot=kpi-explorer-trigger]]:transition-shadow has-[[data-slot=kpi-explorer-trigger]]:hover:shadow-md', className)}>{children}</div>
 }
 
 function syntheticLayout(id: string, widgetId: string, settings: unknown): DashboardLayoutItem {

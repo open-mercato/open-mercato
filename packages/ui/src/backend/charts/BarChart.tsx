@@ -18,6 +18,8 @@ export type BarChartProps = {
   colors?: string[]
   layout?: 'vertical' | 'horizontal'
   valueFormatter?: (value: number) => string
+  /** Shorter formatter for the value axis (e.g. compact numbers); tooltips and bar labels keep `valueFormatter`. */
+  axisValueFormatter?: (value: number) => string
   showLegend?: boolean
   showGridLines?: boolean
   /** Emphasize one bar (single-series only): the largest value or the last item. */
@@ -56,6 +58,7 @@ export function BarChart({
   colors,
   layout = 'vertical',
   valueFormatter = defaultValueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   className = '',
@@ -109,6 +112,7 @@ export function BarChart({
         colors={colors}
         layout={layout}
         valueFormatter={valueFormatter}
+        axisValueFormatter={axisValueFormatter}
         showLegend={showLegend}
         showGridLines={showGridLines}
         categoryLabels={categoryLabels}

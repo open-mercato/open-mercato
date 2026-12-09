@@ -4,7 +4,7 @@ import * as React from 'react'
 import * as RadioGroupPrimitive from '@radix-ui/react-radio-group'
 import { cn } from '@open-mercato/shared/lib/utils'
 
-export type VisualizationKind = 'kpi' | 'line' | 'bar' | 'donut' | 'table'
+export type VisualizationKind = 'kpi' | 'line' | 'bar' | 'donut' | 'table' | 'breakdown' | 'leader' | 'funnel' | 'statusStrip' | 'target'
 
 /** Thumbnail kinds: every chart type plus record lists and text-first widgets. */
 export type WidgetIllustrationKind = VisualizationKind | 'list' | 'text'
@@ -202,12 +202,92 @@ function TextIllustration(variant: IllustrationVariant) {
   )
 }
 
+function BreakdownIllustration(variant: IllustrationVariant) {
+  const shares = [0.95, 0.5 + variant.next() * 0.3, 0.2 + variant.next() * 0.25]
+  return (
+    <>
+      {shares.map((share, index) => (
+        <React.Fragment key={index}>
+          <rect x={50} y={26 + index * 20} width={30 + Math.round(variant.next() * 24)} height={4} rx={2} className="fill-muted-foreground/40" />
+          <rect x={50} y={34 + index * 20} width={92} height={5} rx={2.5} className="fill-muted-foreground/15" />
+          <rect x={50} y={34 + index * 20} width={Math.round(92 * share)} height={5} rx={2.5} className={index === 0 ? 'fill-chart-1' : 'fill-chart-1/40'} />
+        </React.Fragment>
+      ))}
+    </>
+  )
+}
+
+function LeaderIllustration(variant: IllustrationVariant) {
+  const lead = 3 + Math.floor(variant.next() * 2)
+  return (
+    <>
+      <rect x={50} y={26} width={50 + Math.round(variant.next() * 20)} height={9} rx={3} className="fill-foreground/80" />
+      <rect x={50} y={42} width={34} height={4} rx={2} className="fill-muted-foreground/40" />
+      {Array.from({ length: 5 }, (_, index) => (
+        <rect key={index} x={50 + index * 19} y={58} width={16} height={7} rx={3} className={index < lead ? 'fill-chart-1' : 'fill-muted-foreground/20'} />
+      ))}
+      <rect x={50} y={74} width={58} height={4} rx={2} className="fill-muted-foreground/30" />
+    </>
+  )
+}
+
+function FunnelIllustration(variant: IllustrationVariant) {
+  let width = 96
+  const widths = Array.from({ length: 4 }, () => {
+    const current = width
+    width = Math.max(18, Math.round(width * (0.55 + variant.next() * 0.25)))
+    return current
+  })
+  return (
+    <>
+      {widths.map((barWidth, index) => (
+        <rect key={index} x={98 - barWidth / 2} y={24 + index * 15} width={barWidth} height={10} rx={3} className={index === 0 ? 'fill-chart-1' : index === 1 ? 'fill-chart-1/60' : index === 2 ? 'fill-chart-1/40' : 'fill-chart-1/25'} />
+      ))}
+    </>
+  )
+}
+
+function StatusStripIllustration(variant: IllustrationVariant) {
+  const tones = ['fill-status-success-icon', 'fill-status-warning-icon', 'fill-status-error-icon', 'fill-muted-foreground/50']
+  return (
+    <>
+      {tones.map((tone, index) => (
+        <React.Fragment key={index}>
+          <rect x={48 + index * 25} y={34} width={21} height={36} rx={4} className="fill-card stroke-border" strokeWidth={1} />
+          <circle cx={54 + index * 25} cy={42} r={2} className={tone} />
+          <rect x={52 + index * 25} y={50} width={8 + Math.round(variant.next() * 6)} height={6} rx={2} className="fill-foreground/70" />
+          <rect x={52 + index * 25} y={61} width={13} height={3} rx={1.5} className="fill-muted-foreground/30" />
+        </React.Fragment>
+      ))}
+    </>
+  )
+}
+
+function TargetIllustration(variant: IllustrationVariant) {
+  const progress = 0.35 + variant.next() * 0.5
+  return (
+    <>
+      <rect x={50} y={28} width={48} height={9} rx={3} className="fill-foreground/80" />
+      <rect x={112} y={31} width={30} height={4} rx={2} className="fill-muted-foreground/40" />
+      <rect x={50} y={52} width={92} height={7} rx={3.5} className="fill-muted-foreground/15" />
+      <rect x={50} y={52} width={Math.round(92 * progress)} height={7} rx={3.5} className="fill-chart-1" />
+      <line x1={142} y1={47} x2={142} y2={64} className="stroke-foreground/70" strokeWidth={1.5} />
+      <rect x={50} y={72} width={26} height={6} rx={3} className="fill-status-success-icon/60" />
+    </>
+  )
+}
+
 const ILLUSTRATIONS: Record<WidgetIllustrationKind, (variant: IllustrationVariant) => React.ReactElement> = {
   kpi: KpiIllustration,
   line: LineIllustration,
   bar: BarIllustration,
   donut: DonutIllustration,
   table: TableIllustration,
+  breakdown: BreakdownIllustration,
+  leader: LeaderIllustration,
+  funnel: FunnelIllustration,
+  statusStrip: StatusStripIllustration,
+  target: TargetIllustration,
   list: ListIllustration,
   text: TextIllustration,
 }

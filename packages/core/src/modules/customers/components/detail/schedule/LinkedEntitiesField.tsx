@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import * as React from 'react'
 import { Building2, Briefcase, FileText, Search, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -270,7 +271,7 @@ export function LinkedEntitiesField({
             )}
           >
             {entity.type === 'company' ? <Building2 className="size-3" /> : entity.type === 'deal' ? <Briefcase className="size-3" /> : <FileText className="size-3" />}
-            {entity.label}
+            {entity.type === 'sales:order' ? <Link href={`/backend/sales/orders/${encodeURIComponent(entity.id)}`} className="underline">{entity.label}</Link> : entity.label}
             <IconButton type="button" variant="ghost" size="sm" onClick={() => setLinkedEntities((prev) => prev.filter((e) => e.id !== entity.id))} className="h-auto text-muted-foreground hover:text-foreground p-0" aria-label={t('customers.schedule.removeLink', 'Remove link')}>
               <X className="size-2.5" />
             </IconButton>

@@ -1,13 +1,23 @@
 import { NextResponse } from 'next/server'
+import { normalizeBlockQuery, normalizePersonalViewFilters } from '@open-mercato/shared/modules/dashboard/blockQuery'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
+import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
-import { normalizeLayoutState, resolveHomeDefault, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import { normalizeLayoutState, normalizeStarterViews, resolveHomeDefault, serializeLayoutStateForStoredShape, type DashboardLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import {
+  CRM_DEFAULT_VIEW_KEY,
+  applyCrmDefaultView,
+  buildCrmDefaultView,
+  canSeeCrmDefaultView,
+  isUntouchedLayout,
+  markCrmDefaultViewConsidered,
+} from '@open-mercato/core/modules/dashboards/lib/defaultViews'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -16,6 +26,8 @@ import {
   runCrudMutationGuardAfterSuccess,
   validateCrudMutationGuard,
 } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { DashboardLayoutItem } from '@open-mercato/shared/modules/dashboard/widgets'
 import {
@@ -107,9 +119,8 @@ export async function GET(req: Request) {
   const hasRegisteredWidgets = widgets.length > 0
 
   let layout = await loadScopeLayout(em, scope)
-  const layoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
+  const layoutState: DashboardLayoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
   const allowedIdSet = new Set(allowedIds)
-  let items = layoutState.items
   // Drop widgets the caller may no longer see from saved presets too (reindexed), so a
   // preset can never resurrect a forbidden widget when switched to.
   const presets = layoutState.presets?.map((preset) => ({
@@ -120,24 +131,47 @@ export async function GET(req: Request) {
   }))
   const activePresetId = presets?.some((preset) => preset.id === layoutState.activePresetId) ? layoutState.activePresetId : undefined
   const homeDefault = resolveHomeDefault(layoutState.homeDefault, presets)
+  let state: DashboardLayoutState = {
+    items: layoutState.items,
+    ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
+    ...(presets ? { presets } : {}),
+    ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
+    ...(layoutState.starterViews ? { starterViews: layoutState.starterViews } : {}),
+  }
   let hasChanged = false
 
+  // The CRM view is offered once per layout, to a caller who can see deals: a new layout starts
+  // with it, a layout the user never changed gets it in front, any other layout is only marked.
+  const viewAccess = { allowedWidgetIds: allowedIdSet, grantedFeatures: effectiveFeatures }
+  const offerCrmView = hasRegisteredWidgets
+    && !state.starterViews?.includes(CRM_DEFAULT_VIEW_KEY)
+    && canSeeCrmDefaultView(viewAccess)
+  const translate = offerCrmView ? (await resolveTranslations()).translate : null
+  const crmView = translate ? buildCrmDefaultView(viewAccess, translate) : null
+
   if (!layout) {
-    const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
-    items = defaults.map((widget, index) => ({
-      id: randomUUID(),
-      widgetId: widget.metadata.id,
-      order: index,
-      priority: index,
-      size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
-      settings: widget.metadata.defaultSettings ?? undefined,
-    }))
+    if (crmView) {
+      state = applyCrmDefaultView(state, crmView, '')
+    } else {
+      const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
+      state = {
+        items: defaults.map((widget, index) => ({
+          id: randomUUID(),
+          widgetId: widget.metadata.id,
+          order: index,
+          priority: index,
+          size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
+          settings: widget.metadata.defaultSettings ?? undefined,
+        })),
+      }
+    }
     if (hasRegisteredWidgets) {
       layout = em.create(DashboardLayout, {
         userId: scope.userId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-        layoutJson: items,
+        layoutJson: serializeLayoutStateForStoredShape([], state),
         createdAt: new Date(),
       })
       em.persist(layout)
@@ -146,6 +180,7 @@ export async function GET(req: Request) {
   } else if (hasRegisteredWidgets) {
     const existingLayout = layout
     const originalItems = layoutState.items
+    let items = state.items
     const filtered = items.filter((item) => allowedIds.includes(item.widgetId))
     if (filtered.length !== items.length) {
       hasChanged = true
@@ -155,13 +190,20 @@ export async function GET(req: Request) {
     if (haveLayoutItemsChanged(originalItems, items)) {
       hasChanged = true
     }
-    existingLayout.layoutJson = serializeLayoutStateForStoredShape(existingLayout.layoutJson, {
-      items,
-      ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-      ...(presets ? { presets } : {}),
-      ...(activePresetId ? { activePresetId } : {}),
-      ...(homeDefault ? { homeDefault } : {}),
-    })
+    state = { ...state, items }
+    if (crmView && translate) {
+      const untouched = isUntouchedLayout(state, widgets.map((widget) => ({
+        id: widget.metadata.id,
+        defaultEnabled: !!widget.metadata.defaultEnabled,
+        defaultSize: widget.metadata.defaultSize ?? null,
+        defaultSettings: widget.metadata.defaultSettings ?? null,
+      })))
+      state = untouched
+        ? applyCrmDefaultView(state, crmView, translate('dashboards.defaultViews.previousName', 'My dashboard'))
+        : markCrmDefaultViewConsidered(state)
+      hasChanged = true
+    }
+    existingLayout.layoutJson = serializeLayoutStateForStoredShape(existingLayout.layoutJson, state)
     layout = existingLayout
   }
 
@@ -193,12 +235,13 @@ export async function GET(req: Request) {
   }
 
   const response = {
+    updatedAt: layout?.updatedAt ? layout.updatedAt.toISOString() : null,
     layout: {
-      items,
-      ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-      ...(presets ? { presets } : {}),
-      ...(activePresetId ? { activePresetId } : {}),
-      ...(homeDefault ? { homeDefault } : {}),
+      items: state.items,
+      ...(state.preferences ? { preferences: state.preferences } : {}),
+      ...(state.presets ? { presets: state.presets } : {}),
+      ...(state.activePresetId ? { activePresetId: state.activePresetId } : {}),
+      ...(state.homeDefault ? { homeDefault: state.homeDefault } : {}),
     },
     allowedWidgetIds: allowedIds,
     canConfigure,
@@ -315,6 +358,7 @@ export async function PUT(req: Request) {
       height: item.height,
       accent: item.accent,
       settings: item.settings,
+      query: normalizeBlockQuery(item.query),
     }))
     .filter((item) => allowedSet.has(item.widgetId))
 
@@ -325,7 +369,7 @@ export async function PUT(req: Request) {
 
   const sanitizePresetItems = (rawItems: typeof payloadItems) =>
     rawItems
-      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, height: item.height, accent: item.accent, settings: item.settings }))
+      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, height: item.height, accent: item.accent, settings: item.settings, query: normalizeBlockQuery(item.query) }))
       .filter((item) => allowedSet.has(item.widgetId))
 
   const sanitizedPresets = parsed.data.presets?.map((preset) => ({
@@ -342,15 +386,71 @@ export async function PUT(req: Request) {
   const activePresetId = sanitizedPresets?.some((preset) => preset.id === parsed.data.activePresetId) ? parsed.data.activePresetId : undefined
   const homeDefault = resolveHomeDefault(parsed.data.homeDefault, sanitizedPresets)
 
-  const storedLayout = {
-    items: sanitized,
-    ...(parsed.data.preferences ? { preferences: parsed.data.preferences } : {}),
-    ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
-    ...(activePresetId ? { activePresetId } : {}),
-    ...(homeDefault ? { homeDefault } : {}),
+  let layout = await loadScopeLayout(em, scope)
+  // The whole layout (every saved view) is written at once, so a tab holding an older copy must not
+  // replace edits made elsewhere: the client sends the version it loaded and a mismatch answers 409.
+  try {
+    assertOptimisticLock({
+      resourceKind: RESOURCE_KIND,
+      resourceId: scope.userId,
+      expected: readOptimisticLockExpected(req),
+      current: layout?.updatedAt ?? null,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
 
-  let layout = await loadScopeLayout(em, scope)
+  // A client that does not know about saved views sends no `presets` key at all. That must leave the
+  // stored views alone instead of erasing them; an explicit list, also an empty one, replaces them.
+  const previousJson = (layout?.layoutJson && typeof layout.layoutJson === 'object' ? layout.layoutJson : {}) as Record<string, unknown>
+  const previousPresets = Array.isArray(previousJson.presets) ? (previousJson.presets as Array<{ id?: unknown }>) : []
+  const viewsUntouched = parsed.data.presets === undefined
+  type StoredPresets = NonNullable<typeof sanitizedPresets>
+  // The same holds for the user's personal filter sets of shared views: a client that sends
+  // preferences without them (or no preferences) leaves the stored sets alone.
+  const previousPreferences = (previousJson.preferences && typeof previousJson.preferences === 'object' ? previousJson.preferences : {}) as Record<string, unknown>
+  const keptViewFilters = parsed.data.preferences?.viewFilters === undefined ? normalizePersonalViewFilters(previousPreferences.viewFilters) : undefined
+  const storedPreferences = parsed.data.preferences || keptViewFilters !== undefined
+    ? { ...(parsed.data.preferences ?? {}), ...(keptViewFilters !== undefined ? { viewFilters: keptViewFilters } : {}) }
+    : undefined
+  // Which starter views the layout was already offered is server bookkeeping the client never
+  // sends, so every save carries it over.
+  const starterViews = normalizeStarterViews(previousJson.starterViews)
+  const storedLayout = viewsUntouched
+    ? {
+        items: sanitized,
+        ...(storedPreferences ? { preferences: storedPreferences } : {}),
+        ...(previousPresets.length > 0 ? { presets: previousJson.presets as StoredPresets } : {}),
+        ...(typeof previousJson.activePresetId === 'string' ? { activePresetId: previousJson.activePresetId } : {}),
+        ...(typeof previousJson.homeDefault === 'string' ? { homeDefault: previousJson.homeDefault } : {}),
+        ...(starterViews ? { starterViews } : {}),
+      }
+    : {
+        items: sanitized,
+        ...(storedPreferences ? { preferences: storedPreferences } : {}),
+        ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
+        ...(activePresetId ? { activePresetId } : {}),
+        ...(homeDefault ? { homeDefault } : {}),
+        ...(starterViews ? { starterViews } : {}),
+      }
+
+  // Shares and hide markers of a view that is being deleted go with it. Read before any change is made
+  // to the layout row, so no query runs between a mutation and the flush.
+  const keptIds = new Set((sanitizedPresets ?? []).map((preset) => preset.id))
+  const removedPresetIds = viewsUntouched
+    ? []
+    : previousPresets.map((preset) => preset.id).filter((id): id is string => typeof id === 'string' && !keptIds.has(id))
+  const orphanShares = removedPresetIds.length > 0
+    ? await em.find(DashboardViewShare, {
+        ownerUserId: scope.userId,
+        presetId: { $in: removedPresetIds },
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    : []
+  for (const share of orphanShares ?? []) em.remove(share)
+
   if (!layout) {
     layout = em.create(DashboardLayout, {
       userId: scope.userId,
@@ -358,10 +458,12 @@ export async function PUT(req: Request) {
       organizationId: scope.organizationId,
       layoutJson: storedLayout,
       createdAt: new Date(),
+      updatedAt: new Date(),
     })
     em.persist(layout)
   } else {
     layout.layoutJson = storedLayout
+    layout.updatedAt = new Date()
   }
   await em.flush()
 
@@ -381,6 +483,7 @@ export async function PUT(req: Request) {
 
   return NextResponse.json({
     ok: true,
+    updatedAt: layout.updatedAt ? layout.updatedAt.toISOString() : null,
     ...(parsed.data.preferences ? { preferences: parsed.data.preferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),
@@ -420,6 +523,7 @@ const layoutPutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid layout payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
+    { status: 409, description: 'The layout changed since it was loaded (optimistic lock); reload before saving', schema: dashboardsErrorSchema },
     { status: 503, description: 'Widget registry unavailable — the layout was not saved', schema: dashboardsErrorSchema },
   ],
 }

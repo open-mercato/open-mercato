@@ -27,6 +27,8 @@ import { UnlabelledAmountNotice } from '../../../components/UnlabelledAmountNoti
 import { buildKpiWidgetRequests, mapKpiSeriesToTrend, resolveKpiDelta } from '../../../lib/kpiRequests'
 import { resolveKpiSignal, type KpiSignalMode } from '../../../lib/kpiSignal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { ArrowUpRight } from 'lucide-react'
+import { KpiExplorerTrigger } from '../brief/KpiExplorerTrigger'
 
 const logger = createLogger('dashboards').child({ component: 'aov-kpi' })
 
@@ -191,27 +193,31 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
   }
 
   return (
-    <KpiCard appearance="minimal"
-      axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
-      title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')}
-      icon={<Receipt className="size-5" />}
-      accent="var(--chart-1)"
-      value={value}
-      trend={sparkline}
-      signal={resolvedSignal?.signal}
-      delta={delta}
-      comparisonLabel={comparisonLabel}
-      loading={loading}
-      error={error}
-      formatValue={money.formatWithDecimals}
-      footer={<UnlabelledAmountNotice currency={currency} loading={loading} error={error} />}
-      headerAction={showDateRangeControls ? (
-        <InlineDateRangeSelect
-          value={hydrated.dateRange}
-          onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
-        />
-      ) : null}
-    />
+    <KpiExplorerTrigger metricKey="aov" title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')} context={context} dateRangeMode={hydrated.dateRangeMode} preset={hydrated.dateRange} disabled={loading || !!error}>
+      <KpiCard appearance="minimal"
+        axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
+        title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')}
+        icon={<Receipt className="size-5" />}
+        accent="var(--chart-1)"
+        value={value}
+        trend={sparkline}
+        signal={resolvedSignal?.signal}
+        delta={delta}
+        comparisonLabel={comparisonLabel}
+        loading={loading}
+        error={error}
+        formatValue={money.formatWithDecimals}
+        footer={<UnlabelledAmountNotice currency={currency} loading={loading} error={error} />}
+        headerAction={showDateRangeControls ? (
+          <span className="relative z-10">
+          <InlineDateRangeSelect
+            value={hydrated.dateRange}
+            onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+          </span>
+        ) : context.editing ? null : <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+      />
+    </KpiExplorerTrigger>
   )
 }
 

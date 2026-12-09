@@ -50,6 +50,7 @@ export async function GET(req: Request) {
     $or: [
       { recipientUserId: viewerId },
       ...(roleIds.length > 0 ? [{ recipientRoleId: { $in: roleIds } }] : []),
+      { recipientUserId: null, recipientRoleId: null },
     ],
   })
   const relevant = rows.filter((row) => row.ownerUserId !== viewerId)

@@ -13,6 +13,7 @@ import {
   CatalogProduct,
   CatalogProductVariant,
 } from '@open-mercato/core/modules/catalog/data/entities'
+import { loadExampleOwnerIds, pickExampleOwner } from '@open-mercato/core/modules/customers/lib/exampleOwners'
 
 export type AnalyticsSeedScope = {
   tenantId: string
@@ -31,6 +32,7 @@ const ORDER_STATUSES = ['draft', 'pending', 'confirmed', 'processing', 'shipped'
 const FULFILLMENT_STATUSES = ['pending', 'in_fulfillment', 'partially_fulfilled', 'fulfilled'] as const
 const PAYMENT_STATUSES = ['unpaid', 'partial', 'paid', 'refunded'] as const
 const DEAL_PIPELINE_STAGES = ['lead', 'qualified', 'proposal', 'negotiation', 'closed_won', 'closed_lost'] as const
+const UNOWNED_DEAL_INTERVAL = 6
 const COUNTRIES = ['US', 'GB', 'DE', 'FR', 'CA', 'AU', 'NL', 'ES', 'IT', 'PL'] as const
 const REGIONS_BY_COUNTRY: Record<string, string[]> = {
   US: ['California', 'New York', 'Texas', 'Florida', 'Illinois', 'Washington', 'Massachusetts'],
@@ -128,6 +130,7 @@ export async function seedAnalyticsData(
     return { orders: 0, customers: 0, products: 0, deals: 0 }
   }
 
+  const ownerIds = await loadExampleOwnerIds(em, scope)
   const customers: CustomerEntity[] = []
   const products: CatalogProduct[] = []
   const variants: CatalogProductVariant[] = []
@@ -379,6 +382,11 @@ export async function seedAnalyticsData(
       closed_lost: 0,
     }
 
+    const closureOutcomeByStage: Record<string, 'won' | 'lost'> = {
+      closed_won: 'won',
+      closed_lost: 'lost',
+    }
+
     const deal = em.create(CustomerDeal, {
       id: randomUUID(),
       organizationId: scope.organizationId,
@@ -389,6 +397,8 @@ export async function seedAnalyticsData(
       valueAmount: toAmount(randomFloat(5000, 500000)),
       valueCurrency: 'USD',
       probability: probabilityByStage[pipelineStage],
+      closureOutcome: closureOutcomeByStage[pipelineStage] ?? null,
+      ownerUserId: i % UNOWNED_DEAL_INTERVAL === UNOWNED_DEAL_INTERVAL - 1 ? null : pickExampleOwner(ownerIds, i),
       expectedCloseAt: daysAgo(randomInt(-60, 90)),
       source: randomElement(['inbound', 'outbound', 'referral', 'partner']),
       createdAt: dealCreatedAt,

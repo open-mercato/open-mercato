@@ -22,7 +22,7 @@ import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { WidgetDataRequest, WidgetDataResponse } from '../services/widgetDataService'
 
 const INSIGHTS_CACHE_TTL = 3_600_000
-const INSIGHTS_CACHE_VERSION = 3
+const INSIGHTS_CACHE_VERSION = 4
 const PERIOD_CHANGE_THRESHOLD = 0.2
 const MAX_FINDINGS = 5
 const DIGEST_TIMEOUT_MS = 15_000

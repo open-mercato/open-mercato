@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { Copy, GripVertical, LayoutGrid, MoreHorizontal, Settings2, Trash2, X } from 'lucide-react'
+import { Copy, Filter, FilterX, GripVertical, LayoutGrid, MoreHorizontal, Settings2, Trash2, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -12,7 +12,9 @@ import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primiti
 import { resolveRegisteredLucideIcon } from '@open-mercato/ui/backend/icons/lucideRegistry'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type {
+  DashboardBlockQuery,
   DashboardLayoutItem,
+  DashboardViewFilter,
   DashboardWidgetAccent,
   DashboardWidgetComponentProps,
   DashboardWidgetHeight,
@@ -24,6 +26,12 @@ import type {
 import type { DashboardSortableHandle } from './GridLayout'
 import { humanizeModuleId } from './AddWidgetDrawer'
 import { Tag } from '@open-mercato/ui/primitives/tag'
+import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
+import { BlockQueryProvider, useBlockQueryController } from '../blockQuery'
+import { useAnalyticsCatalog } from '../analyticsCatalog'
+import { PropertyGroup, PropertyRow } from './PropertyRow'
+
+const BlockDataSection = React.lazy(() => import('./BlockDataSection'))
 
 const logger = createLogger('ui').child({ component: 'DashboardWidgetCardV2' })
 
@@ -59,6 +67,14 @@ type WidgetCardV2Props = {
   onAccentChange: (accent: DashboardWidgetAccent | undefined) => void
   onSettingsChange: (next: unknown) => void
   onToggleSettings: () => void
+  /** Stores the block's own filters, order and date; absent on read-only cards. */
+  onQueryChange?: (query: DashboardBlockQuery | undefined) => void
+  /** Filters of the open view; every block that can apply them is narrowed. */
+  viewFilters?: DashboardViewFilter[]
+  /** Names of the view filter dimensions, for the mark on a block that a filter does not reach. */
+  viewFilterLabels?: Record<string, string>
+  /** Reports the analytics entities the block requests, so the view can offer matching filters. */
+  onEntityTypes?: (entityTypes: string[]) => void
   onEditWizard?: () => void
   /** View-mode entry point into customizing this card (enters draft mode with its settings open). */
   onEdit?: () => void
@@ -159,12 +175,55 @@ export function WidgetCardV2({
   onAccentChange,
   onSettingsChange,
   onToggleSettings,
+  onQueryChange,
+  viewFilters,
+  viewFilterLabels,
+  onEntityTypes,
   onEditWizard,
   onEdit,
   editorNote,
 }: WidgetCardV2Props) {
   const t = useT()
   const [renderResetKey, setRenderResetKey] = React.useState(0)
+  const blockQuery = useBlockQueryController(layout.query, viewFilters, layout.id)
+  const observation = blockQuery.observation
+  const catalog = useAnalyticsCatalog(observation.usesSharedData)
+
+  const dataEntities = React.useMemo(() => {
+    if (!catalog) return []
+    return observation.entityTypes
+      .map((entityType) => catalog.find((entity) => entity.entityType === entityType))
+      .filter((entity): entity is NonNullable<typeof entity> => Boolean(entity))
+      .filter((entity) => entity.filterFields.some((filterField) => !filterField.via) || entity.dateFields.length > 1)
+  }, [catalog, observation.entityTypes])
+
+  const dateLabel = React.useMemo(() => {
+    if (!catalog || meta.chromelessCard) return null
+    const entityType = layout.query && observation.dateFields[layout.query.entityType]
+      ? layout.query.entityType
+      : observation.entityTypes.find((candidate) => observation.dateFields[candidate])
+    if (!entityType) return null
+    const field = observation.dateFields[entityType]
+    return catalog.find((entity) => entity.entityType === entityType)?.dateFields.find((dateField) => dateField.field === field)?.label ?? null
+  }, [catalog, layout.query, meta.chromelessCard, observation.dateFields, observation.entityTypes])
+
+  const ownFilterCount = layout.query?.filters?.length ?? 0
+
+  const onEntityTypesRef = React.useRef(onEntityTypes)
+  React.useEffect(() => { onEntityTypesRef.current = onEntityTypes }, [onEntityTypes])
+  React.useEffect(() => { onEntityTypesRef.current?.(observation.entityTypes) }, [observation.entityTypes])
+
+  // A shared dimension (one that spans entities, such as the owner) is expected to narrow the whole
+  // view. A block that could not apply it, or that reads its own endpoint, says so.
+  const unappliedFilterLabels = React.useMemo(() => {
+    const sharedDimensions = (viewFilters ?? []).map((filter) => filter.dimension).filter((dimension) => !dimension.includes(':'))
+    if (sharedDimensions.length === 0 || meta.chromelessCard) return []
+    const readsOwnEndpoint = !observation.usesSharedData && !!meta.visualization && meta.visualization !== 'text'
+    const skipped = new Set(Object.values(observation.skippedByEntity).flat())
+    return sharedDimensions
+      .filter((dimension) => readsOwnEndpoint || skipped.has(dimension))
+      .map((dimension) => viewFilterLabels?.[dimension] ?? dimension)
+  }, [meta.chromelessCard, meta.visualization, observation.skippedByEntity, observation.usesSharedData, viewFilterLabels, viewFilters])
 
   const hydratedSettings = React.useMemo(() => {
     const raw = layout.settings ?? meta.defaultSettings ?? null
@@ -196,7 +255,10 @@ export function WidgetCardV2({
 
   const WidgetComponent = widgetModule?.Widget as React.ComponentType<DashboardWidgetComponentProps<any>> | undefined
   const mode = settingsOpen && !onEditWizard ? 'settings' : 'view'
-  const showHeader = editing || !meta.hideCardHeader
+  // A widget that draws its own header keeps it while editing: the card then adds only its controls, so
+  // the title never shows twice. The card header returns while the properties panel replaces the widget.
+  const ownHeader = !!meta.hideCardHeader && !meta.chromelessCard
+  const showHeader = ownHeader ? settingsOpen : editing || !meta.hideCardHeader
   // A widget that owns its identity (hero panels) renders without the card chrome
   // in view mode; editing restores it so the drag handle and title have a frame.
   const chromeless = !editing && !!meta.chromelessCard
@@ -221,40 +283,87 @@ export function WidgetCardV2({
         onRetry={handleRetry}
       >
         <React.Suspense fallback={<WidgetSkeleton />}>
-          <WidgetComponent
-            mode={mode}
-            layout={layout}
-            settings={hydratedSettings}
-            context={context}
-            onSettingsChange={handleSettingsChange}
-            refreshToken={refreshToken}
-          />
+          <BlockQueryProvider scope={blockQuery.scope} dateLabel={dateLabel}>
+            <WidgetComponent
+              mode={mode}
+              layout={layout}
+              settings={hydratedSettings}
+              context={context}
+              onSettingsChange={handleSettingsChange}
+              refreshToken={refreshToken}
+            />
+          </BlockQueryProvider>
         </React.Suspense>
       </WidgetErrorBoundary>
     )
   }
 
-  return (
-    <section
-      className={cn(
-        'flex h-full flex-col rounded-2xl',
-        !chromeless && 'min-h-40 bg-card p-5 shadow-xs',
-        !chromeless && layout.accent && cn('border', ACCENT_CLASS[layout.accent]),
-        dragging && 'opacity-70',
-      )}
+  // Every card opens customization from the same top-right button, also when the widget draws its own header.
+  const editButton = onEdit ? (
+    <IconButton
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="shrink-0 text-muted-foreground"
+      aria-label={t('dashboard.v2.customizeCard.title')}
+      title={t('dashboard.v2.customizeCard.title')}
+      onClick={onEdit}
     >
-      {showHeader ? (
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className={cn('flex size-8 flex-none items-center justify-center rounded-lg', layout.accent ? cn('text-white', ACCENT_SWATCH[layout.accent]) : 'bg-muted text-muted-foreground')}>
-            <WidgetAccentIcon name={meta.icon} className="size-4" />
-          </span>
-          <h2 className="min-w-0 truncate text-base leading-tight text-muted-foreground" title={title}>{title}</h2>
-          {meta.moduleId && editing ? (
-            <Tag variant="default" className="shrink-0">{t(`dashboard.v2.catalog.module.${meta.moduleId}`, humanizeModuleId(meta.moduleId))}</Tag>
-          ) : null}
-        </div>
-        {editing ? (
+      <MoreHorizontal className="size-4" />
+    </IconButton>
+  ) : null
+
+  const ownFiltersLabel = t('dashboard.v2.block.data.filtersCount', { count: ownFilterCount })
+  const filterIndicator = ownFilterCount === 0 ? null : onEdit ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="shrink-0 gap-1 px-1.5 tabular-nums text-muted-foreground"
+      aria-label={ownFiltersLabel}
+      title={ownFiltersLabel}
+      data-slot="block-filter-count"
+      onClick={onEdit}
+    >
+      <Filter className="size-4" aria-hidden="true" />
+      {ownFilterCount}
+    </Button>
+  ) : (
+    <span
+      className="inline-flex h-8 shrink-0 items-center gap-1 px-1.5 text-sm tabular-nums text-muted-foreground"
+      title={ownFiltersLabel}
+      data-slot="block-filter-count"
+    >
+      <Filter className="size-4" aria-hidden="true" />
+      {ownFilterCount}
+      <span className="sr-only">{ownFiltersLabel}</span>
+    </span>
+  )
+  const unappliedLabel = unappliedFilterLabels.length > 0
+    ? t('dashboard.v2.filters.notNarrowed', { filters: unappliedFilterLabels.join(', ') })
+    : null
+  const unappliedMark = unappliedLabel ? (
+    <SimpleTooltip content={unappliedLabel}>
+      <span
+        className="inline-flex size-8 shrink-0 items-center justify-center text-muted-foreground"
+        tabIndex={0}
+        role="img"
+        aria-label={unappliedLabel}
+        data-slot="block-filter-skipped"
+      >
+        <FilterX className="size-4" aria-hidden="true" />
+      </span>
+    </SimpleTooltip>
+  ) : null
+  const viewControls = unappliedMark || filterIndicator || editButton ? (
+    <div className="flex shrink-0 items-center gap-1">
+      {unappliedMark}
+      {filterIndicator}
+      {editButton}
+    </div>
+  ) : null
+
+  const controls = editing ? (
           <div className="flex shrink-0 items-center gap-1">
             <IconButton
               ref={dragHandle.setActivatorNodeRef as React.Ref<HTMLButtonElement>}
@@ -281,23 +390,43 @@ export function WidgetCardV2({
             </IconButton>
             <WidgetActionsMenu onDuplicate={onDuplicate} onRemove={onRemove} />
           </div>
-        ) : onEdit ? (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="shrink-0 text-muted-foreground"
-            aria-label={t('dashboard.v2.customizeCard.title')}
-            title={t('dashboard.v2.customizeCard.title')}
-            onClick={onEdit}
-          >
-            <MoreHorizontal className="size-4" />
-          </IconButton>
-        ) : null}
+  ) : viewControls
+
+  return (
+    <section
+      className={cn(
+        'relative flex h-full flex-col rounded-2xl',
+        // A widget that is a canvas of its own cards (generated view, brief) gets an outline while editing, not a
+        // filled card: a white surface under white tiles would erase them.
+        !chromeless && (meta.chromelessCard ? 'min-h-40 border border-dashed border-border p-5' : 'min-h-40 border border-border bg-card p-5 shadow-xs has-[[data-slot=kpi-explorer-trigger]]:transition-shadow has-[[data-slot=kpi-explorer-trigger]]:hover:shadow-md'),
+        !chromeless && layout.accent && cn('border', ACCENT_CLASS[layout.accent]),
+        dragging && 'opacity-70',
+      )}
+    >
+      {showHeader ? (
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn('flex size-8 flex-none items-center justify-center rounded-lg', layout.accent ? cn('text-white', ACCENT_SWATCH[layout.accent]) : 'bg-muted text-muted-foreground')}>
+            <WidgetAccentIcon name={meta.icon} className="size-4" />
+          </span>
+          <div className="flex min-w-0 flex-col">
+            <h2 className="min-w-0 truncate text-base leading-tight text-muted-foreground" title={title}>{title}</h2>
+            {dateLabel && !settingsOpen ? (
+              <span className="min-w-0 truncate text-xs text-muted-foreground" data-slot="tile-date">{dateLabel}</span>
+            ) : null}
+          </div>
+          {meta.moduleId && editing ? (
+            <Tag variant="default" className="shrink-0">{t(`dashboard.v2.catalog.module.${meta.moduleId}`, humanizeModuleId(meta.moduleId))}</Tag>
+          ) : null}
+        </div>
+        {controls}
       </div>
       ) : null}
+      {!showHeader && !chromeless && controls ? (
+        <div className="absolute right-4 top-4 z-10">{controls}</div>
+      ) : null}
       {editing && editorNote ? <p className="mt-1 text-xs text-muted-foreground">{editorNote}</p> : null}
-      <div className={cn('flex min-h-0 flex-1 flex-col', showHeader && 'mt-4')}>
+      <div className={cn('flex min-h-0 flex-1 flex-col', showHeader && 'mt-4', !showHeader && !chromeless && controls && (editing ? '[&_[data-slot=tile-header]]:pr-24' : unappliedMark && filterIndicator ? '[&_[data-slot=tile-header]]:pr-28' : unappliedMark || filterIndicator ? '[&_[data-slot=tile-header]]:pr-20' : '[&_[data-slot=tile-header]]:pr-8'))}>
         {settingsOpen ? (
           <div className="flex min-h-0 flex-1 flex-col gap-3" data-slot="widget-properties">
             <PropertyGroup title={t('dashboard.v2.customizeCard.content')}>
@@ -310,6 +439,19 @@ export function WidgetCardV2({
                 <div className="text-sm">{renderWidgetBody()}</div>
               )}
             </PropertyGroup>
+            {onQueryChange && dataEntities.length > 0 ? (
+              <PropertyGroup title={t('dashboard.v2.block.data.title')}>
+                <React.Suspense fallback={null}>
+                  <BlockDataSection
+                    entities={dataEntities}
+                    query={layout.query}
+                    observedDateFields={observation.dateFields}
+                    sortableEntityTypes={observation.sortableEntityTypes}
+                    onChange={onQueryChange}
+                  />
+                </React.Suspense>
+              </PropertyGroup>
+            ) : null}
             <PropertyGroup title={t('dashboard.v2.customizeCard.appearance')}>
               <AppearanceControls
                 size={layout.size ?? meta.defaultSize ?? 'md'}
@@ -331,25 +473,6 @@ export function WidgetCardV2({
         )}
       </div>
     </section>
-  )
-}
-
-/** A properties-panel group: a small heading above compact label and control rows. */
-function PropertyGroup({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section className="space-y-3 rounded-xl bg-muted/40 p-4">
-      <h3 className="text-sm text-foreground">{title}</h3>
-      {children}
-    </section>
-  )
-}
-
-function PropertyRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-      <span className="w-20 shrink-0 text-sm text-muted-foreground">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
   )
 }
 

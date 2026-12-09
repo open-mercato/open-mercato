@@ -1,5 +1,6 @@
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { AnalyticsEntityTypeConfig, AnalyticsFieldMapping } from '@open-mercato/shared/modules/analytics'
+import { buildDeclaredConditionSql, type DeclaredCondition } from './declaredFilters'
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
 export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
@@ -63,6 +64,11 @@ export function buildJsonbFieldExpression(column: string, path: string): string 
   return `${column}->${intermediate}->>'${lastPart}'`
 }
 
+export type GroupSort = {
+  by: 'value' | 'label'
+  direction: 'asc' | 'desc'
+}
+
 export type AggregationQuery = {
   sql: string
   params: unknown[]
@@ -78,6 +84,7 @@ export type BuildAggregationQueryOptions = {
     field: string
     granularity?: DateGranularity
     limit?: number
+    sort?: GroupSort
   }
   dateRange?: {
     field: string
@@ -89,6 +96,8 @@ export type BuildAggregationQueryOptions = {
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  /** Conditions resolved from declared dashboard filters; combined with `filters` using AND. */
+  declaredConditions?: DeclaredCondition[]
   scope: {
     tenantId: string
     organizationIds?: string[]
@@ -189,7 +198,10 @@ function normalizeSetFilterValues(value: unknown): unknown[] {
  * `normalizeSetFilterValues`.
  */
 function buildWhereClause(
-  options: Pick<BuildAggregationQueryOptions, 'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'>,
+  options: Pick<
+    BuildAggregationQueryOptions,
+    'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'scope' | 'registry'
+  >,
 ): { clause: string; params: unknown[] } {
   const { registry } = options
   const params: unknown[] = []
@@ -276,6 +288,12 @@ function buildWhereClause(
     }
   }
 
+  for (const condition of options.declaredConditions ?? []) {
+    const declared = buildDeclaredConditionSql(condition)
+    whereClauses.push(declared.clause)
+    params.push(...declared.params)
+  }
+
   return { clause: whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '', params }
 }
 
@@ -285,7 +303,7 @@ function resolveTableName(config: EntityTypeConfig): string {
 
 export type BuildDistinctCurrencyQueryOptions = Pick<
   BuildAggregationQueryOptions,
-  'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'
+  'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'scope' | 'registry'
 >
 
 /**
@@ -345,7 +363,12 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
       // encrypted path can mirror the same ordering (#4622).
       const isTimeSeries = Boolean(options.groupBy.granularity)
         && registry.getFieldMapping(options.entityType, options.groupBy.field)?.type === 'timestamp'
-      orderByClause = isTimeSeries ? 'ORDER BY group_key ASC' : 'ORDER BY value DESC NULLS LAST'
+      const ascendingByValue = options.groupBy.sort?.by === 'value' && options.groupBy.sort.direction === 'asc'
+      orderByClause = isTimeSeries
+        ? 'ORDER BY group_key ASC'
+        : ascendingByValue
+          ? 'ORDER BY value ASC NULLS LAST'
+          : 'ORDER BY value DESC NULLS LAST'
 
       if (options.groupBy.limit && options.groupBy.limit > 0) {
         limitClause = `LIMIT ${Math.min(options.groupBy.limit, 100)}`

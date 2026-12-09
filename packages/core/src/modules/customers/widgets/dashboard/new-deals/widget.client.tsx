@@ -3,7 +3,7 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { WidgetListRow, WidgetPageSizeField, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
+import { WidgetListRow, WidgetPageSizeField, WidgetSeeAllLink, formatGroupValueLabel, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateNewDealsSettings, type CustomerNewDealsSettings } from './config'
@@ -125,13 +125,14 @@ const CustomerNewDealsWidget: React.FC<DashboardWidgetComponentProps<CustomerNew
               key={item.id}
               href={resolveDetailHref(item)}
               title={item.title ?? t('customers.widgets.newDeals.untitled')}
-              subtitle={item.status ?? t('customers.widgets.common.unknown')}
+              subtitle={formatGroupValueLabel(item.status, t, t('customers.widgets.common.unknown'))}
               timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
               timestampFallback={t('customers.widgets.common.unknownDate')}
             />
           ))}
         </ul>
       )}
+      {!error && !loading && items.length > 0 ? <WidgetSeeAllLink href="/backend/customers/deals" label={t('customers.widgets.common.viewAll')} /> : null}
     </div>
   )
 }

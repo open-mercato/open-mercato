@@ -14,10 +14,14 @@ import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widget
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { buildAnalyticsCatalogResponse } from '../analytics/catalog/route'
-import { toComposerWidget } from '../../lib/compose'
+import { toComposerWidget, isComposableWidgetId } from '../../lib/compose'
 import { buildHeuristicSpec, specToPatchLines } from '../../lib/generative/heuristic'
 import { buildGenerativeSystemPrompt, buildGenerativeUserPrompt, toGenerativeWidgetSummary } from '../../lib/generative/prompt'
 import { sanitizeGenerativeSpec } from '../../lib/generative/validate'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { buildStarterSpec, matchStarter } from '../../lib/generative/starters'
+import { investigationSchema, investigationEntity, investigationOrder, classifyRevenue, buildInvestigationSpec } from '../../lib/briefInvestigation'
 import type { GenerativeSpec } from '../../lib/generative/catalog'
 
 const logger = createLogger('dashboards').child({ component: 'generate-api' })
@@ -34,6 +38,7 @@ const specSchema = z.object({
 }).passthrough()
 
 export const generateRequestSchema = z.object({
+  investigation: investigationSchema.optional(),
   goal: z.string().trim().min(3).max(600),
   /** The canvas as currently shown, so a follow-up sentence edits it instead of starting over. */
   spec: specSchema.nullable().optional(),
@@ -114,7 +119,8 @@ export async function POST(req: Request) {
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const rbac = container.resolve('rbacService') as RbacService
   const userId = String(auth.sub)
-  const organizationId = auth.orgId ?? null
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const { rbacOrganizationId: organizationId, organizationIds } = resolveOrganizationScopeFilter(scope, auth)
   const rbacScope = { tenantId, organizationId }
 
   if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
@@ -133,7 +139,7 @@ export async function POST(req: Request) {
   ))
   const { locale, translate } = await resolveTranslations()
   const composerWidgets = widgets
-    .filter((widget) => allowedIds.has(widget.metadata.id) && !EMBED_EXCLUDED.has(widget.metadata.id))
+    .filter((widget) => allowedIds.has(widget.metadata.id) && !EMBED_EXCLUDED.has(widget.metadata.id) && isComposableWidgetId(widget.metadata.id))
     .map((widget) => toComposerWidget(widget.metadata, translate))
 
   const analyticsCatalog = await buildAnalyticsCatalogResponse(
@@ -141,6 +147,15 @@ export async function POST(req: Request) {
     (features) => (features.length === 0 ? Promise.resolve(true) : rbac.userHasAllFeatures(userId, features, rbacScope)),
     translate,
   )
+
+  const investigation = parsed.data.investigation
+  if (investigation) {
+    const readable = new Set(analyticsCatalog.entities.map((entity) => entity.entityType))
+    if (organizationIds?.length === 0 || !investigation.facts.every((fact) => readable.has(investigationEntity(fact.key)))
+      || !(await rbac.userHasAllFeatures(userId, ['dashboards.insights.view'], rbacScope))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
 
   const currentSpec = parsed.data.spec
     ? sanitizeGenerativeSpec(parsed.data.spec, { entities: analyticsCatalog.entities, allowedWidgetIds: allowedIds }).spec
@@ -157,7 +172,12 @@ export async function POST(req: Request) {
           widgets: composerWidgets.map(toGenerativeWidgetSummary),
           locale,
         }),
-        prompt: buildGenerativeUserPrompt(parsed.data.goal, currentSpec),
+        prompt: buildGenerativeUserPrompt(investigation
+          ? [parsed.data.goal, 'Snapshot displayed to the requester when they opened this finding:', JSON.stringify(investigation),
+              'Use the dashboard range for all blocks. Present trends in this priority order unless the user explicitly revises the view:',
+              JSON.stringify(investigationOrder(investigation)), investigation.focus === 'revenue' ? 'Computed comparison: ' + classifyRevenue(investigation) : '',
+              'A comparison shows association only. Do not speculate about causes or quote fixed figures in saved blocks.'].join('\n')
+          : parsed.data.goal, currentSpec),
         temperature: 0.2,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         abortSignal: req.signal,
@@ -171,7 +191,12 @@ export async function POST(req: Request) {
     }
   }
 
-  const fallback: GenerativeSpec = buildHeuristicSpec(parsed.data.goal, composerWidgets)
+  const starter = parsed.data.spec ? null : matchStarter(parsed.data.goal, translate)
+  const fallback: GenerativeSpec = investigation
+    ? buildInvestigationSpec(investigation, (key) => translate(`dashboards.widgets.aiInsights.metrics.${key === 'new_customers' ? 'newCustomers' : key}`))
+    : starter
+      ? buildStarterSpec(starter, translate)
+      : buildHeuristicSpec(parsed.data.goal, composerWidgets)
   return textResponse(specToPatchLines(fallback), 'heuristic')
 }
 

@@ -38,6 +38,43 @@ export type AnalyticsLabelResolverConfig = {
   table: string
   idColumn: string
   labelColumn: string
+  /** Column read when `labelColumn` is empty for a row. */
+  fallbackLabelColumn?: string
+  /**
+   * The label table is shared by every organization of the tenant (for example users), so the
+   * lookup is scoped by tenant only instead of by the caller's organizations.
+   */
+  tenantScoped?: boolean
+}
+
+export type AnalyticsDateField = {
+  /** Key of `fieldMappings` whose type is `timestamp`. */
+  field: string
+  labelKey: string
+  labelFallback: string
+}
+
+export type AnalyticsFilterFieldKind = 'user' | 'option' | 'reference'
+
+export type AnalyticsFilterField = {
+  /** Unique within the entity. Dashboard block filters refer to it. */
+  id: string
+  /** Key of `fieldMappings`; with `via`, the local field holding the related record id. */
+  field: string
+  kind: AnalyticsFilterFieldKind
+  labelKey: string
+  labelFallback: string
+  /**
+   * Shared dimension id (letters, digits, `_` and `-` only). A dashboard view filter on that
+   * dimension narrows every entity declaring it. Omit it for a field that belongs to this entity only.
+   */
+  dimension?: string
+  /**
+   * Narrow through a related analytics entity: the local `field` must be the id of a record of
+   * `entityId` whose filter field `filterId` matches. The target is named by analytics entity id, so
+   * the declaration is dropped when that module is not enabled.
+   */
+  via?: { entityId: string; filterId: string }
 }
 
 export type AnalyticsEntityConfig = {
@@ -53,6 +90,13 @@ export type AnalyticsEntityConfig = {
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
+  /**
+   * Dates a dashboard block may count by. `entityConfig.dateField` stays the default; list it here
+   * too so it gets a label. Omit the list for an entity with a single date.
+   */
+  dateFields?: AnalyticsDateField[]
+  /** Fields a dashboard user may filter by. Encrypted and `jsonb` fields are not accepted. */
+  filterFields?: AnalyticsFilterField[]
 }
 
 export type AnalyticsAttentionSeverity = 'high' | 'medium' | 'low'

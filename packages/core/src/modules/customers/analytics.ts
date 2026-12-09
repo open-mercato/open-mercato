@@ -1,4 +1,12 @@
-import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
+import type { AnalyticsLabelResolverConfig, AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
+
+const OWNER_LABEL_RESOLVER: AnalyticsLabelResolverConfig = {
+  table: 'users',
+  idColumn: 'id',
+  labelColumn: 'name',
+  fallbackLabelColumn: 'email',
+  tenantScoped: true,
+}
 
 export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
@@ -17,10 +25,21 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         lifecycleStage: { dbColumn: 'lifecycle_stage', type: 'text' },
         createdAt: { dbColumn: 'created_at', type: 'timestamp' },
         displayName: { dbColumn: 'display_name', type: 'text', encrypted: true },
+        ownerUserId: { dbColumn: 'owner_user_id', type: 'uuid' },
       },
       labelResolvers: {
         id: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
+        ownerUserId: OWNER_LABEL_RESOLVER,
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'customers.analytics.dates.createdAt', labelFallback: 'Created date' },
+      ],
+      filterFields: [
+        { id: 'owner', field: 'ownerUserId', kind: 'user', dimension: 'owner', labelKey: 'customers.analytics.filters.owner', labelFallback: 'Owner' },
+        { id: 'kind', field: 'kind', kind: 'option', labelKey: 'customers.analytics.filters.kind', labelFallback: 'Customer type' },
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'customers.analytics.filters.status', labelFallback: 'Customer status' },
+        { id: 'lifecycleStage', field: 'lifecycleStage', kind: 'option', labelKey: 'customers.analytics.filters.lifecycleStage', labelFallback: 'Lifecycle stage' },
+      ],
     },
     {
       entityId: 'customers:deals',
@@ -41,11 +60,23 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         probability: { dbColumn: 'probability', type: 'numeric' },
         createdAt: { dbColumn: 'created_at', type: 'timestamp' },
         expectedCloseAt: { dbColumn: 'expected_close_at', type: 'timestamp' },
+        ownerUserId: { dbColumn: 'owner_user_id', type: 'uuid' },
       },
       labelResolvers: {
         id: { table: 'customer_deals', idColumn: 'id', labelColumn: 'title' },
         customerEntityId: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
+        ownerUserId: OWNER_LABEL_RESOLVER,
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'customers.analytics.dates.createdAt', labelFallback: 'Created date' },
+        { field: 'expectedCloseAt', labelKey: 'customers.analytics.dates.expectedCloseAt', labelFallback: 'Expected close date' },
+      ],
+      filterFields: [
+        { id: 'owner', field: 'ownerUserId', kind: 'user', dimension: 'owner', labelKey: 'customers.analytics.filters.owner', labelFallback: 'Owner' },
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'customers.analytics.filters.dealStatus', labelFallback: 'Deal status' },
+        { id: 'pipelineStage', field: 'pipelineStage', kind: 'option', labelKey: 'customers.analytics.filters.dealStage', labelFallback: 'Deal stage' },
+        { id: 'closureOutcome', field: 'closureOutcome', kind: 'option', labelKey: 'customers.analytics.filters.closureOutcome', labelFallback: 'Closure outcome' },
+      ],
     },
   ],
   attention: [

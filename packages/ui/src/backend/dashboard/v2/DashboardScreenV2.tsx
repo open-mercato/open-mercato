@@ -9,14 +9,19 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { FancyButton } from '@open-mercato/ui/primitives/fancy-button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { InjectionSpot } from '../../injection/InjectionSpot'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
 import { WidgetDataBatchProvider } from '../widgetData'
-import type { DashboardGlobalDateRange, DashboardLayoutItem, DashboardWidgetModule, DashboardWidgetRenderContext, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
+import { useAnalyticsCatalog } from '../analyticsCatalog'
+import { normalizePersonalViewFilters, normalizeViewFilters } from '@open-mercato/shared/modules/dashboard/blockQuery'
+import { ViewFilterRow, listViewDimensions } from './ViewFilterRow'
+import type { DashboardGlobalDateRange, DashboardLayoutItem, DashboardViewFilter, DashboardWidgetModule, DashboardWidgetRenderContext, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
 import { DashboardHeader } from './DashboardHeader'
 import { DashboardToolbar } from './DashboardToolbar'
 import { EmptyViewCreator } from './EmptyViewCreator'
@@ -25,8 +30,9 @@ import { defaultGlobalRange, GLOBAL_RANGE_PRESETS, resolveGlobalDateRange, type 
 import { emptyLayoutHistory, pushLayoutHistory, redoLayoutHistory, undoLayoutHistory, type LayoutHistory } from './layoutHistory'
 import { AddWidgetDrawer, CUSTOM_METRIC_WIDGET_ID } from './AddWidgetDrawer'
 import { ComposeViewDialog, type ComposeResult } from './ComposeViewDialog'
-import { Tag } from '@open-mercato/ui/primitives/tag'
+import { AiBuiltMark } from './AiBuiltMark'
 import { ShareViewDialog } from './ShareViewDialog'
+import type { ViewShareAudience } from './DashboardHeader'
 import { DASHBOARD_HOME_BRIEF, sharedViewKey } from './DashboardHeader'
 import { WidgetCardV2, type DashboardWidgetCatalogItem } from './WidgetCardV2'
 import type { DashboardSortableHandle } from './GridLayout'
@@ -48,7 +54,14 @@ const INERT_DRAG_HANDLE: DashboardSortableHandle = { setActivatorNodeRef: () => 
 
 const logger = createLogger('ui').child({ component: 'DashboardScreenV2' })
 
-type LayoutPreferences = { dateRange?: Partial<DashboardGlobalDateRange> | null }
+type PersonalViewFilters = Record<string, DashboardViewFilter[]>
+type LayoutPreferences = {
+  dateRange?: Partial<DashboardGlobalDateRange> | null
+  /** Filters of a saved view; travel with the view like its date range. */
+  filters?: DashboardViewFilter[] | null
+  /** The user's own filter sets for views shared with them, keyed by `sharedViewKey`. */
+  viewFilters?: PersonalViewFilters | null
+}
 export type DashboardPreset = { id: string; name: string; items: DashboardLayoutItem[]; preferences?: LayoutPreferences | null }
 export type SharedDashboardView = {
   ownerUserId: string
@@ -61,12 +74,13 @@ export type SharedDashboardView = {
   hidden: boolean
 }
 type LayoutEnvelope = { items?: DashboardLayoutItem[]; preferences?: LayoutPreferences | null; presets?: DashboardPreset[]; activePresetId?: string | null; homeDefault?: string | null }
-type LayoutResponse = { layout?: LayoutEnvelope | DashboardLayoutItem[]; preferences?: LayoutPreferences | null; widgets?: DashboardWidgetCatalogItem[]; allowedWidgetIds?: string[]; canConfigure?: boolean; context?: DashboardWidgetRenderContext | null }
+type LayoutResponse = { updatedAt?: string | null; layout?: LayoutEnvelope | DashboardLayoutItem[]; preferences?: LayoutPreferences | null; widgets?: DashboardWidgetCatalogItem[]; allowedWidgetIds?: string[]; canConfigure?: boolean; context?: DashboardWidgetRenderContext | null }
 
 export const MAX_DASHBOARD_PRESETS = 12
 type ModuleState = { loading: boolean; module: DashboardWidgetModule<any> | null; error: string | null }
 
 const DEFAULT_SIZE: DashboardWidgetSize = 'md'
+const NO_VIEW_FILTERS: DashboardViewFilter[] = []
 
 function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -112,6 +126,8 @@ function normalizeLayout(data: LayoutResponse) {
   return {
     items: sortLayout(envelope?.items ?? []),
     dateRange: normalizeDateRange(envelope?.preferences?.dateRange ?? data.preferences?.dateRange),
+    viewFilters: normalizeViewFilters(envelope?.preferences?.filters),
+    personalFilters: normalizePersonalViewFilters(envelope?.preferences?.viewFilters) ?? {},
     presets,
     activePresetId,
     homeDefault,
@@ -119,7 +135,7 @@ function normalizeLayout(data: LayoutResponse) {
 }
 
 function serializeItems(items: DashboardLayoutItem[]) {
-  return items.map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, ...(item.height ? { height: item.height } : {}), ...(item.accent ? { accent: item.accent } : {}), settings: item.settings ?? null }))
+  return items.map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, ...(item.height ? { height: item.height } : {}), ...(item.accent ? { accent: item.accent } : {}), ...(item.query ? { query: item.query } : {}), settings: item.settings ?? null }))
 }
 
 function serializeDateRange(dateRange: DashboardGlobalDateRange) {
@@ -128,17 +144,18 @@ function serializeDateRange(dateRange: DashboardGlobalDateRange) {
     : { preset: dateRange.preset, compare: dateRange.compare }
 }
 
-function buildPayload(items: DashboardLayoutItem[], dateRange: DashboardGlobalDateRange, presets: DashboardPreset[] = [], activePresetId: string | null = null, homeDefault: string | null = null) {
-  const preferences = { dateRange: serializeDateRange(dateRange) }
-  const payload: Record<string, unknown> = { items: serializeItems(items), preferences }
+function buildPayload(items: DashboardLayoutItem[], dateRange: DashboardGlobalDateRange, presets: DashboardPreset[] = [], activePresetId: string | null = null, homeDefault: string | null = null, viewFilters: DashboardViewFilter[] = [], personalFilters: PersonalViewFilters = {}) {
+  const preferences = { dateRange: serializeDateRange(dateRange), ...(viewFilters.length > 0 ? { filters: viewFilters } : {}) }
+  // The personal sets are always sent, also when empty: the server keeps the stored ones when the key is missing.
+  const payload: Record<string, unknown> = { items: serializeItems(items), preferences: { ...preferences, viewFilters: personalFilters } }
   if (homeDefault) payload.homeDefault = homeDefault
-  if (presets.length > 0) {
-    // Mirror the live layout into the active preset so switching back is lossless.
-    payload.presets = presets.map((preset) => preset.id === activePresetId
-      ? { id: preset.id, name: preset.name, items: serializeItems(items), preferences }
-      : { id: preset.id, name: preset.name, items: serializeItems(preset.items), ...(preset.preferences?.dateRange ? { preferences: { dateRange: preset.preferences.dateRange } } : {}) })
-    if (activePresetId) payload.activePresetId = activePresetId
-  }
+  // Always sent, also when empty: the server reads a missing list as "this client does not know about
+  // views" and keeps the stored ones, so deleting the last view needs an explicit empty list.
+  // The live layout is mirrored into the active preset so switching back is lossless.
+  payload.presets = presets.map((preset) => preset.id === activePresetId
+    ? { id: preset.id, name: preset.name, items: serializeItems(items), preferences }
+    : { id: preset.id, name: preset.name, items: serializeItems(preset.items), ...(preset.preferences?.dateRange ? { preferences: { dateRange: preset.preferences.dateRange, ...(preset.preferences.filters && preset.preferences.filters.length > 0 ? { filters: preset.preferences.filters } : {}) } } : {}) })
+  if (presets.length > 0 && activePresetId) payload.activePresetId = activePresetId
   return payload
 }
 
@@ -186,7 +203,20 @@ export function DashboardScreenV2() {
   const [presets, setPresets] = React.useState<DashboardPreset[]>([])
   const [activePresetId, setActivePresetId] = React.useState<string | null>(null)
   const [sharedViews, setSharedViews] = React.useState<SharedDashboardView[]>([])
+  const [ownShares, setOwnShares] = React.useState<Record<string, ViewShareAudience>>({})
+  const [canShareOrganization, setCanShareOrganization] = React.useState(false)
   const [viewingShared, setViewingShared] = React.useState<SharedDashboardView | null>(null)
+  // Filters of the open own view (stored with it, like its date range) and the user's own
+  // filter sets for views shared with them.
+  const [viewFilters, setViewFilters] = React.useState<DashboardViewFilter[]>([])
+  const viewFiltersRef = React.useRef<DashboardViewFilter[]>([])
+  const [personalFilters, setPersonalFilters] = React.useState<PersonalViewFilters>({})
+  const personalFiltersRef = React.useRef<PersonalViewFilters>({})
+  const [entityTypesByItem, setEntityTypesByItem] = React.useState<Record<string, string[]>>({})
+  const applyViewFilters = React.useCallback((next: DashboardViewFilter[]) => {
+    viewFiltersRef.current = next
+    setViewFilters(next)
+  }, [])
   const [shareOpen, setShareOpen] = React.useState(false)
   const appliedSharedDefaultRef = React.useRef(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -208,24 +238,30 @@ export function DashboardScreenV2() {
   React.useEffect(() => { editingRef.current = editing }, [editing])
   // Saves before the first successful load would persist the empty initial presets and wipe the user's saved views.
   const loadedRef = React.useRef(false)
+  // Version of the stored layout this tab last read or wrote; sent as the optimistic-lock header on every save.
+  const layoutVersionRef = React.useRef<string | null>(null)
+  const reloadAfterConflictRef = React.useRef<() => Promise<void>>(async () => {})
 
   React.useEffect(() => { layoutRef.current = layout }, [layout])
   React.useEffect(() => { dateRangeRef.current = dateRange }, [dateRange])
   React.useEffect(() => { presetsRef.current = presets }, [presets])
   React.useEffect(() => { activePresetIdRef.current = activePresetId }, [activePresetId])
 
+  const loadOwnSharesRef = React.useRef<() => Promise<void>>(async () => {})
   const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current) => {
     if (!loadedRef.current) {
       logger.warn('Skipped a dashboard layout save requested before the layout finished loading')
       return
     }
-    const payload = buildPayload(items, range, presetList, activeId, home)
+    const payload = buildPayload(items, range, presetList, activeId, home, viewFiltersRef.current, personalFiltersRef.current)
     saveQueueRef.current = saveQueueRef.current.then(async () => {
       try {
         await runMutation({
           operation: async () => {
-            const call = await apiCall('/api/dashboards/layout', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
-            if (!call.ok) throw new Error(`Failed with status ${call.status}`)
+            // The saved version travels with every write; a tab holding an older copy gets a 409 instead of overwriting.
+            const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(layoutVersionRef.current), () => apiCall<{ updatedAt?: string | null }>('/api/dashboards/layout', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }))
+            if (!call.ok) throw Object.assign(new Error(`[internal] dashboard layout save failed with status ${call.status}`), { status: call.status, body: call.result })
+            if (typeof call.result?.updatedAt === 'string') layoutVersionRef.current = call.result.updatedAt
             return call
           },
           context: { entityId: 'dashboards.layout', operation: 'update', retryLastMutation },
@@ -233,6 +269,10 @@ export function DashboardScreenV2() {
         })
         setError(null)
       } catch (err) {
+        if (extractOptimisticLockConflict(err)) {
+          surfaceRecordConflict(err, t, { title: t('dashboard.v2.conflict.title'), onRefresh: () => { void reloadAfterConflictRef.current() } })
+          return
+        }
         logger.error('Failed to save dashboard layout', { err })
         setError(t('dashboard.v2.saveFailed'))
       }
@@ -240,8 +280,14 @@ export function DashboardScreenV2() {
   }, [retryLastMutation, runMutation, t])
 
   const load = React.useCallback(async () => {
-    setLoading(true)
+    // Only the first load swaps the grid for the skeleton. A reload of a layout that is already
+    // on screen (i18n identity change, org-scope tick, refresh after a conflict) keeps the blocks
+    // mounted, so an open popover, a drag or a block's own state survives it; the blocks are asked
+    // to refresh their data once the reload is in.
+    const background = loadedRef.current
+    if (!background) setLoading(true)
     setError(null)
+    let reloaded = false
     try {
       const call = await apiCall<LayoutResponse>('/api/dashboards/layout')
       if (!call.ok || !call.result) throw new Error(`Failed with status ${call.status}`)
@@ -251,6 +297,7 @@ export function DashboardScreenV2() {
       let nextPresets = normalized.presets
       let nextActive = normalized.activePresetId
       let nextRange = normalized.dateRange
+      let nextViewFilters = normalized.viewFilters
       // There is no standalone dashboard any more: a legacy layout saved outside any view
       // becomes the first saved view so it shows up as a tab next to the brief. It is
       // persisted by the next regular save, not by this read.
@@ -268,6 +315,7 @@ export function DashboardScreenV2() {
             nextActive = homePreset.id
             nextItems = sortLayout(homePreset.items)
             nextRange = normalizeDateRange(homePreset.preferences?.dateRange ?? undefined)
+            nextViewFilters = normalizeViewFilters(homePreset.preferences?.filters)
           }
           setHomeMode('grid')
         } else {
@@ -289,13 +337,19 @@ export function DashboardScreenV2() {
         setDateRange(nextRange)
       }
       if (!editingRef.current) {
+        applyViewFilters(nextViewFilters)
+        personalFiltersRef.current = normalized.personalFilters
+        setPersonalFilters(normalized.personalFilters)
         setPresets(nextPresets)
         presetsRef.current = nextPresets
         setActivePresetId(nextActive)
         activePresetIdRef.current = nextActive
+        // The version follows the presets it describes; a draft keeps the version it started from.
+        layoutVersionRef.current = typeof call.result.updatedAt === 'string' ? call.result.updatedAt : null
       }
       setCatalog(call.result.widgets ?? [])
       loadedRef.current = true
+      reloaded = background
       setAllowedWidgetIds(call.result.allowedWidgetIds ?? [])
       setCanConfigure(!!call.result.canConfigure)
       setContext(call.result.context ?? null)
@@ -315,10 +369,12 @@ export function DashboardScreenV2() {
       setError(t('dashboard.v2.loadFailed'))
     } finally {
       setLoading(false)
+      if (reloaded) setRefreshToken((value) => value + 1)
     }
-  }, [t])
+  }, [applyViewFilters, t])
 
   React.useEffect(() => { void load() }, [load, organizationScopeVersion])
+  reloadAfterConflictRef.current = load
   const metaById = React.useMemo(() => new Map(catalog.map((meta) => [meta.id, meta])), [catalog])
   const resolveWidgetIllustration = React.useCallback(
     (meta: DashboardWidgetCatalogItem) => meta.visualization ?? modules[meta.loaderKey]?.module?.metadata?.visualization ?? null,
@@ -456,6 +512,34 @@ export function DashboardScreenV2() {
     if (!editingRef.current) queueLayoutSave(layoutRef.current, next)
   }, [queueLayoutSave])
 
+  // Filters of an own view are stored with the view, like its date range, so everyone it is shared
+  // with opens it the same way. On a view shared by someone else the change is the viewer's own.
+  const handleViewFiltersChange = React.useCallback((next: DashboardViewFilter[]) => {
+    if (viewingShared) {
+      const nextPersonal = { ...personalFiltersRef.current, [sharedViewKey(viewingShared)]: next }
+      personalFiltersRef.current = nextPersonal
+      setPersonalFilters(nextPersonal)
+    } else {
+      applyViewFilters(next)
+    }
+    if (canConfigure && !editingRef.current) queueLayoutSave(layoutRef.current)
+  }, [applyViewFilters, canConfigure, queueLayoutSave, viewingShared])
+
+  const handleResetSharedFilters = React.useCallback(() => {
+    if (!viewingShared) return
+    const key = sharedViewKey(viewingShared)
+    const nextPersonal = Object.fromEntries(Object.entries(personalFiltersRef.current).filter(([viewKey]) => viewKey !== key))
+    personalFiltersRef.current = nextPersonal
+    setPersonalFilters(nextPersonal)
+    if (canConfigure) queueLayoutSave(layoutRef.current)
+  }, [canConfigure, queueLayoutSave, viewingShared])
+
+  const handleBlockEntityTypes = React.useCallback((itemId: string, entityTypes: string[]) => {
+    setEntityTypesByItem((current) => (
+      (current[itemId] ?? []).join('|') === entityTypes.join('|') ? current : { ...current, [itemId]: entityTypes }
+    ))
+  }, [])
+
   const handleResetLayout = React.useCallback(() => {
     if (!canConfigure) return
     const allowed = new Set(allowedWidgetIds)
@@ -558,6 +642,7 @@ export function DashboardScreenV2() {
     setActivePresetId(id)
     layoutRef.current = items
     setLayout(items)
+    applyViewFilters([])
     queueLayoutSave(items, dateRangeRef.current, nextPresets, id)
     setHomeMode('grid')
     flash(t('dashboard.v2.compose.savedAsView', { name }), 'success')
@@ -672,7 +757,7 @@ export function DashboardScreenV2() {
     const activeId = activePresetIdRef.current
     if (!activeId) return presetsRef.current
     return presetsRef.current.map((preset) => preset.id === activeId
-      ? { ...preset, items: layoutRef.current, preferences: { dateRange: dateRangeRef.current } }
+      ? { ...preset, items: layoutRef.current, preferences: { dateRange: dateRangeRef.current, filters: viewFiltersRef.current } }
       : preset)
   }, [])
 
@@ -684,9 +769,10 @@ export function DashboardScreenV2() {
     dateRangeTouchedRef.current = true
     dateRangeRef.current = nextRange
     setDateRange(nextRange)
+    applyViewFilters(normalizeViewFilters(preset.preferences?.filters))
     setSettingsId(null)
     setRefreshToken((value) => value + 1)
-  }, [])
+  }, [applyViewFilters])
 
   const handleSelectBrief = React.useCallback(() => {
     if (editingRef.current) return
@@ -721,7 +807,7 @@ export function DashboardScreenV2() {
   }, [applyPresetContent, presetsWithLiveActive, queueLayoutSave])
 
   // A new view starts empty; its empty state is the contextual creator, so nothing opens on top of it.
-  const handleCreateView = React.useCallback((rawName: string) => {
+  const handleCreateView = React.useCallback((rawName: string, audience: 'private' | 'organization' = 'private') => {
     if (!canConfigure || editingRef.current) return
     const name = rawName.trim().slice(0, 80)
     if (!name) return
@@ -738,12 +824,33 @@ export function DashboardScreenV2() {
     setActivePresetId(id)
     layoutRef.current = []
     setLayout([])
+    applyViewFilters([])
     setViewingShared(null)
     setHomeMode('grid')
     setSettingsId(null)
     queueLayoutSave([], dateRangeRef.current, nextPresets, id)
     flash(t('dashboard.v2.views.created', { name }), 'success')
-  }, [canConfigure, presetsWithLiveActive, queueLayoutSave, t])
+    if (audience !== 'organization') return
+    // The view has to be saved before it can be shared, so the share waits behind the layout save.
+    const payload = { presetId: id, userIds: [], roleIds: [], everyone: true, isDefault: false }
+    saveQueueRef.current = saveQueueRef.current.then(async () => {
+      try {
+        await runMutation({
+          operation: async () => {
+            const call = await apiCall('/api/dashboards/views/shares', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+            if (!call.ok) throw new Error(`[internal] sharing the new view failed with status ${call.status}`)
+            return call
+          },
+          context: { entityId: 'dashboards.viewShares', operation: 'update', retryLastMutation },
+          mutationPayload: payload,
+        })
+        await loadOwnSharesRef.current()
+      } catch (err) {
+        logger.error('Failed to share a newly created dashboard view', { err })
+        flash(t('dashboard.v2.share.failed'), 'error')
+      }
+    })
+  }, [applyViewFilters, canConfigure, presetsWithLiveActive, queueLayoutSave, retryLastMutation, runMutation, t])
 
   const handleSaveComposedAsView = React.useCallback(() => {
     if (!composed || !canConfigure) return
@@ -756,12 +863,13 @@ export function DashboardScreenV2() {
     const preset: DashboardPreset = { id, name, items: layoutRef.current, preferences: { dateRange: dateRangeRef.current } }
     // The draft replaced the open view's tiles on screen only; that view keeps what it had before the draft.
     const baseline = draftBaselineRef.current
-    const base = presetsRef.current.map((entry) => entry.id === activePresetIdRef.current && baseline ? { ...entry, items: baseline } : entry)
+    const base = presetsRef.current.map((entry) => entry.id === activePresetIdRef.current && baseline ? { ...entry, items: baseline, preferences: { ...entry.preferences, filters: viewFiltersRef.current } } : entry)
     const nextPresets = [...base, preset]
     presetsRef.current = nextPresets
     setPresets(nextPresets)
     activePresetIdRef.current = id
     setActivePresetId(id)
+    applyViewFilters([])
     setHomeMode('grid')
     queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, id)
     setEditing(false)
@@ -769,7 +877,7 @@ export function DashboardScreenV2() {
     setComposed(null)
     resetEditingSession()
     flash(t('dashboard.v2.compose.savedAsView', { name }), 'success')
-  }, [canConfigure, composed, queueLayoutSave, resetEditingSession, t])
+  }, [applyViewFilters, canConfigure, composed, queueLayoutSave, resetEditingSession, t])
 
   const handleDeletePreset = React.useCallback(async (id: string) => {
     if (!canConfigure || editingRef.current) return
@@ -818,6 +926,21 @@ export function DashboardScreenV2() {
   }, [])
 
   React.useEffect(() => { void loadSharedViews() }, [loadSharedViews, organizationScopeVersion])
+
+  // Which of the user's own views are shared and with whom; without the share permission the call is
+  // refused and the switcher simply shows no markers.
+  const loadOwnShares = React.useCallback(async () => {
+    try {
+      const call = await apiCall<{ views?: Record<string, ViewShareAudience>; canShareEveryone?: boolean }>('/api/dashboards/views/shares?all=true')
+      setOwnShares(call.ok && call.result?.views ? call.result.views : {})
+      setCanShareOrganization(call.ok && call.result?.canShareEveryone === true)
+    } catch (err) {
+      logger.error('Failed to load the sharing state of dashboard views', { err })
+    }
+  }, [])
+
+  React.useEffect(() => { void loadOwnShares() }, [loadOwnShares, organizationScopeVersion])
+  React.useEffect(() => { loadOwnSharesRef.current = loadOwnShares }, [loadOwnShares])
 
   const handleSelectShared = React.useCallback((view: SharedDashboardView) => {
     if (editingRef.current) return
@@ -913,6 +1036,24 @@ export function DashboardScreenV2() {
   const widgetContext = React.useMemo<DashboardWidgetRenderContext>(() => ({ userId: context?.userId ?? '', tenantId: context?.tenantId ?? null, organizationId: context?.organizationId ?? null, userName: context?.userName ?? null, userEmail: context?.userEmail ?? null, userLabel: context?.userLabel ?? null, dateRange, editing: editing && canConfigure }), [canConfigure, context, dateRange, editing])
   const injectionContext = React.useMemo(() => ({ layout, widgetCatalog: catalog, allowedWidgetIds, canConfigure, editing, userContext: widgetContext, dateRange }), [allowedWidgetIds, canConfigure, catalog, dateRange, editing, layout, widgetContext])
 
+  const sharedKey = viewingShared ? sharedViewKey(viewingShared) : null
+  const sharedViewDefaults = React.useMemo(() => normalizeViewFilters(viewingShared?.preferences?.filters), [viewingShared])
+  const hasPersonalSet = sharedKey !== null && Object.prototype.hasOwnProperty.call(personalFilters, sharedKey)
+  const effectiveViewFilters = pageMeta
+    ? NO_VIEW_FILTERS
+    : sharedKey !== null ? (hasPersonalSet ? personalFilters[sharedKey] : sharedViewDefaults) : viewFilters
+  const shownItems = viewingShared ? viewingShared.items : layout
+  const viewEntityTypes = React.useMemo(
+    () => [...new Set(shownItems.flatMap((item) => entityTypesByItem[item.id] ?? []))],
+    [entityTypesByItem, shownItems],
+  )
+  const analyticsCatalog = useAnalyticsCatalog(!pageMeta && viewEntityTypes.length > 0)
+  const viewDimensions = React.useMemo(() => listViewDimensions(analyticsCatalog ?? [], viewEntityTypes), [analyticsCatalog, viewEntityTypes])
+  const viewFilterLabels = React.useMemo(
+    () => Object.fromEntries(viewDimensions.map((dimension) => [dimension.id, dimension.label])),
+    [viewDimensions],
+  )
+
   if (loading) return <SkeletonGrid />
   if (error && layout.length === 0) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={load}>{t('dashboard.v2.refreshAll')}</Button>} />
 
@@ -926,7 +1067,7 @@ export function DashboardScreenV2() {
   return (
     <DashboardCatalogProvider value={catalogContextValue}>
     <div className="flex flex-col gap-8">
-      <DashboardHeader dateRange={dateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} />
+      <DashboardHeader dateRange={dateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
       {error ? <ErrorMessage label={error} /> : null}
       {viewingShared ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-3">
@@ -953,9 +1094,7 @@ export function DashboardScreenV2() {
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-medium text-foreground">{composed.name}</p>
-              <Tag variant={composed.source === 'model' ? 'info' : 'neutral'}>
-                {composed.source === 'model' ? t('dashboard.v2.compose.sourceModel') : t('dashboard.v2.compose.sourceHeuristic')}
-              </Tag>
+              {composed.source === 'model' ? <AiBuiltMark label={t('dashboard.v2.compose.sourceModel')} /> : null}
             </div>
             <p className="text-sm text-muted-foreground">{composed.summary || t('dashboard.v2.compose.reviewHint')}</p>
           </div>
@@ -983,7 +1122,7 @@ export function DashboardScreenV2() {
             onAddManually={handleAddFromHeader}
           />
         ) : (
-          <EmptyState title={t('dashboard.v2.emptyTitle')} />
+          <EmptyState title={viewingShared ? t('dashboard.v2.emptyView') : t('dashboard.v2.emptyTitle')} />
         )
       ) : (
         <WidgetDataBatchProvider>
@@ -995,7 +1134,7 @@ export function DashboardScreenV2() {
             const hasWizard = !!state.module?.SetupWizard
             const wizardInitial = state.module?.hydrateSettings ? state.module.hydrateSettings(item.settings ?? meta.defaultSettings ?? null) : (item.settings ?? meta.defaultSettings ?? null)
             return (
-              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetTitle(effectiveMeta)} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => { const removedTitle = resolveWidgetTitle(effectiveMeta); updateLayout((prev) => prev.filter((entry) => entry.id !== item.id)); flash(t('dashboard.v2.edit.removedWidget', { title: removedTitle }), 'info') }} onDuplicate={() => { const newId = generateId(); updateLayout((prev) => { const index = prev.findIndex((entry) => entry.id === item.id); if (index === -1) return prev; const copy = { ...prev[index], id: newId }; const next = [...prev]; next.splice(index + 1, 0, copy); return next.map((entry, position) => ({ ...entry, order: position, priority: position })) }); setPendingScrollId(newId) }} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onHeightChange={(height) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, height } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry), `settings:${item.id}`)} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onEditWizard={hasWizard ? () => setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings: wizardInitial }) : undefined} onEdit={canConfigure && !viewingShared ? () => { handleStartEditing(); setSettingsId(item.id) } : undefined} editorNote={composed?.items.find((entry) => entry.layout.id === item.id)?.rationale ?? null} />
+              <WidgetCardV2 layout={item} meta={effectiveMeta} title={resolveWidgetTitle(effectiveMeta)} widgetModule={state.module} loading={state.loading} loadError={state.error} context={widgetContext} editing={editing && canConfigure} settingsOpen={settingsId === item.id} refreshToken={refreshToken} dragHandle={dragHandle} dragging={dragging} onRetry={() => loadModule(meta, true)} onRemove={() => { const removedTitle = resolveWidgetTitle(effectiveMeta); updateLayout((prev) => prev.filter((entry) => entry.id !== item.id)); flash(t('dashboard.v2.edit.removedWidget', { title: removedTitle }), 'info') }} onDuplicate={() => { const newId = generateId(); updateLayout((prev) => { const index = prev.findIndex((entry) => entry.id === item.id); if (index === -1) return prev; const copy = { ...prev[index], id: newId }; const next = [...prev]; next.splice(index + 1, 0, copy); return next.map((entry, position) => ({ ...entry, order: position, priority: position })) }); setPendingScrollId(newId) }} onSizeChange={(size) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, size } : entry))} onHeightChange={(height) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, height } : entry))} onAccentChange={(accent) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, accent } : entry))} onSettingsChange={(settings) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, settings } : entry), `settings:${item.id}`)} onToggleSettings={() => setSettingsId((current) => current === item.id ? null : item.id)} onQueryChange={(query) => updateLayout((prev) => prev.map((entry) => entry.id === item.id ? { ...entry, query } : entry), `query:${item.id}`)} viewFilters={effectiveViewFilters} viewFilterLabels={viewFilterLabels} onEntityTypes={(entityTypes) => handleBlockEntityTypes(item.id, entityTypes)} onEditWizard={hasWizard ? () => setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings: wizardInitial }) : undefined} onEdit={canConfigure && !viewingShared ? () => { handleStartEditing(); setSettingsId(item.id) } : undefined} editorNote={composed?.items.find((entry) => entry.layout.id === item.id)?.rationale ?? null} />
             )
           }} />
         </WidgetDataBatchProvider>
@@ -1006,6 +1145,7 @@ export function DashboardScreenV2() {
           mode={editing ? 'edit' : pageMeta ? 'brief' : 'view'}
           isDefault={(homeDefault ?? DASHBOARD_HOME_BRIEF) === (pageMeta ? DASHBOARD_HOME_BRIEF : activePresetId)}
           onSetDefault={canConfigure && (pageMeta || activePresetId) ? () => handleSetHomeDefault(pageMeta ? DASHBOARD_HOME_BRIEF : activePresetId as string) : undefined}
+          onUnsetDefault={canConfigure && !pageMeta && activePresetId ? () => handleSetHomeDefault(DASHBOARD_HOME_BRIEF) : undefined}
           onAddWidget={canConfigure && !pageMeta && gridItems.length > 0 ? handleAddFromHeader : undefined}
           onComposeView={canConfigure && !pageMeta && gridItems.length > 0 ? () => { setComposeGoal(null); setComposeOpen(true) } : undefined}
           onStartEditing={canConfigure && !pageMeta ? handleStartEditing : undefined}
@@ -1023,10 +1163,10 @@ export function DashboardScreenV2() {
       )}
       {ConfirmDialogElement}
       {activePresetId && activePresetName ? (
-        <ShareViewDialog open={shareOpen} presetId={activePresetId} presetName={activePresetName} onOpenChange={setShareOpen} onShared={() => { void loadSharedViews() }} />
+        <ShareViewDialog open={shareOpen} presetId={activePresetId} presetName={activePresetName} onOpenChange={setShareOpen} onShared={() => { void loadSharedViews(); void loadOwnShares() }} />
       ) : null}
       <ComposeViewDialog open={composeOpen} initialGoal={composeGoal} onOpenChange={(next) => { setComposeOpen(next); if (!next) setComposeGoal(null) }} catalog={catalog} titleFor={resolveWidgetTitle} illustrationFor={resolveWidgetIllustration} onApply={handleApplyComposition} />
-      <AddWidgetDrawer open={addOpen} widgets={availableWidgets} titleFor={resolveWidgetTitle} descriptionFor={resolveWidgetDescription} onOpenChange={setAddOpen} onAdd={handleAddWidget} illustrationFor={resolveWidgetIllustration} onCreateCustom={handleCreateCustom} />
+      <AddWidgetDrawer open={addOpen} widgets={availableWidgets} titleFor={resolveWidgetTitle} descriptionFor={resolveWidgetDescription} onOpenChange={setAddOpen} onAdd={handleAddWidget} illustrationFor={resolveWidgetIllustration} onCreateCustom={handleCreateCustom} countFor={(meta) => layout.filter((item) => item.widgetId === meta.id).length} />
       {wizard ? (() => {
         const wizardModule = moduleForWidget(wizard.widgetId)
         const Wizard = wizardModule?.SetupWizard
@@ -1047,7 +1187,7 @@ function SkeletonGrid() {
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-6 xl:grid-cols-12">
       {placeholders.map((size, index) => (
-        <div key={`${size}-${index}`} className={`min-h-40 rounded-2xl bg-card p-5 shadow-xs ${sizeToSpanClass(size)}`}>
+        <div key={`${size}-${index}`} className={`min-h-40 rounded-2xl border border-border bg-card p-5 shadow-xs ${sizeToSpanClass(size)}`}>
           <div className="space-y-3" aria-hidden="true"><div className="h-5 w-24 animate-pulse rounded-md bg-muted" /><div className="h-16 animate-pulse rounded-md bg-muted" /><div className="h-4 w-2/3 animate-pulse rounded-md bg-muted" /></div>
         </div>
       ))}

@@ -6,6 +6,9 @@ import { schema } from '@json-render/react/schema'
  * Building blocks the generative canvas may be assembled from. One definition feeds the model
  * prompt (what may be generated), runtime validation (what is accepted) and the React registry
  * (how each block renders with design-system components).
+ *
+ * The format is internal to the dashboards module. Before another module, package or outside agent
+ * renders or emits it, read `.ai/specs/2026-11-18-agent-generated-ui-format-decision.md`.
  */
 
 export const GENERATIVE_AGGREGATES = ['count', 'sum', 'avg', 'min', 'max'] as const

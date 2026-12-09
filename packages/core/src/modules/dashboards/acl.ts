@@ -22,6 +22,12 @@ export const features = [
     dependsOn: ['dashboards.view'],
   },
   {
+    id: 'dashboards.views.share-organization',
+    title: 'Share dashboard views with the whole organization',
+    module: 'dashboards',
+    dependsOn: ['dashboards.views.share'],
+  },
+  {
     id: 'dashboards.views.set-default',
     title: 'Set shared dashboard views as recipient defaults',
     module: 'dashboards',

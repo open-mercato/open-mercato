@@ -1,10 +1,13 @@
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { DashboardRoleWidgets } from '@open-mercato/core/modules/dashboards/data/entities'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { appendWidgetsToRoles, resolveAnalyticsWidgetIds } from '@open-mercato/core/modules/dashboards/lib/role-widgets'
+import { resolveOptionalBaseCurrencyResolver } from './lib/optionalBaseCurrency'
+import { seedRevenueScenarios } from './seed/revenueScenarios'
 import { seedAnalyticsData } from './seed/analytics'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 
@@ -179,8 +182,19 @@ const seedAnalytics: ModuleCli = {
       return
     }
 
-    const { resolve } = await createRequestContainer()
-    const em = resolve('em') as EntityManager
+    const container = await createRequestContainer()
+    const em = container.resolve<EntityManager>('em')
+
+    if (args.scenario) {
+      if (args.scenario !== 'revenue-drivers') throw new Error('[internal] Unknown dashboard seed scenario')
+      const currency = await resolveOptionalBaseCurrencyResolver(container)?.resolveBaseCurrency({ tenantId, organizationIds: [organizationId] })
+      if (currency?.status !== 'resolved') throw new Error('[internal] Configure a base currency in the demo organization first')
+      const count = await em.transactional((transaction) => seedRevenueScenarios(transaction, { tenantId, organizationId }, currency.code))
+      const cache = container.resolve<CacheStrategy>('cache')
+      await runWithCacheTenant(tenantId, () => cache.deleteByTags(['widget-data:sales:orders', `dashboards:insights:${tenantId}`]))
+      console.log(`Revenue scenarios ready (${count} orders added). Compare Sep 8–14 or Sep 22–28, 2025 with the previous period.`)
+      return
+    }
 
     console.log(`Seeding analytics data for ${months} months with ~${ordersPerMonth} orders/month...`)
 

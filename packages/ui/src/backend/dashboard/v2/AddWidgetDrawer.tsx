@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Check, LayoutGrid, Sparkles, Wand2 } from 'lucide-react'
+import { cn } from '@open-mercato/shared/lib/utils'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -39,6 +40,8 @@ type AddWidgetDrawerProps = {
   illustrationFor?: (meta: DashboardWidgetCatalogItem) => WidgetIllustrationKind | null
   /** Starts the custom-metric wizard with the chosen chart type; enables the "New chart" section. */
   onCreateCustom?: (kind: VisualizationKind) => void
+  /** How many copies of a widget the open view already holds; drives the "On this view" marker. */
+  countFor?: (meta: DashboardWidgetCatalogItem) => number
 }
 
 export function humanizeModuleId(moduleId: string): string {
@@ -65,7 +68,7 @@ function WidgetIconTile({ meta, featured }: { meta: DashboardWidgetCatalogItem; 
   )
 }
 
-export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpenChange, onAdd, illustrationFor, onCreateCustom }: AddWidgetDrawerProps) {
+export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpenChange, onAdd, illustrationFor, onCreateCustom, countFor }: AddWidgetDrawerProps) {
   const t = useT()
   const [query, setQuery] = React.useState('')
   const [justAdded, setJustAdded] = React.useState<string | null>(null)
@@ -119,26 +122,33 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
   const renderTile = (meta: DashboardWidgetCatalogItem, isFeatured: boolean) => {
     const description = descriptionFor(meta)
     const illustration = illustrationFor?.(meta) ?? null
-    const added = justAdded === meta.id
+    const justNow = justAdded === meta.id
+    const count = countFor?.(meta) ?? (justNow ? 1 : 0)
+    const onViewLabel = count > 1 ? t('dashboard.v2.catalog.onViewCount', { count }) : t('dashboard.v2.catalog.onView')
     return (
       <Button
         key={meta.id}
         type="button"
         variant="outline"
-        className={tileClass}
+        className={cn(tileClass, count > 0 && 'border-status-success-icon', justNow && 'ring-2 ring-status-success-border')}
         title={description ?? undefined}
         onClick={() => { onAdd(meta); setJustAdded(meta.id) }}
       >
         <span className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-muted/40">
           {illustration ? <VisualizationIllustration kind={illustration} seed={meta.id} icon={widgetGlyph(meta)} /> : <WidgetIconTile meta={meta} featured={isFeatured} />}
-          {added ? (
-            <span className="absolute inset-0 flex items-center justify-center gap-1 bg-card/80 text-xs font-medium text-foreground">
-              <Check className="size-4" aria-hidden="true" />
-              {t('dashboard.v2.catalog.added')}
+          {count > 0 ? (
+            <span
+              className="absolute right-1.5 top-1.5 inline-flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full bg-status-success-icon px-1 text-xs tabular-nums text-white"
+              title={onViewLabel}
+              data-slot="widget-on-view"
+            >
+              <Check className="size-3" aria-hidden="true" />
+              {count > 1 ? count : null}
+              <span className="sr-only">{onViewLabel}</span>
             </span>
           ) : null}
         </span>
-        <span className="line-clamp-2 px-1 pb-0.5 text-sm font-medium text-foreground">{titleFor(meta)}</span>
+        <span className="line-clamp-2 px-1 pb-0.5 text-sm text-foreground">{titleFor(meta)}</span>
       </Button>
     )
   }
@@ -173,7 +183,7 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
                     <span className="flex aspect-video overflow-hidden rounded-lg bg-muted/40">
                       <VisualizationIllustration kind={kind} />
                     </span>
-                    <span className="truncate px-1 pb-0.5 text-xs font-medium text-foreground">{t(`dashboard.v2.catalog.visualization.${kind}`)}</span>
+                    <span className="truncate px-1 pb-0.5 text-sm text-foreground">{t(`dashboard.v2.catalog.visualization.${kind}`)}</span>
                   </Button>
                 ))}
               </div>

@@ -1,5 +1,6 @@
 import {
   isLegacyLayoutArray,
+  normalizeLayoutItems,
   normalizeLayoutState,
   serializeLayoutStateForStoredShape,
 } from '../layoutState'
@@ -143,3 +144,52 @@ describe('dashboard layout state', () => {
     expect(serializeLayoutStateForStoredShape({ items: [] }, state)).toEqual(state)
   })
 })
+
+describe('normalizeLayoutItems block query', () => {
+  const item = { id: 'a', widgetId: 'dashboards.analytics.ordersKpi', order: 0 }
+
+  it('keeps a well formed block query and drops a malformed or empty one', () => {
+    const query = { entityType: 'sales:orders', filters: [{ filterId: 'status', operator: 'in', values: ['open'] }], dateField: 'placedAt' }
+    const [kept, dropped, empty] = normalizeLayoutItems([
+      { ...item, query },
+      { ...item, id: 'b', query: { filters: [{ filterId: 'status', operator: 'in', values: ['open'] }] } },
+      { ...item, id: 'c', query: { entityType: 'sales:orders', filters: [{ filterId: 'status', operator: 'like', values: ['x'] }] } },
+    ])
+
+    expect(kept.query).toEqual(query)
+    expect(dropped.query).toBeUndefined()
+    expect(empty.query).toBeUndefined()
+  })
+})
+
+describe('view filters in the layout state', () => {
+  it('keeps the filters of a saved view and the personal sets, and drops malformed ones', () => {
+    const state = normalizeLayoutState({
+      items: [],
+      preferences: {
+        filters: [{ dimension: 'owner', operator: 'in', values: ['user-1'] }, { dimension: 'bad', operator: 'like', values: ['x'] }],
+        viewFilters: { 'owner-1:view-1': [{ dimension: 'salesChannel', operator: 'in', values: ['channel-1'] }], 'owner-1:view-2': [] },
+      },
+      presets: [{
+        id: 'view-a',
+        name: 'Team',
+        items: [],
+        preferences: { filters: [{ dimension: 'owner', operator: 'in', values: ['user-2'] }] },
+      }],
+    })
+
+    expect(state.preferences?.filters).toEqual([{ dimension: 'owner', operator: 'in', values: ['user-1'] }])
+    expect(state.preferences?.viewFilters).toEqual({
+      'owner-1:view-1': [{ dimension: 'salesChannel', operator: 'in', values: ['channel-1'] }],
+      'owner-1:view-2': [],
+    })
+    expect(state.presets?.[0].preferences?.filters).toEqual([{ dimension: 'owner', operator: 'in', values: ['user-2'] }])
+  })
+
+  it('leaves the keys out when nothing is stored', () => {
+    const state = normalizeLayoutState({ items: [], preferences: {} })
+    expect(state.preferences).not.toHaveProperty('filters')
+    expect(state.preferences).not.toHaveProperty('viewFilters')
+  })
+})
+
