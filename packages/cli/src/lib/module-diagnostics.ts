@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { getModuleRequirementHint } from '@open-mercato/shared/modules/module-locators'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { analyzeModuleCoupling, optionalCapabilityLabel, PLATFORM_KERNEL } from './module-coupling/analyze'
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from './module-index'
 import {
@@ -79,7 +80,12 @@ function instructionFor(target: string, modules: IndexedModule[]): string {
 function readMovedCoreModules(resolver: PackageResolver): { entries: ModuleEntry[]; redirects: MovedCoreModuleRedirect[] } {
   const configPath = resolver.getModulesConfigPath()
   if (!fs.existsSync(configPath)) return { entries: [], redirects: [] }
-  return resolveMovedCoreModuleEntries(readEnabledModulesFromConfig(configPath), resolver)
+  try {
+    return resolveMovedCoreModuleEntries(readEnabledModulesFromConfig(configPath), resolver)
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cli', code: 'cli.module_diagnostics_config_read_failed' })
+    return { entries: [], redirects: [] }
+  }
 }
 
 function movedModuleFindings(redirects: MovedCoreModuleRedirect[]): Finding[] {

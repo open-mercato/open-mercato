@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { analyzeModuleCoupling } from '../module-coupling/analyze'
 import { runModuleDiagnostics } from '../module-diagnostics'
 import { buildModuleIndex, inactiveModuleDependencies, missingModuleRequirements, resolveIndexedModule, type IndexedModule } from '../module-index'
@@ -237,4 +238,28 @@ it('reports legacy core activation of moved modules and fails only when the new 
   expect(runModuleDiagnostics('doctor', [], resolver)).toBe(0)
   expect(output.mock.calls.map(([line]) => String(line))).toContain('moved-module (2)')
   expect(runModuleDiagnostics('doctor', ['--strict'], resolver)).toBe(1)
+})
+
+it('keeps the app-module scan fallback when the modules config cannot be read', () => {
+  descriptor('auth')
+  descriptor('directory')
+  descriptor('api_keys')
+  fs.mkdirSync(path.join(root, 'src/modules.ts'))
+  const output = jest.spyOn(console, 'log').mockImplementation(() => {})
+  jest.spyOn(console, 'warn').mockImplementation(() => {})
+
+  const reportError = jest.fn()
+  const releaseReporter = registerTelemetryErrorReporter(reportError)
+  try {
+    expect(runModuleDiagnostics('doctor', ['--json'], createResolver(root))).toBe(0)
+    const result = JSON.parse(output.mock.calls.at(-1)?.[0] ?? '{}')
+    expect(result.enabled.sort()).toEqual(['api_keys', 'auth', 'directory'])
+    expect(result.findings).toEqual([])
+    expect(reportError).toHaveBeenCalledWith(expect.objectContaining({ code: 'EISDIR' }), {
+      module: 'cli',
+      code: 'cli.module_diagnostics_config_read_failed',
+    })
+  } finally {
+    releaseReporter()
+  }
 })
