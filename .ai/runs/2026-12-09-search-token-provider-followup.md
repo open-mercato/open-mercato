@@ -69,6 +69,6 @@ Close all 8 actionable follow-up items surfaced by the post-merge code review (`
 
 ### Phase 4: Apply low-severity follow-up fixes and documentation alignment
 
-- [ ] 4.1 Preserve typed `SearchTokenProviderError` in `readNodeSearchTokenProviderManifest` with unit test
-- [ ] 4.2 Supply missing `buildEligibilityPredicate` in `packages/search-token-provider-postgres/src/__tests__/core.test.ts`
-- [ ] 4.3 Harden `search-token-sql-boundary.test.ts` regexes and align `kysely` peer-dependency notes in spec/run docs
+- [x] 4.1 Preserve typed `SearchTokenProviderError` in `readNodeSearchTokenProviderManifest` with unit test — `335dda8945`
+- [x] 4.2 Supply missing `buildEligibilityPredicate` in `packages/search-token-provider-postgres/src/__tests__/core.test.ts` — `335dda8945`
+- [x] 4.3 Harden `search-token-sql-boundary.test.ts` regexes and align `kysely` peer-dependency notes in spec/run docs — `335dda8945`
