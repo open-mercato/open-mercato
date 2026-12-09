@@ -6,7 +6,12 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { reindexEntity, isTenantlessReindexTarget, DEFAULT_REINDEX_PARTITIONS } from '@open-mercato/core/modules/query_index/lib/reindexer'
+import {
+  reindexEntity,
+  isTenantlessReindexTarget,
+  DEFAULT_REINDEX_PARTITIONS,
+  type ReindexJobResult,
+} from '@open-mercato/core/modules/query_index/lib/reindexer'
 import { writeCoverageCounts } from '@open-mercato/core/modules/query_index/lib/coverage'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -416,6 +421,16 @@ const testMeilisearchCli: ModuleCli = {
   },
 }
 
+function warnIfReindexRefused(entityType: string, result: ReindexJobResult): void {
+  if (!result.refused) return
+  const detail = result.refused === 'no-tenant-column'
+    ? 'the source table has no tenant_id column and the entity type is not declared tenant-global'
+    : result.refused === 'declared-global-but-org-scoped'
+      ? 'the entity type is declared tenant-global but its table carries an organization_id column'
+      : "the source table's columns could not be read, so no scope could be proven (usually transient)"
+  console.warn(`  -> ${entityType}: reindex REFUSED, nothing was indexed - ${detail}`)
+}
+
 async function resetVectorCoverageAfterPurge(
   em: EntityManager | null,
   entityId: string,
@@ -474,15 +489,18 @@ async function reindexCommand(rest: string[]): Promise<void> {
     }
   }
 
+  let activeEntityType: string | null = entityId ?? null
+  let activeLogSource: 'vector' | 'query_index' = 'vector'
+
   const recordError = async (error: Error) => {
     await recordIndexerLog(
       { em: baseEm ?? undefined },
       {
-        source: 'vector',
+        source: activeLogSource,
         handler: 'cli:search.reindex',
         level: 'warn',
-        message: `Reindex failed${entityId ? ` for ${entityId}` : ''}`,
-        entityType: entityId ?? null,
+        message: `Reindex failed${activeEntityType ? ` for ${activeEntityType}` : ''}`,
+        entityType: activeEntityType,
         tenantId: tenantId ?? null,
         organizationId: organizationId ?? null,
         details: { error: error.message },
@@ -491,10 +509,10 @@ async function reindexCommand(rest: string[]): Promise<void> {
     await recordIndexerError(
       { em: baseEm ?? undefined },
       {
-        source: 'vector',
+        source: activeLogSource,
         handler: 'cli:search.reindex',
         error,
-        entityType: entityId ?? null,
+        entityType: activeEntityType,
         tenantId: tenantId ?? null,
         organizationId: organizationId ?? null,
         payload: {
@@ -550,7 +568,9 @@ async function reindexCommand(rest: string[]): Promise<void> {
 
     const runReindex = async (entityType: string, purgeFirst: boolean, isVectorEnabled: boolean) => {
       const shouldPurgeVectors = purgeFirst && isVectorEnabled
-      const logSource = isVectorEnabled ? 'vector' : 'query_index'
+      const logSource: 'vector' | 'query_index' = isVectorEnabled ? 'vector' : 'query_index'
+      activeEntityType = entityType
+      activeLogSource = logSource
       const scopeLabel = tenantId
         ? `tenant=${tenantId}${organizationId ? `, org=${organizationId}` : ''}`
         : 'all tenants'
@@ -668,6 +688,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
               },
             })
             if (progressBar) (progressBar as CliProgressBar).complete()
+            warnIfReindexRefused(entityType, stats)
             if (!useBar && groupedProgress) {
               groupedProgress.onProgress(part, { processed: stats.processed, total: stats.total })
             } else if (!useBar) {
@@ -677,7 +698,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
                 `     processed ${stats.processed} row(s)${stats.total ? ` (base ${stats.total})` : ''}`,
               )
             }
-            return stats.processed
+            return { processed: stats.processed, refused: stats.refused ?? null }
           } finally {
             if (typeof (partitionContainer as any)?.dispose === 'function') {
               await (partitionContainer as any).dispose()
@@ -687,27 +708,36 @@ async function reindexCommand(rest: string[]): Promise<void> {
       )
 
       groupedProgress?.complete()
-      const totalProcessed = processed.reduce((acc, value) => acc + value, 0)
+      const totalProcessed = processed.reduce((acc, value) => acc + value.processed, 0)
+      const refusedReasons = Array.from(
+        new Set(processed.map((value) => value.refused).filter((reason): reason is NonNullable<typeof reason> => reason !== null)),
+      )
       console.log(`Finished ${entityType}: processed ${totalProcessed} row(s) across ${partitionTargets.length} partition(s)`)
       await recordIndexerLog(
         { em: baseEm ?? undefined },
         {
           source: logSource,
           handler: 'cli:search.reindex',
-          message: `Reindex completed for ${entityType}`,
+          level: refusedReasons.length > 0 ? 'warn' : 'info',
+          message: refusedReasons.length > 0
+            ? `Reindex refused for ${entityType} (${refusedReasons.join(', ')})`
+            : `Reindex completed for ${entityType}`,
           entityType,
           tenantId: tenantId ?? null,
           organizationId: organizationId ?? null,
           details: {
             processed: totalProcessed,
             emitVectorizeEvents: isVectorEnabled,
+            ...(refusedReasons.length > 0 ? { refused: refusedReasons } : {}),
             partitions: partitionTargets.length,
             partitionCount,
             partitionIndex: partitionIndexOption ?? null,
             batchSize,
           },
         },
-      ).catch(() => undefined)
+      ).catch((logError) => {
+        logger.warn('Failed to record search reindex completion log', { entityType, err: logError })
+      })
       return totalProcessed
     }
 
@@ -749,7 +779,9 @@ async function reindexCommand(rest: string[]): Promise<void> {
             organizationId: organizationId ?? null,
             details: { skipped: 'no-tenant-column' },
           },
-        )
+        ).catch((logError) => {
+          logger.warn('Failed to record search reindex skip log', { entityType: id, err: logError })
+        })
         continue
       }
       console.log(`[${idx + 1}/${allEntityIds.length}] Preparing ${id}...`)

@@ -5,6 +5,8 @@ import {
   isTenantlessReindexTarget,
 } from '@open-mercato/core/modules/query_index/lib/reindexer'
 import { writeCoverageCounts } from '@open-mercato/core/modules/query_index/lib/coverage'
+import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
+import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import searchCliCommands from '../cli'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -124,6 +126,95 @@ describe('search reindex CLI (#11826)', () => {
       organizationId: ORG_ID,
     })
     expect(writeCoverageCounts).toHaveBeenCalledTimes(2)
+
+    const logInputs = jest.mocked(recordIndexerLog).mock.calls.map(([, input]) => input)
+    expect(logInputs.find((entry) => entry.entityType === 'customers:customer_entity')?.source).toBe('query_index')
+    expect(logInputs.find((entry) => entry.entityType === 'customers:customer_person_profile')?.source).toBe('vector')
+  })
+
+  it('reindexes a single search.ts-enabled entity via --entity with vector purge and vector events', async () => {
+    registerEntityIds({
+      customers: {
+        customer_entity: 'customers:customer_entity',
+        customer_person_profile: 'customers:customer_person_profile',
+      },
+    })
+
+    const { eventBus, purgeEntity } = buildContainers(['customers:customer_person_profile'])
+
+    await runCommand('reindex', [
+      '--tenant',
+      TENANT_ID,
+      '--entity',
+      'customers:customer_person_profile',
+      '--purgeFirst',
+      '--partitions',
+      '1',
+    ])
+
+    expect(reindexEntity).toHaveBeenCalledTimes(1)
+    const [, opts] = jest.mocked(reindexEntity).mock.calls[0]!
+    expect(opts.entityType).toBe('customers:customer_person_profile')
+    expect(opts.emitVectorizeEvents).toBe(true)
+    expect(opts.eventBus).toBe(eventBus)
+    expect(purgeEntity).toHaveBeenCalledWith({
+      entityId: 'customers:customer_person_profile',
+      tenantId: TENANT_ID,
+      organizationId: undefined,
+    })
+  })
+
+  it('warns and records refusal when reindexEntity refuses a target', async () => {
+    registerEntityIds({
+      auth: {
+        tenant: 'auth:tenant',
+      },
+    })
+    jest.mocked(reindexEntity).mockResolvedValueOnce({
+      processed: 0,
+      total: 0,
+      tenantScopes: [],
+      scopes: [],
+      refused: 'no-tenant-column',
+    })
+
+    buildContainers([])
+
+    await runCommand('reindex', ['--tenant', TENANT_ID, '--entity', 'auth:tenant', '--partitions', '1'])
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('auth:tenant: reindex REFUSED'))
+    expect(recordIndexerLog).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        source: 'query_index',
+        level: 'warn',
+        entityType: 'auth:tenant',
+        details: expect.objectContaining({ refused: ['no-tenant-column'] }),
+      }),
+    )
+  })
+
+  it('attributes errors on non-vector entities to query_index with the active entity type', async () => {
+    registerEntityIds({
+      customers: {
+        customer_entity: 'customers:customer_entity',
+      },
+    })
+    jest.mocked(reindexEntity).mockRejectedValueOnce(new Error('db unavailable'))
+
+    buildContainers([])
+
+    await expect(
+      runCommand('reindex', ['--tenant', TENANT_ID, '--partitions', '1']),
+    ).rejects.toThrow('db unavailable')
+
+    expect(recordIndexerError).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        source: 'query_index',
+        entityType: 'customers:customer_entity',
+      }),
+    )
   })
 
   it('reindexes a single non-search.ts entity via --entity without vector purge or vector events', async () => {

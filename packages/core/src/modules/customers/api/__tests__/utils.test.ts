@@ -616,7 +616,6 @@ describe('customers api utils - resolveListSearchEntityIds compact_v2 profile-on
   function createCompactCtx(options: {
     entityTypeDictionary: Array<{ id: number; name: string }>
     presentEntityTypeIds: number[]
-    matchedEntityIds?: string[]
   }) {
     const executedSql: Array<{ sql: string; parameters: readonly unknown[] }> = []
     class RecordingDriver extends DummyDriver {
@@ -652,9 +651,7 @@ describe('customers api utils - resolveListSearchEntityIds compact_v2 profile-on
               const hasRow = typeof entityTypeIdParam === 'number' && options.presentEntityTypeIds.includes(entityTypeIdParam)
               return { rows: (hasRow ? [{ one: 1 }] : []) as R[] }
             }
-            return {
-              rows: (options.matchedEntityIds ?? []).map((entity_id) => ({ entity_id })) as R[],
-            }
+            return { rows: [] as R[] }
           },
         }
       }
