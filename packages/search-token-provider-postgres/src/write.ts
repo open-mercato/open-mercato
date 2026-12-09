@@ -113,13 +113,49 @@ function applyNullableScope<T extends NullableScopeWhereBuilder<T>>(
 async function runInTransactionIfNeeded<T>(
   db: SearchTokenDbExecutor,
   callback: (trx: SearchTokenDbExecutor) => Promise<T>,
+  options?: { inCallerTx?: boolean },
 ): Promise<T> {
-  if (isTransactionalExecutor(db)) {
+  if (options?.inCallerTx || isTransactionalExecutor(db)) {
     return callback(db)
   }
   return (db as { transaction: () => { execute: (fn: (trx: SearchTokenDbExecutor) => Promise<T>) => Promise<T> } })
     .transaction()
     .execute(callback)
+}
+
+function collectBatchShadowLockKeys(
+  excludedBuckets: ReadonlyMap<string, { entityType: string; ids: ReadonlySet<string> }>,
+  byEntity: ReadonlyMap<string, readonly LogicalBatchRecordEntry[]>,
+  scopeDeleteToDocFields: boolean,
+): string[] {
+  const lockKeys: string[] = []
+  for (const bucket of excludedBuckets.values()) {
+    for (const id of bucket.ids) {
+      if (!isSearchTokenUuid(id)) continue
+      lockKeys.push(`om:st:${bucket.entityType}:${normalizeSearchTokenUuid(id)}`)
+    }
+  }
+  for (const [entityType, entries] of byEntity.entries()) {
+    const validEntries = entries.filter((entry) => {
+      if (!isSearchTokenUuid(String(entry.recordId))) return false
+      if (scopeDeleteToDocFields && entry.docFields.length === 0) return false
+      return true
+    })
+    if (!validEntries.length) continue
+    const hasAnyTokens = validEntries.some((entry) => entry.tokens.length > 0)
+    if (!hasAnyTokens && scopeDeleteToDocFields) {
+      for (const entry of validEntries) {
+        const candidateSet = new Set(entry.compactDeleteCandidateFields)
+        if (!entry.docFields.some((field) => candidateSet.has(field))) continue
+        lockKeys.push(`om:st:${entityType}:${normalizeSearchTokenUuid(String(entry.recordId))}`)
+      }
+      continue
+    }
+    for (const entry of validEntries) {
+      lockKeys.push(`om:st:${entityType}:${normalizeSearchTokenUuid(String(entry.recordId))}`)
+    }
+  }
+  return lockKeys
 }
 
 export function createPostgresWriteService(
@@ -555,6 +591,7 @@ export function createPostgresWriteService(
       useShadowLock: boolean
       skipUnchangedCompare: boolean
       scopeDeleteToDocFields: boolean
+      inCallerTx: boolean
       onNonUuidSkip?: (entityType: string) => void
     },
   ): Promise<void> => {
@@ -706,7 +743,7 @@ export function createPostgresWriteService(
         }
       }
       if (options.useShadowLock) {
-        await runReadCommittedTransaction(db, runEmptyDelete)
+        await runReadCommittedTransaction(db, runEmptyDelete, { inCallerTx: options.inCallerTx })
       } else {
         await runEmptyDelete(db)
       }
@@ -922,7 +959,7 @@ export function createPostgresWriteService(
       for (const batch of chunk(payloadWithTimestamps, INSERT_BATCH_SIZE)) {
         await (trx as any).insertInto(targetTable).values(batch).execute()
       }
-    })
+    }, { inCallerTx: options.inCallerTx })
   }
 
   const replaceLegacyBatch = async (
@@ -930,6 +967,7 @@ export function createPostgresWriteService(
     entries: readonly LogicalBatchRecordEntry[],
     preservedRecordCount: number,
     scopeDeleteToDocFields: boolean,
+    inCallerTx: boolean,
   ): Promise<void> => {
     const effectiveEntries = scopeDeleteToDocFields
       ? entries.filter((entry) => entry.docFields.length > 0)
@@ -1010,7 +1048,7 @@ export function createPostgresWriteService(
           }
           await deleteQuery.execute()
         }
-      })
+      }, { inCallerTx })
       return
     }
 
@@ -1132,7 +1170,7 @@ export function createPostgresWriteService(
       for (const batch of chunk(payloadWithTimestamps, INSERT_BATCH_SIZE)) {
         await (trx as any).insertInto('search_tokens').values(batch).execute()
       }
-    })
+    }, { inCallerTx })
   }
 
   const replaceForBatch = async (
@@ -1140,6 +1178,7 @@ export function createPostgresWriteService(
     input: LogicalBatchWriteInput,
   ): Promise<void> => {
     const executor = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(executor)
     const scopeDeleteToDocFields = input.scopeDeleteToDocFields === true
     const preservedRecordCount = input.preservedRecordCount ?? 0
 
@@ -1163,7 +1202,28 @@ export function createPostgresWriteService(
       excludedBuckets.set(key, bucket)
     }
 
+    const byEntity = new Map<string, LogicalBatchRecordEntry[]>()
+    for (const entry of input.records) {
+      const list = byEntity.get(entry.entityType) ?? []
+      list.push(entry)
+      byEntity.set(entry.entityType, list)
+    }
+    const orderedEntityGroups = Array.from(byEntity.entries())
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, group]) => group)
+
     await deps.withStorageModeRetry(executor as unknown as SearchTokenProbeExecutor, async (mode) => {
+      // When running inside a caller-owned transaction, acquire every shadow lock across
+      // excludedRecords and all entityType groups in one hash-sorted call so concurrent
+      // multi-entity batches with reversed entity orders cannot deadlock on advisory locks.
+      const preLocked = inCallerTx && (mode === 'compact_v2' || mode === 'legacy_v1_with_shadow')
+      if (preLocked) {
+        const allLockKeys = collectBatchShadowLockKeys(excludedBuckets, byEntity, scopeDeleteToDocFields)
+        if (allLockKeys.length > 0) {
+          await acquireShadowLockKeys(executor, allLockKeys)
+        }
+      }
+
       if (excludedBuckets.size) {
         await runReadCommittedTransaction(executor, async (trx) => {
           const compactTargetTable: 'search_tokens' | 'search_tokens_v2' | null =
@@ -1214,17 +1274,19 @@ export function createPostgresWriteService(
           }
 
           if (compactTargetTable !== null && compactByEntityType.size > 0) {
-            const allLockKeys: string[] = []
             const orderedEntries = Array.from(compactByEntityType.values()).sort(
               (a, b) => (a.entityType < b.entityType ? -1 : a.entityType > b.entityType ? 1 : 0),
             )
-            for (const entry of orderedEntries) {
-              for (const id of entry.allUuidIds) {
-                allLockKeys.push(`om:st:${entry.entityType}:${id}`)
+            if (!preLocked) {
+              const allLockKeys: string[] = []
+              for (const entry of orderedEntries) {
+                for (const id of entry.allUuidIds) {
+                  allLockKeys.push(`om:st:${entry.entityType}:${id}`)
+                }
               }
-            }
-            if (allLockKeys.length > 0) {
-              await acquireShadowLockKeys(trx, allLockKeys)
+              if (allLockKeys.length > 0) {
+                await acquireShadowLockKeys(trx, allLockKeys)
+              }
             }
             for (const entry of orderedEntries) {
               const entityTypeId = await deps.lookupEntityTypeId(trx, entry.entityType, {
@@ -1248,42 +1310,37 @@ export function createPostgresWriteService(
               }
             }
           }
-        })
+        }, { inCallerTx })
       }
 
-      if (!input.records.length) return
-
-      const byEntity = new Map<string, LogicalBatchRecordEntry[]>()
-      for (const entry of input.records) {
-        const list = byEntity.get(entry.entityType) ?? []
-        list.push(entry)
-        byEntity.set(entry.entityType, list)
-      }
+      if (!orderedEntityGroups.length) return
 
       if (mode === 'compact_v2') {
-        for (const group of byEntity.values()) {
+        for (const group of orderedEntityGroups) {
           await writeCompactBatchToTable(executor, 'search_tokens', group, {
             preservedRecordCount,
-            useShadowLock: true,
+            useShadowLock: !preLocked,
             skipUnchangedCompare: false,
             scopeDeleteToDocFields,
+            inCallerTx,
             onNonUuidSkip: input.onNonUuidSkip,
           })
         }
         return
       }
 
-      for (const group of byEntity.values()) {
-        await replaceLegacyBatch(executor, group, preservedRecordCount, scopeDeleteToDocFields)
+      for (const group of orderedEntityGroups) {
+        await replaceLegacyBatch(executor, group, preservedRecordCount, scopeDeleteToDocFields, inCallerTx)
       }
 
       if (mode === 'legacy_v1_with_shadow') {
-        for (const group of byEntity.values()) {
+        for (const group of orderedEntityGroups) {
           await writeCompactBatchToTable(executor, 'search_tokens_v2', group, {
             preservedRecordCount,
-            useShadowLock: true,
+            useShadowLock: !preLocked,
             skipUnchangedCompare: true,
             scopeDeleteToDocFields,
+            inCallerTx,
             onNonUuidSkip: input.onNonUuidSkip,
           })
         }
