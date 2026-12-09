@@ -11,7 +11,6 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 
 const DEMO_NOTICE_COOKIE = 'om_demo_notice_ack'
 const COOKIE_NOTICE_COOKIE = 'om_cookie_notice_ack'
-const BANNER_LAYER = { zIndex: 'var(--z-index-banner)' }
 
 function getCookie(name: string): string | null {
   if (typeof document === 'undefined') return null
@@ -115,6 +114,7 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                 <TooltipTrigger asChild>
                   <PopoverTrigger asChild>
                     <IconButton
+                      type="button"
                       variant="ghost"
                       fullRadius
                       aria-label={t('notices.cookies.settings', 'Cookie settings')}
@@ -123,9 +123,9 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                     </IconButton>
                   </PopoverTrigger>
                 </TooltipTrigger>
-                <TooltipContent style={BANNER_LAYER}>{t('notices.cookies.settings', 'Cookie settings')}</TooltipContent>
+                <TooltipContent className="z-banner!">{t('notices.cookies.settings', 'Cookie settings')}</TooltipContent>
               </Tooltip>
-              <PopoverContent side="top" align="center" sideOffset={12} collisionPadding={16} style={BANNER_LAYER} className="w-80">
+              <PopoverContent side="top" align="center" sideOffset={12} collisionPadding={16} className="z-banner! w-80">
                 <p className="px-4 pt-4 text-base text-foreground">{t('notices.cookies.settings', 'Cookie settings')}</p>
                 <div className="flex items-center justify-between gap-4 px-4 pb-4 pt-3">
                   <div className="space-y-0.5">
@@ -142,7 +142,7 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                         <span id="cookie-notice-always-on" className="sr-only">{t('notices.cookies.alwaysOn', 'Always on')}</span>
                       </span>
                     </TooltipTrigger>
-                    <TooltipContent style={BANNER_LAYER}>{t('notices.cookies.alwaysOn', 'Always on')}</TooltipContent>
+                    <TooltipContent className="z-banner!">{t('notices.cookies.alwaysOn', 'Always on')}</TooltipContent>
                   </Tooltip>
                 </div>
                 <Link
@@ -157,6 +157,7 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
             <Tooltip>
               <TooltipTrigger asChild>
                 <IconButton
+                  type="button"
                   variant="ghost"
                   fullRadius
                   onClick={handleDismissCookies}
@@ -165,11 +166,12 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                   <X />
                 </IconButton>
               </TooltipTrigger>
-              <TooltipContent style={BANNER_LAYER}>{t('notices.cookies.dismiss', 'Dismiss')}</TooltipContent>
+              <TooltipContent className="z-banner!">{t('notices.cookies.dismiss', 'Dismiss')}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 <IconButton
+                  type="button"
                   variant="ghost"
                   fullRadius
                   onClick={handleAcceptCookies}
@@ -178,7 +180,7 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                   <Check />
                 </IconButton>
               </TooltipTrigger>
-              <TooltipContent style={BANNER_LAYER}>{t('notices.cookies.accept', 'Accept cookies')}</TooltipContent>
+              <TooltipContent className="z-banner!">{t('notices.cookies.accept', 'Accept cookies')}</TooltipContent>
             </Tooltip>
           </div>
         </TooltipProvider>
