@@ -1302,7 +1302,7 @@ describe('AppShell', () => {
       )
 
       const stickyTop = screen.getByTestId('appshell-sticky-top')
-      expect(stickyTop).toHaveClass('sticky', 'top-0', 'z-sticky')
+      expect(stickyTop).toHaveClass('sticky', 'top-0', 'z-sticky', 'flex', 'max-h-svh', 'flex-col')
 
       const header = container.querySelector('header') as HTMLElement
       const progressBar = screen.getByTestId('progress-top-bar')
@@ -1313,10 +1313,11 @@ describe('AppShell', () => {
       expect(stickyTop.contains(progressBar)).toBe(true)
       expect(stickyTop.contains(conflictSlot)).toBe(true)
       expect(header).not.toHaveClass('sticky')
+      expect(header).toHaveClass('shrink-0')
       expect(main.contains(conflictSlot)).toBe(false)
 
       // Slot collapses when no conflict is active and aligns to main's container width when visible.
-      expect(conflictSlot).toHaveClass('empty:hidden', 'max-w-screen-2xl', 'mx-auto', 'px-4', 'lg:px-6', 'pointer-events-none')
+      expect(conflictSlot).toHaveClass('empty:hidden', 'shrink-0', 'max-w-screen-2xl', 'mx-auto', 'px-4', 'lg:px-6', 'pointer-events-none')
       expect(conflictSlot).toBeEmptyDOMElement()
 
       act(() => {

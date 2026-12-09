@@ -1535,8 +1535,8 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
       ) : null}
 
       <div className="flex min-h-svh flex-col min-w-0">
-        <div className="sticky top-0 z-sticky" data-testid="appshell-sticky-top">
-          <header className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
+          <header className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
             data-testid="backend-chrome-ready"
             data-ready={isChromeReady ? 'true' : 'false'}
@@ -1639,7 +1639,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
           </header>
           <div
             data-testid="appshell-conflict-banner-slot"
-            className="pointer-events-none mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
+            className="pointer-events-none shrink-0 mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
           >
             <RecordConflictBanner />
           </div>
