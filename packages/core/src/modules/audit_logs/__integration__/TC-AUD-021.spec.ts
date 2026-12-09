@@ -24,8 +24,6 @@ import {
   parseCsv,
 } from './helpers/auditLogsApi'
 
-type DeniedBody = { error?: string }
-
 const AUDIT_FEATURES = ['audit_logs.view_self', 'audit_logs.view_tenant']
 
 /**
@@ -48,7 +46,7 @@ test.describe('TC-AUD-021: action-log reads deny an explicitly empty organizatio
     const password = 'StrongSecret123!'
     const denyAllEmail = `qa-tc-aud-021-deny-all-${stamp}@example.com`
     const scopedEmail = `qa-tc-aud-021-scoped-${stamp}@example.com`
-    let dictionaryId: string | null = null
+    let created: Awaited<ReturnType<typeof createAuditableDictionaryEntry>> | undefined
     let temporaryHomeOrganizationId: string | null = null
     let denyAllRoleId: string | null = null
     let scopedRoleId: string | null = null
@@ -56,8 +54,7 @@ test.describe('TC-AUD-021: action-log reads deny an explicitly empty organizatio
     let scopedUserId: string | null = null
 
     try {
-      const created = await createAuditableDictionaryEntry(request, superadminToken, { keyPrefix: 'aud021' })
-      dictionaryId = created.dictionaryId
+      created = await createAuditableDictionaryEntry(request, superadminToken, { keyPrefix: 'aud021' })
       const rowQuery = { resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND, resourceId: created.entryId }
 
       const ownerList = await listActionLogs(request, superadminToken, rowQuery)
@@ -129,34 +126,30 @@ test.describe('TC-AUD-021: action-log reads deny an explicitly empty organizatio
       expect(removeHome.status(), 'Temporary home organization should be soft-deleted').toBe(200)
       const denyAllToken = await getAuthToken(request, denyAllEmail, password)
 
-      const deniedList = await apiRequest(
-        request,
-        'GET',
-        `/api/audit_logs/audit-logs/actions?resourceKind=${encodeURIComponent(DICTIONARY_ENTRY_RESOURCE_KIND)}&resourceId=${encodeURIComponent(created.entryId)}`,
-        { token: denyAllToken },
-      )
-      const deniedListBody = await readJsonSafe<DeniedBody & { items?: unknown[] }>(deniedList)
-      expect(deniedList.status(), 'organizations=[] must not list any action log').toBe(403)
-      expect(deniedListBody?.items, 'A denied list must not carry rows').toBeUndefined()
+      const forbiddenBody = { error: expect.any(String), requiredFeatures: ['audit_logs.view_self'] }
+      const deniedList = await listActionLogs(request, denyAllToken, rowQuery)
+      expect(deniedList.status, 'organizations=[] must not list any action log').toBe(403)
+      expect(deniedList.body).toEqual(forbiddenBody)
 
       const deniedUnfilteredList = await listActionLogs(request, denyAllToken)
       expect(deniedUnfilteredList.status, 'organizations=[] must not list the tenant-wide action log').toBe(403)
+      expect(deniedUnfilteredList.body).toEqual(forbiddenBody)
 
       const deniedExport = await exportActionLogs(request, denyAllToken, rowQuery)
-      const deniedExportText = await deniedExport.text()
       expect(deniedExport.status(), 'organizations=[] must not export any action log').toBe(403)
-      expect(deniedExportText, 'A denied export must not carry the row').not.toContain(created.entryId)
+      expect(await readJsonSafe(deniedExport)).toEqual(forbiddenBody)
     } finally {
       await deleteUserIfExists(request, superadminToken, denyAllUserId)
       await deleteUserIfExists(request, superadminToken, scopedUserId)
       await deleteRoleIfExists(request, superadminToken, denyAllRoleId)
       await deleteRoleIfExists(request, superadminToken, scopedRoleId)
       await deleteOrganizationIfExists(request, superadminToken, temporaryHomeOrganizationId)
-      await deleteEntityByPathIfExists(
-        request,
-        superadminToken,
-        dictionaryId ? `/api/dictionaries/${encodeURIComponent(dictionaryId)}` : null,
-      )
+      if (created) {
+        const dictionaryPath = `/api/dictionaries/${encodeURIComponent(created.dictionaryId)}`
+        const entryPath = `${dictionaryPath}/entries/${encodeURIComponent(created.entryId)}`
+        await deleteEntityByPathIfExists(request, superadminToken, entryPath)
+        await deleteEntityByPathIfExists(request, superadminToken, dictionaryPath)
+      }
     }
   })
 })

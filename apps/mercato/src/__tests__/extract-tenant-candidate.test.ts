@@ -281,6 +281,11 @@ describe('checkAuthorization organization feature narrowing', () => {
   })
 
   it('still rejects a principal that does not hold the required feature', async () => {
+    resolveFeatureCheckContextMock.mockResolvedValueOnce({
+      organizationId: null,
+      scope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+      allowedOrganizationIds: null,
+    })
     userHasAllFeaturesMock.mockResolvedValue(false)
     const warning = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     const request = new NextRequest('http://localhost:3001/api/example/test', { method: 'GET' })
@@ -293,6 +298,7 @@ describe('checkAuthorization organization feature narrowing', () => {
       )
 
       expect(response?.status).toBe(403)
+      expect(userHasAllFeaturesMock).toHaveBeenCalledWith('user-1', ['api_keys.view'], { tenantId, organizationId: null })
       expect(loadAclMock).toHaveBeenCalled()
     } finally {
       warning.mockRestore()
