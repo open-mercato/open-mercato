@@ -8,3 +8,10 @@ export function sanitizeMessageActionHref(value: string): string | null {
   if (!href || CONTROL_CHARACTERS.test(href) || URL_SCHEME_OR_AUTHORITY.test(href)) return null
   return href
 }
+
+export function omitUnavailableMessageActionHref<Action extends { href?: string }>(
+  action: Action,
+): Omit<Action, 'href'> & { href?: string } {
+  const { href, ...actionWithoutHref } = action
+  return href == null || sanitizeMessageActionHref(href) != null ? action : actionWithoutHref
+}

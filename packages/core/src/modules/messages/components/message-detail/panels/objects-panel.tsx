@@ -11,6 +11,7 @@ import { toObjectAction } from '../utils'
 
 type ObjectsPanelProps = {
   detail: MessageDetail
+  canExecuteActions: boolean
   objectActionsByObjectId: Map<string, Map<string, MessageAction>>
   onExecuteAction: (action: MessageAction, payload?: Record<string, unknown>) => Promise<void>
 }
@@ -32,13 +33,11 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
           const objectType = getMessageObjectType(item.entityModule, item.entityType)
 
           if (DetailComponent) {
-            const storedActions: MessageObjectAction[] = objectActions
-              ? Array.from(objectActions.entries()).map(([actionId, action]) => toObjectAction(actionId, action))
-              : []
-            const typeDefinitionActions: MessageObjectAction[] = storedActions.length === 0
-              ? (objectType?.actions ?? [])
-              : []
-            const actions = storedActions.length > 0 ? storedActions : typeDefinitionActions
+            const actions: MessageObjectAction[] = objectActions?.size
+              ? Array.from(objectActions.entries())
+                .filter(([, action]) => props.canExecuteActions || (action.source === 'object' && Boolean(action.href)))
+                .map(([actionId, action]) => toObjectAction(actionId, action))
+              : (objectType?.actions ?? []).filter((action) => props.canExecuteActions || Boolean(action.href))
 
             return (
               <DetailComponent
@@ -58,7 +57,7 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
                 icon={objectType?.icon}
                 onAction={async (actionId, payload) => {
                   const action = objectActions?.get(actionId)
-                  if (!action) return
+                  if (!props.canExecuteActions || !action) return
                   await props.onExecuteAction(action, payload)
                 }}
               />

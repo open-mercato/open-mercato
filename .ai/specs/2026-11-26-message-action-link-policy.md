@@ -18,6 +18,8 @@ The generic rich-text URL sanitizer accepts external destinations for links in o
 
 Use a shared Messages validator for action links at composition and draft update. Resolve stored actions through the same validator after encoding template values. Registered message-type and object-type actions continue using the rich-text sanitizer.
 
+The detail and token views also omit unavailable message-supplied destinations from renderer props. The detail view uses server-assigned provenance to preserve registered destinations. Registered navigation remains available and controls that execute actions require `messages.actions`.
+
 ## Architecture and Data Model
 
 The Messages module owns the policy. Its existing Zod request schemas and action resolver enforce it at the two relevant boundaries. Action provenance comes from the existing server-side resolver, which records whether the action came from the message or a module registration.
@@ -33,6 +35,8 @@ Stored messages and drafts keep their current representation. Deployment, applic
 | `POST /api/messages/:id/actions/:actionId` | Returns a redirect for a valid resolved link. An unavailable link returns HTTP 409 without a redirect or completed action. |
 
 Relative paths, queries and fragments remain supported. The existing rich-text restrictions still apply. The policy permits ordinary links in the message body under the existing rich-text rules.
+
+The detail and token GET response schemas retain their existing link rules so they continue to describe registered and legacy action data.
 
 ## Migration & Backward Compatibility
 
@@ -59,3 +63,4 @@ The behavioral change is confined to Messages action input validation and execut
 ## Changelog
 
 - 2026-11-26 — Documented the link policy, affected endpoints and upgrade path for issue #3487.
+- 2026-12-09 — Covered renderer link handling, attached-record permissions and GET response validation.
