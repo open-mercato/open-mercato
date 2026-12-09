@@ -1,3 +1,5 @@
+import { getDefaultEncryptionMaps, type Module } from '../../../modules/registry'
+import { registerModules, tryGetModules } from '../../modules/registry'
 import {
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
@@ -10,8 +12,11 @@ import {
   TenantDataEncryptionService,
   parseDecryptedFieldValue,
 } from '../tenantDataEncryptionService'
-import { forgetEncryptionPolicyMemo } from '../policyMemo'
+import { forgetEncryptionPolicyMemo, getEncryptionPolicyMemo, resolveRequestPolicyMemoMaxAgeMs } from '../policyMemo'
+import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from '../toggles'
+import { TenantEncryptionSubscriber } from '../subscriber'
 import { runInOwnedRequestScope } from '../../di/request-scope'
+import { createEncryptionMapsExecutor, parseEncryptionMapRead, selectEncryptionMapRows } from './fixtures/encryptionMapsTable'
 
 const fixedKey = Buffer.alloc(32, 1).toString('base64')
 
@@ -123,7 +128,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
       decryptFields: (
         obj: Anything,
         fields: { field: string }[],
-        dek: { key: string },
+        deks: readonly { key: string }[],
       ) => Anything
     }
     return service
@@ -136,7 +141,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
   it('preserves a numeric-string display name through encrypt/decrypt round-trip', () => {
     const service = makeService()
     const obj = { display_name: encrypt('123') }
-    const out = service.decryptFields(obj, [{ field: 'display_name' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'display_name' }], [{ key: fixedKey }] as never)
     expect(out.display_name).toBe('123')
     expect(typeof out.display_name).toBe('string')
   })
@@ -150,7 +155,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const out = service.decryptFields(
       obj,
       [{ field: 'display_name' }, { field: 'primary_email' }],
-      { key: fixedKey } as never,
+      [{ key: fixedKey }] as never,
     )
     expect(out.display_name).toBe('Acme Corp')
     expect(out.primary_email).toBe('mail@example.com')
@@ -166,7 +171,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const payload = { actor: 'user-1', changes: { name: 'old → new' } }
     const serialized = JSON.stringify(payload)
     const obj = { context_json: encrypt(serialized) }
-    const out = service.decryptFields(obj, [{ field: 'context_json' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'context_json' }], [{ key: fixedKey }] as never)
     expect(out.context_json).toBe(serialized)
     expect(typeof out.context_json).toBe('string')
   })
@@ -176,7 +181,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const arr = [{ id: 1 }, { id: 2 }]
     const serialized = JSON.stringify(arr)
     const obj = { thread_messages: encrypt(serialized) }
-    const out = service.decryptFields(obj, [{ field: 'thread_messages' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'thread_messages' }], [{ key: fixedKey }] as never)
     expect(out.thread_messages).toBe(serialized)
     expect(typeof out.thread_messages).toBe('string')
   })
@@ -188,7 +193,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const service = makeService()
     const raw = '{"a":1,"qa":12345}'
     const obj = { display_name: encrypt(raw) }
-    const out = service.decryptFields(obj, [{ field: 'display_name' }], { key: fixedKey } as never)
+    const out = service.decryptFields(obj, [{ field: 'display_name' }], [{ key: fixedKey }] as never)
     expect(out.display_name).toBe(raw)
     expect(typeof out.display_name).toBe('string')
   })
@@ -202,7 +207,7 @@ describe('TenantDataEncryptionService.decryptFields (issue #1734)', () => {
     const out = service.decryptFields(
       obj,
       [{ field: 'display_name' }, { field: 'description' }],
-      { key: fixedKey } as never,
+      [{ key: fixedKey }] as never,
     )
     expect(out.display_name).toBe('true')
     expect(out.description).toBe('null')
@@ -426,21 +431,320 @@ type PolicyRow = {
 // `[entityId, tenantId]` selects every row of the tenant plus the global row (tenant-wide scope,
 // including the all-organizations aggregate); `[entityId, tenantId, organizationId]` selects the
 // exact, tenant-wide and global rows only.
-function selectPolicyRows(table: readonly PolicyRow[], params: readonly unknown[]): PolicyRow[] {
-  const [entityId, tenantId, organizationId] = params
-  return table.filter((row) => {
-    if (row.entity_id !== entityId) return false
-    if (row.tenant_id === null && row.organization_id === null) return true
-    if (row.tenant_id !== (tenantId ?? null)) return false
-    if (params.length === 2) return true
-    return row.organization_id === null || row.organization_id === organizationId
-  })
+function selectPolicyRows(table: readonly PolicyRow[], sql: string, params: readonly unknown[]): PolicyRow[] {
+  return selectEncryptionMapRows(table, parseEncryptionMapRead(sql, params))
 }
 
 function makePolicyEm(readTable: () => readonly PolicyRow[]) {
-  const execute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(readTable(), params))
+  const execute = jest.fn(createEncryptionMapsExecutor(readTable))
   return { em: { execute }, execute }
 }
+
+describe('module-declared keyed lookup hashes', () => {
+  const entityId = 'example:contact'
+  const tenantId = 'tenant-keyed-hash'
+  const originalEnv = process.env
+  const alternateReadKey = Buffer.alloc(32, 4).toString('base64')
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'true' }
+    delete process.env.LOOKUP_HASH_PEPPER
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+  })
+
+  afterEach(() => { process.env = originalEnv })
+
+  function service(addressRule: { field: string; hashField?: string } = { field: 'address', hashField: 'addressHash' }) {
+    const { em } = makePolicyEm(() => [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [addressRule, { field: 'name', hashField: 'name_hash' }],
+    }])
+    return new TenantDataEncryptionService(em as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: async () => ({ tenantId, key: fixedKey, fetchedAt: Date.now() }),
+        getTenantReadDeks: async () => [{ tenantId, key: alternateReadKey, fetchedAt: Date.now() }],
+        createTenantDek: async () => null,
+      },
+      isolatedKeyCache: true,
+      defaultEncryptionMaps: getDefaultEncryptionMaps([{
+        id: 'example',
+        defaultEncryptionMaps: [{ entityId, fields: [{ field: 'address', hashField: 'address_hash', requireKeyedHash: true }] }],
+      }]),
+    })
+  }
+
+  it('clears the opted-in digest without a pepper and preserves legacy hash rules', async () => {
+    const result = await service().encryptEntityPayload(entityId, {
+      address: 'mail@example.com', addressHash: 'stale', name: 'Example',
+    }, tenantId)
+    expect(result.addressHash).toBeNull()
+    expect(result.name_hash).toBe(hashForLookup('Example'))
+    expect(decryptWithAesGcm(result.address as string, fixedKey)).toBe('mail@example.com')
+  })
+
+  it('waits for the scoped map to activate a declared hash', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const written = await service({ field: 'address' }).encryptEntityPayload(entityId, { address: 'example.com' }, tenantId)
+    expect(written).not.toHaveProperty('addressHash')
+    expect(written).not.toHaveProperty('address_hash')
+    expect(decryptWithAesGcm(written.address as string, fixedKey)).toBe('example.com')
+  })
+
+  it('writes keyed digests, clears explicit nulls, and respects omitted fields', async () => {
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const encryption = service()
+    const written = await encryption.encryptEntityPayload(entityId, { address: 'mail@example.com' }, tenantId)
+    expect(written.addressHash).toBe(hashForLookup('mail@example.com'))
+    expect(written.addressHash).toMatch(/^v2:/)
+    await expect(encryption.encryptEntityPayload(entityId, { address: null, addressHash: 'stale' }, tenantId))
+      .resolves.toEqual({ address: null, addressHash: null })
+    await expect(encryption.encryptEntityPayload(entityId, { metadata: 'untouched' }, tenantId))
+      .resolves.toEqual({ metadata: 'untouched' })
+  })
+
+  it('applies the keyed-only policy when resealing a value under the current key', async () => {
+    const address = 'mail@example.com'
+    const stored = { address: encryptWithAesGcm(address, alternateReadKey).value, addressHash: 'stale' }
+    const encryption = service()
+
+    const missingPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
+    expect(decryptWithAesGcm(missingPepper.address as string, fixedKey)).toBe(address)
+    expect(missingPepper.addressHash).toBeNull()
+
+    process.env.LOOKUP_HASH_PEPPER = 'example-lookup-pepper'
+    const withPepper = await encryption.encryptEntityPayload(entityId, stored, tenantId)
+    expect(decryptWithAesGcm(withPepper.address as string, fixedKey)).toBe(address)
+    expect(withPepper.addressHash).toBe(hashForLookup(address))
+  })
+})
+
+describe('TenantDataEncryptionService.getEncryptedFieldNamesBatch', () => {
+  it('preserves canonical tenant, organization, duplicate and system-default policy decisions in one statement', async () => {
+    const table: PolicyRow[] = [
+      { entity_id: 'test:first', tenant_id: null, organization_id: null, fields_json: [{ field: 'global' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: null, fields_json: [{ field: 'tenant' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: null, fields_json: [{ field: 'duplicate' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: 'org-a', fields_json: [{ field: 'org_a' }] },
+      { entity_id: 'test:first', tenant_id: 'batch-tenant', organization_id: 'org-b', fields_json: [{ field: 'org_b' }] },
+      { entity_id: 'test:first', tenant_id: 'foreign-tenant', organization_id: null, fields_json: [{ field: 'foreign' }] },
+      { entity_id: 'test:second', tenant_id: null, organization_id: null, fields_json: [{ field: 'second_global' }] },
+    ]
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
+    const kms = { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() }
+    const service = new TenantDataEncryptionService({ execute } as never, { kms })
+    const options = { ignoreRuntimeHealth: true }
+    const fields = await service.getEncryptedFieldNamesBatch(['test:first', 'test:second', 'test:first'], 'batch-tenant', null, options)
+    expect(fields.get('test:first')).toEqual(['tenant', 'duplicate', 'org_a', 'org_b'])
+    expect(fields.get('test:second')).toEqual(['second_global'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'batch', tenantId: 'batch-tenant', allOrganizations: true })
+    for (const [entityId, expected] of fields) {
+      expect(await service.getEncryptedFieldNames(entityId, 'batch-tenant', null, options)).toEqual(expected)
+    }
+    execute.mockClear()
+    const scoped = await service.getEncryptedFieldNamesBatch(['test:first', 'test:second'], 'batch-tenant', 'org-a', options)
+    expect(scoped.get('test:first')).toEqual(['org_a'])
+    expect(scoped.get('test:second')).toEqual(['second_global'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'batch', tenantId: 'batch-tenant', organizationId: 'org-a' })
+    expect(kms.getTenantDek).not.toHaveBeenCalled()
+    expect(kms.createTenantDek).not.toHaveBeenCalled()
+  })
+
+  it('shares diagnostic misses with canonical reads inside one request and refreshes on the next request', async () => {
+    let field = 'first'
+    const execute = jest.fn(async () => [{
+      entity_id: 'test:request_memo', tenant_id: 'memo-tenant', organization_id: null,
+      fields_json: [{ field }],
+    }])
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['first'])
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['first'])
+      expect(await service.getEncryptedFieldNames('test:request_memo', 'memo-tenant', null)).toEqual(['first'])
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+    field = 'second'
+    await runInOwnedRequestScope(async () => {
+      expect(await service.getEncryptedFieldNames('test:request_memo', 'memo-tenant', null)).toEqual(['second'])
+      expect((await service.getEncryptedFieldNamesBatch(['test:request_memo'], 'memo-tenant', null)).get('test:request_memo')).toEqual(['second'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('serves the batch and later canonical reads from the scope rows one read loaded', async () => {
+    const table: PolicyRow[] = ['test:cached', 'test:miss_a', 'test:miss_b'].map((entityId) => ({
+      entity_id: entityId, tenant_id: 'partial-memo-tenant', organization_id: null, fields_json: [{ field: 'secret' }],
+    }))
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:cached', 'partial-memo-tenant', null)
+      const fields = await service.getEncryptedFieldNamesBatch(['test:cached', 'test:miss_a', 'test:miss_b'], 'partial-memo-tenant', null)
+      expect([...fields.entries()]).toEqual([['test:cached', ['secret']], ['test:miss_a', ['secret']], ['test:miss_b', ['secret']]])
+      expect(await service.getEncryptedFieldNames('test:miss_a', 'partial-memo-tenant', null)).toEqual(['secret'])
+      expect(await service.getEncryptedFieldNames('test:miss_b', 'partial-memo-tenant', null)).toEqual(['secret'])
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(parseEncryptionMapRead(execute.mock.calls[0][0], execute.mock.calls[0][1])).toMatchObject({ kind: 'scope', tenantId: 'partial-memo-tenant' })
+    })
+  })
+
+  it('falls back to one batched statement when the scope holds too many rows to read whole', async () => {
+    const table: PolicyRow[] = [
+      { entity_id: 'test:big_a', tenant_id: 'big-tenant', organization_id: null, fields_json: [{ field: 'a' }] },
+      { entity_id: 'test:big_b', tenant_id: 'big-tenant', organization_id: 'org-7', fields_json: [{ field: 'b' }] },
+      ...Array.from({ length: 1_001 }, (_, index) => ({
+        entity_id: `test:filler_${index}`, tenant_id: 'big-tenant', organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
+      })),
+    ]
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      const fields = await service.getEncryptedFieldNamesBatch(['test:big_a', 'test:big_b'], 'big-tenant', null)
+      expect([...fields.entries()]).toEqual([['test:big_a', ['a']], ['test:big_b', ['b']]])
+    })
+    const reads = execute.mock.calls.map(([sql, params]) => parseEncryptionMapRead(sql, params))
+    expect(reads.map((read) => read.kind)).toEqual(['scope', 'batch'])
+    expect(reads[1].entityIds).toEqual(['test:big_a', 'test:big_b'])
+  })
+
+  it('keeps a concurrent canonical read independent of a failed diagnostic batch', async () => {
+    let started!: () => void
+    let rejectBatch!: (error: Error) => void
+    const began = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<never>((_resolve, reject) => { rejectBatch = reject })
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
+      return [{ entity_id: 'test:independent', tenant_id: 'independent-tenant', organization_id: null, fields_json: [{ field: 'canonical' }] }]
+    })
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      const diagnostic = service.getEncryptedFieldNamesBatch(['test:independent'], 'independent-tenant', null)
+      await began
+      const canonical = service.getEncryptedFieldNames('test:independent', 'independent-tenant', null)
+      const assertions = Promise.all([
+        expect(diagnostic).rejects.toThrow('synthetic diagnostic failure'),
+        expect(canonical).resolves.toEqual(['canonical']),
+      ])
+      rejectBatch(new Error('synthetic diagnostic failure'))
+      await assertions
+      expect(await service.getEncryptedFieldNames('test:independent', 'independent-tenant', null)).toEqual(['canonical'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('does not replace a concurrent canonical policy with an older successful diagnostic', async () => {
+    let started!: () => void
+    let resolveBatch!: (rows: Array<Record<string, unknown>>) => void
+    const began = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<Array<Record<string, unknown>>>((resolve) => { resolveBatch = resolve })
+    const row = (field: string) => ({ entity_id: 'test:concurrent', tenant_id: 'concurrent-tenant', organization_id: null, fields_json: [{ field }] })
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
+      return [row('canonical')]
+    })
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      const diagnostic = service.getEncryptedFieldNamesBatch(['test:concurrent'], 'concurrent-tenant', null)
+      await began
+      const canonical = service.getEncryptedFieldNames('test:concurrent', 'concurrent-tenant', null)
+      resolveBatch([row('diagnostic')])
+      await diagnostic
+      expect(await canonical).toEqual(['canonical'])
+      expect(await service.getEncryptedFieldNames('test:concurrent', 'concurrent-tenant', null)).toEqual(['canonical'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it.each(['forget', 'invalidate'] as const)('does not republish a diagnostic policy after %s retires its request memo', async (retire) => {
+    let started!: () => void
+    let resolveBatch!: (rows: Array<Record<string, unknown>>) => void
+    const began = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<Array<Record<string, unknown>>>((resolve) => { resolveBatch = resolve })
+    const row = (field: string) => ({ entity_id: 'test:retired', tenant_id: 'retired-tenant', organization_id: null, fields_json: [{ field }] })
+    const execute = jest.fn(async () => {
+      if (execute.mock.calls.length === 1) { started(); return pending }
+      return [row('current')]
+    })
+    const em = { execute }
+    const service = new TenantDataEncryptionService(em as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    await runInOwnedRequestScope(async () => {
+      const diagnostic = service.getEncryptedFieldNamesBatch(['test:retired'], 'retired-tenant', null)
+      await began
+      if (retire === 'forget') forgetEncryptionPolicyMemo(em as never)
+      else await service.invalidateMap('test:retired', 'retired-tenant', null)
+      resolveBatch([row('old')])
+      await diagnostic
+      expect(await service.getEncryptedFieldNames('test:retired', 'retired-tenant', null)).toEqual(['current'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it('retains declared system defaults and skips empty or disabled diagnostic batches', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    const execute = jest.fn(async () => [])
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+      defaultEncryptionMaps: [{ entityId: 'test:system', keyScope: 'system', fields: [{ field: 'declared' }] }],
+    })
+    try {
+      expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).get('test:system')).toEqual(['declared'])
+      execute.mockClear()
+      expect((await service.getEncryptedFieldNamesBatch([], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
+      process.env.TENANT_DATA_ENCRYPTION = 'false'
+      expect((await service.getEncryptedFieldNamesBatch(['test:system'], null, null, { ignoreRuntimeHealth: true })).size).toBe(0)
+      expect(execute).not.toHaveBeenCalled()
+    } finally {
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+
+  it('loads keyScope=system defaultEncryptionMaps from registered modules when opts.defaultEncryptionMaps is omitted (#11995)', async () => {
+    const previous = process.env.TENANT_DATA_ENCRYPTION
+    const previousModules = tryGetModules()
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    registerModules([
+      {
+        id: 'onboarding_test',
+        defaultEncryptionMaps: [
+          { entityId: 'onboarding:onboarding_request', keyScope: 'system', fields: [{ field: 'email' }, { field: 'first_name' }] },
+        ],
+      } as Module,
+    ])
+    try {
+      const execute = jest.fn(async () => [])
+      const service = new TenantDataEncryptionService({ execute } as never, {
+        kms: { isHealthy: () => true, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+      })
+      const fields = await service.getEncryptedFieldNames('onboarding:onboarding_request', null, null, {
+        ignoreRuntimeHealth: true,
+      })
+      expect(fields).toEqual(['email', 'first_name'])
+    } finally {
+      registerModules(previousModules ?? [])
+      if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = previous
+    }
+  })
+})
 
 describe('TenantDataEncryptionService.getEncryptedFieldNames', () => {
   it('returns active encryption-map field names for query planning', async () => {
@@ -638,6 +942,43 @@ describe('TenantDataEncryptionService per-unit-of-work policy memo', () => {
       [entityId, tenantId, organizationId],
       [entityId, tenantId],
     ])
+  })
+
+  it('exposes only resolved policies in the public unit-of-work memo', async () => {
+    const entityId = 'test:public_memo'
+    const { service, execute } = makeService(entityId, { rows: [] })
+    const em = makeUnitOfWork(execute)
+    await service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })
+    const policies = await Promise.all(getEncryptionPolicyMemo(em).values())
+    expect(policies).toHaveLength(1)
+    expect(policies[0].fields).toEqual([expect.objectContaining({ field: 'secret' })])
+  })
+
+  it.each(['clear', 'delete'] as const)('reloads policy after a caller uses %s on its unit-of-work memo', async (operation) => {
+    const entityId = 'test:public_memo_mutation'
+    const table = { rows: [] as PolicyRow[] }
+    const { service, execute } = makeService(entityId, table)
+    const em = makeUnitOfWork(execute)
+    await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })).resolves.toEqual(['secret'])
+
+    table.rows[0] = { ...table.rows[0], fields_json: [{ field: 'rotated' }] }
+    const memo = getEncryptionPolicyMemo(em)
+    if (operation === 'clear') memo.clear()
+    else for (const key of memo.keys()) memo.delete(key)
+
+    await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })).resolves.toEqual(['rotated'])
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads a previously unseen entity policy at first use on a long-lived EntityManager', async () => {
+    const table = { rows: [] as PolicyRow[] }
+    const { service, execute } = makeService('test:first', table)
+    const em = makeUnitOfWork(execute)
+    await service.getEncryptedFieldNames('test:first', tenantId, organizationId, { em })
+    table.rows.push({ entity_id: 'test:second', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] })
+
+    const payload = await service.encryptEntityPayload('test:second', { secret: 'value' }, tenantId, organizationId, { em })
+    expect(decryptWithAesGcm(String(payload.secret), fixedKey)).toBe('value')
   })
 
   it('keeps memos of different EntityManagers and transactions independent', async () => {
@@ -901,7 +1242,7 @@ describe('TenantDataEncryptionService tenant-wide scope parity (issue #5949)', (
     await service.encryptEntityPayload(entityId, { description: 'first' }, tenantId, null)
     await service.encryptEntityPayload(entityId, { description: 'second' }, tenantId, null)
 
-    const aggregateReads = execute.mock.calls.filter(([, params]) => (params as unknown[]).length === 2)
+    const aggregateReads = execute.mock.calls.filter(([sql, params]) => parseEncryptionMapRead(sql as string, params as unknown[]).allOrganizations)
     expect(aggregateReads).toHaveLength(2)
   })
 })
@@ -1027,8 +1368,8 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     })
 
     expect(execute.mock.calls.map(([, params]) => params)).toEqual([
-      [entityId, tenantId, organizationId],
-      [entityId, tenantId],
+      [tenantId, organizationId],
+      [tenantId],
     ])
     await service.getEncryptedFieldNames(entityId, tenantId, organizationId)
     expect(execute).toHaveBeenCalledTimes(3)
@@ -1038,7 +1379,7 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     const entityId = 'test:request_memo_transaction'
     const { service, execute, table, newEntityManager } = makeService(entityId)
     const pendingRows: PolicyRow[] = [{ ...table.rows[0], fields_json: [{ field: 'secret' }, { field: 'pending' }] }]
-    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, params))
+    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, _sql, params))
     const transactionalEm = { execute: transactionalExecute, getTransactionContext: () => ({}) } as never
 
     await runInOwnedRequestScope(async () => {
@@ -1056,7 +1397,7 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
   it('uses the service EntityManager transaction when a call omits its EntityManager', async () => {
     const entityId = 'test:request_memo_service_transaction'
     const pendingRows: PolicyRow[] = [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'pending' }] }]
-    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, params))
+    const transactionalExecute = jest.fn(async (_sql: string, params: readonly unknown[] = []) => selectPolicyRows(pendingRows, _sql, params))
     const transactionalEm = { execute: transactionalExecute, getTransactionContext: () => ({}) } as never
     const service = new TenantDataEncryptionService(transactionalEm, {
       kms: { getTenantDek: jest.fn(async () => null), createTenantDek: jest.fn(async () => null), isHealthy: () => true },
@@ -1153,6 +1494,27 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     expect(execute).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['canonical', 'batch'] as const)('expires a late %s lookup with the original scope snapshot', async (lookup) => {
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '1000'
+    const entityId = 'test:late_entity'
+    const { service, execute, table } = makeService(entityId)
+    let now = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:first_entity', tenantId, organizationId)
+      now += 999
+      const fields = lookup === 'canonical'
+        ? await service.getEncryptedFieldNames(entityId, tenantId, organizationId)
+        : (await service.getEncryptedFieldNamesBatch([entityId], tenantId, organizationId)).get(entityId)
+      expect(fields).toEqual(['secret'])
+      table.rows[0].fields_json = [{ field: 'rotated' }]
+      now += 2
+      await expect(service.getEncryptedFieldNames(entityId, tenantId, organizationId)).resolves.toEqual(['rotated'])
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('keeps per-EntityManager behaviour when OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS=0', async () => {
     process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '0'
     const entityId = 'test:request_memo_disabled'
@@ -1196,5 +1558,322 @@ describe('TenantDataEncryptionService request-scoped policy memo (#8990)', () =>
     })
 
     expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('TenantDataEncryptionService reads each map scope once per request', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const tenantId = 'tenant-scope-rows'
+  const organizationId = 'org-scope-rows'
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+  })
+
+  function setup(rows: PolicyRow[]) {
+    const table = { rows }
+    const execute = jest.fn(createEncryptionMapsExecutor(() => table.rows))
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+        isHealthy: () => true,
+      },
+    } as never)
+    const em = { execute } as never
+    const reads = () => execute.mock.calls.map(([sql, params]) => parseEncryptionMapRead(sql, params))
+    return { table, execute, service, em, reads }
+  }
+
+  it('resolves every entity of a scope from one read, with the same decisions as per-entity reads', async () => {
+    const rows: PolicyRow[] = [
+      { entity_id: 'test:first', tenant_id: null, organization_id: null, fields_json: [{ field: 'global' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'tenant' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: organizationId, fields_json: [{ field: 'org' }] },
+      { entity_id: 'test:first', tenant_id: tenantId, organization_id: 'org-other', fields_json: [{ field: 'other_org' }] },
+      { entity_id: 'test:second', tenant_id: null, organization_id: null, fields_json: [{ field: 'second_global' }] },
+      { entity_id: 'test:third', tenant_id: 'foreign-tenant', organization_id: null, fields_json: [{ field: 'foreign' }] },
+    ]
+    const { service, em, reads } = setup(rows)
+    const expected = new Map<string, string[]>()
+    for (const entityId of ['test:first', 'test:second', 'test:third']) {
+      for (const scope of [organizationId, null]) {
+        const perEntity = setup(rows)
+        expected.set(`${entityId}:${scope}`, await perEntity.service.getEncryptedFieldNames(entityId, tenantId, scope))
+        expect(perEntity.reads().map((read) => read.kind)).toEqual(['entity'])
+      }
+    }
+
+    await runInOwnedRequestScope(async () => {
+      for (const entityId of ['test:first', 'test:second', 'test:third']) {
+        for (const scope of [organizationId, null]) {
+          await expect(service.getEncryptedFieldNames(entityId, tenantId, scope, { em }))
+            .resolves.toEqual(expected.get(`${entityId}:${scope}`))
+        }
+      }
+    })
+
+    expect(expected.get(`test:first:${organizationId}`)).toEqual(['org'])
+    expect(expected.get('test:first:null')).toEqual(['tenant', 'org', 'other_org'])
+    expect(expected.get('test:third:null')).toEqual([])
+    expect(reads().map((read) => [read.kind, read.organizationId])).toEqual([['scope', organizationId], ['scope', null]])
+  })
+
+  it('reads a scope again after a map write or invalidation drops it', async () => {
+    const { table, service, em, reads } = setup([
+      { entity_id: 'test:a', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+    ])
+    await runInOwnedRequestScope(async () => {
+      await service.getEncryptedFieldNames('test:a', tenantId, organizationId, { em })
+      table.rows.push({ entity_id: 'test:b', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'added' }] })
+      await expect(service.getEncryptedFieldNames('test:b', tenantId, organizationId, { em })).resolves.toEqual([])
+      forgetEncryptionPolicyMemo(em)
+      await expect(service.getEncryptedFieldNames('test:b', tenantId, organizationId, { em })).resolves.toEqual(['added'])
+      table.rows[0].fields_json = [{ field: 'secret' }, { field: 'rotated' }]
+      await service.invalidateMap('test:a', tenantId, null)
+      await expect(service.getEncryptedFieldNames('test:a', tenantId, organizationId, { em })).resolves.toEqual(['secret', 'rotated'])
+    })
+    expect(reads()).toHaveLength(3)
+  })
+
+  it('reads one entity at a time when the scope holds too many rows to read whole', async () => {
+    const { service, em, reads } = setup([
+      { entity_id: 'test:wanted', tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+      ...Array.from({ length: 1_001 }, (_, index) => ({
+        entity_id: `test:filler_${index}`, tenant_id: tenantId, organization_id: `org-${index}`, fields_json: [{ field: 'filler' }],
+      })),
+    ])
+    await runInOwnedRequestScope(async () => {
+      await expect(service.getEncryptedFieldNames('test:wanted', tenantId, null, { em })).resolves.toEqual(['secret'])
+    })
+    expect(reads().map((read) => read.kind)).toEqual(['scope', 'entity'])
+    expect(reads()[1].entityIds).toEqual(['test:wanted'])
+  })
+})
+
+describe('TenantEncryptionSubscriber flush hook keeps policies a flush cannot change', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const originalMemoAge = process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+  const tenantId = 'tenant-flush-hook'
+  const organizationId = 'org-flush-hook'
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '5000'
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    if (originalMemoAge === undefined) delete process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+    else process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = originalMemoAge
+  })
+
+  function setup(entityId: string) {
+    const table = { rows: [{ entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] }] as PolicyRow[] }
+    const { execute } = makePolicyEm(() => table.rows)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+        isHealthy: () => true,
+      },
+    } as never)
+    const subscriber = new TenantEncryptionSubscriber(service)
+    const em = { execute } as never
+    const flush = (changeSets?: Array<{ meta?: { tableName?: string } }>) =>
+      subscriber.afterFlush({ em, uow: changeSets ? { getChangeSets: () => changeSets } : undefined } as never)
+    const read = () => service.getEncryptedFieldNames(entityId, tenantId, organizationId, { em })
+    return { table, execute, flush, read }
+  }
+
+  it('keeps the request memo across flushes that write other entities', async () => {
+    const { execute, flush, read } = setup('test:flush_hook_other_tables')
+    await runInOwnedRequestScope(async () => {
+      await read()
+      flush([{ meta: { tableName: 'customer_entities' } }, { meta: { tableName: 'action_logs' } }])
+      flush([])
+      await read()
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['outside a request', 'in a request with its memo disabled'] as const)(
+    'refreshes per-EntityManager policy after an unrelated flush %s',
+    async (context) => {
+      const { table, execute, flush, read } = setup('test:flush_hook_em_memo')
+      const verify = async () => {
+        await expect(read()).resolves.toEqual(['secret'])
+        table.rows[0] = { ...table.rows[0], fields_json: [{ field: 'secret' }, { field: 'added' }] }
+        flush([{ meta: { tableName: 'search_tokens' } }])
+        await expect(read()).resolves.toEqual(['secret', 'added'])
+        expect(execute).toHaveBeenCalledTimes(2)
+      }
+      if (context === 'outside a request') await verify()
+      else {
+        process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '0'
+        await runInOwnedRequestScope(verify)
+      }
+    },
+  )
+
+  it.each([
+    ['writes an encryption map', [{ meta: { tableName: 'customer_entities' } }, { meta: { tableName: 'encryption_maps' } }]],
+    ['writes a schema-qualified encryption map', [{ meta: { tableName: 'public.encryption_maps' } }]],
+    ['has a change set without table metadata', [{}]],
+    ['cannot report its change sets', undefined],
+  ])('re-reads the policy after a flush that %s', async (_label, changeSets) => {
+    const { table, execute, flush, read } = setup('test:flush_hook_map_write')
+    await runInOwnedRequestScope(async () => {
+      await expect(read()).resolves.toEqual(['secret'])
+      table.rows[0].fields_json = [{ field: 'secret' }, { field: 'added' }]
+      flush(changeSets as Array<{ meta?: { tableName?: string } }> | undefined)
+      await expect(read()).resolves.toEqual(['secret', 'added'])
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('decrypt hot-path field lookup and request-scoped env reads (#11486)', () => {
+  const originalToggle = process.env.TENANT_DATA_ENCRYPTION
+  const originalDebug = process.env.TENANT_DATA_ENCRYPTION_DEBUG
+  const originalMemoAge = process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    delete process.env.TENANT_DATA_ENCRYPTION_DEBUG
+    delete process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+  })
+
+  afterEach(() => {
+    if (originalToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = originalToggle
+    if (originalDebug === undefined) delete process.env.TENANT_DATA_ENCRYPTION_DEBUG
+    else process.env.TENANT_DATA_ENCRYPTION_DEBUG = originalDebug
+    if (originalMemoAge === undefined) delete process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS
+    else process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = originalMemoAge
+  })
+
+  it('resolves exact, snake_case, and camelCase field candidates consistently across repeated decrypts', async () => {
+    const entityId = 'test:field_candidate_cache'
+    const tenantId = 'tenant-candidates'
+    const table: PolicyRow[] = [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [{ field: 'display_name' }, { field: 'primaryEmail' }, { field: 'title' }],
+    }]
+    const { execute } = makePolicyEm(() => table)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+    })
+    const cipherName = encryptWithAesGcm('Alice', fixedKey).value!
+    const cipherEmail = encryptWithAesGcm('alice@example.com', fixedKey).value!
+    const cipherTitle = encryptWithAesGcm('VP', fixedKey).value!
+
+    const rows = [
+      { display_name: cipherName, primary_email: cipherEmail, title: cipherTitle },
+      { displayName: cipherName, primaryEmail: cipherEmail },
+      { display_name: cipherName },
+    ]
+    const decrypted = await Promise.all(rows.map((row) => {
+      const status: { readKeyAvailable?: boolean } = {}
+      return service.decryptEntityPayload(entityId, row, tenantId, null, { status }).then((res) => ({ res, status }))
+    }))
+
+    expect(decrypted[0]).toEqual({
+      res: { display_name: 'Alice', primary_email: 'alice@example.com', title: 'VP' },
+      status: { readKeyAvailable: true },
+    })
+    expect(decrypted[1]).toEqual({
+      res: { displayName: 'Alice', primaryEmail: 'alice@example.com' },
+      status: { readKeyAvailable: true },
+    })
+    expect(decrypted[2]).toEqual({
+      res: { display_name: 'Alice' },
+      status: { readKeyAvailable: true },
+    })
+  })
+
+  it('reads encryption env toggles and policy memo max age once per request across many decrypted rows', async () => {
+    const entityId = 'test:env_read_once_per_request'
+    const tenantId = 'tenant-env-reads'
+    const table: PolicyRow[] = [{
+      entity_id: entityId,
+      tenant_id: tenantId,
+      organization_id: null,
+      fields_json: [{ field: 'display_name' }, { field: 'primary_email' }],
+    }]
+    const { execute } = makePolicyEm(() => table)
+    const service = new TenantDataEncryptionService({ execute } as never, {
+      kms: {
+        isHealthy: () => true,
+        getTenantDek: jest.fn(async (keyId: string) => ({ tenantId: keyId, key: fixedKey, fetchedAt: Date.now() })),
+        createTenantDek: jest.fn(async () => null),
+      },
+    })
+    const cipher = encryptWithAesGcm('Alice', fixedKey).value!
+
+    const counts: Record<string, number> = {
+      TENANT_DATA_ENCRYPTION: 0,
+      TENANT_DATA_ENCRYPTION_DEBUG: 0,
+      OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS: 0,
+    }
+    const realEnv = process.env
+    const backing: Record<string, string | undefined> = { ...realEnv }
+    process.env = new Proxy(backing, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && Object.prototype.hasOwnProperty.call(counts, prop)) {
+          counts[prop] += 1
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    }) as NodeJS.ProcessEnv
+
+    try {
+      await runInOwnedRequestScope(async () => {
+        for (let i = 0; i < 50; i += 1) {
+          const out = await service.decryptEntityPayload(entityId, { id: String(i), display_name: cipher }, tenantId, null)
+          expect(out.display_name).toBe('Alice')
+        }
+      })
+    } finally {
+      process.env = realEnv
+    }
+
+    expect(counts.TENANT_DATA_ENCRYPTION).toBe(1)
+    expect(counts.TENANT_DATA_ENCRYPTION_DEBUG).toBe(1)
+    expect(counts.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS).toBe(1)
+  })
+
+  it('picks up env changes immediately outside a request scope and on subsequent request scopes', async () => {
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'false'
+    expect(isEncryptionDebugEnabled()).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'true'
+    expect(isEncryptionDebugEnabled()).toBe(true)
+
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    expect(isTenantDataEncryptionEnabled()).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    expect(isTenantDataEncryptionEnabled()).toBe(true)
+
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '0'
+    expect(resolveRequestPolicyMemoMaxAgeMs()).toBe(0)
+    process.env.OM_ENCRYPTION_POLICY_REQUEST_MEMO_MS = '2500'
+    expect(resolveRequestPolicyMemoMaxAgeMs()).toBe(2500)
+
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'false'
+    expect(await runInOwnedRequestScope(() => isEncryptionDebugEnabled())).toBe(false)
+    process.env.TENANT_DATA_ENCRYPTION_DEBUG = 'true'
+    expect(await runInOwnedRequestScope(() => isEncryptionDebugEnabled())).toBe(true)
   })
 })

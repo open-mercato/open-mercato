@@ -1,6 +1,7 @@
 import { asFunction, createContainer, asValue, AwilixContainer, InjectionMode, type Resolver, Lifetime } from 'awilix'
 import { RequestContext } from '@mikro-orm/core'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
+import { recordRequestContainer } from '../db/requestCost'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -16,6 +17,7 @@ import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestSc
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
 import { isCacheProviderError } from '../cache/providers'
+import { isKmsDriverError } from '../encryption/kms-driver'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 
 const logger = createLogger('shared').child({ component: 'di' })
@@ -255,7 +257,7 @@ function getProcessRootState(): ProcessRootState {
 }
 
 export function isProcessContainerRootEnabled(): boolean {
-  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)
+  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
 }
 
 export function invalidateProcessContainer(): void {
@@ -588,7 +590,12 @@ async function disposeFailedContainer(
   throw initializationError
 }
 
-export function createRequestContainer(): Promise<AppContainer> {
+export type CreateRequestContainerOptions = {
+  fresh?: boolean
+}
+
+export function createRequestContainer(_options?: CreateRequestContainerOptions): Promise<AppContainer> {
+  recordRequestContainer()
   return runWithRequestScopeAcquisition(buildRequestContainer)
 }
 
@@ -705,7 +712,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error)) throw error
+        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
       }
     }
   }

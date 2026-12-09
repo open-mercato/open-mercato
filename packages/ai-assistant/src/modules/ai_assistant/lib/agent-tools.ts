@@ -33,6 +33,8 @@ import {
 } from './llm-adapters/tool-replay-context'
 import { resolveStagedToolInput } from './tool-input'
 import { hasRequiredFeatures } from './auth'
+import { createCitationLedger, type CitationLedger } from './citation-ledger'
+import { CITE_SOURCES_TOOL_NAME, isCiteSourcesToolName, isCitingTool } from './citation-prompt'
 
 const logger = createLogger('ai_assistant')
 
@@ -99,7 +101,17 @@ export interface ResolveAiAgentToolsInput {
   mutationMode?: McpMutationMode
   apiKeyId?: string | null
   correlationId?: string | null
+  /**
+   * Chat-path opt-in for grounded answer sources. When true and the agent
+   * exposes `meta.cite_sources` next to at least one citing tool, a per-turn
+   * citation ledger collects candidates. MCP, `/tools/execute` and object
+   * mode leave it unset.
+   */
+  citations?: boolean
+  resolveCitationActiveTools?: (agent: AiAgentDefinition) => readonly string[] | undefined
 }
+
+type CitationToolState = { ledger: CitationLedger | null }
 
 /**
  * Queue of UI parts the mutation-preview wrapper accumulates during a turn.
@@ -152,6 +164,12 @@ export interface ResolvedAgentTools {
    * `toolCallId` are not recorded.
    */
   toolCallTimings: ToolCallTimings
+  /**
+   * Per-turn citation ledger. Set only when {@link citationsEnabled} is true.
+   */
+  citationLedger: CitationLedger | null
+  /** True when `meta.cite_sources` is exposed to the model for this request. */
+  citationsEnabled: boolean
 }
 
 function toPolicyAuthContext(ctx: AiChatRequestContext): {
@@ -206,6 +224,8 @@ function buildToolHandlerContext(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     userId: ctx.userId,
+    ...(ctx.principalApiKeyId ? { principalApiKeyId: ctx.principalApiKeyId } : {}),
+    ...(ctx.principalApiKeyId && ctx.apiKeyUserId ? { apiKeyUserId: ctx.apiKeyUserId } : {}),
     container: (container ?? undefined) as unknown as McpToolContext['container'],
     userFeatures: ctx.features,
     isSuperAdmin: ctx.isSuperAdmin,
@@ -309,7 +329,9 @@ function adaptToolToAiSdk(
   effectiveMutationPolicy: 'read-only' | 'confirm-required' | 'destructive-confirm-required' | undefined,
   toolCallTimings: Map<string, ToolCallTiming>,
   channelContext?: ToolHandlerChannelContext,
+  citationState?: CitationToolState,
 ): Tool<unknown, unknown> {
+  const takesCitations = isCitingTool(tool) || isCiteSourcesToolName(tool.name)
   const safeSchema = toSafeZodSchema(tool.inputSchema as ZodType)
   const handlerContext = buildToolHandlerContext(ctx, container, tool, channelContext)
   const runToolCall = async (args: unknown, toolCallId: string | null): Promise<string> => {
@@ -368,6 +390,8 @@ function adaptToolToAiSdk(
             userId: mutation.ctx.userId,
             features: mutation.ctx.features,
             isSuperAdmin: mutation.ctx.isSuperAdmin,
+            principalApiKeyId: mutation.ctx.principalApiKeyId,
+            apiKeyUserId: mutation.ctx.apiKeyUserId,
             container: mutation.container,
           },
         )
@@ -391,21 +415,31 @@ function adaptToolToAiSdk(
     }
     try {
       // Create a fresh container per tool call so the EM is never stale.
-      const freshContainer = await createRequestContainer()
+      const freshContainer = await createRequestContainer({ fresh: true })
       const uiPartBuffer = createToolUiPartBuffer()
+      const citationStage = takesCitations ? citationState?.ledger?.forCall() ?? null : null
       const freshContext: McpToolContext = {
         ...handlerContext,
         container: freshContainer as unknown as McpToolContext['container'],
         uiParts: { enqueue: uiPartBuffer.enqueue },
+        ...(citationStage ? { citationCandidates: citationStage.collector } : {}),
       }
       const { executeTool } = await import('./tool-executor')
       const execute = () => executeTool(tool.name, args, freshContext)
-      const execResult = replayDecision.kind === 'record' && shouldIsolateModelFactoryTools()
-        ? await withToolReplayContext({ mode: 'record', sink: () => undefined }, () => withModelFactoryToolScope(execute))
-        : await execute()
+      let execResult: Awaited<ReturnType<typeof execute>>
+      try {
+        execResult = replayDecision.kind === 'record' && shouldIsolateModelFactoryTools()
+          ? await withToolReplayContext({ mode: 'record', sink: () => undefined }, () => withModelFactoryToolScope(execute))
+          : await execute()
+      } catch (error) {
+        citationStage?.discard()
+        throw error
+      }
       if (!execResult.success) {
+        citationStage?.discard()
         throw new Error(execResult.error || 'Tool execution failed')
       }
+      citationStage?.commit()
       const output = mergeUiPartsIntoToolResult(execResult.result, uiPartBuffer.drain())
       if (replayDecision.kind === 'record') {
         emitRecordedToolFixture(replayDecision.sink, buildRecordedToolFixture(replayDecision.call, { output }))
@@ -489,6 +523,12 @@ export async function resolveAiAgentTools(
   const uiPartQueue = createAiUiPartQueue()
   const pendingActionIds: string[] = []
   const toolCallTimings = new Map<string, ToolCallTiming>()
+  const citationState: CitationToolState = { ledger: null }
+  const citationActiveTools = input.resolveCitationActiveTools?.(agent)?.map(sanitizeToolNameForModel)
+  const isCitationToolActive = (toolName: string) =>
+    citationActiveTools === undefined || citationActiveTools.includes(sanitizeToolNameForModel(toolName))
+  let hasCitingTool = false
+  let deferredCiteTool: AiToolDefinition | null = null
   const effectiveMutationPolicy = resolveEffectiveMutationPolicy(
     agent.mutationPolicy,
     mutationPolicyOverride,
@@ -514,6 +554,10 @@ export async function resolveAiAgentTools(
       | undefined
     if (!record) {
       logger.warn('Tool vanished from registry between policy checks; skipping', { toolName })
+      continue
+    }
+    if (toolName === CITE_SOURCES_TOOL_NAME) {
+      deferredCiteTool = record
       continue
     }
 
@@ -561,11 +605,47 @@ export async function resolveAiAgentTools(
           apiKeyId: input.apiKeyId ?? null,
           correlationId: input.correlationId ?? null,
         },
+        citationState,
       )
+      if (isCitingTool(record) && isCitationToolActive(toolName)) hasCitingTool = true
     } catch (error) {
       logger.error('Failed to adapt tool for agent', { toolName, agentId: agent.id, err: error })
     }
   }
 
-  return { agent, tools, uiPartQueue, pendingActionIds, toolCallTimings }
+  const citationsEnabled =
+    input.citations === true &&
+    channel === 'agent' &&
+    agent.citations?.enabled !== false &&
+    hasCitingTool &&
+    deferredCiteTool !== null &&
+    isCitationToolActive(CITE_SOURCES_TOOL_NAME)
+  if (citationsEnabled && deferredCiteTool) {
+    citationState.ledger = createCitationLedger()
+    tools[sanitizeToolNameForModel(CITE_SOURCES_TOOL_NAME)] = adaptToolToAiSdk(
+      deferredCiteTool,
+      input.authContext,
+      null,
+      input.container,
+      effectiveMutationPolicy,
+      toolCallTimings,
+      {
+        channel,
+        mutationMode: input.mutationMode,
+        apiKeyId: input.apiKeyId ?? null,
+        correlationId: input.correlationId ?? null,
+      },
+      citationState,
+    )
+  }
+
+  return {
+    agent,
+    tools,
+    uiPartQueue,
+    pendingActionIds,
+    toolCallTimings,
+    citationLedger: citationState.ledger,
+    citationsEnabled,
+  }
 }

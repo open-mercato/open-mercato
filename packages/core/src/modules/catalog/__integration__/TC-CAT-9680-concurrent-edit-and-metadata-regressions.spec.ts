@@ -48,6 +48,7 @@ import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@ope
  *    effect dropped unsaved blank-key drafts); fixed alongside this test.
  */
 export const integrationMeta = {
+  optionalModules: ['record_locks'],
   dependsOnModules: ['documents'],
 }
 
