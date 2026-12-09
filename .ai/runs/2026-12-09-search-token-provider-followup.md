@@ -54,8 +54,8 @@ Close all 8 actionable follow-up items surfaced by the post-merge code review (`
 
 ### Phase 1: Harden read-path concurrency and legacy hash guards
 
-- [ ] 1.1 Stop parallel `mapWithConcurrency` workers on first error in `read.ts` with partial-failure regression test
-- [ ] 1.2 Guard empty `legacyHashes` in `buildPositiveSubquery` and `findEntityIds` with fail-closed unit tests
+- [x] 1.1 Stop parallel `mapWithConcurrency` workers on first error in `read.ts` with partial-failure regression test — `ace9ca04fb`
+- [x] 1.2 Guard empty `legacyHashes` in `buildPositiveSubquery` and `findEntityIds` with fail-closed unit tests — `ace9ca04fb`
 
 ### Phase 2: Unify `replaceForBatch` transaction handling and deadlock-free advisory locking
 
