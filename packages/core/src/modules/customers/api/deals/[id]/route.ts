@@ -27,7 +27,6 @@ import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -387,7 +386,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, deletedAt: null },
+    { id: parsedParams.data.id, deletedAt: null, ...(auth.tenantId ? { tenantId: auth.tenantId } : {}) },
     {},
     { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
   )
@@ -456,10 +455,6 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  // Opt-in detail cache (ENABLE_CRUD_API_CACHE). The lookup runs after the deal is
-  // resolved and both organization access and related view grants are known. The cache
-  // partitions by those grants so hits can skip association, custom-field, and
-  // pipeline reads. Viewer details are resolved separately for each request.
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
   const detailCache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
@@ -511,19 +506,24 @@ export async function GET(request: Request, context: { params?: Record<string, u
     linkedPersonIds: string[]
     linkedCompanyIds: string[]
   }> => {
+    if (!recordScope.tenantId || !recordScope.organizationId) {
+      return { people: [], companies: [], linkedPersonIds: [], linkedCompanyIds: [] }
+    }
+    const personFilter = { ...recordScope, kind: 'person' as const, deletedAt: null }
+    const companyFilter = { ...recordScope, kind: 'company' as const, deletedAt: null }
     if (liteView) {
       const [personLinkRows, companyLinkRows] = await Promise.all([
         findWithDecryption(
           em,
           CustomerDealPersonLink,
-          { deal: deal.id },
+          { deal: deal.id, person: personFilter },
           { orderBy: { createdAt: 'ASC' } },
           decryptionScope,
         ),
         findWithDecryption(
           em,
           CustomerDealCompanyLink,
-          { deal: deal.id },
+          { deal: deal.id, company: companyFilter },
           { orderBy: { createdAt: 'ASC' } },
           decryptionScope,
         ),
@@ -537,7 +537,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
           ? findWithDecryption(
               em,
               CustomerEntity,
-              { id: { $in: linkedPersonIds.slice(0, 3) } },
+              { id: { $in: linkedPersonIds.slice(0, 3) }, ...personFilter },
               { populate: ['personProfile'] },
               decryptionScope,
             )
@@ -546,7 +546,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
           ? findWithDecryption(
               em,
               CustomerEntity,
-              { id: { $in: linkedCompanyIds.slice(0, 3) } },
+              { id: { $in: linkedCompanyIds.slice(0, 3) }, ...companyFilter },
               { populate: ['companyProfile'] },
               decryptionScope,
             )
@@ -581,21 +581,18 @@ export async function GET(request: Request, context: { params?: Record<string, u
       findWithDecryption(
         em,
         CustomerDealPersonLink,
-        { deal: deal.id },
+        { deal: deal.id, person: personFilter },
         canViewPeople ? { populate: ['person', 'person.personProfile'] } : {},
         decryptionScope,
       ),
       findWithDecryption(
         em,
         CustomerDealCompanyLink,
-        { deal: deal.id },
+        { deal: deal.id, company: companyFilter },
         canViewCompanies ? { populate: ['company', 'company.companyProfile'] } : {},
         decryptionScope,
       ),
     ])
-    if (canViewPeople) await decryptEntitiesWithFallbackScope(personLinks, { em, ...decryptionScope })
-    if (canViewCompanies) await decryptEntitiesWithFallbackScope(companyLinks, { em, ...decryptionScope })
-
     const people = (canViewPeople ? personLinks : []).reduce<DealAssociation[]>((acc, link) => {
       const entity = link.person as CustomerEntity | null
       if (!entity || entity.deletedAt) return acc
@@ -636,7 +633,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       return await findWithDecryption(
         em,
         CustomerDealStageTransition,
-        { deal: deal.id, deletedAt: null },
+        { deal: deal.id, deletedAt: null, ...recordScope },
         { orderBy: { stageOrder: 'ASC', transitionedAt: 'ASC' } },
         decryptionScope,
       )
@@ -746,7 +743,6 @@ export async function GET(request: Request, context: { params?: Record<string, u
     fallbackTimestamp: deal.createdAt.toISOString(),
   }) : []
 
-  // Viewer details are resolved per request. The cached body is scoped to related-view grants.
   const cacheableBody = {
     deal: {
       id: deal.id,
@@ -911,7 +907,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch deal with associations and pipeline context',
-      description: 'Returns a deal with closure fields, custom fields, and viewer context. Linked people, companies, and pipeline metadata require their corresponding view permissions.',
+      description: 'Returns a deal with linked IDs and counts, closure fields, custom fields, and viewer context. People and company previews, pipeline metadata, and stage history require their corresponding view permissions.',
       query: dealDetailQuerySchema,
       responses: [
         { status: 200, description: 'Deal detail payload', schema: dealDetailResponseSchema },

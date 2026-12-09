@@ -200,6 +200,8 @@ function fakeFind(_em: unknown, entity: unknown, where: Record<string, unknown>)
         .filter((deal) => ids.includes(deal.id))
         .map((deal) => ({
           id: deal.id,
+          tenantId,
+          organizationId: deal.organization_id,
           title: `${deal.title} (decrypted)`,
           status: deal.status,
           valueAmount: deal.value_amount,
@@ -318,6 +320,27 @@ describe('customers deals timeline route', () => {
     const body = await grid(`from=${lastWeek}`)
     const totals = body.columns.map((column) => column.total)
     expect(totals).toEqual([0, 0, 1, 0, 0])
+  })
+
+  it.each(['grid', 'cell'])('checks %s card associations in each deal organization', async (mode) => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: [organizationId, secondOrgId] })
+    deals = [
+      makeDeal({ expected_close_at: thisWeek }),
+      makeDeal({ expected_close_at: thisWeek, organization_id: secondOrgId }),
+    ]
+    rbacMock.userHasAllFeatures.mockImplementation(async (_actor, features: string[], scope: { organizationId: string }) =>
+      scope.organizationId === organizationId
+        ? features.includes('customers.people.view')
+        : features.includes('customers.companies.view'),
+    )
+    const query = `from=${lastWeek}`
+    const items = mode === 'grid'
+      ? (await grid(query)).lanes[0].cells[1].items
+      : ((await callTimeline(`${query}&cellLane=${ownerA}&cellColumn=1`)).body as unknown as DealTimelineCellResponse).items
+    expect(items).toMatchObject([
+      { id: deals[0].id, primaryPerson: { id: personId, label: 'Ingrid Malmberg' }, primaryCompany: null },
+      { id: deals[1].id, primaryPerson: null, primaryCompany: { id: companyId, label: 'Veridian Labs' } },
+    ])
   })
 
   it('adds selected owners without deals and keeps the unassigned lane last', async () => {

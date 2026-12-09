@@ -147,6 +147,8 @@ The approved story map in `.ai/prototypes/deals-close-timeline/REQUIREMENTS.md` 
 
 No new entities and no migrations.
 
+Timeline grid and paged-cell items return a null `primaryCompany` or `primaryPerson` when the viewer lacks the corresponding view permission in that deal's organization. Cards and the drawer preview use those same items.
+
 ### Used as-is
 - **`CustomerDeal` (`customer_deals`):** `id`, `title` (**encrypted**, `encryption.ts`, so reads go through `findWithDecryption`), `status`, `pipelineId`, `pipelineStageId`, `valueAmount`, `valueCurrency`, `probability`, `expectedCloseAt` (**`timestamptz`, nullable, not indexed**), `ownerUserId`, `updatedAt` (lock version), plus org/tenant scope and soft delete.
 - **`CustomerDealCompanyLink` → company `CustomerEntity`:** supplies the card's primary company label. The first linked company by link creation is used: the link query sets an explicit `orderBy: { createdAt: 'asc', id: 'asc' }` on `CustomerDealCompanyLink`, so the card label is deterministic (the Map endpoint's link fetch has no `orderBy`, so it can't be relied on for this). Decrypted via `findWithDecryption`.

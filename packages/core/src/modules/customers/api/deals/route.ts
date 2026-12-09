@@ -1,9 +1,10 @@
 import { z } from 'zod'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
 import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
+import { CustomerDeal } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -21,7 +22,6 @@ import {
   createPagedListResponseSchema,
   defaultOkResponseSchema,
 } from '../openapi'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
@@ -32,7 +32,7 @@ import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { loadDealAssociationLinks } from '../../lib/dealAssociationLinks'
 
 const logger = createLogger('customers')
 
@@ -630,7 +630,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       if (!items.length) return
       const rows = items.flatMap((item: unknown) => {
         if (!item || typeof item !== 'object') return []
-        const data = item as Record<string, unknown>
+        const { _associations: _previousStatus, ...data } = item as Record<string, unknown>
         if (typeof data.id !== 'string' || !data.id.trim()) return []
         const tenant = data.tenant_id ?? data.tenantId
         const organization = data.organization_id ?? data.organizationId
@@ -651,39 +651,22 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
         payload.total = 0
         return
       }
-      const actorId = ctx.auth?.sub
-      if (!actorId) return
+      if (!ctx.auth?.sub || !ctx.auth.tenantId) return
+      const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+      const rowOrganizations = createEnricherRecordScope({
+        id: { property: 'id', column: 'id' },
+        tenant: { property: 'tenantId', column: 'tenantId' },
+        organization: { property: 'organizationId', column: 'organizationId' },
+        tenantId: ctx.auth.tenantId,
+        organizationIds,
+        allOrganizations: organizationIds === null,
+      }).capture(rows)
+      const scopedRows = rows.filter((_row, index) => rowOrganizations[index])
 
-      const groups = new Map<string, { tenantId: string; organizationId: string; ids: string[] }>()
-      for (const { id, tenantId, organizationId } of rows) {
-        if (!tenantId || !organizationId) continue
-        const key = `${tenantId}:${organizationId}`
-        const group = groups.get(key)
-        if (group) group.ids.push(id)
-        else groups.set(key, { tenantId, organizationId, ids: [id] })
-      }
       try {
-        const em = ctx.container.resolve<EntityManager>('em')
-        const rbac = ctx.container.resolve<RbacService>('rbacService')
-        const associations = await Promise.all(Array.from(groups.values(), async ({ tenantId, organizationId, ids }) => {
-          const scope = { tenantId, organizationId }
-          const where = { deal: { id: { $in: ids }, ...scope } }
-          const [canViewPeople, canViewCompanies] = await Promise.all([
-            rbac.userHasAllFeatures(actorId, ['customers.people.view'], scope),
-            rbac.userHasAllFeatures(actorId, ['customers.companies.view'], scope),
-          ])
-          return Promise.all([
-            canViewPeople
-              ? findWithDecryption(em, CustomerDealPersonLink, where, { populate: ['person'] }, scope)
-              : [],
-            canViewCompanies
-              ? findWithDecryption(em, CustomerDealCompanyLink, where, { populate: ['company'] }, scope)
-              : [],
-          ])
-        }))
-
+        const links = await loadDealAssociationLinks(ctx.container, ctx.auth.sub, scopedRows)
         const personAssignments = new Map<string, { id: string; label: string }[]>()
-        associations.flatMap(([people]) => people).forEach((link) => {
+        links.people.forEach((link) => {
           const deal = link.deal
           const dealRecord = deal && typeof deal === 'object' ? deal as unknown as Record<string, unknown> : null
           const dealId = typeof deal === 'string' ? deal
@@ -707,7 +690,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
         })
 
         const companyAssignments = new Map<string, { id: string; label: string }[]>()
-        associations.flatMap(([, companies]) => companies).forEach((link) => {
+        links.companies.forEach((link) => {
           const deal = link.deal
           const dealRecord = deal && typeof deal === 'object' ? deal as unknown as Record<string, unknown> : null
           const dealId = typeof deal === 'string' ? deal

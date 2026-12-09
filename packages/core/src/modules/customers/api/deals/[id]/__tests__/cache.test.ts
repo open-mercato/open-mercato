@@ -242,11 +242,17 @@ describe('GET /api/customers/deals/[id] caching', () => {
       stored.set(key, value)
     })
     const personId = '550e8400-e29b-41d4-a716-446655440100'
-    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) =>
-      entity.name === 'CustomerDealPersonLink'
-        ? [{ person: { id: personId, displayName: 'Example contact', deletedAt: null } }]
-        : [],
-    )
+    const companyId = '550e8400-e29b-41d4-a716-446655440200'
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name: string }) => {
+      if (entity.name === 'CustomerDealPersonLink') return [{ person: { id: personId, displayName: 'Example contact' } }]
+      if (entity.name === 'CustomerDealCompanyLink') return [{ company: { id: companyId, displayName: 'Example company' } }]
+      return []
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: { name: string }) => {
+      if (entity.name === 'CustomerDeal') return { ...makeDealRow(), pipelineId: 'pipeline-1' }
+      if (entity.name === 'CustomerPipeline') return { name: 'Example pipeline' }
+      return null
+    })
     const { GET } = await loadRoute()
 
     const allowed = await GET(makeRequest(), routeContext)
@@ -254,6 +260,8 @@ describe('GET /api/customers/deals/[id] caching', () => {
     expect(await allowed.json()).toMatchObject({
       people: [{ id: personId, label: 'Example contact' }],
       linkedPersonIds: [personId],
+      companies: [{ id: companyId, label: 'Example company' }],
+      pipelineName: 'Example pipeline',
     })
     const cached = await GET(makeRequest(), routeContext)
     expect(await cached.json()).toMatchObject({
@@ -274,6 +282,28 @@ describe('GET /api/customers/deals/[id] caching', () => {
     })
     expect(cache.set).toHaveBeenCalledTimes(2)
     expect(cache.get).toHaveBeenLastCalledWith(expect.stringMatching(/:related=011$/))
+
+    mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) =>
+      feature !== 'customers.companies.view',
+    )
+    const withoutCompanies = await GET(makeRequest(), routeContext)
+    expect(await withoutCompanies.json()).toMatchObject({
+      people: [{ id: personId, label: 'Example contact' }],
+      companies: [],
+      linkedCompanyIds: [companyId],
+      pipelineName: 'Example pipeline',
+    })
+
+    mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) =>
+      feature !== 'customers.pipelines.view',
+    )
+    const withoutPipeline = await GET(makeRequest(), routeContext)
+    expect(await withoutPipeline.json()).toMatchObject({
+      people: [{ id: personId, label: 'Example contact' }],
+      companies: [{ id: companyId, label: 'Example company' }],
+      pipelineName: null,
+    })
+    expect(cache.set).toHaveBeenCalledTimes(4)
   })
 
   it('partitions the cache key per RBAC scope', async () => {

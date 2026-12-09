@@ -997,6 +997,9 @@ test.describe('TC-CRM-TL-002: deals timeline page (read-only)', () => {
       await expect(drawer.getByRole('link', { name: scope.personName })).toBeVisible();
       await expect(drawer.getByText(scope.companyName)).toHaveCount(0);
       await expect(drawer.getByRole('link', { name: scope.companyName })).toHaveCount(0);
+      const card = timelineCard(page, dealId);
+      await expect(card).toBeAttached();
+      await expect(card).not.toContainText(scope.companyName);
       await expect(drawer.getByRole('button', { name: 'Change close date' })).toHaveCount(0);
       await expect(drawer.getByRole('button', { name: 'Mark won' })).toHaveCount(0);
     } finally {

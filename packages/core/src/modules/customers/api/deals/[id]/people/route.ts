@@ -16,6 +16,8 @@ import {
   CustomerEntity,
   CustomerPersonProfile,
 } from '../../../../data/entities'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
@@ -140,10 +142,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const entityScope = { tenantId: deal.tenantId, organizationId: deal.organizationId }
+    const rbac = container.resolve<RbacService>('rbacService')
+    const canView = auth.sub && entityScope.organizationId && entityScope.tenantId &&
+      await rbac.userHasAllFeatures(auth.sub, ['customers.people.view'], entityScope)
+    if (!canView) {
+      return NextResponse.json({ items: [], total: 0, page: 1, pageSize: query.pageSize, totalPages: 1 })
+    }
     const links = await findWithDecryption(
       em,
       CustomerDealPersonLink,
-      { deal: deal.id },
+      { deal: deal.id, person: { ...entityScope, kind: 'person', deletedAt: null } },
       { populate: ['person'] },
       entityScope,
     )
@@ -223,6 +231,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed'), details: error.issues }, { status: 400 })
     }
+    reportTelemetryError(error, { module: 'customers', code: 'customers.deals.people.load_failed' })
     logger.error('customers.deals.people.GET', { err: error })
     return NextResponse.json({ error: translate('customers.errors.deal_people_load_failed', 'Failed to load linked people') }, { status: 500 })
   }

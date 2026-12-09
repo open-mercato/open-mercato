@@ -265,6 +265,10 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
       }),
     ])
     expect(body.pipelineStageProbabilitiesEnabled).toBe(true)
+    const transitionRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === 'CustomerDealStageTransition')
+    expect(transitionRead?.[2]).toEqual({
+      deal: dealRow.id, tenantId: dealRow.tenantId, organizationId: dealRow.organizationId, deletedAt: null,
+    })
     expect(body.stageTransitions).toEqual([
       {
         stageId: '550e8400-e29b-41d4-a716-446655440011',
@@ -276,10 +280,12 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
   })
 
   it.each([
-    { view: 'full', canViewPeople: false, canViewCompanies: true },
-    { view: 'lite', canViewPeople: true, canViewCompanies: false },
-  ])('checks related permissions independently for $view deal detail', async ({
+    { view: 'full', actorId: 'user-1', canViewPeople: false, canViewCompanies: true },
+    { view: 'lite', actorId: 'user-1', canViewPeople: true, canViewCompanies: false },
+    { view: 'full', actorId: 'api_key:key-1', canViewPeople: true, canViewCompanies: false },
+  ])('checks related permissions independently for $actorId on $view deal detail', async ({
     view,
+    actorId,
     canViewPeople,
     canViewCompanies,
   }) => {
@@ -299,10 +305,10 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
       companyProfile: { domain: 'company.example' },
     }
     mockGetAuthFromRequest.mockResolvedValue({
-      sub: 'user-1',
+      sub: actorId,
       tenantId: 'tenant-1',
-      orgId: 'org-home',
-      isApiKey: false,
+      orgId: actorId.startsWith('api_key:') ? null : 'org-home',
+      isApiKey: actorId.startsWith('api_key:'),
     })
     mockUserHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) => (
       (feature === 'customers.people.view' && canViewPeople)
@@ -360,12 +366,24 @@ describe('GET /api/customers/deals/[id]?include=stages', () => {
       pipelineStages: [],
       pipelineStageProbabilitiesEnabled: false,
       stageTransitions: [],
+      viewer: { userId: actorId.startsWith('api_key:') ? null : actorId },
     })
     for (const feature of ['customers.people.view', 'customers.companies.view', 'customers.pipelines.view']) {
-      expect(mockUserHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], {
+      expect(mockUserHasAllFeatures).toHaveBeenCalledWith(actorId, [feature], {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       })
+    }
+    const recordScope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    for (const [kind, linkEntity] of [
+      ['person', 'CustomerDealPersonLink'], ['company', 'CustomerDealCompanyLink'],
+    ]) {
+      const linkRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === linkEntity)
+      expect(linkRead?.[2]).toEqual({ deal: dealId, [kind]: { ...recordScope, kind, deletedAt: null } })
+    }
+    if (view === 'lite') {
+      const previewRead = mockFindWithDecryption.mock.calls.find(([, entity]) => entity.name === 'CustomerEntity')
+      expect(previewRead?.[2]).toEqual({ id: { $in: [person.id] }, ...recordScope, kind: 'person', deletedAt: null })
     }
     const deniedLinkEntity = canViewPeople ? 'CustomerDealCompanyLink' : 'CustomerDealPersonLink'
     const deniedLinkReads = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity.name === deniedLinkEntity)

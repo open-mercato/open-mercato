@@ -25,6 +25,8 @@ const fixtures = [
 ]
 
 const mockQuery = jest.fn()
+const mockGetAuthFromRequest = jest.fn()
+const mockResolveOrganizationScope = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockCacheStore = new Map<string, unknown>()
@@ -40,16 +42,11 @@ jest.mock('@open-mercato/cache', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: firstOrganizationId, roles: [] }),
+  getAuthFromRequest: () => mockGetAuthFromRequest(),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({
-    tenantId,
-    selectedId: null,
-    filterIds: [firstOrganizationId, secondOrganizationId],
-    allowedIds: [firstOrganizationId, secondOrganizationId],
-  }),
+  resolveOrganizationScopeForRequest: () => mockResolveOrganizationScope(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -94,6 +91,13 @@ describe('deal list association permissions', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockCacheStore.clear()
+    mockGetAuthFromRequest.mockResolvedValue({ sub: userId, tenantId, orgId: firstOrganizationId, roles: [] })
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId,
+      selectedId: firstOrganizationId,
+      filterIds: [firstOrganizationId, secondOrganizationId],
+      allowedIds: [firstOrganizationId, secondOrganizationId],
+    })
     mockQuery.mockResolvedValue({
       items: fixtures.map(({ id, organizationId, title }) => ({
         id,
@@ -135,6 +139,9 @@ describe('deal list association permissions', () => {
   })
 
   it('applies independent grants in each returned deal’s organization', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: userId, tenantId: '77777777-7777-4777-8777-777777777777', orgId: firstOrganizationId, roles: [],
+    })
     const response = await GET(new Request(listUrl))
 
     expect(response.status).toBe(200)
@@ -162,6 +169,38 @@ describe('deal list association permissions', () => {
       userId, ['customers.companies.view'], { tenantId, organizationId: secondOrganizationId },
     )
     expect(mockFindWithDecryption).toHaveBeenCalledTimes(2)
+    for (const [fixture, kind] of [[fixtures[0], 'person'], [fixtures[1], 'company']] as const) {
+      const scope = { tenantId, organizationId: fixture.organizationId }
+      expect(mockFindWithDecryption).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        { deal: { id: { $in: [fixture.id] }, ...scope }, [kind]: { ...scope, kind, deletedAt: null } },
+        { populate: [kind] },
+        scope,
+      )
+    }
+  })
+
+  it('uses the API key subject for a delegated key’s scoped grants', async () => {
+    const keyId = '66666666-6666-4666-8666-666666666666'
+    const subject = `api_key:${keyId}`
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: subject, keyId, isApiKey: true, userId, tenantId, orgId: firstOrganizationId, roles: [],
+    })
+    mockUserHasAllFeatures.mockImplementation(async (
+      actorId: string,
+      features: string[],
+      scope: { organizationId: string },
+    ) => actorId === subject && features.includes('customers.people.view') && scope.organizationId === firstOrganizationId)
+
+    const response = await GET(new Request(listUrl))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      items: [
+        { ...noAssociations, id: fixtures[0].id, people: [{ label: 'First Contact' }], personIds: ['person-1'] },
+        { ...noAssociations, id: fixtures[1].id },
+      ],
+    })
   })
 
   it.each([null, secondOrganizationId])('leaves associations empty with mismatched or missing row scope %s', async (reportedOrganizationId) => {
@@ -185,6 +224,29 @@ describe('deal list association permissions', () => {
     })
   })
 
+  it.each(['missing subject', 'missing tenant'])('clears preexisting association values with %s', async (condition) => {
+    if (condition === 'missing subject') {
+      mockGetAuthFromRequest.mockResolvedValue({ tenantId, orgId: firstOrganizationId, roles: [] })
+    }
+    mockQuery.mockResolvedValueOnce({
+      items: [{
+        id: fixtures[0].id,
+        organization_id: firstOrganizationId,
+        tenant_id: condition === 'missing tenant' ? null : tenantId,
+        people: [fixtures[0].person],
+        personIds: [fixtures[0].person.id],
+        companies: [fixtures[0].company],
+        companyIds: [fixtures[0].company.id],
+      }],
+      total: 1,
+    })
+
+    const response = await GET(new Request(listUrl))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ items: [{ id: fixtures[0].id, ...noAssociations }] })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
   it.each(['view', 'full'])('applies the same association grants to the %s CSV export', async (exportScope) => {
     const response = await GET(new Request(`${listUrl}?format=csv&exportScope=${exportScope}`))
 
@@ -197,6 +259,49 @@ describe('deal list association permissions', () => {
     expect(csv).toContain('Second Company')
     expect(csv).not.toContain('Second Contact')
     expect(csv).not.toContain('First Company')
+    expect(csv).not.toContain('person-2')
+    expect(csv).not.toContain('company-1')
+  })
+
+  it.each([
+    { cf_id: fixtures[1].id, cf_organization_id: secondOrganizationId },
+    { cf_tenant_id: '77777777-7777-4777-8777-777777777777' },
+  ])('keeps full export association lookups inside the request scope when custom fields shadow it', async (customFields) => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId, selectedId: firstOrganizationId, filterIds: [firstOrganizationId], allowedIds: null,
+    })
+    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockQuery.mockResolvedValueOnce({
+      items: [{
+        id: fixtures[0].id, title: fixtures[0].title, tenant_id: tenantId,
+        organization_id: firstOrganizationId, ...customFields,
+      }],
+      total: 1,
+    })
+
+    const response = await GET(new Request(`${listUrl}?format=csv&exportScope=full`))
+    expect(response.status).toBe(200)
+    const csv = await response.text()
+    expect(csv).toContain('First Deal')
+    expect(csv).not.toContain('Second Contact')
+    expect(csv).not.toContain('Second Company')
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('clears the cached failure status when association loading recovers', async () => {
+    mockFindWithDecryption.mockRejectedValueOnce(new Error('internal lookup details'))
+    const degradedResponse = await GET(new Request(listUrl))
+    expect(degradedResponse.headers.get('x-om-cache')).toBe('miss')
+    expect((await degradedResponse.json()).items[0]).toMatchObject({
+      ...noAssociations,
+      _associations: { ok: false, reason: 'unavailable' },
+    })
+
+    const recoveredResponse = await GET(new Request(listUrl))
+    expect(recoveredResponse.headers.get('x-om-cache')).toBe('hit')
+    const { items } = await recoveredResponse.json()
+    expect(items[0]).toMatchObject({ people: [{ label: 'First Contact' }] })
+    expect(items[0]).not.toHaveProperty('_associations')
   })
 
   it.each(['permissions change', 'association loading fails'])(
