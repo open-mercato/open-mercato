@@ -36,6 +36,15 @@ import {
 import { listClaimableWorkInbox, listWorkInbox } from '../work-inbox/service'
 import { UserTask } from '../../data/entities'
 import { makeTaskVisibilityContext } from './helpers/taskVisibilityContext'
+import {
+  clearTaskEntityRegistrationsForTests,
+  registerTaskEntityLinkBuilders,
+} from '../task-entity-registry'
+import {
+  makeBoundedStubSource,
+  makeMemoryWorkInboxReadSession,
+  type MemoryReadSession,
+} from './helpers/workInboxMemory'
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
 const ORG_ID = '11111111-2222-4333-8444-bbbbbbbbbbbb'
@@ -111,17 +120,14 @@ function makeStubSource(
   moduleId: string,
   rows: WorkInboxRow[],
 ): WorkInboxSourceProvider {
-  return {
-    kind,
-    moduleId,
-    list: async () => ({ rows, total: rows.length }),
-  }
+  return makeBoundedStubSource(kind, moduleId, rows)
 }
 
-function makeContext(em: unknown): WorkInboxSourceContext {
+function makeContext(em: unknown, session?: MemoryReadSession): WorkInboxSourceContext {
   return {
     scope,
     resolve: <T,>(name: string): T => {
+      if (name === 'workInboxReadSession' && session) return session as T
       if (name !== 'em') throw new Error(`[internal] unexpected resolve(${name})`)
       return em as T
     },
@@ -355,6 +361,25 @@ describe('user_task row projection', () => {
     expect(row.detailHref).toBe('/backend/tasks/11111111-2222-4333-8444-555555555555')
   })
 
+  test('a host-owned task (issue #7179) deep-links to the declared host href', () => {
+    const row = toUserTaskWorkInboxRow(
+      makeTask({ completion: { surface: 'host', href: '/backend/invoices/inv-42/approve' } }),
+      NOW,
+    )
+
+    expect(row.detailHref).toBe('/backend/invoices/inv-42/approve')
+    expect(row.details.completion).toEqual({ surface: 'host', href: '/backend/invoices/inv-42/approve' })
+  })
+
+  test('a host-owned task without an href, or no declaration at all, keeps the task page', () => {
+    const hostWithoutHref = toUserTaskWorkInboxRow(makeTask({ completion: { surface: 'host', href: null } }), NOW)
+    const core = toUserTaskWorkInboxRow(makeTask(), NOW)
+
+    expect(hostWithoutHref.detailHref).toBe('/backend/tasks/11111111-2222-4333-8444-555555555555')
+    expect(core.detailHref).toBe('/backend/tasks/11111111-2222-4333-8444-555555555555')
+    expect(core.details.completion).toBeNull()
+  })
+
   test('derives overdue and lifts the bound entity types', () => {
     const row = toUserTaskWorkInboxRow(
       makeTask({
@@ -372,6 +397,34 @@ describe('user_task row projection', () => {
     expect(row.priority).toBe('high')
     expect(row.entityTypes).toEqual(['sales:order'])
     expect(row.entityBindings).toHaveLength(2)
+    expect(row.entityBindings.map((binding) => binding.href)).toEqual([
+      '/backend/sales/orders/order-1',
+      '/backend/sales/orders/order-2',
+    ])
+  })
+
+  test('links a registered app entity through its builder and leaves an unregistered one unlinked', () => {
+    registerTaskEntityLinkBuilders([
+      { entityId: 'notary:notary_case', buildHref: (recordId) => `/backend/notary/cases/${recordId}` },
+    ])
+    try {
+      const row = toUserTaskWorkInboxRow(
+        makeTask({
+          entityBindings: [
+            { entityType: 'notary:notary_case', entityId: 'case-1' },
+            { entityType: 'notary:notary_deed', entityId: 'deed-1' },
+          ],
+        }),
+        NOW,
+      )
+
+      expect(row.entityBindings).toEqual([
+        { entityType: 'notary:notary_case', entityId: 'case-1', label: null, href: '/backend/notary/cases/case-1' },
+        { entityType: 'notary:notary_deed', entityId: 'deed-1', label: null, href: null },
+      ])
+    } finally {
+      clearTaskEntityRegistrationsForTests()
+    }
   })
 
   test('ignores malformed bindings instead of surfacing them', () => {
@@ -398,12 +451,22 @@ describe('user_task row projection', () => {
     expect(result.total).toBe(1)
     expect(result.rows[0]?.kind).toBe('user_task')
   })
+
+  test('orders the candidate window by due date, recency and an id tiebreak so tied tasks cannot shift between requests', async () => {
+    const findAndCount = jest.fn(async () => [[], 0] as [UserTask[], number])
+    const em = { findAndCount } as unknown as EntityManager
+
+    await userTaskWorkInboxSource.list(makeQuery({ limit: 20, offset: 40 }), makeContext(em))
+
+    const options = (findAndCount.mock.calls[0] as unknown[])[2] as { orderBy: unknown }
+    expect(options.orderBy).toEqual([{ dueDate: 'ASC' }, { createdAt: 'DESC' }, { id: 'ASC' }])
+  })
 })
 
 describe('work inbox merge service', () => {
   beforeEach(() => clearWorkInboxSources())
 
-  const context = makeContext({})
+  const context = makeContext({}, makeMemoryWorkInboxReadSession())
 
   test('returns just the workflow tasks when no other source is registered', async () => {
     registerWorkInboxSources([
@@ -434,7 +497,7 @@ describe('work inbox merge service', () => {
         moduleId: 'agent_orchestrator',
         sources: [
           makeStubSource('agent_disposition', 'agent_orchestrator', [
-            makeRow({ id: 'disposition', kind: 'agent_disposition', priority: 'extreme' }),
+            makeRow({ id: 'disposition', kind: 'agent_disposition', moduleId: 'agent_orchestrator', priority: 'extreme' }),
           ]),
         ],
       },
@@ -474,13 +537,9 @@ describe('work inbox merge service', () => {
       {
         moduleId: 'agent_orchestrator',
         sources: [
-          {
-            kind: 'agent_disposition',
-            moduleId: 'agent_orchestrator',
-            list: async () => {
-              throw new Error('[internal] disposition service unavailable')
-            },
-          },
+          makeBoundedStubSource('agent_disposition', 'agent_orchestrator', [], {
+            prepareError: new Error('[internal] disposition service unavailable'),
+          }),
         ],
       },
     ])
@@ -489,6 +548,9 @@ describe('work inbox merge service', () => {
 
     expect(result.rows.map((row) => row.id)).toEqual(['task-1'])
     expect(result.degradedKinds).toEqual(['agent_disposition'])
+    expect(result.sourceIssues).toEqual([
+      { moduleId: 'agent_orchestrator', kind: 'agent_disposition', code: 'source-failed' },
+    ])
   })
 
   test('claim-next candidates are the unassigned role-queued items, in inbox order', async () => {

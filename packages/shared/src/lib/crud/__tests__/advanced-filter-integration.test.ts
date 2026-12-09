@@ -1,7 +1,8 @@
 /** @jest-environment node */
-import { mergeAdvancedFilters, mergeAdvancedFilterTree, mergeAdvancedFiltersFromQuery } from '../advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, hasDisallowedAdvancedFilterField, mergeAdvancedFilters, mergeAdvancedFilterTree, mergeAdvancedFiltersFromQuery } from '../advanced-filter-integration'
 import type { AdvancedFilterTree, FilterRule, FilterGroup } from '../../query/advanced-filter-tree'
 import { createEmptyTree } from '../../query/advanced-filter-tree'
+import { serializeTree } from '../../query/advanced-filter'
 
 const rule = (field: string, value: string): FilterRule => ({
   id: field, type: 'rule', field, operator: 'contains', value,
@@ -112,6 +113,52 @@ describe('mergeAdvancedFiltersFromQuery', () => {
   })
 })
 
+describe('mergeAdvancedFilters v2 tree URLs', () => {
+  const v2Query = {
+    'filter[v]': '2',
+    'filter[root][combinator]': 'and',
+    'filter[root][children][0][type]': 'rule',
+    'filter[root][children][0][field]': 'display_name',
+    'filter[root][children][0][op]': 'contains',
+    'filter[root][children][0][value]': 'Daniel',
+  }
+
+  it('AND-combines a v2 tree with route filters', () => {
+    expect(mergeAdvancedFilters({ kind: 'person' }, v2Query)).toEqual({
+      $and: [
+        { kind: 'person' },
+        { display_name: { $ilike: '%Daniel%' } },
+      ],
+    })
+  })
+
+  it.each([{}, { kind: 'person' }])(
+    'reuses the v2 predicate when the route already merged it with %j',
+    (routeFilters) => {
+      const merged = mergeAdvancedFiltersFromQuery(routeFilters, v2Query)
+
+      expect(mergeAdvancedFilters(merged, v2Query)).toBe(merged)
+    },
+  )
+
+  it('still intersects a route OR that contains the requested predicate', () => {
+    const predicate = { display_name: { $ilike: '%Daniel%' } }
+    const routeFilters = { $or: [predicate, { kind: 'person' }] }
+
+    expect(mergeAdvancedFilters(routeFilters, v2Query)).toEqual({
+      $and: [routeFilters, predicate],
+    })
+  })
+
+  it('keeps route filters unchanged when the v2 tree has no usable rules', () => {
+    const routeFilters = { kind: 'person' }
+    expect(mergeAdvancedFilters(routeFilters, {
+      'filter[v]': '2',
+      'filter[root][combinator]': 'and',
+    })).toBe(routeFilters)
+  })
+})
+
 describe('mergeAdvancedFilters security intersection', () => {
   const query = {
     'filter[conditions][0][field]': 'member_id',
@@ -160,10 +207,63 @@ describe('mergeAdvancedFilters security intersection', () => {
     })
   })
 
+  it('keeps a v2 OR tree inside its own $and element next to the route scope', () => {
+    const routeFilters = { member_id: 'member-1' }
+    expect(mergeAdvancedFilters(routeFilters, {
+      'filter[v]': '2',
+      'filter[root][combinator]': 'or',
+      'filter[root][children][0][type]': 'rule',
+      'filter[root][children][0][field]': 'member_id',
+      'filter[root][children][0][op]': 'is',
+      'filter[root][children][0][value]': 'outsider',
+      'filter[root][children][1][type]': 'rule',
+      'filter[root][children][1][field]': 'title',
+      'filter[root][children][1][op]': 'contains',
+      'filter[root][children][1][value]': 'A',
+    })).toEqual({
+      $and: [routeFilters, {
+        $or: [{ member_id: { $eq: 'outsider' } }, { title: { $ilike: '%A%' } }],
+      }],
+    })
+  })
+
   it('preserves a nested route AND when client conditions target the same field', () => {
     const routeFilters = { $and: [{ member_id: 'member-1' }, { id: { $in: ['allowed'] } }] }
     expect(mergeAdvancedFilters(routeFilters, query)).toEqual({
       $and: [routeFilters, { member_id: { $exists: true } }],
     })
   })
+})
+
+
+describe('hasDisallowedAdvancedFilterField', () => {
+  it('applies route authorization to a nested V2 filter without affecting allowed custom fields', () => {
+    const query = serializeTree(treeOf(group('and', [rule('cf:business_code', 'one'), group('or', [rule('protected_amount', 'two')])])))
+    expect(hasDisallowedAdvancedFilterField(query, (field) => field !== 'protected_amount')).toBe(true)
+    expect(hasDisallowedAdvancedFilterField(query, () => true)).toBe(false)
+  })
+})
+
+
+it('allows projected and explicitly declared join fields while guarding hidden native aliases', () => {
+  const permits = buildAdvancedFilterFieldPolicy(['display_name'], ['profile.display_name'], {
+    allowCustomFields: true,
+    nativeFields: ['display_name', 'private_details'],
+    registeredCustomFields: ['customer_secret_code', 'privateDetails', 'service-code', 'policy-flag', 'policy_flag'],
+  })
+  expect(permits('displayName')).toBe(true)
+  expect(permits('profile.display_name')).toBe(true)
+  expect(permits('l10n:en-US:display_name')).toBe(true)
+  expect(permits('l10n:en-US:private_details')).toBe(false)
+  expect(permits('cf:customer_secret_code')).toBe(true)
+  expect(permits('private_details')).toBe(false)
+  expect(permits('cf:privateDetails')).toBe(false)
+  expect(permits('another_profile.display_name')).toBe(false)
+  expect(permits('cf:unregistered')).toBe(false)
+  expect(permits('cf:service-code')).toBe(true)
+  expect(permits('cf_service-code')).toBe(true)
+  expect(permits('cf:service_code')).toBe(false)
+  expect(permits('cf:policy-flag')).toBe(false)
+  expect(permits('cf:policy_flag')).toBe(false)
+  expect(permits('l10n:en:cf:customer_secret_code')).toBe(false)
 })

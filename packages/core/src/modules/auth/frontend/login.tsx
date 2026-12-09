@@ -1,5 +1,5 @@
 "use client"
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/auth/extension-points'
 import type { ReactNode } from 'react'
 import Image from 'next/image'
@@ -22,28 +22,57 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
+import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
-const loginTenantKey = 'om_login_tenant'
-const loginTenantCookieMaxAge = 60 * 60 * 24 * 14
+/**
+ * The tenant hint that survives an in-app bounce back to a bare `/login`.
+ *
+ * Per TAB (sessionStorage), not per browser: the value it replaces lived in localStorage
+ * and a 14-day cookie and was replayed on every later visit. And per ADDRESS: the hint is
+ * only meaningful for the person it was issued to, so a second user signing in on the same
+ * tab is not silently narrowed to somebody else's tenant and handed the uniform 401.
+ */
+type TenantHint = { email: string; tenantId: string }
 
-function readTenantCookie() {
-  if (typeof document === 'undefined') return null
-  const entries = document.cookie.split(';')
-  for (const entry of entries) {
-    const [name, ...rest] = entry.trim().split('=')
-    if (name === loginTenantKey) return decodeURIComponent(rest.join('='))
+const TENANT_HINT_STORAGE_KEY = 'om_login_tenant_hint'
+/** Set server-side by @open-mercato/onboarding, `path=/`, 14 days, not httpOnly. */
+const ONBOARDING_TENANT_COOKIE = 'om_login_tenant'
+
+function readTenantHint(): TenantHint | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(TENANT_HINT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<TenantHint> | null
+    if (!parsed || typeof parsed.email !== 'string' || typeof parsed.tenantId !== 'string') return null
+    if (!parsed.email || !parsed.tenantId) return null
+    return { email: parsed.email, tenantId: parsed.tenantId }
+  } catch {
+    return null
   }
-  return null
 }
 
-function setTenantCookie(value: string) {
-  if (typeof document === 'undefined') return
-  document.cookie = `${loginTenantKey}=${encodeURIComponent(value)}; path=/; max-age=${loginTenantCookieMaxAge}; samesite=lax`
+function writeTenantHint(hint: TenantHint): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(TENANT_HINT_STORAGE_KEY, JSON.stringify(hint))
+  } catch {
+    /* private mode, or storage disabled - the hint is an optimisation, not a requirement */
+  }
 }
 
-function clearTenantCookie() {
+function clearTenantHint(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(TENANT_HINT_STORAGE_KEY)
+  } catch {
+    /* nothing to do */
+  }
+}
+
+function clearOnboardingTenantCookie(): void {
   if (typeof document === 'undefined') return
-  document.cookie = `${loginTenantKey}=; path=/; max-age=0; samesite=lax`
+  document.cookie = `${ONBOARDING_TENANT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 }
 
 function extractErrorMessage(payload: unknown): string | null {
@@ -93,6 +122,8 @@ function emitLoginResponseEvent(detail: LoginResponseEventDetail) {
   window.dispatchEvent(new CustomEvent('om:auth:login-response', { detail }))
 }
 
+type DemoAccount = { role: string; email: string; password: string }
+
 export default function LoginPage() {
   const t = useT()
   const translate = useCallback(
@@ -105,6 +136,10 @@ export default function LoginPage() {
   const requireRole = (searchParams.get('requireRole') || searchParams.get('role') || '').trim()
   const requireFeature = (searchParams.get('requireFeature') || '').trim()
   const redirectParam = searchParams.get('redirect') || ''
+  const sessionCheckUnavailable = searchParams.get('reason') === SESSION_CHECK_UNAVAILABLE_REASON
+  const hasPendingMfaChallenge = Boolean(
+    (searchParams.get('mfa') || '').trim() && (searchParams.get('challengeId') || '').trim(),
+  )
   const requiredRoles = requireRole ? requireRole.split(',').map((value) => value.trim()).filter(Boolean) : []
   const requiredFeatures = requireFeature ? requireFeature.split(',').map((value) => value.trim()).filter(Boolean) : []
   const translatedRoles = requiredRoles.map((role) => translate(`auth.roles.${role}`, role))
@@ -117,9 +152,12 @@ export default function LoginPage() {
   const [activeAuthenticatedUser, setActiveAuthenticatedUser] = useState(false)
   const [email, setEmail] = useState('')
   const [tenantId, setTenantId] = useState<string | null>(null)
+  const [tenantHint, setTenantHint] = useState<TenantHint | null>(null)
   const [tenantName, setTenantName] = useState<string | null>(null)
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
+  const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
   const LoginFormSection = useRegisteredComponent<LoginFormSectionProps>(
     'section:auth.login.form',
@@ -131,6 +169,37 @@ export default function LoginPage() {
   }, [])
 
   useEffect(() => {
+    if (hasPendingMfaChallenge) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await apiCall<{ accounts?: DemoAccount[] }>('/api/auth/demo-accounts', { cache: 'no-store' })
+        const list = res.result?.accounts
+        const accounts = Array.isArray(list) ? list : []
+        if (!cancelled) setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
+      } catch {
+        if (!cancelled) setDemoAccounts([])
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [hasPendingMfaChallenge])
+
+  const fillDemoAccount = useCallback((account: DemoAccount) => {
+    const form = formRef.current
+    if (!form) return
+    const emailField = form.elements.namedItem('email')
+    const passwordField = form.elements.namedItem('password')
+    if (emailField instanceof HTMLInputElement) emailField.value = account.email
+    if (passwordField instanceof HTMLInputElement) passwordField.value = account.password
+    setEmail(account.email)
+    setError(null)
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus()
+  }, [])
+
+  useEffect(() => {
+    if (hasPendingMfaChallenge) return
     let cancelled = false
     const hasAclChallenge = requiredFeatures.length > 0 || requiredRoles.length > 0
     void (async () => {
@@ -179,21 +248,41 @@ export default function LoginPage() {
       }
     })()
     return () => { cancelled = true }
-  }, [router, redirectParam, requiredFeatures.length, requiredRoles.length])
+  }, [router, redirectParam, requiredFeatures.length, requiredRoles.length, hasPendingMfaChallenge])
 
+  // The `tenant` query parameter is a hint scoped to the CURRENT visit: it is the URL,
+  // and nothing else, that decides whether the tenant BANNER shows. It used to be
+  // mirrored into localStorage['om_login_tenant'] and a 14-day cookie of the same name
+  // and replayed on every later visit, which welded the banner to /login for anyone who
+  // had ever followed a link carrying it — with no TTL of its own and no clear after a
+  // successful sign-in. @open-mercato/onboarding puts the parameter on the login link in
+  // the workspace-ready e-mail, in the post-verification redirect and in the onboarding
+  // status endpoint, so every self-serve signup passed through it exactly once and then
+  // carried the banner permanently.
   useEffect(() => {
     const tenantParam = (searchParams.get('tenant') || '').trim()
-    if (tenantParam) {
-      setTenantId(tenantParam)
-      window.localStorage.setItem(loginTenantKey, tenantParam)
-      setTenantCookie(tenantParam)
-      return
-    }
-    const storedTenant = window.localStorage.getItem(loginTenantKey) || readTenantCookie()
-    if (storedTenant) {
-      setTenantId(storedTenant)
-    }
+    setTenantId(tenantParam || null)
   }, [searchParams])
+
+  // The SUBMITTED value is a separate question from the banner, and the two were
+  // conflated. `POST /api/auth/login` cannot disambiguate an address that exists in more
+  // than one tenant without it — `findUsersByEmail` deliberately treats an ambiguous
+  // match as no user and falls through to the uniform 401 (issue #2242) — and the app
+  // routinely lands such a user on a BARE /login: session refresh, logout, and the 401
+  // handler in @open-mercato/ui all redirect there with no parameter. With no fallback
+  // at all, the form has no tenant selector either, so there is no in-app way back in.
+  //
+  // So the hint survives, but only for this tab and only for the address it was issued
+  // to. sessionStorage dies with the tab, which removes the 14-day weld and the
+  // cross-session surprise; keying it to the e-mail removes the other half of the old
+  // behaviour's cost — a stale hint narrowing the lookup for a DIFFERENT person signing
+  // in on the same tab, who would get a 401 with nothing on screen to explain it.
+  useEffect(() => {
+    setTenantHint(readTenantHint())
+  }, [])
+
+  const submittedTenantId = tenantId
+    ?? (tenantHint && tenantHint.email === email.trim().toLowerCase() ? tenantHint.tenantId : null)
 
   useEffect(() => {
     if (!tenantId) {
@@ -237,11 +326,17 @@ export default function LoginPage() {
   }, [tenantId, translate])
 
   function handleClearTenant() {
-    window.localStorage.removeItem(loginTenantKey)
-    clearTenantCookie()
+    // "Clear" means every tenant hint this browser holds, not just the banner: the URL
+    // parameter, the state mirroring it, the per-tab hint, and the `om_login_tenant`
+    // cookie @open-mercato/onboarding sets server-side. That cookie is read back as the
+    // sole authorization input to the onboarding status endpoint and lives 14 days; this
+    // button was the only in-app way to drop it, so it keeps dropping it.
     setTenantId(null)
     setTenantName(null)
     setTenantInvalid(null)
+    clearTenantHint()
+    setTenantHint(null)
+    clearOnboardingTenantCookie()
     const params = new URLSearchParams(searchParams)
     params.delete('tenant')
     setError(null)
@@ -262,6 +357,10 @@ export default function LoginPage() {
     setSubmitting(true)
     try {
       const form = new FormData(e.currentTarget)
+      // Written here rather than when the parameter arrives: this is the first moment
+      // both halves are known, since /login takes no `email` parameter. Written before
+      // the request, so a mistyped password does not cost the hint.
+      if (tenantId) writeTenantHint({ email: email.trim().toLowerCase(), tenantId })
       if (requiredRoles.length) form.set('requireRole', requiredRoles.join(','))
       const redirectParam = searchParams.get('redirect')
       if (redirectParam) form.set('redirect', redirectParam)
@@ -358,10 +457,17 @@ export default function LoginPage() {
         </CardHeader>
         <CardContent>
           <LoginFormSection>
-            <form className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
-              {tenantId ? (
-                <input type="hidden" name="tenantId" value={tenantId} />
+            <form ref={formRef} className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
+              {submittedTenantId ? (
+                <input type="hidden" name="tenantId" value={submittedTenantId} />
               ) : null}
+              {sessionCheckUnavailable && (
+                <Alert status="warning" className="text-center" data-testid="login-service-unavailable">
+                  <AlertDescription>
+                    {translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')}
+                  </AlertDescription>
+                </Alert>
+              )}
               {!!translatedRoles.length && (
                 <Alert status="information" className="text-center">
                   <AlertDescription>
@@ -464,6 +570,44 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
+          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (() => {
+            const sharedDemoPassword = demoAccounts.every((account) => account.password === demoAccounts[0].password)
+              ? demoAccounts[0].password
+              : null
+            return (
+              <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
+                    {translate('auth.login.demoAccounts.title', 'Demo accounts')}
+                  </h2>
+                  {sharedDemoPassword ? (
+                    <span className="text-xs text-muted-foreground">
+                      {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: sharedDemoPassword })}
+                    </span>
+                  ) : null}
+                </div>
+                {demoAccounts.map((account) => (
+                  <button
+                    key={account.email}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => fillDemoAccount(account)}
+                    aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
+                  >
+                    <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
+                    <span className="flex min-w-0 flex-col items-end">
+                      <span className="max-w-full truncate text-xs text-muted-foreground">{account.email}</span>
+                      {!sharedDemoPassword ? (
+                        <span className="max-w-full truncate text-xs text-muted-foreground">
+                          {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: account.password })}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            )
+          })() : null}
         </CardContent>
       </Card>
     </div>

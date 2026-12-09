@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const COMPOSE_BIN = process.env.DOCKER_COMPOSE_BIN || 'docker'
@@ -18,12 +19,12 @@ const skipReason = composeUnavailable && !process.env.DOCKER_COMPOSE_BIN
   ? 'Docker Compose is unavailable; set DOCKER_COMPOSE_BIN to a standalone Compose 2.24.4+ binary'
   : false
 
-function composeConfig(files, env = {}, collaborationEnabled = true) {
+function composeConfig(files, env = {}, profiles = ['documents-collab']) {
   const result = spawnSync(COMPOSE_BIN, [
     ...COMPOSE_ARGS,
     '--project-directory', ROOT,
     '--env-file', process.platform === 'win32' ? 'NUL' : '/dev/null',
-    ...(collaborationEnabled ? ['--profile', 'documents-collab'] : []),
+    ...profiles.flatMap(profile => ['--profile', profile]),
     ...files.flatMap(file => ['-f', file]),
     'config', '--format', 'json',
   ], {
@@ -70,7 +71,9 @@ for (const directory of ['starters/docker', '.']) {
         assert.equal(app.environment.PORT, containerPort)
         assert.equal(app.labels['traefik.http.services.app-upstream.loadbalancer.server.port'], containerPort)
         assert.equal(app.labels['traefik.http.middlewares.domain-check.forwardauth.address'], `http://app:${containerPort}/api/customer_accounts/domain-check`)
-        assert.equal(app.labels['traefik.http.routers.customer.middlewares'], 'inject-domain-check-secret,domain-check')
+        assert.equal(app.labels['traefik.http.routers.platform.middlewares'], 'secure-transport')
+        assert.equal(app.labels['traefik.http.routers.customer.middlewares'], 'secure-transport,inject-domain-check-secret,domain-check')
+        assert.equal(app.labels['traefik.http.middlewares.secure-transport.headers.stsseconds'], '31536000')
         assert.equal(app.labels['traefik.http.routers.customer.entrypoints'], 'websecure')
         assert.equal(app.labels['traefik.http.routers.customer.tls'], 'true')
         assert.deepEqual(traefik.ports.map(port => [port.published, port.target]), [
@@ -78,6 +81,39 @@ for (const directory of ['starters/docker', '.']) {
           [env.TRAEFIK_HTTPS_PORT || '443', 443],
         ])
       }
+    })
+
+    test(`${directory} ${mode} configures the bundled Traefik edge`, { skip: skipReason }, () => {
+      const { services, networks } = composeConfig(files)
+      const { app, traefik } = services
+      const defaultCa = mode === 'development'
+        ? 'https://acme-staging-v02.api.letsencrypt.org/directory'
+        : 'https://acme-v02.api.letsencrypt.org/directory'
+      const storage = mode === 'development' ? '/letsencrypt/acme-staging.json' : '/letsencrypt/acme.json'
+      assert.equal(traefik.image, 'traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17')
+      assert.equal(traefik.environment.TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER, defaultCa)
+      assert.equal(traefik.environment.TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_TLSCHALLENGE, 'true')
+      assert.equal(traefik.environment.TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE, storage)
+      assert.equal(traefik.environment.TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO, 'websecure')
+      assert.equal(traefik.environment.TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT, 'false')
+      const appNetwork = Object.keys(app.networks).find(name => name in traefik.networks)
+      assert.ok(appNetwork, 'The app and Traefik must share a Docker network')
+      assert.equal(traefik.environment.TRAEFIK_PROVIDERS_DOCKER_NETWORK, networks[appNetwork].name)
+      assert.ok(traefik.volumes.some(volume => volume.target === '/letsencrypt'))
+      assert.equal(app.labels['traefik.http.routers.customer.rule'], 'HostRegexp(`.+`)')
+      for (const router of ['platform', 'customer']) {
+        assert.equal(app.labels[`traefik.http.routers.${router}.tls.certresolver`], 'letsencrypt')
+      }
+
+      const customCa = 'https://acme.example.test/directory'
+      const override = composeConfig(files, {
+        ACME_EMAIL: 'operator@example.test',
+        TRAEFIK_CA_SERVER: customCa,
+        TRAEFIK_LOG_LEVEL: 'DEBUG',
+      }).services.traefik.environment
+      assert.equal(override.TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER, customCa)
+      assert.equal(override.TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL, 'operator@example.test')
+      assert.equal(override.TRAEFIK_LOG_LEVEL, 'DEBUG')
     })
 
     test(`${directory} ${mode} base retains deliberate direct/external-proxy access`, { skip: skipReason }, () => {
@@ -93,9 +129,48 @@ test('collaboration stays disabled without its profile', { skip: skipReason }, (
   const config = composeConfig([
     'starters/docker/compose.fullapp.yml',
     'starters/docker/compose.fullapp.traefik.yml',
-  ], {}, false)
+  ], {}, [])
   assert.equal(config.services['documents-collab'], undefined)
   assert.deepEqual(config.services.app.ports ?? [], [])
+})
+
+for (const file of [
+  'starters/docker/compose.fullapp.yml',
+  'docker-compose.fullapp.yml',
+  'packages/create-app/template/docker-compose.fullapp.yml',
+]) {
+  test(`${file} resolves LocalStack on loopback when the storage profile is enabled`, { skip: skipReason }, () => {
+    assert.equal(composeConfig([file], {}, []).services.localstack, undefined)
+    const { app, localstack } = composeConfig(
+      [file], { LOCALSTACK_PORT: '14566' }, ['storage-s3'],
+    ).services
+
+    assert.deepEqual(localstack.ports.map(({ host_ip, published, target }) => [host_ip, published, target]), [
+      ['127.0.0.1', '14566', 4566],
+    ])
+    assert.ok(Object.keys(app.networks).some(network => network in localstack.networks))
+
+    const overriddenLocalstack = composeConfig(
+      [file], { LOCALSTACK_PORT: '14566', INFRA_BIND_HOST: '192.0.2.5' }, ['storage-s3'],
+    ).services.localstack
+    assert.deepEqual(overriddenLocalstack.ports.map(({ host_ip, published, target }) => [host_ip, published, target]), [
+      ['192.0.2.5', '14566', 4566],
+    ])
+  })
+}
+
+test('the Traefik file-provider example applies host-scoped HSTS on both HTTPS routers', () => {
+  const { http } = parse(fs.readFileSync(path.join(ROOT, 'docker/traefik/dynamic.example.yml'), 'utf8'))
+  assert.deepEqual(http.middlewares['secure-transport'].headers, { stsSeconds: 31536000 })
+  assert.deepEqual(http.routers.platform.middlewares, ['secure-transport'])
+  assert.deepEqual(http.routers['customer-domains'].middlewares, [
+    'secure-transport', 'inject-domain-check-secret', 'domain-check',
+  ])
+  assert.equal(http.routers['customer-domains'].rule, 'HostRegexp(`.+`)')
+  for (const router of Object.values(http.routers)) {
+    assert.deepEqual(router.entryPoints, ['websecure'])
+    assert.equal(router.tls.certResolver, 'letsencrypt')
+  }
 })
 
 test('a final operator override can publish only loopback ports with bundled Traefik', { skip: skipReason }, () => {
