@@ -1,15 +1,17 @@
 import type { AwilixContainer } from 'awilix'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AttachmentAccessInput } from '@open-mercato/core/modules/attachments'
 import { attachmentAccessResolvers, protectedAttachmentTargets } from '../data/attachment-access'
 
-jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../data/entities', () => ({ SyncExcelUpload: class {} }))
 
 const uploadId = '20000000-0000-4000-8000-000000000001'
 const em = {}
 const container = { resolve: () => em } as unknown as AwilixContainer
-let uploadExists = true
+const secondUploadId = '20000000-0000-4000-8000-000000000002'
+const thirdUploadId = '20000000-0000-4000-8000-000000000003'
+let existingUploadIds = new Set([uploadId])
 
 function input(overrides: Partial<AttachmentAccessInput> = {}): AttachmentAccessInput {
   return {
@@ -38,11 +40,11 @@ const resolve = (value: AttachmentAccessInput) => attachmentAccessResolvers[0].r
 
 beforeEach(() => {
   jest.clearAllMocks()
-  uploadExists = true
-  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, _entity, raw) => {
-    const where = raw as { id: string; tenantId: string; organizationId: string }
+  existingUploadIds = new Set([uploadId])
+  jest.mocked(findWithDecryption).mockImplementation(async (_em, _entity, raw) => {
+    const where = raw as { id: { $in: string[] }; tenantId: string; organizationId: string }
     expect(where).toMatchObject({ tenantId: 'tenant', organizationId: 'org' })
-    return where.id === uploadId && uploadExists ? { id: uploadId } as never : null
+    return where.id.$in.filter((id) => existingUploadIds.has(id)).map((id) => ({ id })) as never
   })
 })
 
@@ -61,22 +63,22 @@ it('allows a viewer with sync_excel.view to read an existing upload', async () =
 it('denies a caller missing sync_excel.view even when the upload exists', async () => {
   const value = input({ subject: { ...input().subject, userFeatures: [] } })
   expect(await resolve(value)).toMatchObject({ ok: false, status: 404, reason: 'sync_excel_upload_not_found' })
-  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(findWithDecryption).not.toHaveBeenCalled()
 })
 
 it('denies when the upload is missing, deleted, or in a different scope', async () => {
-  uploadExists = false
+  existingUploadIds = new Set()
   expect(await resolve(input())).toMatchObject({ ok: false, status: 404, reason: 'sync_excel_upload_not_found' })
 })
 
 it('denies a malformed owner record id before querying', async () => {
   const value = input({ targets: [{ entityId: 'sync_excel:upload', recordId: 'not-a-uuid', origin: 'primary' }] })
   expect(await resolve(value)).toEqual({ ok: false, status: 404, reason: 'sync_excel_upload_not_found' })
-  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(findWithDecryption).not.toHaveBeenCalled()
 })
 
 it('still requires an existing upload for a superadmin without the feature', async () => {
-  uploadExists = false
+  existingUploadIds = new Set()
   const value = input({ subject: { ...input().subject, isSuperAdmin: true, userFeatures: [] } })
   expect(await resolve(value)).toMatchObject({ ok: false, status: 404, reason: 'sync_excel_upload_not_found' })
 })
@@ -85,5 +87,42 @@ it('memoizes the existence lookup within one request', async () => {
   const value = input()
   expect(await resolve(value)).toEqual({ ok: true })
   expect(await resolve(value)).toEqual({ ok: true })
-  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+  expect(findWithDecryption).toHaveBeenCalledTimes(1)
+})
+
+function multiTargetInput(): AttachmentAccessInput {
+  return input({
+    targets: [
+      { entityId: 'sync_excel:upload', recordId: uploadId, origin: 'primary' },
+      { entityId: 'sync_excel:upload', recordId: secondUploadId, origin: 'assignment' },
+      { entityId: 'sync_excel:upload', recordId: thirdUploadId, origin: 'assignment' },
+      { entityId: 'sync_excel:upload', recordId: secondUploadId, origin: 'assignment' },
+    ],
+  })
+}
+
+it('loads every distinct upload owner target with one scoped batch lookup', async () => {
+  existingUploadIds = new Set([uploadId, secondUploadId, thirdUploadId])
+  expect(await resolve(multiTargetInput())).toEqual({ ok: true })
+  expect(findWithDecryption).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(findWithDecryption).mock.calls[0][2]).toEqual({
+    id: { $in: [uploadId, secondUploadId, thirdUploadId] },
+    organizationId: 'org',
+    tenantId: 'tenant',
+  })
+})
+
+it('denies a multi-target attachment when one upload is absent or out of scope', async () => {
+  existingUploadIds = new Set([uploadId, thirdUploadId])
+  expect(await resolve(multiTargetInput())).toEqual({ ok: false, status: 404, reason: 'sync_excel_upload_not_found' })
+  expect(findWithDecryption).toHaveBeenCalledTimes(1)
+})
+
+it('only queries upload owner targets that are not already cached for the request', async () => {
+  existingUploadIds = new Set([uploadId, secondUploadId, thirdUploadId])
+  const value = multiTargetInput()
+  expect(await resolve(input({ cache: value.cache }))).toEqual({ ok: true })
+  expect(await resolve(value)).toEqual({ ok: true })
+  expect(findWithDecryption).toHaveBeenCalledTimes(2)
+  expect(jest.mocked(findWithDecryption).mock.calls[1][2]).toMatchObject({ id: { $in: [secondUploadId, thirdUploadId] } })
 })
