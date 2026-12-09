@@ -6,9 +6,11 @@ const logger = createLogger('translations').child({ component: 'cleanup' })
 export const metadata = { event: 'query_index.delete_one', persistent: false }
 
 export default async function handle(
-  payload: { entityType?: string; recordId?: string; organizationId?: string | null; tenantId?: string | null },
+  payload: { translationsHandled?: boolean; entityType?: string; recordId?: string; organizationId?: string | null; tenantId?: string | null },
   ctx: { resolve: <T = unknown>(name: string) => T },
 ) {
+  // The owning command already removed and snapshotted the exact rows inside its transaction.
+  if (payload?.translationsHandled === true) return
   const entityType = String(payload?.entityType || '')
   const recordId = String(payload?.recordId || '')
   if (!entityType || !recordId) return

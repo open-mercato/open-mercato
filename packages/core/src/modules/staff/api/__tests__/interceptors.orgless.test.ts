@@ -1,10 +1,15 @@
 import { asValue, createContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { interceptors } from '../interceptors'
+
+jest.mock('../../lib/time-tracking/listProjectAccess', () => ({
+  resolveStaffProjectAccess: async () => ({ canManageAll: false, projectIds: [], staffMemberId: null }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -47,7 +52,7 @@ function useStaffRows(rows: StaffRow[]) {
 }
 
 function buildContext(overrides: Partial<InterceptorContext> = {}) {
-  const userHasAllFeatures = jest.fn(async () => false)
+  const userHasAllFeatures = jest.fn(async (_actor: string, _required: string[], _scope: { organizationId: string }) => false)
   const container = createContainer().register('rbacService', asValue({ userHasAllFeatures }))
   const context: Omit<InterceptorContext, 'metadata'> = {
     userId,
@@ -150,12 +155,17 @@ describe('staff self-scope interceptors (#10188)', () => {
       expect(mockedFind).not.toHaveBeenCalled()
     })
 
-    it('answers 403 on dashboard widget data for an org-less API key instead of failing with 500', async () => {
+    it('produces an empty widget scope for an org-less API key without a trusted tenant', async () => {
       const { context } = buildContext({ userId: 'api_key:00000000-0000-4000-8000-0000000000cc', tenantId: '' })
 
       const result = await runWidgetDataBefore(context)
 
-      expect(result).toMatchObject({ ok: false, statusCode: 403 })
+      expect(result).toMatchObject({
+        ok: true,
+        metadataByInterceptor: { 'staff.timesheets.self-scope-widget-data': {
+          [ANALYTICS_WIDGET_SCOPE_FILTER]: { field: 'id', operator: 'in', value: [] },
+        } },
+      })
       expect(mockedFind).not.toHaveBeenCalled()
     })
 
@@ -221,49 +231,32 @@ describe('staff self-scope interceptors (#10188)', () => {
   })
 
   describe('dashboard widget data', () => {
-    it('scopes to the only staff member with an eq filter', async () => {
-      const { context } = buildContext({ organizationId: orgA })
-
-      const result = await runWidgetDataBefore(context)
-
-      expect(result.ok).toBe(true)
-      if (!result.ok) return
-      expect(result.request.body).toMatchObject({
-        filters: [{ field: 'staffMemberId', operator: 'eq', value: memberInOrgA.id }],
-      })
-    })
-
-    it('scopes a multi-organization staff user to all of their own staff members and drops a forged filter', async () => {
+    it('binds own staff and organization without replacing a client’s widget filters', async () => {
       useStaffRows([memberInOrgA, memberInOrgB])
-      const { context } = buildContext({ organizationId: orgA })
-      const forged = { field: 'staffMemberId', operator: 'eq', value: '00000000-0000-4000-8000-0000000000ff' }
+      const { context, userHasAllFeatures } = buildContext({ organizationId: orgA, organizationIds: [orgA, orgB] })
+      userHasAllFeatures.mockImplementation(async (_actor?: string, required?: string[], scope?: { organizationId: string }) =>
+        required?.includes('staff.timesheets.view') === true && scope?.organizationId === orgA,
+      )
+      const filters = [{ field: 'isBillable', operator: 'eq', value: true }]
+      const result = await runWidgetDataBefore(context, filters)
 
-      const result = await runWidgetDataBefore(context, [forged, { field: 'isBillable', operator: 'eq', value: true }])
-
-      expect(result.ok).toBe(true)
-      if (!result.ok) return
-      expect(result.request.body).toMatchObject({
-        filters: [
-          { field: 'isBillable', operator: 'eq', value: true },
-          { field: 'staffMemberId', operator: 'in', value: [memberInOrgA.id, memberInOrgB.id] },
-        ],
+      expect(result).toMatchObject({
+        ok: true,
+        request: { body: { filters } },
+        metadataByInterceptor: { 'staff.timesheets.self-scope-widget-data': {
+          [ANALYTICS_WIDGET_SCOPE_FILTER]: {
+            sql: expect.stringContaining('staff_member_id = ANY'),
+            params: [orgA, '{}', `{${memberInOrgA.id}}`, `{${memberInOrgA.id}}`],
+          },
+        } },
       })
       expect(mockedFind).toHaveBeenCalledWith(
         context.em,
         expect.anything(),
-        { userId, tenantId, deletedAt: null },
+        { userId, tenantId, organizationId: orgA, deletedAt: null },
         expect.anything(),
-        { tenantId, organizationId: null },
+        { tenantId, organizationId: orgA },
       )
-    })
-
-    it('answers 403 for a user with no staff member in the tenant', async () => {
-      useStaffRows([])
-      const { context } = buildContext()
-
-      const result = await runWidgetDataBefore(context)
-
-      expect(result).toMatchObject({ ok: false, statusCode: 403 })
     })
   })
 })

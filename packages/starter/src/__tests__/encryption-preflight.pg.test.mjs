@@ -66,7 +66,7 @@ test('disposable PostgreSQL: preflight reads the whole row when a column is name
   }
 })
 
-test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 180_000 }, async () => {
+test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reuse never changes stored bytes', { skip: process.env.OM_PG_INTEGRATION !== '1', timeout: 240_000 }, async () => {
   const container = await new GenericContainer('postgres:16-alpine')
     .withEnvironment({ POSTGRES_PASSWORD: 'disposable-fixture', POSTGRES_DB: 'fixture' })
     .withExposedPorts({ container: 5432, host: 0 })
@@ -88,13 +88,19 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     await client.query('CREATE TABLE mikro_orm_migrations_fixture (name text)')
     await client.query("INSERT INTO mikro_orm_migrations_fixture VALUES ('new-migration')")
     assert.equal((await run()).status, 'empty')
+    await client.query('CREATE TABLE search_token_backfill_state (scope_key text, phase text, completed_at timestamptz)')
+    await client.query("INSERT INTO search_token_backfill_state VALUES ('__migration__', 'completed', now())")
+    assert.equal((await run()).status, 'empty')
+    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' })).status, 'empty')
     await client.query('CREATE TABLE protected_fixture (tenant_id uuid, value text, doc jsonb)')
     assert.equal((await run()).status, 'empty')
     await client.query('INSERT INTO protected_fixture VALUES ($1, $2, $3)', [tenant, 'plaintext', '{}'])
     assert.equal((await run()).status, 'plaintext-only')
     await assert.rejects(run({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }), /writes are blocked/)
     await assert.rejects(run({ TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', VAULT_ADDR: 'http://127.0.0.1:1', VAULT_TOKEN: 'unavailable-fixture-token' }), /writes are blocked/)
-    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' })).status, 'plaintext-only')
+    await assert.rejects(run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '' }), /OM_SEARCH_TOKEN_INSTANCE_KEY|writes are blocked/)
+    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', OM_SEARCH_ENABLED: 'false' })).status, 'plaintext-only')
+    assert.equal((await run({ TENANT_DATA_ENCRYPTION: 'off', TENANT_DATA_ENCRYPTION_FALLBACK_KEY: '', OM_SEARCH_TOKEN_INSTANCE_KEY: 'fixture-search-token-instance-key' })).status, 'plaintext-only')
     process.env = { ...env }
     const kms = createKmsService()
     const dek = await kms.getTenantDek(tenant)
@@ -128,9 +134,17 @@ test('disposable PostgreSQL: actual isolated helpers prove keys and rejected reu
     await client.query('BEGIN')
     try {
       await client.query('LOCK TABLE scalar_fixture IN ACCESS EXCLUSIVE MODE')
-      await assert.rejects(run(), /timed out or its database query was canceled/)
+      await assert.rejects(run({ OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS: '2000' }), /timed out or its database query was canceled/)
     } finally {
       await client.query('ROLLBACK')
+    }
+    await client.query('BEGIN')
+    await client.query('LOCK TABLE scalar_fixture IN ACCESS EXCLUSIVE MODE')
+    const released = new Promise(resolve => setTimeout(resolve, 17_000)).then(() => client.query('ROLLBACK'))
+    try {
+      assert.equal((await run()).status, 'verified', 'a statement slower than the former 10s and 15s limits must pass by default')
+    } finally {
+      await released
     }
     await client.query('DROP TABLE scalar_fixture')
 
