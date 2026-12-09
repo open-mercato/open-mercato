@@ -1007,8 +1007,13 @@ export async function loadSearchTokenProviderManifestFromAppRoot(
   options?: NodeKmsManifestOptions,
 ): Promise<readonly SearchTokenProviderRegistration[]> {
   const loaded = await readNodeSearchTokenProviderManifest(appDir, options)
-  const list = Array.isArray(loaded?.searchTokenProviders) ? loaded.searchTokenProviders : []
-  const validated = validateSearchTokenProviderRegistrations(list)
+  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.searchTokenProviders)) {
+    throw new SearchTokenProviderError(
+      'invalid_registration',
+      '[internal] The app search-token provider manifest must export a searchTokenProviders array.',
+    )
+  }
+  const validated = validateSearchTokenProviderRegistrations(loaded.searchTokenProviders)
   setSearchTokenProviderRegistrations(validated)
   return validated
 }

@@ -103,18 +103,22 @@ describe('Search-token provider SQL and client-bundle boundaries', () => {
     const pkgDir = path.join(REPO_ROOT, 'packages/search-token-provider-postgres')
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>
+      peerDependencies?: Record<string, string>
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>
     }
     const runtimeDeps = Object.keys(pkgJson.dependencies ?? {})
     expect(runtimeDeps.filter((dep) => dep.startsWith('@open-mercato/'))).toEqual([])
-    expect(pkgJson.dependencies?.kysely).toBe('0.29.5')
+    expect(runtimeDeps).toEqual([])
+    expect(pkgJson.peerDependencies?.kysely).toBe('>=0.29.5 <1.0.0')
+    expect(pkgJson.peerDependenciesMeta?.kysely?.optional).toBe(true)
 
     const files = collectProductionSourceFiles(path.join(pkgDir, 'src'))
     expect(files.length).toBeGreaterThan(0)
     for (const file of files) {
       const source = stripLineAndBlockComments(fs.readFileSync(file, 'utf8'))
-      expect(source).not.toMatch(/from\s+['"]@open-mercato\//)
+      expect(source).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]@open-mercato\//)
       expect(source).not.toMatch(/\bprocess\.env\b/)
-      expect(source).not.toMatch(/from\s+['"]node:crypto['"]/)
+      expect(source).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]node:crypto['"]/)
     }
   })
 })

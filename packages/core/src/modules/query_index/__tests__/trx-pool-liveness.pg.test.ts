@@ -21,7 +21,11 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { clearSearchTokenKeyCache } from '@open-mercato/shared/lib/search/tokenKey'
-import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import {
+  clearSearchTokenDictionaryCache,
+  lookupSearchTokenEntityTypeId,
+  lookupSearchTokenFieldId,
+} from '@open-mercato/shared/lib/search/dictionary'
 import { clearSearchFieldPolicyCache } from '@open-mercato/shared/lib/search/fieldPolicy'
 import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
 import { getSearchModuleConfigs, registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
@@ -40,6 +44,7 @@ import customersSearchConfig from '@open-mercato/core/modules/customers/search'
 import * as queryIndexEntities from '../data/entities'
 import { Migration20261208000000_query_index_compact_search_tokens } from '../migrations/Migration20261208000000_query_index_compact_search_tokens'
 import { upsertIndexRow } from '../lib/indexer'
+import { replaceSearchTokensForRecord } from '../lib/search-tokens'
 import { createSearchTokenGateQueryEngine, passesSearchTokenIndexGates } from '../lib/search-entity-policy'
 import { backfillSearchTokens, loadBackfillDocsForChunk } from '../lib/search-tokens-backfill'
 import { createTokenDocDecryptor } from '../lib/decrypt-for-tokens'
@@ -563,6 +568,42 @@ describePostgres('PostgreSQL pool.max = 1 transactional liveness (#11996)', () =
         .where('entity_id' as any, '=', unTrxCustomerId)
         .execute()
       expect(controlTokens.length).toBeGreaterThan(0)
+
+      // 5. Delta invariant (#12074): a rolled-back transactional token write allocating brand-new
+      // dictionary IDs on the caller trx rolls back both rows and dictionary entries without
+      // poisoning the process-global dictionary cache.
+      clearSearchTokenDictionaryCache()
+      const rollbackEntityType = `customers:rollback_probe_${randomUUID().slice(0, 8)}`
+      const rollbackField = `rollback_field_${randomUUID().slice(0, 8)}`
+      const rollbackRecordId = randomUUID()
+      const rollbackError = new Error('intentional rollback for dictionary cache isolation')
+      await expect(
+        db.transaction().setIsolationLevel('read committed').execute(async (trx) => {
+          await replaceSearchTokensForRecord(
+            db,
+            {
+              entityType: rollbackEntityType,
+              recordId: rollbackRecordId,
+              tenantId,
+              organizationId,
+              doc: { [rollbackField]: 'ephemeral rollback token value' },
+              encryptedFields: new Set(),
+              keyDeps: { encryptionService: encryption as any, kmsService: kms },
+            },
+            { trx },
+          )
+          throw rollbackError
+        }),
+      ).rejects.toThrow(rollbackError)
+
+      expect(await lookupSearchTokenEntityTypeId(db, rollbackEntityType)).toBeNull()
+      expect(await lookupSearchTokenFieldId(db, rollbackField)).toBeNull()
+      const rolledBackTokens = await db
+        .selectFrom('search_tokens' as any)
+        .selectAll()
+        .where('entity_id' as any, '=', rollbackRecordId)
+        .execute()
+      expect(rolledBackTokens).toHaveLength(0)
     } finally {
       await orm.close(true)
     }

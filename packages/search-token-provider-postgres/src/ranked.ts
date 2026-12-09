@@ -77,6 +77,7 @@ export function createPostgresRankedService(
     } = input
 
     if (organizationIds && organizationIds.length === 0) return []
+    if (requestedEntityTypes !== undefined && requestedEntityTypes.length === 0) return []
     if (!tokens.length) return []
 
     const validatedParentArms = parentSourceArms.map((arm) => ({
@@ -504,7 +505,7 @@ export function createPostgresRankedService(
       tableName: 'search_tokens' | 'search_tokens_v2',
       entityTypeId: number,
     ): Promise<void> => {
-      const inTx = isTransactionalExecutor(executor)
+      const inTx = Boolean(input.trx) || isTransactionalExecutor(executor)
       let cursorId: string | null = null
       while (true) {
         let idQuery = (executor as any)

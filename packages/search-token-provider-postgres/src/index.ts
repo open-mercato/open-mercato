@@ -1,3 +1,4 @@
+import packageMetadata from '../package.json' with { type: 'json' }
 import {
   clearPresenceCache,
   createPostgresAvailabilityService,
@@ -64,7 +65,7 @@ export type * from './types'
 
 export const POSTGRES_SEARCH_TOKEN_PROVIDER_ID = 'open-mercato/postgres' as const
 export const POSTGRES_SEARCH_TOKEN_PROVIDER_CONTRACT_VERSION = 1 as const
-export const POSTGRES_SEARCH_TOKEN_PROVIDER_VERSION = '0.11.0' as const
+export const POSTGRES_SEARCH_TOKEN_PROVIDER_VERSION: string = packageMetadata.version
 
 export type PostgresSearchTokenProviderSettings = Record<string, never>
 

@@ -179,4 +179,55 @@ describe('search tokenProvider contract & registry', () => {
     registerDefaultSearchTokenProviderFactory(() => defaultProvider)
     expect(getActiveSearchTokenProvider()).toBe(defaultProvider)
   })
+
+  it('clears prior static registrations when setSearchTokenProviderManifestLoader is called', async () => {
+    setSearchTokenProviderRegistrations([])
+    const fromLoader = makeFakeProvider('open-mercato/postgres')
+    const reg = defineSearchTokenProviderRegistration({
+      packageMetadata: VALID_PKG,
+      load: async () => makeFakeDefinition({ create: () => fromLoader }),
+    })
+    setSearchTokenProviderManifestLoader(async () => ({ searchTokenProviders: [reg] }))
+
+    const prepared = await prepareSearchTokenProvider()
+    expect(prepared).toBe(fromLoader)
+  })
+
+  it('prevents a stale in-flight prepareSearchTokenProvider from clobbering a newer forceReload', async () => {
+    const staleProvider = makeFakeProvider('open-mercato/postgres')
+    const freshProvider = makeFakeProvider('open-mercato/postgres')
+    let resolveStale!: (def: SearchTokenProviderDefinition<Record<string, never>>) => void
+    const staleLoad = new Promise<SearchTokenProviderDefinition<Record<string, never>>>((resolve) => {
+      resolveStale = resolve
+    })
+
+    setSearchTokenProviderRegistrations([
+      defineSearchTokenProviderRegistration({
+        packageMetadata: VALID_PKG,
+        load: () => staleLoad,
+      }),
+    ])
+    const stalePromise = prepareSearchTokenProvider()
+
+    setSearchTokenProviderRegistrations([
+      defineSearchTokenProviderRegistration({
+        packageMetadata: VALID_PKG,
+        load: async () => makeFakeDefinition({ create: () => freshProvider }),
+      }),
+    ])
+    const freshPromise = prepareSearchTokenProvider({ forceReload: true })
+    expect(await freshPromise).toBe(freshProvider)
+
+    resolveStale(makeFakeDefinition({ create: () => staleProvider }))
+    await stalePromise
+    expect(getActiveSearchTokenProvider()).toBe(freshProvider)
+  })
+
+  it('restores the built-in default factory on resetSearchTokenProviderRegistryForTests()', () => {
+    resetSearchTokenProviderRegistryForTests({ preserveDefaultFactory: false })
+    expect(() => getActiveSearchTokenProvider()).toThrow(SearchTokenProviderError)
+
+    resetSearchTokenProviderRegistryForTests()
+    expect(getActiveSearchTokenProvider().id).toBe('open-mercato/postgres')
+  })
 })

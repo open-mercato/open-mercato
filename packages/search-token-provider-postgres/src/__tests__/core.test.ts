@@ -50,10 +50,14 @@ describe('@open-mercato/search-token-provider-postgres core', () => {
     ) as {
       version: string
       dependencies?: Record<string, string>
+      peerDependencies?: Record<string, string>
+      peerDependenciesMeta?: Record<string, { optional?: boolean }>
       openMercato?: { searchTokenProvider?: { contractVersion?: number; id?: string; edition?: string } }
     }
     const deps = Object.keys(pkgJson.dependencies ?? {})
-    expect(deps).toEqual(['kysely'])
+    expect(deps).toEqual([])
+    expect(pkgJson.peerDependencies?.kysely).toBe('>=0.29.5 <1.0.0')
+    expect(pkgJson.peerDependenciesMeta?.kysely?.optional).toBe(true)
     expect(pkgJson.openMercato?.searchTokenProvider).toEqual({
       contractVersion: 1,
       id: POSTGRES_SEARCH_TOKEN_PROVIDER_ID,

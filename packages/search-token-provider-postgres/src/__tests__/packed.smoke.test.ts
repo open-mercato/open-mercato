@@ -38,7 +38,8 @@ const providerPkgPath = require.resolve('@open-mercato/search-token-provider-pos
 const providerPkg = JSON.parse(readFileSync(providerPkgPath, 'utf8'))
 const omRuntimeDeps = Object.keys(providerPkg.dependencies ?? {}).filter((dep) => dep.startsWith('@open-mercato/'))
 assert.deepEqual(omRuntimeDeps, [], 'provider package must have zero @open-mercato/* runtime dependencies')
-assert.equal(providerPkg.dependencies?.kysely, '0.29.5', 'provider package must pin kysely 0.29.5')
+assert.deepEqual(Object.keys(providerPkg.dependencies ?? {}), [], 'provider package must not pin a direct kysely copy that conflicts with MikroORM')
+assert.equal(providerPkg.peerDependencies?.kysely, '>=0.29.5 <1.0.0', 'provider package must declare kysely as a peer dependency')
 assert.equal(providerPkg.openMercato?.searchTokenProvider?.id, DEFAULT_SEARCH_TOKEN_PROVIDER_ID)
 
 // 3. Verify client-safe config surface.
@@ -131,7 +132,7 @@ const compiled = db
       entity: 'customers:customer_entity',
       field: 'display_name',
       tokens: ['alpha'],
-      legacyHashes: [expectedHash],
+      legacyHashes: [expectedHash.hash],
       recordIdColumn: 'customer_entities.id',
       recordIdIsUuid: true,
       tenantId,

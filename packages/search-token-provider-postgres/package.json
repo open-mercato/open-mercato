@@ -25,8 +25,13 @@
     "test": "jest --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "kysely": "0.29.5"
+  "peerDependencies": {
+    "kysely": ">=0.29.5 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "kysely": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",

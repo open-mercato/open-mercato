@@ -11891,8 +11891,12 @@ __metadata:
     "@types/jest": "npm:^30.0.0"
     "@types/node": "npm:^26.4.0"
     jest: "npm:^30.4.2"
-    kysely: "npm:0.29.5"
     typescript: "npm:7.0.2"
+  peerDependencies:
+    kysely: ">=0.29.5 <1.0.0"
+  peerDependenciesMeta:
+    kysely:
+      optional: true
   languageName: unknown
   linkType: soft
 
@@ -11943,7 +11947,6 @@ __metadata:
     gpt-tokenizer: "npm:^3.4.0"
     html-to-text: "npm:^10.0.0"
     jest: "npm:^30.4.2"
-    kysely: "npm:0.29.5"
     language-subtag-registry: "npm:^0.3.20"
     pino: "npm:^10.3.1"
     rate-limiter-flexible: "npm:^11.2.0"

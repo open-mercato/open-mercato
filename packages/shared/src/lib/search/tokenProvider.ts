@@ -541,7 +541,10 @@ export type SearchTokenProviderManifestLoader = () => Promise<SearchTokenProvide
 
 type DefaultProviderFactory = (host: SearchTokenHostCallbacks) => SearchTokenProviderWithPostgresSupport
 
+const BUILTIN_DEFAULT_FACTORY: DefaultProviderFactory = (host) => createPostgresSearchTokenProvider(host)
+
 type GlobalSearchTokenProviderState = {
+  generation: number
   manifestLoader: SearchTokenProviderManifestLoader | null
   registrations: ReadonlyArray<SearchTokenProviderRegistration> | null
   preparedProvider: SearchTokenProviderWithPostgresSupport | null
@@ -556,13 +559,14 @@ function getRegistryState(): GlobalSearchTokenProviderState {
   let state = g[SEARCH_TOKEN_PROVIDER_REGISTRY_KEY] as GlobalSearchTokenProviderState | undefined
   if (!state) {
     state = {
+      generation: 0,
       manifestLoader: null,
       registrations: null,
       preparedProvider: null,
       preparedError: null,
       preparedPromise: null,
       defaultProvider: null,
-      defaultFactory: (host) => createPostgresSearchTokenProvider(host),
+      defaultFactory: BUILTIN_DEFAULT_FACTORY,
     }
     g[SEARCH_TOKEN_PROVIDER_REGISTRY_KEY] = state
   }
@@ -798,7 +802,9 @@ export function registerDefaultSearchTokenProviderFactory(factory: DefaultProvid
 
 export function setSearchTokenProviderManifestLoader(loader: SearchTokenProviderManifestLoader | null): void {
   const state = getRegistryState()
+  state.generation += 1
   state.manifestLoader = loader
+  state.registrations = null
   state.preparedProvider = null
   state.preparedError = null
   state.preparedPromise = null
@@ -808,6 +814,7 @@ export function setSearchTokenProviderRegistrations(
   registrations: ReadonlyArray<SearchTokenProviderRegistration> | null,
 ): void {
   const state = getRegistryState()
+  state.generation += 1
   state.registrations = registrations
   state.preparedProvider = null
   state.preparedError = null
@@ -898,22 +905,28 @@ export async function prepareSearchTokenProvider(options?: {
     if (state.preparedProvider) return state.preparedProvider
     if (state.preparedPromise) return state.preparedPromise
   } else {
+    state.generation += 1
     state.preparedProvider = null
     state.preparedError = null
     state.preparedPromise = null
   }
 
-  const run = (async (): Promise<SearchTokenProviderWithPostgresSupport> => {
+  const generation = state.generation
+  let run: Promise<SearchTokenProviderWithPostgresSupport> | null = null
+  run = (async (): Promise<SearchTokenProviderWithPostgresSupport> => {
     try {
       const registrations = await readSearchTokenProviderManifest()
-      const host = options?.host ?? createDefaultSearchTokenHostCallbacks()
 
       if (registrations.length === 0) {
-        const provider = resolveDefaultProvider(host)
-        state.preparedProvider = provider
-        state.preparedError = null
+        const provider = resolveDefaultProvider(options?.host)
+        if (state.generation === generation) {
+          state.preparedProvider = provider
+          state.preparedError = null
+        }
         return provider
       }
+
+      const host = options?.host ?? createDefaultSearchTokenHostCallbacks()
 
       if (registrations.length > 1) {
         throw new SearchTokenProviderError(
@@ -973,8 +986,10 @@ export async function prepareSearchTokenProvider(options?: {
         )
       }
 
-      state.preparedProvider = provider
-      state.preparedError = null
+      if (state.generation === generation) {
+        state.preparedProvider = provider
+        state.preparedError = null
+      }
       return provider
     } catch (error) {
       const normalized = isSearchTokenProviderError(error)
@@ -984,11 +999,15 @@ export async function prepareSearchTokenProvider(options?: {
             '[internal] Failed to initialize search-token provider.',
             { cause: error },
           )
-      state.preparedProvider = null
-      state.preparedError = normalized
+      if (state.generation === generation) {
+        state.preparedProvider = null
+        state.preparedError = normalized
+      }
       throw normalized
     } finally {
-      state.preparedPromise = null
+      if (state.preparedPromise === run) {
+        state.preparedPromise = null
+      }
     }
   })()
 
@@ -1047,13 +1066,12 @@ export function getPreparedSearchTokenProviderId(): string | null {
 /** Test-only helper to reset the global registry state between tests. */
 export function resetSearchTokenProviderRegistryForTests(options?: { preserveDefaultFactory?: boolean }): void {
   const state = getRegistryState()
+  state.generation += 1
   state.manifestLoader = null
   state.registrations = null
   state.preparedProvider = null
   state.preparedError = null
   state.preparedPromise = null
   state.defaultProvider = null
-  if (options?.preserveDefaultFactory === false) {
-    state.defaultFactory = null
-  }
+  state.defaultFactory = options?.preserveDefaultFactory === false ? null : BUILTIN_DEFAULT_FACTORY
 }

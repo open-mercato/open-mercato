@@ -7,5 +7,6 @@ const packageDir = dirname(fileURLToPath(import.meta.url))
 await buildPackage(packageDir, {
   name: 'search-token-provider-postgres',
   entryPoints: 'src/**/*.ts',
+  target: 'node22',
   clearDist: true,
 })
