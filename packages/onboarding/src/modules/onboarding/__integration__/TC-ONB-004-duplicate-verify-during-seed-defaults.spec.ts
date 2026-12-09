@@ -142,9 +142,7 @@ async function warmUpRoutes(request: APIRequestContext): Promise<void> {
 }
 
 function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: { Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}` },
-  });
+  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`);
 }
 
 test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running', () => {

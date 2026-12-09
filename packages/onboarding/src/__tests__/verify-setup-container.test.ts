@@ -20,6 +20,7 @@ test('verification uses the live onboarding container and manager for tenant set
     ...process.env,
     APP_URL: 'https://example.com',
     SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+    JWT_SECRET: 'onboarding-unit-test-signing-secret',
   })
 
   try {

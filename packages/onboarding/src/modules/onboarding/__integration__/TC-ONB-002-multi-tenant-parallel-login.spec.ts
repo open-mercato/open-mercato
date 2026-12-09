@@ -144,11 +144,7 @@ async function verifyTenantInBrowser(browser: Browser, token: string): Promise<B
 }
 
 async function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: {
-      Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}`,
-    },
-  });
+  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`);
 }
 
 async function loginAndAssertBackend(session: BrowserTenantSession, tenant: OnboardingTenant): Promise<void> {
@@ -210,15 +206,15 @@ test.describe('TC-ONB-002: multi-tenant onboarding parallel login', () => {
 
     try {
       const statusResponses = await Promise.all(
-        tenants.flatMap((tenant) =>
-          Array.from({ length: 6 }, () => pollOnboardingStatus(request, tenant.tenantId!)),
+        browserSessions.flatMap(({ context, tenantId }) =>
+          Array.from({ length: 6 }, () => pollOnboardingStatus(context.request, tenantId)),
         ),
       );
       for (const response of statusResponses) {
         expect(response.status(), 'status polling should not exhaust the app DB pool').toBe(200);
       }
 
-      await Promise.all(tenants.map((tenant) => waitForPreparationComplete(request, tenant)));
+      await Promise.all(tenants.map((tenant, index) => waitForPreparationComplete(browserSessions[index].context.request, tenant)));
       await Promise.all(
         tenants.map((tenant, index) => loginAndAssertBackend(browserSessions[index], tenant)),
       );

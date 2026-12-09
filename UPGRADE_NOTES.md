@@ -8555,3 +8555,9 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+
+### Onboarding status authorization
+
+Clients polling `GET /api/onboarding/onboarding/status` with only the tenant routing cookie now receive 403. Follow the onboarding verification redirect and keep its HTTP-only status cookie in the same browser or cookie-aware client for polling. The status cookie expires after one hour. Users with an expired cookie or a preparation page open before the upgrade can reopen their verification link or follow their workspace-ready email.
+
+Deploy the verify and status handlers together across all replicas using the existing JWT signing configuration. No database migration or configuration changes are required.

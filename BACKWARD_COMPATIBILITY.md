@@ -630,3 +630,9 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 ## 2026-12-08 — #11831
 
 ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
+
+## Onboarding status authorization (2026-12-09, #10621)
+
+STABLE API behavior (§7). `GET /api/onboarding/onboarding/status` requires the signed status cookie issued by a successful verification redirect to the preparation page. Accepting the tenant routing cookie alone during a bridge release would keep onboarding state and retry actions available without verification. Named core-team acknowledgment of the Emergency Security Exception is pending.
+
+Clients must retain the verification response cookie before polling. Operators should deploy the two routes together and direct users with existing preparation tabs to their verification link or workspace-ready email. [Upgrade notes](UPGRADE_NOTES.md#onboarding-status-authorization) · [Spec](.ai/specs/implemented/SPEC-014-2026-01-28-onboarding-activation-login.md#migration--backward-compatibility).
