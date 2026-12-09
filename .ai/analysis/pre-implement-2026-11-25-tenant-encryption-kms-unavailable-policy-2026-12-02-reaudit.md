@@ -2,7 +2,7 @@
 
 **Readiness: no-go** — the spec still describes four pieces of current code incorrectly, and one of them leaves the credential-overwrite hazard of the previous audit reachable in Phase 1. The design holds; the fixes are spec edits.
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` as on the local branch `docs/encryption-kms-unavailable-phase1-fixes` @ `d0b1fd4d62` · audited 2026-12-02 against `BACKWARD_COMPATIBILITY.md` (14 categories + dated entries), template `.ai/skills/om-spec-writing/references/spec-template.md`. Code baseline: `main` @ `8f477e3f83`.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` as on the local branch `docs/encryption-kms-unavailable-phase1-fixes` @ `d0b1fd4d62` · audited 2026-12-02 against `BACKWARD_COMPATIBILITY.md` (14 categories + dated entries), template `.ai/skills/om-spec-writing/references/spec-template.md`. Code baseline: `main` @ `8f477e3f83`.
 
 Per phase:
 

@@ -8,7 +8,7 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
@@ -123,7 +123,12 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     }
   })
 
+  async function settleStrayRowDecrypts() {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()
@@ -157,6 +162,86 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     }
     return { orm, kms }
   }
+
+  /**
+   * The default runtime: `createKmsService()` and a new encryption service per request, with the
+   * request's EntityManager forked with a fresh event manager and subscribed to that service, as
+   * `createRequestContainer` does (`OM_PROCESS_CONTAINER_ROOT` off). Since #11821 (D75) every
+   * request gets the process KMS, so its breaker and missing-key memory span requests (QA F1).
+   */
+  async function startPerRequestKmsProcess() {
+    resetKmsServiceForTests()
+    const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
+    processes.push(orm)
+    registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em, { kms: createKmsService() }))
+    const commandBus = new CommandBus()
+    mockRequestContainer = () => {
+      const em = orm.em.fork({ clear: true, freshEventManager: true, useContext: true })
+      const encryption = new TenantDataEncryptionService(em, { kms: createKmsService() })
+      registerTenantEncryptionSubscriber(em, encryption)
+      const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
+      const container: RequestContainer = {
+        resolve: (name: string) => {
+          switch (name) {
+            case 'em': return em
+            case 'dataEngine': return dataEngine
+            case 'tenantEncryptionService': return encryption
+            case 'eventBus': return { emitEvent: async () => undefined }
+            case 'crudMutationGuardService': return null
+            case 'rbacService': return { userHasAllFeatures: async () => true, getGrantedFeatures: async () => ['customers.*'] }
+            case 'featureTogglesService': return null
+            case 'cache': return null
+            case 'commandBus': return commandBus
+            case 'queryEngine': return queryEngine
+            default: throw new Error(`[internal] unexpected resolve(${name})`)
+          }
+        },
+      }
+      const dataEngine = new DefaultDataEngine(em, container as unknown as AwilixContainer)
+      return container
+    }
+    return { orm }
+  }
+
+  it.each<FakeVaultMode>(['hang', '5xx', '403-key-path', 'bad_route'])(
+    'Vault %s, createKmsService() per request: every cold detail GET answers 503, never ciphertext, with one Vault read per cooldown (QA F1)',
+    async (mode) => {
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      vault?.setMode('up')
+      const seeded = await startAppProcess()
+      await seeded.kms.createTenantDek(scope.tenantId)
+      const displayName = `Cole Cold ${mode}`
+      const created = await POST(new Request('http://localhost/api/customers/people', {
+        method: 'POST',
+        body: JSON.stringify({ firstName: 'Cole', lastName: 'Cold', displayName }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(created.status).toBe(201)
+      const { id } = (await created.json()) as { id: string }
+      const [stored] = await seeded.orm.em.getConnection().execute('select display_name from customer_entities where id = ?', [id])
+      const ciphertext = String(stored.display_name)
+
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
+      vault?.setMode(mode)
+      await startPerRequestKmsProcess()
+      const keyRequestsBefore = vault?.keyRequestCount() ?? 0
+      for (let request = 0; request < 3; request += 1) {
+        const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
+          new Request(`http://localhost/api/customers/people/${id}`),
+          { params: { id } },
+        ))
+        const body = JSON.stringify(await detail.json())
+        expect(detail.status).toBe(503)
+        expect(detail.headers.get('Retry-After')).toBeTruthy()
+        expect(body).toContain('ENCRYPTION_UNAVAILABLE')
+        expect(body).not.toContain(ciphertext)
+        expect(body).not.toContain(':v1')
+      }
+      expect((vault?.keyRequestCount() ?? 0) - keyRequestsBefore).toBe(1)
+      vault?.setMode('up')
+    },
+    60_000,
+  )
 
   it.each<FakeVaultMode>(['403-key-path', '401', 'bad_route', '429'])(
     'Vault answers %s on the key path: a cold detail and list GET answer 503 ENCRYPTION_UNAVAILABLE, never ciphertext',
@@ -255,6 +340,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
   it('a value no key opens while the Vault key is in hand is returned as stored on a cold and a warm read (D32)', async () => {
     vault?.setMode('up')
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     const seeded = await startAppProcess()
     await seeded.kms.createTenantDek(scope.tenantId)
     const created = await POST(new Request('http://localhost/api/customers/people', {
@@ -268,6 +354,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
     const foreign = String(encryptWithAesGcm('Fay Elsewhere', foreignKey).value)
     await seeded.orm.em.getConnection().execute('update customer_entities set display_name = ? where id = ?', [foreign, id])
 
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     await startAppProcess()
     for (const attempt of ['cold', 'warm']) {
       const detail = await answerLikeTheDispatcher(() => GET_DETAIL(
@@ -281,6 +368,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
   it.each([false, true])('a deleted tenant key (destroyed: %s), Vault-only, cold: a detail and list GET answer 503 ENCRYPTION_UNAVAILABLE, never ciphertext, and reads come back after a restore', async (destroyed) => {
     vault?.setMode('up')
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     const seeded = await startAppProcess()
     await seeded.kms.createTenantDek(scope.tenantId)
     const displayName = `Kim Keyless ${destroyed}`
@@ -297,6 +385,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
 
     vault?.deleteKey(scope.tenantId, { destroyed })
     try {
+      TenantDataEncryptionService.resetProcessKeyCachesForTests()
       const refused = await startAppProcess()
       const keyWritesBefore = vault?.keyWriteCount() ?? 0
 
@@ -323,6 +412,8 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       vault?.restoreKey(scope.tenantId)
     }
 
+    await settleStrayRowDecrypts()
+    TenantDataEncryptionService.resetProcessKeyCachesForTests()
     await startAppProcess()
     const restored = await answerLikeTheDispatcher(() => GET_DETAIL(
       new Request(`http://localhost/api/customers/people/${id}`),
@@ -352,7 +443,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       }))
       expect(rejected.status).toBe(503)
       expect(await rejected.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
-      expect(vault?.keyRequestCount()).toBe(keyRequestsBefore + 2)
+      expect(vault?.keyRequestCount()).toBe(keyRequestsBefore + 1)
       expect(refused.kms.isHealthy()).toBe(true)
     }
     expect(vault?.keyWriteCount()).toBe(keyWritesBefore)
