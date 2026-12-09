@@ -258,7 +258,7 @@ function bindEncryptionServiceToEm(
           entityId: string,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
         ) => target.getEncryptedFieldNames(
           entityId,
           tenantId,
@@ -271,7 +271,7 @@ function bindEncryptionServiceToEm(
           entityIds: ReadonlyArray<string>,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
         ) => target.getEncryptedFieldNamesBatch(
           entityIds,
           tenantId,
@@ -826,6 +826,9 @@ export async function loadBackfillDocsForChunk(params: {
   const policy = resolveEntitySearchFieldPolicy(target.entityType)
   const indexGates = resolveSearchTokenIndexGates(target.entityType)
   const encryptedFieldsByTenant = new Map<string, Set<string> | null>(prewarmedEncryptedFields)
+  const trxExecutor = inTransaction || (db as { isTransaction?: boolean }).isTransaction === true
+    ? db
+    : undefined
 
   const prepared: Array<{
     recordId: string
@@ -872,6 +875,7 @@ export async function loadBackfillDocsForChunk(params: {
         tenantId,
         organizationId,
         em: params.em,
+        ...(trxExecutor ? { trx: trxExecutor } : {}),
       })
       if (decrypted && typeof decrypted === 'object') decryptedDoc = decrypted
       guardCiphertext = ciphertextGuard()
@@ -938,6 +942,8 @@ export async function loadBackfillDocsForChunk(params: {
         organizationId,
         encryption,
         policy,
+        em: params.em,
+        ...(trxExecutor ? { trx: trxExecutor } : {}),
       })
       encryptedFieldsByTenant.set(scopeCacheKey, baseEncryptedFields)
     }
