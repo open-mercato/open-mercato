@@ -281,9 +281,9 @@ test.describe('TC-SIGP-006: posting and editing the same sales invoice at the sa
   test('an edit checked before the posting and written after it does not change the posted invoice silently', async ({ request }) => {
     test.fail(
       true,
-      'Known gap of the lock-in-guard design: the guard check and the sales write are separate steps, and command interceptors run outside the sales transaction. ' +
-        'An edit whose check passes before the posting and whose write commits after it changes a posted invoice. Closing it needs the check inside the sales write ' +
-        '(see ar-3-isolation-plan.md). Remove this marker once it is closed.',
+      'Known gap: the posted-invoice check and the invoice write are separate steps outside the sales command transaction, ' +
+        'so an edit checked before a posting and written after it changes the posted invoice. ' +
+        'Closing it needs the check inside the sales write or an AR edit lease that a posting respects.',
     );
     const token = await getAuthToken(request, 'superadmin');
     let fixture: Fixture | null = null;
