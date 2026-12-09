@@ -197,6 +197,9 @@ The OSS seam stays provider-neutral. Enterprise packages own cloud SDKs, protect
 - 2026-11-26 · Aligned cloud driver registration with the common `src/providers/` convention and documented the default Vault package dependency.
 
 - 2026-12-02 · Aligned with the initial OSS Vault delivery and the implemented Enterprise backup, rotation and alternate read-key caching behavior.
+- 2026-12-08 · Review hardening: provider-neutral binding probe registered by Core bootstrap (memoized per process), greenfield adoption fenced at creation and discarded back to `unadopted`, activation bound to the fencing checkpoint, wrapper slots re-staged after discard, adoption tenant-inventory coverage check, and provider-managed key-version rollover accepted through an adapter `isKekRefAllowed` predicate.
+- 2026-12-08 · Review round 2: the #9333 restore engine now hands the verified manifest to `afterDataVerified` and records the hook's `kmsCustody` evidence in the restore and exercise reports (the custody capture into the manifest and the host-side verification hook remain open). Rotation verification releases the caller abort listener when a maintenance handle fails to build.
+- 2026-12-08 · Closed the custody integration gap. Native encrypted backup captures inventory in the exported PostgreSQL snapshot. Native restore checks the inventory and unwraps current and historical envelopes through pinned source maintenance profiles before completion. A missing dependency or mismatched inventory leaves the target quarantined. Checkpoint discard now locks the binding and checkpoint and changes only the owned staging inventory in one transaction. Tenant creation provisions the new scope through the host before the first encrypted write.
 
 ## Implementation Plan
 

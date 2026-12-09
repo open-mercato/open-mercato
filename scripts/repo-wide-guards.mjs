@@ -320,6 +320,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/security/__tests__/enterprise-notification-category-labels.test.ts',
         scans: 'every packages/* and apps/* module i18n dictionary — translated notification category headings for enterprise notification types (#7095)',
       },
+      {
+        path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
+        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/kms-driver-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+      },
     ],
   },
   {

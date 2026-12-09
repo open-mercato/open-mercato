@@ -1,6 +1,7 @@
 import { TokenSearchStrategy } from '../strategies/token.strategy'
 import { DEFAULT_SEARCH_MAX_QUERY_TERMS, resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { hashToken, tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 
 /**
  * #11484: global token search looks up one full-word hash per query word and requires every word,
@@ -47,7 +48,12 @@ describe('TokenSearchStrategy query hashes (#11484)', () => {
   const config = resolveSearchConfig()
   const originalMaxQueryTerms = process.env.OM_SEARCH_MAX_QUERY_TERMS
 
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
   afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
     if (originalMaxQueryTerms === undefined) delete process.env.OM_SEARCH_MAX_QUERY_TERMS
     else process.env.OM_SEARCH_MAX_QUERY_TERMS = originalMaxQueryTerms
   })

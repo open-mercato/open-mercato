@@ -88,6 +88,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
