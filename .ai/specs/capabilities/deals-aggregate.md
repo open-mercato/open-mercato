@@ -5,6 +5,7 @@ CRM integrations use the deals aggregate API to display stage totals for the com
 ## Requirement: Filtered stage totals
 
 The aggregate endpoint SHALL calculate stage counts and amounts using the deals list's advanced filter tree and attention flag, combined with supplied deal criteria.
+Custom-field filters use the same tenant- and organization-scoped deal field registrations as the deals list.
 
 ### Scenario: Nested filter and a pipeline
 

@@ -15,6 +15,7 @@ import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from 
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildCollectionTags,
   debugCrudCache,
@@ -25,6 +26,7 @@ import { buildQueryParams, readQueryParamList } from '@open-mercato/shared/lib/c
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { fetchStuckDealIds } from '../../../lib/stuckDeals'
+import { prepareDealListFieldPolicy } from '../../../lib/dealListFieldPolicy'
 import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { findMatchingEntityIdsBySearchTokensAcrossSources, findMatchingEntityIdsWithQueryEngine } from '../../utils'
 import { buildDealListFilters, dealListQuerySchema } from '../route'
@@ -301,14 +303,20 @@ export async function GET(req: Request) {
       ...parsed.data,
       search: parsed.data.search?.trim() || undefined,
     })
-    const filters = await buildDealListFilters(query, ctx, { inlineAdvancedFilter: true })
-    const matchingIds = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: E.customers.customer_deal,
-      filters,
-    })
-    where.push('id = ANY(?::uuid[])')
-    values.push(`{${matchingIds.join(',')}}`)
+    try {
+      ctx.listFieldPolicy = await prepareDealListFieldPolicy(query, ctx, em)
+      const filters = await buildDealListFilters(query, ctx, { inlineAdvancedFilter: true })
+      const matchingIds = await findMatchingEntityIdsWithQueryEngine({
+        ctx,
+        entityId: E.customers.customer_deal,
+        filters,
+      })
+      where.push('id = ANY(?::uuid[])')
+      values.push(`{${matchingIds.join(',')}}`)
+    } catch (err) {
+      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      throw err
+    }
   } else {
     if (parsed.data.pipelineId) {
       where.push('pipeline_id = ?')

@@ -1,5 +1,8 @@
 /** @jest-environment node */
 
+import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const otherTenantId = '11111111-1111-4111-8111-111111111112'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -24,7 +27,8 @@ const executeMock = jest.fn()
 const getRatesMock = jest.fn()
 const runWithCacheTenantMock = jest.fn((_tenantId: string | null, operation: () => unknown) => operation())
 const findMatchingEntityIdsBySearchTokensAcrossSourcesMock = jest.fn()
-const findMatchingEntityIdsWithQueryEngineMock = jest.fn()
+const queryMock = jest.fn()
+const loadCustomFieldDefinitionIndexMock = jest.fn()
 const fetchStuckDealIdsMock = jest.fn()
 
 const cache = {
@@ -34,11 +38,17 @@ const cache = {
 
 const entityManager = {
   getConnection: () => ({ execute: executeMock }),
+  getMetadata: () => ({
+    find: (entity: { name: string }) => entity.name === 'CustomerDeal'
+      ? { properties: { deletedAt: { fieldNames: ['deleted_at'] } } }
+      : undefined,
+  }),
 }
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return entityManager
+    if (name === 'queryEngine') return { query: queryMock }
     if (name === 'cache') return cache
     if (name === 'exchangeRateService') return { getRates: getRatesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -51,6 +61,11 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/custom-fields'),
+  loadCustomFieldDefinitionIndex: (args: unknown) => loadCustomFieldDefinitionIndexMock(args),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -69,9 +84,6 @@ jest.mock('../../../utils', () => ({
   ...jest.requireActual('../../../utils'),
   findMatchingEntityIdsBySearchTokensAcrossSources: jest.fn((...args: unknown[]) => (
     findMatchingEntityIdsBySearchTokensAcrossSourcesMock(...args)
-  )),
-  findMatchingEntityIdsWithQueryEngine: jest.fn((...args: unknown[]) => (
-    findMatchingEntityIdsWithQueryEngineMock(...args)
   )),
 }))
 
@@ -119,13 +131,18 @@ const loadRoute = async () => {
   return import('../route')
 }
 
-function makeScope(activeTenantId = tenantId, activeOrganizationId = organizationId) {
+function makeScope(activeTenantId = tenantId, activeOrganizationId = organizationId, visibleOrganizations = [activeOrganizationId]) {
   return {
     selectedId: activeOrganizationId,
-    filterIds: [activeOrganizationId],
-    allowedIds: [activeOrganizationId],
+    filterIds: visibleOrganizations,
+    allowedIds: visibleOrganizations,
     tenantId: activeTenantId,
   }
+}
+
+function aggregateFilterRequest(field: string, value: string) {
+  const params = new URLSearchParams(serializeTree(makeRuleTree({ field, operator: 'is', value })))
+  return new Request(`http://localhost/api/customers/deals/aggregate?${params}`)
 }
 
 function makeAuth(activeTenantId = tenantId, activeUserId = userId) {
@@ -148,7 +165,8 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null)
   cache.set.mockResolvedValue(undefined)
   findMatchingEntityIdsBySearchTokensAcrossSourcesMock.mockResolvedValue([])
-  findMatchingEntityIdsWithQueryEngineMock.mockResolvedValue([])
+  queryMock.mockResolvedValue({ items: [] })
+  loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map())
   fetchStuckDealIdsMock.mockResolvedValue([])
 })
 
@@ -160,18 +178,14 @@ describe('GET /api/customers/deals/aggregate caching', () => {
   it('composes a v2 tree with flat criteria and bypasses the legacy cache', async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     cache.get.mockResolvedValue(cachedResponse)
-    resolveOrganizationScopeForRequestMock.mockResolvedValue(makeScope(otherTenantId))
-    resolveDealsOrganizationIdsMock.mockResolvedValue([organizationId, otherOrganizationId])
+    const visibleOrganizations = [organizationId, otherOrganizationId]
+    resolveOrganizationScopeForRequestMock.mockResolvedValue(makeScope(otherTenantId, organizationId, visibleOrganizations))
+    resolveDealsOrganizationIdsMock.mockResolvedValue(visibleOrganizations)
     const dealId = '99999999-9999-4999-8999-999999999999'
-    findMatchingEntityIdsWithQueryEngineMock.mockResolvedValue([dealId])
+    queryMock.mockResolvedValue({ items: [{ id: dealId }] })
     const params = new URLSearchParams({
       pipelineId,
-      'filter[v]': '2',
-      'filter[root][combinator]': 'and',
-      'filter[root][children][0][type]': 'rule',
-      'filter[root][children][0][field]': 'status',
-      'filter[root][children][0][op]': 'is',
-      'filter[root][children][0][value]': 'won',
+      ...serializeTree(makeRuleTree({ field: 'status', operator: 'is', value: 'won' })),
     })
     const { GET } = await loadRoute()
 
@@ -180,17 +194,72 @@ describe('GET /api/customers/deals/aggregate caching', () => {
     expect(response.status).toBe(200)
     expect(cache.get).not.toHaveBeenCalled()
     expect(cache.set).not.toHaveBeenCalled()
-    expect(findMatchingEntityIdsWithQueryEngineMock).toHaveBeenCalledWith(expect.objectContaining({
-      ctx: expect.objectContaining({
-        auth: expect.objectContaining({ tenantId: otherTenantId }),
-        organizationIds: [organizationId, otherOrganizationId],
-      }),
+    expect(loadCustomFieldDefinitionIndexMock).not.toHaveBeenCalled()
+    expect(queryMock).toHaveBeenCalledWith('customers:customer_deal', expect.objectContaining({
+      tenantId: otherTenantId,
+      organizationIds: [organizationId, otherOrganizationId],
       filters: { $and: [{ pipeline_id: { $eq: pipelineId } }, { status: { $in: ['win', 'won'] } }] },
     }))
     expect(executeMock).toHaveBeenCalledWith(
       expect.stringContaining('tenant_id = ? AND organization_id IN (?,?) AND deleted_at IS NULL AND id = ANY(?::uuid[])'),
       [otherTenantId, organizationId, otherOrganizationId, `{${dealId}}`],
     )
+  })
+
+  it('passes the scoped registration and custom-field predicate to the deal query engine', async () => {
+    const key = 'market_segment'
+    const visibleOrganizations = [organizationId, otherOrganizationId]
+    resolveOrganizationScopeForRequestMock.mockResolvedValue(makeScope(otherTenantId, organizationId, visibleOrganizations))
+    resolveDealsOrganizationIdsMock.mockResolvedValue(visibleOrganizations)
+    loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map([[key, [{ key }]]]))
+    const { GET } = await loadRoute()
+
+    const tree = makeRuleTree({ field: `cf:${key}`, operator: 'is', value: 'retail' })
+    tree.root.children.push({ type: 'rule', id: 'status', field: 'STATUS', operator: 'is', value: 'won' })
+    const params = new URLSearchParams(serializeTree(tree))
+    const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?${params}`))
+
+    expect(response.status).toBe(200)
+    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledTimes(1)
+    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledWith(expect.objectContaining({
+      entityIds: 'customers:customer_deal',
+      tenantId: otherTenantId,
+      organizationIds: visibleOrganizations,
+    }))
+    expect(queryMock).toHaveBeenCalledWith('customers:customer_deal', expect.objectContaining({
+      authorizedCustomFields: { 'customers:customer_deal': [key] },
+      filters: { $and: [{ [`cf:${key}`]: { $eq: 'retail' } }, { status: { $in: ['win', 'won'] } }] },
+    }))
+  })
+
+  it('denies organization-specific custom fields when the list scope is all organizations', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId, selectedId: null, filterIds: null, allowedIds: null,
+    })
+    resolveDealsOrganizationIdsMock.mockResolvedValue([organizationId, otherOrganizationId])
+    const key = 'organization_segment'
+    loadCustomFieldDefinitionIndexMock.mockImplementation(({ organizationIds }: { organizationIds: string[] }) => (
+      organizationIds.includes(organizationId) ? new Map([[key, [{ key }]]]) : new Map()
+    ))
+    const { GET } = await loadRoute()
+
+    const response = await GET(aggregateFilterRequest(`cf:${key}`, 'retail'))
+
+    expect(response.status).toBe(400)
+    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledWith(expect.objectContaining({ organizationIds: [] }))
+    expect(queryMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['cf:unregistered', 'cf:deleted_at'])('returns 400 before looking up deals for %s', async (field) => {
+    loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map([['deleted_at', [{ key: 'deleted_at' }]]]))
+    const { GET } = await loadRoute()
+
+    const response = await GET(aggregateFilterRequest(field, 'example'))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual(expect.objectContaining({ error: expect.any(String) }))
+    expect(queryMock).not.toHaveBeenCalled()
+    expect(executeMock).not.toHaveBeenCalled()
   })
 
   it('keeps explicit false cache-compatible and bypasses the cache for active attention', async () => {
@@ -201,13 +270,14 @@ describe('GET /api/customers/deals/aggregate caching', () => {
 
     const inactive = await GET(new Request(`${url}?needsAttention=false`))
     expect(await inactive.json()).toEqual(cachedResponse)
-    expect(findMatchingEntityIdsWithQueryEngineMock).not.toHaveBeenCalled()
+    expect(queryMock).not.toHaveBeenCalled()
 
     executeMock.mockResolvedValue([])
     const active = await GET(new Request(`${url}?needsAttention=true`))
     expect(await active.json()).toEqual({ baseCurrencyCode: 'USD', perStage: [] })
     expect(cache.get).toHaveBeenCalledTimes(1)
     expect(cache.set).not.toHaveBeenCalled()
+    expect(loadCustomFieldDefinitionIndexMock).not.toHaveBeenCalled()
     expect(executeMock).toHaveBeenLastCalledWith(
       expect.stringContaining('id = ANY(?::uuid[])'),
       [tenantId, organizationId, '{}'],

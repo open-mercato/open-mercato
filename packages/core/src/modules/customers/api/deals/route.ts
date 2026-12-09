@@ -27,6 +27,7 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchDealIdsMatchingAssociations, fetchNeedAttentionDealIds } from '../../lib/dealFilterIds'
+import { dealListFields } from '../../lib/dealListFieldPolicy'
 import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
@@ -195,29 +196,6 @@ function expandPipelineStageAliases(values: string[]): string[] {
   })))
 }
 
-const dealListFields = [
-  'id',
-  'title',
-  'description',
-  'status',
-  'pipeline_stage',
-  'pipeline_id',
-  'pipeline_stage_id',
-  'value_amount',
-  'value_currency',
-  'probability',
-  'expected_close_at',
-  'owner_user_id',
-  'created_by_user_id',
-  'source',
-  'closure_outcome',
-  'loss_reason_id',
-  'loss_notes',
-  'organization_id',
-  'tenant_id',
-  'created_at',
-  'updated_at',
-]
 const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
   dealListFields, undefined,
   { allowCustomFields: true },

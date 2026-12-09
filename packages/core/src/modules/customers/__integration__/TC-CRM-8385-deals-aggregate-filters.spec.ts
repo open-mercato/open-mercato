@@ -23,6 +23,8 @@ import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/
 import { readRequestCost } from '@open-mercato/core/helpers/integration/requestBudget'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
+import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import { createPersistenceFixtures } from './helpers/crudFormPersistence'
 
 type AggregateStage = {
   stageId: string
@@ -48,6 +50,12 @@ function dealIdRule(value: string) {
 }
 
 const dealsPath = '/api/customers/deals'
+const dealEntityId = 'customers:customer_deal'
+
+function customFieldQuery(key: string) {
+  const tree = makeRuleTree({ field: `cf:${key}`, operator: 'is', value: 'included' })
+  return new URLSearchParams(serializeTree(tree))
+}
 
 test('TC-CRM-8385: deal stages match the list for tree and attention filters', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
@@ -129,9 +137,51 @@ test('TC-CRM-8385: deal stages match the list for tree and attention filters', a
   }
 })
 
+test('TC-CRM-8385: list and aggregate filter on the same registered deal custom field', async ({ request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const fixtures = createPersistenceFixtures(request, token)
+
+  try {
+    const key = await fixtures.customField(dealEntityId, 'aggregate', 'text')
+    const companyId = fixtures.trackRecord('/api/customers/companies', await createCompanyFixture(request, token, key))
+    const matchingIds: string[] = []
+    for (const amount of [1, 2, 4]) {
+      const matches = amount !== 4
+      const created = await apiRequest(request, 'POST', dealsPath, {
+        token,
+        data: {
+          title: `${key} ${amount}`, companyIds: [companyId], valueAmount: amount, valueCurrency: 'USD',
+          ...(matches ? { customFields: { [key]: 'included' } } : {}),
+        },
+      })
+      expect(created.status()).toBe(201)
+      const id = fixtures.trackRecord(dealsPath, expectId((await readJsonSafe<{ id: string }>(created))?.id, 'Deal ID'))
+      if (matches) matchingIds.push(id)
+    }
+
+    const params = customFieldQuery(key)
+    const list = await getJson<{ items: Array<{ id: string }> }>(request, token, `${dealsPath}?${params}`)
+    expect(list.items.map(({ id }) => id).sort()).toEqual(matchingIds.sort())
+    const aggregate = await getJson<{ perStage: AggregateStage[] }>(request, token, `${dealsPath}/aggregate?${params}`)
+    expect(aggregate.perStage).toEqual([expect.objectContaining({
+      count: list.items.length,
+      byCurrency: [expect.objectContaining({ currency: 'USD', totalExact: '3', count: list.items.length })],
+    })])
+
+    const unknownField = customFieldQuery(`unknown_${fixtures.suffix}`)
+    for (const path of [dealsPath, `${dealsPath}/aggregate`]) {
+      const response = await apiRequest(request, 'GET', `${path}?${unknownField}`, { token })
+      expect(response.status(), path).toBe(400)
+    }
+  } finally {
+    await fixtures.cleanup()
+  }
+})
+
 test('TC-CRM-8385: filtered aggregates respect organization visibility and deal permission', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'admin')
   const superadminToken = await getAuthToken(request, 'superadmin')
+  const fixtures = createPersistenceFixtures(request, adminToken)
   const { tenantId, organizationId } = getTokenScope(adminToken)
   const stamp = randomUUID()
   const email = `deals-filter-${stamp}@example.com`
@@ -183,7 +233,17 @@ test('TC-CRM-8385: filtered aggregates respect organization visibility and deal 
       openCount: 1,
       byCurrency: [expect.objectContaining({ currency: 'USD', totalExact: '5', count: 1 })],
     })])
+
+    const homeField = await fixtures.customField(dealEntityId, 'home_only', 'text')
+    const fieldParams = customFieldQuery(homeField)
+    for (const path of [dealsPath, `${dealsPath}/aggregate`]) {
+      const response = await apiRequestWithSelectedOrg(request, 'GET', `${path}?${fieldParams}`, {
+        token: superadminToken, selectedOrgId: foreignOrganizationId,
+      })
+      expect(response.status(), path).toBe(400)
+    }
   } finally {
+    await fixtures.cleanup()
     await deleteUserIfExists(request, superadminToken, userId)
     await deleteEntityIfExists(request, adminToken, dealsPath, allowedDealId)
     if (foreignDealId && foreignOrganizationId) {
