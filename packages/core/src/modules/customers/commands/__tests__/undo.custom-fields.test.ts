@@ -1488,6 +1488,7 @@ describe('customers commands undo custom fields', () => {
 
     const em = {
       fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => entity === Organization ? { id: TEST_ORG_ID } : null),
       create: jest.fn((ctor, data) => {
         if (ctor === CustomerEntity) {
           return {

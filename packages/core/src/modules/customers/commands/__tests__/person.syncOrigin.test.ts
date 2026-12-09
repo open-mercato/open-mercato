@@ -22,6 +22,7 @@ import '@open-mercato/core/modules/customers/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CrudEmitContext, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
   CustomerEntity,
   CustomerPersonProfile,
@@ -86,6 +87,7 @@ function makeEm(entity: CustomerEntity, profile: CustomerPersonProfile) {
   const em: any = {
     fork: () => em,
     findOne: jest.fn(async (ctor: any) => {
+      if (ctor === Organization) return { id: ORG_ID }
       if (ctor === CustomerEntity) return entity
       if (ctor === CustomerPersonProfile) return profile
       return null
