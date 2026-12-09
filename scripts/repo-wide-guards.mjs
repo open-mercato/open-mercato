@@ -460,6 +460,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
     path: 'packages/ui/src/primitives/__tests__/no-deprecated-notice.test.ts',
     reason: 'Package-local despite the repo-root anchor — it only reads packages/ui sources.',
   },
+  {
+    path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir rather than auditing repository sources; Turbo selects it whenever those workspaces change.',
+  },
 ]
 
 const CROSS_PACKAGE_ANCHOR = /findRepoRoot|process\.cwd\(\)/
