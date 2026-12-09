@@ -39,6 +39,7 @@ export type ExportCliArgs = {
   moduleIds: string[] | null
   out: string | null
   store: boolean
+  archivePassword: string | null
 }
 
 export function parseExportArgs(rest: string[]): ExportCliArgs {
@@ -55,6 +56,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
       modules: { type: 'string' },
       out: { type: 'string' },
       store: { type: 'boolean' },
+      'archive-password': { type: 'string' },
     },
   })
   const tenantId = z.string().uuid().parse(values.tenant)
@@ -62,6 +64,14 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
   const mode = z.enum(['encrypted', 'plain']).parse(values.mode ?? 'encrypted')
   const partSizeBytes = partSizeSchema.parse(values['part-size'] ? parseSize(values['part-size']) : DATA_EXIT_DEFAULT_PART_SIZE_BYTES)
   const moduleIds = values.modules ? parseCommaSeparatedList(values.modules) : null
+  const archivePassword = values['archive-password']
+    ? z
+        .string()
+        .min(8)
+        .max(128)
+        .refine((value) => value.trim().length > 0, { message: 'Archive password cannot be blank.' })
+        .parse(values['archive-password'])
+    : null
   return {
     tenantId,
     organizationId,
@@ -71,5 +81,6 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
     moduleIds: moduleIds && moduleIds.length > 0 ? moduleIds : null,
     out: values.out ?? null,
     store: values.store === true,
+    archivePassword,
   }
 }
