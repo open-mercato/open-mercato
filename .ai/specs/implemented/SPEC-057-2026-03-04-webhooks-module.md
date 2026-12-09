@@ -895,6 +895,8 @@ Checkout Pay Links is the reference use case for this rule set:
 
 Outbound delivery uses the scope on the event-bus envelope. An organization-scoped producer supplies both identifiers from its persisted record, authorized operation, or a parent subscriber's matching trusted context. The webhook payload and event ID remain the event's public data. Senders that already explicitly publish a tenant-wide event retain their existing contract. A newly migrated producer with only one identifier does not opt into tenant-wide delivery. The event bus preserves the database invocation tenant for other subscribers and queue isolation. Outbound dispatch skips inline and queued events whose tenant came only from the database invocation.
 
+New producers stamp scope provenance on the queue envelope. For upgrades and rollbacks, stop producers, drain the `events` queue with the outgoing workers, then switch all app and worker processes together. Older workers drop the scope marker. When a new worker encounters an unmarked legacy tenant-only job, other subscribers receive its original tenant and outbound webhooks are withheld. The worker logs the event ID and job ID so the owning module can reconcile and re-emit with verified scope if needed. [Queue upgrade procedure](../../../UPGRADE_NOTES.md#queued-events-during-upgrade)
+
 | Shipped producer families | Source of the routing decision |
 | --- | --- |
 | Customer accounts, authentication and sales | Persisted account, order or consumed login session. Includes administrator and customer-portal user deletion, role mutations, known-account login failures, reset requests, email verification and post-login/password lifecycle events. |
@@ -1512,6 +1514,7 @@ No existing spec contracts are broken. The updates are additive cross-references
 | 2026-03-19 | Added pay-links alignment note: outbound webhooks must support checkout lifecycle automation through stable post-commit events |
 | 2026-07-10 | Bounded public webhook request bodies before signature verification with a configurable 1 MiB default and streamed-byte enforcement |
 | 2026-11-07 | Outbound delivery worker ignores jobs for finished deliveries and claims a delivery (`pending` once its retry is due, or `sending` past webhook timeout + 15 s) with one conditional update before sending; a job that loses the claim schedules one re-check, and a throw after the claim returns the delivery to `pending` |
+| 2026-12-09 | Documented queue scope provenance, coordinated worker upgrades and reconciliation of withheld legacy webhook deliveries. |
 
 ---
 

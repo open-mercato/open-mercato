@@ -2,7 +2,7 @@ import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionCo
 import { createQueue } from '@open-mercato/queue'
 import { getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { Queue } from '@open-mercato/queue'
-import { databaseTenantInferred, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
+import { databaseTenantInferred, eventScopeProvenanceVersion, hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import type { ScopedResolveContainer } from '@open-mercato/shared/lib/di/scopedContainer'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -239,6 +239,8 @@ type EventJobData = {
   event: string
   payload: EventPayload
   options?: EmitOptions
+  /** Attests that this producer distinguishes database-inferred tenants from explicit routing scope. */
+  scopeProvenance: typeof eventScopeProvenanceVersion
   /**
    * Set by the producer when it already ran the persistent subscribers inline
    * (single-delivery reconciled off). The worker skips such jobs, so the app and
@@ -768,6 +770,7 @@ function createEventBusWithState(
         event,
         payload,
         options: subscriberOptions,
+        scopeProvenance: eventScopeProvenanceVersion,
         // Only record the inline run as complete when every persistent
         // subscriber actually succeeded. Inline delivery logs-and-continues, so a
         // handler that threw has no retry of its own; leaving the job unstamped

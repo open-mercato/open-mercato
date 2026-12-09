@@ -14,7 +14,7 @@ export async function emitEudrLifecycleEvent(
   container: LifecycleContainer,
   eventId: EudrEventId,
   payload: Record<string, unknown>,
-  scope: { tenantId: string; organizationId: string },
+  scope?: { tenantId: string; organizationId: string } | null,
 ): Promise<void> {
   try {
     const eventBus = container.resolve('eventBus') as LifecycleEventBus | undefined
