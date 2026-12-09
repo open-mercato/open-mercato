@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
+import { pollOnboardingStatus } from './helpers/statusPolling';
 
 export const integrationMeta = {
   dependsOnModules: ['onboarding'],
@@ -141,10 +142,6 @@ async function verifyTenantInBrowser(browser: Browser, token: string): Promise<B
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
   );
   return { context, page, refreshRequests, tenantId: tenantId! };
-}
-
-async function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`);
 }
 
 async function loginAndAssertBackend(session: BrowserTenantSession, tenant: OnboardingTenant): Promise<void> {
