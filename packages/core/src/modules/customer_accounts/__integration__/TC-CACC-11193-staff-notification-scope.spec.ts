@@ -42,6 +42,8 @@ test('TC-CACC-11193: persists signup and domain notifications only for authorize
     { event: 'customer_accounts.domain_mapping.dns_failed', type: 'customer_accounts.domain_mapping.dns_failed', recipientId: domainStaffId },
     { event: 'customer_accounts.domain_mapping.tls_failed', type: 'customer_accounts.domain_mapping.tls_failed', recipientId: domainStaffId },
   ].map((delivery) => ({ ...delivery, sourceId: randomUUID() }))
+  const sourceIds = deliveries.map(({ sourceId }) => sourceId)
+  const userIds = team.map(({ id }) => id)
   const marker = `qa-account-notify-${tenantId}`
 
   try {
@@ -118,15 +120,15 @@ test('TC-CACC-11193: persists signup and domain notifications only for authorize
     })
 
     const { rows } = await withClient((client) => client.query<{
-      source_entity_id: string
+      source_entity_id: string | null
       recipient_user_id: string
       tenant_id: string
-      organization_id: string
+      organization_id: string | null
       type: string
     }>(
       `select source_entity_id, recipient_user_id, tenant_id, organization_id, type
-       from notifications where source_entity_id = any($1::uuid[])`,
-      [deliveries.map(({ sourceId }) => sourceId)],
+       from notifications where source_entity_id = any($1::uuid[]) or recipient_user_id = any($2::uuid[])`,
+      [sourceIds, userIds],
     ))
     expect(rows).toHaveLength(deliveries.length)
     for (const { sourceId, recipientId, type } of deliveries) {
@@ -140,8 +142,10 @@ test('TC-CACC-11193: persists signup and domain notifications only for authorize
     }
   } finally {
     await withClient(async (client) => {
-      await client.query('delete from notifications where source_entity_id = any($1::uuid[])', [deliveries.map(({ sourceId }) => sourceId)])
-      const userIds = team.map(({ id }) => id)
+      await client.query(
+        'delete from notifications where source_entity_id = any($1::uuid[]) or recipient_user_id = any($2::uuid[])',
+        [sourceIds, userIds],
+      )
       await client.query('delete from user_acls where user_id = any($1::uuid[])', [userIds])
       await client.query('delete from users where id = any($1::uuid[])', [userIds])
       await client.query('delete from organizations where id = any($1::uuid[])', [organizations.map(({ id }) => id)])
