@@ -13,7 +13,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserDevice } from '../../../../data/entities'
 import { updateDeviceSchema } from '../../../../data/validators'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
-import { resolveDeviceActorUserId } from '../../../auth'
+import { assertDeviceAdminCanTargetUser, resolveDeviceActorUserId } from '../../../auth'
 import { executeUpdate, executeDeactivate, type DeviceMutationContext } from '../../../deviceOps'
 import { serializeDeviceDetail, deviceDetailItemSchema } from '../../../deviceSerialization'
 import { DEPRECATED_SNAKE_CASE_NOTICE } from '../../../openapi'
@@ -95,6 +95,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
+    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: device.userId })
     const mctx: DeviceMutationContext = {
       container,
       auth,
@@ -142,6 +143,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
+    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: device.userId })
     const mctx: DeviceMutationContext = {
       container,
       auth,
@@ -187,7 +189,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload or id', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing devices.admin', schema: errorResponseSchema },
+        {
+          status: 403,
+          description: 'Missing devices.admin, device outside the organization scope, or a super administrator device edited by a non-super-admin',
+          schema: errorResponseSchema,
+        },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
       ],
     },
@@ -198,7 +204,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid id', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing devices.admin', schema: errorResponseSchema },
+        {
+          status: 403,
+          description: 'Missing devices.admin, device outside the organization scope, or a super administrator device deactivated by a non-super-admin',
+          schema: errorResponseSchema,
+        },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
       ],
     },
