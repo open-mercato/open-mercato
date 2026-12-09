@@ -1084,6 +1084,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     searchModule,
     commandLoadersModule,
     webResearchModule,
+    apiInterceptorsModule,
     commandInterceptorsModule,
     workflowsModule,
     eventsModule,
@@ -1095,6 +1096,10 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-loaders.generated.ts'), { commandLoaderEntries: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'web-research-adapters.generated.ts'), {
       webResearchAdapterEntries: [],
+    }),
+    compileAndImport(path.join(generatedDir, 'interceptors.generated.ts')).catch((error: unknown) => {
+      if (error instanceof GeneratedFileNotFoundError) return { interceptorEntries: [] }
+      throw error
     }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-interceptors.generated.ts'), {
       commandInterceptorEntries: [],
@@ -1108,6 +1113,9 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
     : await compileAndImport(path.join(generatedDir, 'entities.generated.ts'))
+  if (!Array.isArray(apiInterceptorsModule.interceptorEntries)) {
+    throw new TypeError('[internal] interceptors.generated.ts must export an interceptorEntries array')
+  }
   const entities = crudFormSectionModule.crudFormSectionOrmEntities ?? entitiesModule?.entities
   const entityOwnershipEntries = (
     crudFormSectionModule.crudFormSectionOrmEntityOwnership
@@ -1126,6 +1134,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     // Search configs are needed by workers for indexing
     searchModuleConfigs: (searchModule.searchModuleConfigs ?? []) as BootstrapData['searchModuleConfigs'],
     commandLoaderEntries: (commandLoadersModule.commandLoaderEntries ?? []) as BootstrapData['commandLoaderEntries'],
+    interceptorEntries: apiInterceptorsModule.interceptorEntries as BootstrapData['interceptorEntries'],
     // Command interceptors must apply in worker/CLI processes too — the
     // interceptor registry is per-process, so relying on the Next.js runtime's
     // registration silently no-ops every interceptor for queued/CLI commands
@@ -1140,7 +1149,6 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
     injectionTables: [],
-    interceptorEntries: [],
     componentOverrideEntries: [],
   }
 }
