@@ -296,7 +296,6 @@ test('repository upgrade-notes markdown links and anchors resolve', () => {
       .toLowerCase()
       .replace(/`([^`]*)`/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/<[^>]+>/g, '')
       .replace(/[^\p{L}\p{N}\s_-]/gu, '')
       .trim()
       .replace(/\s/g, '-')
