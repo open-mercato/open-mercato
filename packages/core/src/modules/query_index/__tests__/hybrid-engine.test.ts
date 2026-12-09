@@ -4002,6 +4002,46 @@ describe('HybridQueryEngine process-wide metadata caches (#2967)', () => {
     expect(Array.from(second.entries())).toEqual([['priority', 'integer']])
     expect(chainCount(db, 'custom_field_defs')).toBe(1)
   })
+
+  test('normalizes custom_field_defs updated_at values and rejects malformed cached updatedAt entries', async () => {
+    const dbDate = new Date('2026-03-01T00:00:00.000Z')
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: false,
+      baseCount: 0,
+      indexCount: 0,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'as_date', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: dbDate },
+        { entity_id: 'example:todo', key: 'as_string', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: '2026-03-02T00:00:00.000Z' },
+        { entity_id: 'example:todo', key: 'as_number', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: 1700000000000 },
+        { entity_id: 'example:todo', key: 'as_null', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: null },
+        { entity_id: 'example:todo', key: 'as_object', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: { invalid: true } },
+      ],
+    })
+    const cache = createMemoryStrategy()
+    await cache.set('query_index:cf-defs:t1|example:todo', [
+      {
+        entityId: 'example:todo',
+        key: 'stale',
+        kind: 'text',
+        organizationId: null,
+        tenantId: 't1',
+        configJson: {},
+        updatedAt: { bad: true },
+      },
+    ])
+
+    const defs = await newEngine(db, cache).resolveCustomFieldDefs(['example:todo'], 't1')
+
+    expect(chainCount(db, 'custom_field_defs')).toBe(1)
+    expect(defs.map((def: { key: string; updatedAt: unknown }) => [def.key, def.updatedAt])).toEqual([
+      ['as_date', dbDate],
+      ['as_string', '2026-03-02T00:00:00.000Z'],
+      ['as_number', 1700000000000],
+      ['as_null', null],
+      ['as_object', null],
+    ])
+  })
 })
 
 describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {

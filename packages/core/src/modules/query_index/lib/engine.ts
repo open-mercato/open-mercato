@@ -241,15 +241,35 @@ type CustomFieldDefRow = {
   organizationId: string | null
   tenantId: string | null
   configJson: unknown
-  updatedAt: unknown
+  updatedAt: Date | string | number | null
+}
+
+function normalizeCustomFieldUpdatedAt(value: unknown): Date | string | number | null {
+  if (value instanceof Date) return value
+  if (typeof value === 'string' || typeof value === 'number') return value
+  return null
+}
+
+function isCustomFieldUpdatedAt(value: unknown): value is Date | string | number | null {
+  return value === null || value instanceof Date || typeof value === 'string' || typeof value === 'number'
 }
 
 function isCustomFieldDefRows(value: unknown): value is CustomFieldDefRow[] {
-  return Array.isArray(value) && value.every((row) =>
-    row !== null
-    && typeof row === 'object'
-    && typeof (row as { entityId?: unknown }).entityId === 'string'
-    && typeof (row as { key?: unknown }).key === 'string')
+  return Array.isArray(value) && value.every((row) => {
+    if (row === null || typeof row !== 'object') return false
+    const candidate = row as {
+      entityId?: unknown
+      key?: unknown
+      organizationId?: unknown
+      tenantId?: unknown
+      updatedAt?: unknown
+    }
+    return typeof candidate.entityId === 'string'
+      && typeof candidate.key === 'string'
+      && (candidate.organizationId === null || typeof candidate.organizationId === 'string')
+      && (candidate.tenantId === null || typeof candidate.tenantId === 'string')
+      && isCustomFieldUpdatedAt(candidate.updatedAt)
+  })
 }
 
 function isStringPairs(value: unknown): value is Array<[string, string]> {
@@ -3357,7 +3377,7 @@ export class HybridQueryEngine implements QueryEngine {
         organizationId: typeof row.organization_id === 'string' ? row.organization_id : null,
         tenantId: typeof row.tenant_id === 'string' ? row.tenant_id : null,
         configJson: row.config_json ?? null,
-        updatedAt: row.updated_at ?? null,
+        updatedAt: normalizeCustomFieldUpdatedAt(row.updated_at),
       })
     }
     if (this.customFieldKeysTtlMs > 0) {
