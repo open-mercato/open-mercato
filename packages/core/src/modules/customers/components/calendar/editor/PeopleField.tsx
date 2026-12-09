@@ -15,7 +15,8 @@ import { getStaffAvailabilityWindows, type StaffAvailabilityWindow } from '../..
 import type { CalendarRange } from '../types'
 import { useStaffAvailability } from '../useStaffAvailability'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { searchPeopleOptions, type PersonOption } from './lookups'
+import { searchPeopleOptions } from './lookups'
+import { useEditorScopeKey } from './scopedEditorCache'
 import { CONTROL_BORDER, DROPDOWN_PANEL_CLASS, PersonChip, UppercaseBadge, useDropdownDismiss } from './inputs'
 
 // Mirrors the server-side guest rule in `interactionParticipantSchema`: a
@@ -68,48 +69,45 @@ export function PeopleField({
 }) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const scopeKey = useEditorScopeKey()
+  const listboxId = React.useId()
   const [query, setQuery] = React.useState('')
   const [open, setOpen] = React.useState(false)
-  const [options, setOptions] = React.useState<PersonOption[]>([])
-  const [loading, setLoading] = React.useState(false)
-  const [staffLoadFailed, setStaffLoadFailed] = React.useState(false)
-  const [customerLoadFailed, setCustomerLoadFailed] = React.useState(false)
+  const [lookup, setLookup] = React.useState<{
+    scopeKey: string
+    result: Awaited<ReturnType<typeof searchPeopleOptions>>
+  } | null>(null)
+  const result = lookup?.scopeKey === scopeKey ? lookup.result : null
+  const { options = [], staffLoadFailed = false, customerLoadFailed = false } = result ?? {}
+  const loading = open && !result
   const close = React.useCallback(() => setOpen(false), [])
   const rootRef = useDropdownDismiss(open, close)
 
   React.useEffect(() => {
+    setLookup(null)
     if (!open) return
     const controller = new AbortController()
-    setLoading(true)
-    setStaffLoadFailed(false)
-    setCustomerLoadFailed(false)
     const timer = window.setTimeout(async () => {
       try {
-        const results = await searchPeopleOptions(query.trim(), {
+        const result = await searchPeopleOptions(query.trim(), {
           includeCustomers,
           includeStaff,
           activeOrgId,
           signal: controller.signal,
         })
         if (controller.signal.aborted) return
-        setOptions(results.options)
-        setStaffLoadFailed(results.staffLoadFailed)
-        setCustomerLoadFailed(results.customerLoadFailed)
+        setLookup({ scopeKey, result })
       } catch (error) {
         if (controller.signal.aborted) return
         reportTelemetryError(error, { module: 'customers', code: 'customers.calendar_people_lookup_failed' })
-        setOptions([])
-        setStaffLoadFailed(includeStaff)
-        setCustomerLoadFailed(includeCustomers)
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
+        setLookup({ scopeKey, result: { options: [], staffLoadFailed: includeStaff, customerLoadFailed: includeCustomers } })
       }
     }, 250)
     return () => {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [activeOrgId, open, query, includeCustomers, includeStaff])
+  }, [scopeKey, activeOrgId, open, query, includeCustomers, includeStaff])
 
   const selectedIds = new Set(value.map((participant) => participant.userId))
   const visibleOptions = options.filter((option) => !selectedIds.has(option.userId))
@@ -186,6 +184,8 @@ export function PeopleField({
           aria-label={ariaLabel}
           role="combobox"
           aria-expanded={open}
+          aria-controls={open ? listboxId : undefined}
+          aria-autocomplete="list"
           disabled={disabled}
           className="min-w-36 flex-1 border-0 bg-transparent px-0 shadow-none hover:bg-transparent focus-within:border-transparent focus-within:shadow-none"
           inputClassName="text-sm text-foreground placeholder:text-muted-foreground"
@@ -199,17 +199,17 @@ export function PeopleField({
           {!loading && customerLoadFailed ? (
             <ErrorMessage label={t('customers.people.list.error.load')} />
           ) : null}
-          <div role="listbox" aria-label={ariaLabel}>
-            {loading ? (
-              <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-                {t('customers.calendar.editor.searching', 'Searching…')}
-              </p>
-            ) : null}
-            {!loading && !staffLoadFailed && !customerLoadFailed && visibleOptions.length === 0 && !guestEmail ? (
-              <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-                {t('customers.calendar.editor.noResults', 'No results')}
-              </p>
-            ) : null}
+          {loading ? (
+            <p role="status" className="px-2 py-3 text-center text-xs text-muted-foreground">
+              {t('customers.calendar.editor.searching', 'Searching…')}
+            </p>
+          ) : null}
+          {!loading && !staffLoadFailed && !customerLoadFailed && visibleOptions.length === 0 && !guestEmail ? (
+            <p role="status" className="px-2 py-3 text-center text-xs text-muted-foreground">
+              {t('customers.calendar.editor.noResults', 'No results')}
+            </p>
+          ) : null}
+          <div id={listboxId} role="listbox" aria-label={ariaLabel} aria-busy={loading}>
             {!loading && guestEmail ? (
               <Button
                 type="button"

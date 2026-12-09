@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -71,10 +72,10 @@ const assignableStaffFeatureAlternatives = [
 async function resolveAssignableStaffFilter(
   context: CustomersRequestContext,
   request: Request,
-  rbac: RbacService | undefined,
 ): Promise<ReturnType<typeof resolveOrganizationScopeFilter>['where'] | null> {
-  if (!rbac) return null
   const { auth, container, em, scope } = context
+  const rbac = container.resolve<RbacService | undefined>('rbacService')
+  if (!rbac || isExplicitlyEmptyOrganizationScope(scope)) return null
   const actorId = resolveAuthActorId(auth)
   const orgFilter = resolveOrganizationScopeFilter(scope, auth)
   const tenantId = auth.tenantId
@@ -88,7 +89,6 @@ async function resolveAssignableStaffFilter(
     return null
   }
 
-  if (orgFilter.organizationIds?.length === 0) return null
   const calendarAccess = await rbac.resolveFeatureOrganizationAccess(actorId, ['customers.interactions.manage'], { tenantId })
   if (calendarAccess.unrestricted) return orgFilter.where
 
@@ -96,7 +96,7 @@ async function resolveAssignableStaffFilter(
     container, auth, request, requiredFeatures: ['customers.roles.view'],
   })
   const legacyFilter = resolveOrganizationScopeFilter(legacyView.scope, auth)
-  const canViewRoles = await rbac.userHasAllFeatures(actorId, ['customers.roles.view'], {
+  const canViewRoles = !isExplicitlyEmptyOrganizationScope(legacyView.scope) && await rbac.userHasAllFeatures(actorId, ['customers.roles.view'], {
     tenantId: legacyView.scope.tenantId ?? tenantId,
     organizationId: legacyView.organizationId,
   })
@@ -121,17 +121,25 @@ async function resolveAssignableStaffFilter(
     for (const organizationId of legacyFilter.organizationIds ?? []) permittedIds.add(organizationId)
   }
   const organizationIds = organizations.map(({ id }) => id).filter((id) => permittedIds.has(id))
-  return organizationIds.length || canUseLegacyRoster ? { organizationId: { $in: organizationIds } } : null
+  return organizationIds.length > 0 ? { organizationId: { $in: organizationIds } } : null
 }
 
 export async function GET(request: Request) {
   const { translate } = await resolveTranslations()
   try {
-    const query = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
-    const context = await resolveCustomersRequestContext(request)
-    const { container, em, auth, scope: organizationScope } = context
-    const rbacService = container.resolve('rbacService') as RbacService | undefined
-    const organizationFilter = await resolveAssignableStaffFilter(context, request, rbacService)
+    let context: CustomersRequestContext
+    let organizationFilter: Awaited<ReturnType<typeof resolveAssignableStaffFilter>>
+    try {
+      context = await resolveCustomersRequestContext(request)
+      organizationFilter = await resolveAssignableStaffFilter(context, request)
+    } catch (error) {
+      if (isCrudHttpError(error) && error.status < 500) throw error
+      getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
+      return NextResponse.json(
+        { error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable'), code: 'organization_scope_unavailable' },
+        { status: 503, headers: { 'Retry-After': '2' } },
+      )
+    }
     if (!organizationFilter) {
       throw new CrudHttpError(
         403,
@@ -144,7 +152,9 @@ export async function GET(request: Request) {
       )
     }
 
-    const scope = { tenantId: auth.tenantId, organizationId: resolveOrganizationScopeFilter(organizationScope, auth).rbacOrganizationId }
+    const query = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
+    const { auth, em } = context
+    const scope = { tenantId: auth.tenantId, organizationId: resolveOrganizationScopeFilter(context.scope, auth).rbacOrganizationId }
     const normalizedSearch = query.search?.trim().toLowerCase() ?? ''
 
     const members = await findWithDecryption(
@@ -269,7 +279,7 @@ export async function GET(request: Request) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: translate('customers.errors.validationFailed', 'Validation failed') }, { status: 400 })
@@ -300,6 +310,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid request', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        {
+          status: 503,
+          description: 'Authentication or organization scope temporarily unavailable',
+          schema: errorSchema.extend({ code: z.literal('organization_scope_unavailable').optional() }),
+        },
       ],
     },
   },

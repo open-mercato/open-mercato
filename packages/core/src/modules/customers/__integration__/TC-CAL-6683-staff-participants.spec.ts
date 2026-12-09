@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import {
+  apiRequestWithSelectedOrg,
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
+  deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
@@ -21,7 +24,7 @@ import {
   waitForCalendarLoaded,
 } from './helpers/calendarFixtures'
 
-export const integrationMeta = { dependsOnModules: ['auth', 'customers', 'staff'] }
+export const integrationMeta = { dependsOnModules: ['auth', 'customers', 'directory', 'staff'] }
 
 const TEAM_MEMBERS_PATH = '/api/staff/team-members'
 
@@ -137,4 +140,61 @@ test('TC-CAL-6683: calendar managers can select and save a staff attendee', asyn
     await deleteUserIfExists(request, adminToken, userId)
     await deleteRoleIfExists(request, adminToken, roleId)
   }
+})
+
+test('TC-CAL-6683: calendar management grants limit the roster in the all-organizations view', async ({ request }) => {
+  const admin = await getAuthToken(request, 'admin')
+  const { organizationId, tenantId } = getTokenScope(admin)
+  const marker = randomUUID()
+  const email = `calendar-scope-${marker}@example.com`
+  const password = `Qa1!${randomUUID()}`
+  const path = `${TEAM_MEMBERS_PATH}/assignable?search=${marker}`
+
+  await withCredentialIsolatedRequest(async (provisioning) => {
+    const root = await getAuthToken(provisioning, 'superadmin')
+    let otherOrgId: string | null = null
+    let viewerRoleId: string | null = null
+    let managerRoleId: string | null = null
+    let userId: string | null = null
+    let memberId: string | null = null
+    try {
+      otherOrgId = await createOrganizationFixture(provisioning, root, { tenantId, name: `Calendar ${marker}` })
+      viewerRoleId = await createRoleFixture(provisioning, root, { tenantId, name: `Calendar viewer ${marker}` })
+      managerRoleId = await createRoleFixture(provisioning, root, { tenantId, name: `Calendar manager ${marker}` })
+      await setRoleAclFeatures(provisioning, root, {
+        roleId: viewerRoleId, organizations: null, features: ['customers.interactions.view'],
+      })
+      await setRoleAclFeatures(provisioning, root, {
+        roleId: managerRoleId, organizations: [otherOrgId], features: ['customers.interactions.manage'],
+      })
+      userId = await createUserFixture(provisioning, root, { email, password, organizationId, roles: [viewerRoleId, managerRoleId] })
+      const created = await apiRequest(request, 'POST', TEAM_MEMBERS_PATH, {
+        token: admin, data: { displayName: `Staff ${marker}`, userId, isActive: true },
+      })
+      expect(created.status()).toBe(201)
+      memberId = expectId((await readJsonSafe<{ id?: string }>(created))?.id, 'Expected a staff member in the home organization')
+
+      const homeGrant = { roleId: managerRoleId, organizations: [organizationId], features: ['customers.interactions.manage'] }
+      await withCredentialIsolatedRequest(async (viewer) => {
+        const token = await getAuthToken(viewer, email, password)
+        const denied = await apiRequestWithSelectedOrg(viewer, 'GET', path, { token, selectedOrgId: organizationId })
+        expect(denied.status()).toBe(403)
+        const allOrganizations = () => apiRequestWithSelectedOrg(viewer, 'GET', path, { token, selectedOrgId: '__all__' })
+        const scoped = await allOrganizations()
+        expect(scoped.status()).toBe(200)
+        expect(await readJsonSafe(scoped)).toMatchObject({ items: [], total: 0 })
+
+        await setRoleAclFeatures(provisioning, root, homeGrant)
+        const granted = await allOrganizations()
+        expect(granted.status()).toBe(200)
+        expect(await readJsonSafe(granted)).toMatchObject({ items: [expect.objectContaining({ id: memberId })], total: 1 })
+      })
+    } finally {
+      await deleteStaffEntityIfExists(request, admin, TEAM_MEMBERS_PATH, memberId)
+      await deleteUserIfExists(provisioning, root, userId)
+      await deleteRoleIfExists(provisioning, root, managerRoleId)
+      await deleteRoleIfExists(provisioning, root, viewerRoleId)
+      await deleteOrganizationIfExists(provisioning, root, otherOrgId)
+    }
+  })
 })
