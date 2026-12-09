@@ -4,6 +4,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { SsoConfig } from '../data/entities'
+import { isDomainOwnershipEnforced } from '../lib/domain-ownership'
+import { findEligibleConfigForDomain } from '../lib/domain-proofs'
 import { normalizeDomain } from '../lib/domains'
 
 type SelfEmailChange = {
@@ -43,10 +45,17 @@ async function isDomainClaimedByActiveSsoConfig(
   tenantId: string | null,
   organizationId: string | null,
 ): Promise<boolean> {
+  if (!tenantId && !organizationId) return false
+  if (isDomainOwnershipEnforced()) {
+    const config = await findEligibleConfigForDomain(em, { domain })
+    if (!config) return false
+    return (tenantId !== null && (config.tenantId ?? null) === tenantId)
+      || (organizationId !== null && config.organizationId === organizationId)
+  }
+
   const scopes: FilterQuery<SsoConfig>[] = []
   if (tenantId) scopes.push({ tenantId })
   if (organizationId) scopes.push({ organizationId })
-  if (scopes.length === 0) return false
 
   const configs = await findWithDecryption(
     em,

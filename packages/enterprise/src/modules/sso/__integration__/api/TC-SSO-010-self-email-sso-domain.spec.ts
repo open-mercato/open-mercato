@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import {
   createOrganizationFixture,
   createUserFixture,
@@ -9,6 +9,7 @@ import {
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { activateConfigFixture, addDomainFixture, createSsoConfigFixture } from '../helpers/ssoFixtures'
 
 type RejectionBody = { error?: unknown; issues?: unknown }
 
@@ -30,39 +31,19 @@ async function readOwnEmail(token: string): Promise<unknown> {
   })
 }
 
-async function cleanupSsoConfigs(
-  request: APIRequestContext,
-  adminToken: string,
-  organizationId: string,
-  tenantId: string,
-  configIds: string[],
-): Promise<void> {
-  for (const configId of configIds) {
-    await apiRequest(request, 'POST', `/api/sso/config/${configId}/activate`, {
-      token: adminToken,
-      data: { active: false },
-    }).catch(() => undefined)
-    await apiRequest(request, 'DELETE', `/api/sso/config/${configId}`, { token: adminToken }).catch(() => undefined)
-  }
-  await withClient(async (client) => {
-    await client.query(
-      'delete from sso_configs where organization_id = $1 and tenant_id = $2',
-      [organizationId, tenantId],
-    )
-  })
-}
-
 test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (#12017)', () => {
-  test('rejects a change of the caller’s own email into an active SSO domain and still allows other domains', async ({ request }) => {
+  test('blocks self-service email changes to a verified domain and allows pending and unclaimed domains', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenScope(adminToken)
     expect(tenantId).toBeTruthy()
     const stamp = randomUUID()
     const claimedDomain = `sso-claimed-${stamp}.example`
+    const pendingDomain = `sso-pending-${stamp}.example`
     const password = `Test-${randomUUID()}!`
     const originalEmail = `sso-self-email-${stamp}@example.com`
+    const pendingEmail = `sso-self-email-${stamp}@${pendingDomain}`
     const unclaimedEmail = `sso-self-email-moved-${stamp}@unclaimed-${stamp}.example`
-    const configIds: string[] = []
+    let config: Awaited<ReturnType<typeof createSsoConfigFixture>> | null = null
     let organizationId: string | null = null
     let userId: string | null = null
     try {
@@ -77,32 +58,15 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
         roles: [],
         name: 'SSO self email fixture',
       })
-      const created = await apiRequest(request, 'POST', '/api/sso/config', {
-        token: adminToken,
-        data: {
-          name: `SSO self email ${stamp}`,
-          organizationId,
-          tenantId,
-          protocol: 'oidc',
-          issuer: 'https://idp.example.com',
-          clientId: `self-email-${stamp}`,
-          clientSecret: randomUUID(),
-          allowedDomains: [claimedDomain],
-          jitEnabled: false,
-          autoLinkByEmail: true,
-        },
+      config = await createSsoConfigFixture(request, adminToken, {
+        organizationId,
+        tenantId,
+        issuer: 'https://accounts.google.com',
+        allowedDomains: [claimedDomain],
+        jitEnabled: false,
       })
-      expect(created.status()).toBe(201)
-      const configId = (await readJsonSafe<{ id?: string }>(created))?.id
-      expect(configId).toBeTruthy()
-      configIds.push(configId!)
-      await withClient(async (client) => {
-        const activated = await client.query(
-          'update sso_configs set is_active = true where id = $1 and organization_id = $2 and tenant_id = $3 and deleted_at is null',
-          [configId, organizationId, tenantId],
-        )
-        expect(activated.rowCount).toBe(1)
-      })
+      await activateConfigFixture(request, adminToken, config.configId)
+      await addDomainFixture(request, adminToken, config.configId, pendingDomain)
 
       const userToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, originalEmail, password))
 
@@ -115,15 +79,28 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
       }
       expect(await readOwnEmail(userToken)).toBe(originalEmail)
 
-      const allowed = await changeOwnEmail(userToken, unclaimedEmail, password)
+      const pending = await changeOwnEmail(userToken, pendingEmail, password)
+      expect(pending.status).toBe(200)
+      expect(pending.body?.email).toBe(pendingEmail)
+
+      const updatedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, pendingEmail, password))
+      const allowed = await changeOwnEmail(updatedToken, unclaimedEmail, password)
       expect(allowed.status).toBe(200)
       expect(allowed.body?.email).toBe(unclaimedEmail)
     } finally {
-      if (organizationId) {
-        await cleanupSsoConfigs(request, adminToken, organizationId, tenantId, configIds)
+      try {
+        if (config) {
+          const { configId, cleanup } = config
+          await cleanup()
+          await withClient(async (client) => {
+            await client.query('delete from sso_domain_proofs where sso_config_id = $1', [configId])
+            await client.query('delete from sso_configs where id = $1', [configId])
+          })
+        }
+      } finally {
+        await deleteUserIfExists(request, adminToken, userId)
+        await deleteOrganizationIfExists(request, adminToken, organizationId)
       }
-      await deleteUserIfExists(request, adminToken, userId)
-      await deleteOrganizationIfExists(request, adminToken, organizationId)
     }
   })
 })
