@@ -187,7 +187,7 @@
         <div class="muted">This action permanently removes records, custom fields, files, and search entries. It cannot be undone.</div>
 
         <div class="warn-box">
-          <strong>Irreversible Art. 17 execution:</strong> All delegated writes bypass undo history (<code>skipLog: true</code>) and pre-existing audit snapshots are stripped.
+          <strong>Irreversible Art. 17 execution:</strong> Modules apply irreversible changes and strip earlier audit snapshots.
         </div>
 
         <div class="meta-list">
@@ -215,8 +215,8 @@
           <div>
             <div style="display:flex;align-items:center;gap:8px;">
               <h2 class="panel-title" style="margin:0;">Erasure Certificate</h2>
-              <span class="badge b-ok">Completed · PII-free</span>
-              <span class="badge b-warn">Non-expiring</span>
+              <span class="badge b-ok">Completed · Restricted report</span>
+              <span class="badge b-warn">90-day retention</span>
             </div>
             <div class="muted" style="margin-top:3px;">Run <span class="mono">run_8f2c1a90</span> · Permanent Hard Delete (<code>strict</code>) · 2026-12-08 14:42 UTC</div>
             <div class="mono" style="color: var(--muted); margin-top: 2px;">SHA-256: 7b4e91c0d2a8…3f9a10e2 · Raw lookup identifiers scrubbed</div>
@@ -262,7 +262,7 @@
         </table>
 
         <div class="notice">
-          <strong>Backup restore notice (EDPB CEF 2025):</strong> Keep this PII-free certificate outside the database until pre-erasure backups expire (<code>OM_BACKUP_RETENTION_DAYS</code>, default 35 days). After any database restore, re-run <code>mercato data_exit subject-erase</code> for the listed subject UUIDs.
+          <strong>Backup restore notice (EDPB CEF 2025):</strong> Keep the restricted replay register outside the database until pre-erasure backups expire. After a restore, reapply the relevant requests and verify derived stores before reopening.
         </div>
       </div>
     </div>
