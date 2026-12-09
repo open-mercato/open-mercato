@@ -460,7 +460,7 @@ export default function LoginPage() {
   const formReady = clientReady && !authOverridePending
 
   return (
-    <div className="relative flex flex-1 flex-col items-center p-4">
+    <div className="relative flex flex-1 flex-col items-center p-4" data-auth-login="">
       <LoginBrandPanel />
       <main className="relative my-auto flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-background px-6 py-8 shadow-lg sm:px-8 sm:py-10">
         <div className="flex items-center justify-between gap-3">
