@@ -2,6 +2,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { BackupRun } from '../data/entities'
 import type { ResolvedBackupConfig } from './config'
+import { getBackupTargetTimeoutMs } from './storageTarget'
 
 const MINIMUM_DELETION_TIMEOUT_MS = 10 * 60 * 1000
 const DELETION_TRANSACTION_GRACE_MS = 5000
@@ -21,7 +22,7 @@ export function withBackupRunUpdateLock<T>(
 }
 
 export async function beginBoundedArchiveDeletion(tx: EntityManager, config: ResolvedBackupConfig): Promise<AbortSignal> {
-  const timeoutMs = Math.max(MINIMUM_DELETION_TIMEOUT_MS, config.target?.kind === 's3' ? config.target.timeoutMs ?? 0 : 0)
+  const timeoutMs = Math.max(MINIMUM_DELETION_TIMEOUT_MS, getBackupTargetTimeoutMs(config.target))
   if (typeof tx.execute === 'function') {
     await tx.execute("select set_config('idle_in_transaction_session_timeout', ?, true)", [
       `${timeoutMs + DELETION_TRANSACTION_GRACE_MS}ms`,
