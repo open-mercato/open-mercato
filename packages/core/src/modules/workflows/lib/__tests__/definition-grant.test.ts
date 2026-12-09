@@ -29,6 +29,7 @@ jest.mock('../../../auth/lib/executionPrincipal', () => ({
 
 import type { AwilixContainer } from 'awilix'
 import {
+  authorizeWorkflowDefinitionEdit,
   authorizeWorkflowGrantChange,
   definitionDeclaresGrant,
   findUngrantableFeatures,
@@ -202,5 +203,50 @@ describe('syncWorkflowDefinitionPrincipal', () => {
       expect.anything(),
       expect.objectContaining({ features: [] }),
     )
+  })
+})
+
+describe('authorizeWorkflowDefinitionEdit', () => {
+  const scope = { tenantId: TENANT, organizationId: ORG }
+  const userId = 'editor'
+  const requested = ['catalog.products.manage']
+
+  it('reauthorizes a retained grant before allowing execution changes', async () => {
+    const userHasAllFeatures = jest.fn(async () => false)
+    const result = await authorizeWorkflowDefinitionEdit({ userHasAllFeatures }, {
+      current: { createdBy: 'author', grantedFeatures: requested },
+      requested,
+      executionChanged: true,
+      userId,
+      scope,
+    })
+    expect(result?.body.code).toBe('WORKFLOW_GRANT_FEATURE_REQUIRED')
+    expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['workflows.definitions.grant_features'], scope)
+  })
+
+  it('permits a cosmetic edit without switching a definition’s original execution author', async () => {
+    const userHasAllFeatures = jest.fn(async () => false)
+    const current = { createdBy: 'author', grantedFeatures: null }
+    await expect(authorizeWorkflowDefinitionEdit({ userHasAllFeatures }, {
+      current, requested: [], executionChanged: false, userId, scope,
+    })).resolves.toBeNull()
+    expect(current.createdBy).toBe('author')
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { currentGrant: null, executionChanged: true },
+    { currentGrant: requested, executionChanged: false },
+  ])('prevents an editor from depending on another author’s implicit execution authority ($executionChanged)', async ({
+    currentGrant, executionChanged,
+  }) => {
+    const result = await authorizeWorkflowDefinitionEdit({ userHasAllFeatures: async () => true }, {
+      current: { createdBy: 'author', grantedFeatures: currentGrant },
+      requested: [],
+      executionChanged,
+      userId,
+      scope,
+    })
+    expect(result?.body.code).toBe('WORKFLOW_EXECUTION_AUTHOR_REQUIRED')
   })
 })

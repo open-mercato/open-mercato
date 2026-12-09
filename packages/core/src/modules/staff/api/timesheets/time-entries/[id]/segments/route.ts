@@ -15,6 +15,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../data/entities'
 import { staffTimeEntrySegmentCreateSchema } from '../../../../../data/validators'
+import { assertTimeEntryUnlocked } from '../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../lib/staffMemberResolver'
 import {
   STAFF_TIME_TRACKING_RESOURCE_KINDS,
@@ -133,12 +134,14 @@ export async function POST(req: Request) {
         trx,
         StaffTimeEntry,
         { id: entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
         throw new CrudHttpError(404, { error: translate('staff.timesheets.errors.entryNotFound', 'Time entry not found.') })
       }
+
+      assertTimeEntryUnlocked(lockedEntry, translate)
 
       const segmentData = {
         tenantId: input.tenantId,

@@ -3,9 +3,20 @@ import { createReadStream } from 'node:fs'
 import { chmod, lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import type {
+  BackupStorageDownloadOptions,
+  BackupStorageKind,
+  BackupStorageMode,
+  BackupStorageProbeResult,
+} from '@open-mercato/shared/lib/backups/storage-driver'
 import { atomicStream, contained, privateDirectory } from './engine/artifacts'
 import { manifestSchema, type Manifest } from './engine/schemas'
 import { DEFAULT_BACKUP_S3_TIMEOUT_MS, type BackupDirectoryTargetConfig, type BackupS3TargetConfig, type BackupTargetConfig } from './config'
+import {
+  BUILTIN_DIRECTORY_PROVIDER_ID,
+  BUILTIN_S3_PROVIDER_ID,
+  adaptDriverToBackupArtifactStorage,
+} from './storageHost'
 
 const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024
 const MULTIPART_PART_SIZE_BYTES = 8 * 1024 * 1024
@@ -13,15 +24,29 @@ const MAX_MANIFEST_BYTES = 1024 * 1024
 const MAX_S3_XML_BYTES = 16 * 1024 * 1024
 
 export interface BackupArtifactStorage {
-  readonly kind: 's3' | 'directory'
+  readonly kind: BackupStorageKind
+  readonly mode?: BackupStorageMode
+  readonly providerId?: string
   storagePrefixForBackup(engineBackupId: string): string
+  probe?(operation: 'read' | 'write', signal?: AbortSignal): Promise<BackupStorageProbeResult>
   uploadFile(storagePrefix: string, relativePath: string, localPath: string, signal?: AbortSignal): Promise<void>
   verifyUploadedChunk?(storagePrefix: string, relativePath: string, expected: { sha256: string; cipherBytes: string }, signal?: AbortSignal): Promise<boolean>
   listUploadedPaths(storagePrefix: string, signal?: AbortSignal): Promise<Set<string>>
   readManifest(storagePrefix: string, signal?: AbortSignal): Promise<Manifest | null>
-  downloadArtifact(storagePrefix: string, stagingDir: string, signal?: AbortSignal): Promise<string>
+  downloadFile?(
+    storagePrefix: string,
+    relativePath: string,
+    destPath: string,
+    options?: BackupStorageDownloadOptions,
+  ): Promise<{ bytes: bigint } | null>
+  downloadArtifact(
+    storagePrefix: string,
+    stagingDir: string,
+    signalOrOptions?: AbortSignal | BackupStorageDownloadOptions,
+  ): Promise<string>
   deleteArtifact(storagePrefix: string, signal?: AbortSignal): Promise<void>
   cleanupOrphanedUploads?(storagePrefix: string, signal?: AbortSignal): Promise<void>
+  close?(): Promise<void>
 }
 
 export class BackupStorageError extends Error {
@@ -291,6 +316,8 @@ function ignoreMissingPath<T>(fallback: T, code: string): (error: unknown) => T 
 
 export class S3BackupArtifactStorage implements BackupArtifactStorage {
   readonly kind = 's3' as const
+  readonly mode = 'remote' as const
+  readonly providerId = BUILTIN_S3_PROVIDER_ID
   private readonly fetchImpl: FetchLike
 
   constructor(
@@ -547,30 +574,89 @@ export class S3BackupArtifactStorage implements BackupArtifactStorage {
     return manifestSchema.parse(JSON.parse(text))
   }
 
-  async downloadArtifact(storagePrefix: string, stagingDir: string, signal?: AbortSignal): Promise<string> {
+  async probe(operation: 'read' | 'write', signal?: AbortSignal): Promise<BackupStorageProbeResult> {
     signal = this.operationSignal(signal)
-    await privateDirectory(stagingDir, true)
+    try {
+      const res = await this.request({ method: 'HEAD', key: '', signal })
+      discardBody(res.body)
+      if (res.status === 401) return { ok: false, code: 'auth_failed', detail: 'S3 authentication failed (HTTP 401).' }
+      if (res.status === 403) return { ok: false, code: 'permission_denied', detail: 'S3 access denied (HTTP 403).' }
+      if (!res.ok) return { ok: false, code: 'probe_failed', detail: `S3 HEAD bucket failed (HTTP ${res.status}).` }
+      return { ok: true, detail: `S3 bucket reachable for ${operation}.` }
+    } catch (error) {
+      return { ok: false, code: 'probe_failed', detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  async downloadFile(
+    storagePrefix: string,
+    relativePath: string,
+    destPath: string,
+    options: BackupStorageDownloadOptions = {},
+  ): Promise<{ bytes: bigint } | null> {
+    const signal = this.operationSignal(options.signal)
+    const cleanRel = normalizeRelativePath(relativePath)
     const normalizedPrefix = `${storagePrefix.replace(/\/+$/, '')}/`
+    const res = await this.request({
+      method: 'GET',
+      key: `${normalizedPrefix}${cleanRel}`,
+      signal,
+    })
+    if (res.status === 404) {
+      discardBody(res.body)
+      return null
+    }
+    if (!res.ok) {
+      discardBody(res.body)
+      throw new BackupStorageError('download_failed', `S3 GetObject failed for ${cleanRel} with status ${res.status}`)
+    }
+    if (!res.body) throw new BackupStorageError('download_failed', 'S3 GetObject returned no body')
+    let downloadedBytes = 0n
+    const rawStream = webReadableToByteStream(res.body, signal)
+    const countedStream = (async function* () {
+      for await (const chunk of rawStream) {
+        downloadedBytes += BigInt(chunk.byteLength)
+        if (options.maxDownloadBytes !== undefined && downloadedBytes > options.maxDownloadBytes) {
+          throw new BackupStorageError('staging_limit_exceeded', `Remote download exceeded maxDownloadBytes (${options.maxDownloadBytes.toString()})`)
+        }
+        yield chunk
+      }
+    })()
+    await atomicStream(destPath, countedStream, { signal, reserveBytes: options.reserveBytes ?? 0n })
+    await chmod(destPath, 0o600)
+    return { bytes: downloadedBytes }
+  }
+
+  async downloadArtifact(
+    storagePrefix: string,
+    stagingDir: string,
+    signalOrOptions?: AbortSignal | BackupStorageDownloadOptions,
+  ): Promise<string> {
+    const opts: BackupStorageDownloadOptions = !signalOrOptions
+      ? {}
+      : typeof AbortSignal !== 'undefined' && signalOrOptions instanceof AbortSignal
+        ? { signal: signalOrOptions }
+        : (signalOrOptions as BackupStorageDownloadOptions)
+    const signal = this.operationSignal(opts.signal)
+    await privateDirectory(stagingDir, true)
     const paths = await this.listUploadedPaths(storagePrefix, signal)
     if (paths.size === 0) {
       throw new BackupStorageError('artifact_not_found', 'Backup artifact not found in S3 storage')
     }
+    let totalBytes = 0n
     for (const relPath of paths) {
       const cleanRel = normalizeRelativePath(relPath)
       const destPath = await ensureContainedFilePath(stagingDir, cleanRel)
-      const res = await this.request({
-        method: 'GET',
-        key: `${normalizedPrefix}${cleanRel}`,
-        signal,
-      })
-      if (!res.ok) {
-        discardBody(res.body)
-        throw new BackupStorageError('download_failed', `S3 GetObject failed for ${cleanRel} with status ${res.status}`)
+      const remaining = opts.maxDownloadBytes !== undefined ? opts.maxDownloadBytes - totalBytes : undefined
+      if (remaining !== undefined && remaining < 0n) {
+        throw new BackupStorageError('staging_limit_exceeded', 'Remote download exceeded maxDownloadBytes')
       }
-      if (!res.body) throw new BackupStorageError('download_failed', 'S3 GetObject returned no body')
-      const stream = webReadableToByteStream(res.body, signal)
-      await atomicStream(destPath, stream, { signal, reserveBytes: 0n })
-      await chmod(destPath, 0o600)
+      const downloaded = await this.downloadFile(storagePrefix, cleanRel, destPath, {
+        signal,
+        maxDownloadBytes: remaining,
+        reserveBytes: opts.reserveBytes,
+      })
+      if (downloaded) totalBytes += downloaded.bytes
     }
     return stagingDir
   }
@@ -662,8 +748,19 @@ async function listFilesRecursive(rootDir: string, currentDir = rootDir): Promis
 
 export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
   readonly kind = 'directory' as const
+  readonly mode = 'local' as const
+  readonly providerId = BUILTIN_DIRECTORY_PROVIDER_ID
 
   constructor(private readonly config: BackupDirectoryTargetConfig) {}
+
+  async probe(operation: 'read' | 'write'): Promise<BackupStorageProbeResult> {
+    try {
+      await privateDirectory(this.config.outputDir, operation === 'write')
+      return { ok: true, detail: `Local backup directory reachable for ${operation}.` }
+    } catch (error) {
+      return { ok: false, code: 'probe_failed', detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
 
   storagePrefixForBackup(engineBackupId: string): string {
     return engineBackupId
@@ -716,6 +813,34 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
     return manifestSchema.parse(JSON.parse(raw))
   }
 
+  async downloadFile(
+    storagePrefix: string,
+    relativePath: string,
+    destPath: string,
+    options: BackupStorageDownloadOptions = {},
+  ): Promise<{ bytes: bigint } | null> {
+    const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
+    const cleanRel = normalizeRelativePath(relativePath)
+    let srcPath: string
+    try {
+      srcPath = await contained(artifactRoot, cleanRel)
+      const st = await lstat(srcPath)
+      if (!st.isFile()) return null
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    const info = await stat(srcPath)
+    if (resolve(srcPath) !== resolve(destPath)) {
+      await atomicStream(destPath, createReadStream(srcPath), {
+        signal: options.signal,
+        reserveBytes: options.reserveBytes ?? 0n,
+      })
+      await chmod(destPath, 0o600)
+    }
+    return { bytes: BigInt(info.size) }
+  }
+
   async downloadArtifact(storagePrefix: string): Promise<string> {
     const artifactRoot = await this.resolveArtifactRoot(storagePrefix)
     const info = await lstat(artifactRoot).catch(ignoreMissingPath(null, 'backups.storage_probe_failed'))
@@ -739,10 +864,21 @@ export class DirectoryBackupArtifactStorage implements BackupArtifactStorage {
 }
 
 export function createBackupArtifactStorage(target: BackupTargetConfig, fetchImpl?: FetchLike): BackupArtifactStorage {
-  if (target.kind === 's3') {
+  if ('driver' in target && target.driver) {
+    return adaptDriverToBackupArtifactStorage(target.driver)
+  }
+  if (target.kind === 's3' && 'bucket' in target) {
     return new S3BackupArtifactStorage(target, fetchImpl)
   }
-  return new DirectoryBackupArtifactStorage(target)
+  if (target.kind === 'directory' && 'outputDir' in target) {
+    return new DirectoryBackupArtifactStorage(target)
+  }
+  throw new BackupStorageError('invalid_target', `Unsupported backup storage target kind: ${target.kind}`)
+}
+
+export function isRemoteBackupStorage(storage: Pick<BackupArtifactStorage, 'kind' | 'mode'>): boolean {
+  if (storage.mode) return storage.mode === 'remote'
+  return storage.kind !== 'directory'
 }
 
 export async function listLocalArtifactFiles(directory: string): Promise<string[]> {
