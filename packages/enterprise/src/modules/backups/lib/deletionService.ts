@@ -12,7 +12,7 @@ import { contained, privateDirectory, privateFile } from './engine/artifacts'
 import { acquireBackupLock } from './engine/lock'
 import { reconcileStaleAndFindActiveRun, withBackupSingleFlightLock } from './runService'
 import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
-import { backupTargetFingerprint } from './storageTarget'
+import { backupTargetFingerprint, isRemoteBackupTarget } from './storageTarget'
 import { hasLiveBackupVerification } from './verifyAttempt'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
 
@@ -77,7 +77,7 @@ export async function claimBackupDeletion(
     const claim: BackupDeletionClaim = {
       id: randomUUID(),
       targetFingerprint: fingerprint,
-      workerOwned: Boolean(target?.kind === 's3' && run.engineBackupId),
+      workerOwned: Boolean(isRemoteBackupTarget(target) && run.engineBackupId),
     }
     run.deletionClaim = claim
     await tx.flush()
@@ -111,7 +111,7 @@ async function lockBackupEngineDirectories(...paths: Array<string | null>): Prom
 
 async function lockDirectoryBackupForDeletion(config: ResolvedBackupConfig, run: BackupRun): Promise<(() => Promise<void>) | undefined> {
   const backupId = run.engineBackupId ?? run.storagePrefix
-  if (config.target?.kind !== 'directory' || !backupId || !ENGINE_BACKUP_ID.test(backupId)) return
+  if (config.target?.kind !== 'directory' || !('outputDir' in config.target) || !backupId || !ENGINE_BACKUP_ID.test(backupId)) return
   const root = await existingPrivatePath(config.target.outputDir, privateDirectory)
   if (!root) return
   const partial = await existingPrivatePath(await contained(root, `.${backupId}.partial`), privateDirectory)
@@ -131,7 +131,10 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
     throw new BackupStorageError('delete_failed', 'Backup deletion job was delivered to a different recovery volume')
   }
 
-  const output = config.target.kind === 's3' ? await contained(workspace, 'staging') : config.target.outputDir
+  const isRemote = isRemoteBackupTarget(config.target)
+  const output = isRemote || !('outputDir' in config.target)
+    ? await contained(workspace, 'staging')
+    : config.target.outputDir
   const staging = await existingPrivatePath(output, privateDirectory)
   const identity = await existingPrivatePath(await contained(workspace, `${backupId}.identity`), privateFile)
   const partial = staging
@@ -140,7 +143,7 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
   const sealed = staging
     ? await existingPrivatePath(await contained(staging, backupId), privateDirectory)
     : null
-  const releaseSealed = config.target.kind === 's3' ? await acquireSealedBackupLock(workspace, backupId) : undefined
+  const releaseSealed = isRemote ? await acquireSealedBackupLock(workspace, backupId) : undefined
   let releaseEngine: () => Promise<void>
   try {
     releaseEngine = await lockBackupEngineDirectories(partial, sealed)

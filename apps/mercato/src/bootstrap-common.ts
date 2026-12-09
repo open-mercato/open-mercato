@@ -33,6 +33,7 @@ import { registerGeneratedCodeWorkflows } from '@/.mercato/generated/workflow-re
 import { setQueueProviderManifestLoader } from '@open-mercato/queue/driver-runtime'
 import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/providers'
 import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -43,6 +44,7 @@ registerGeneratedCodeWorkflows()
 setCacheProviderManifestLoader(() => import('@/.mercato/generated/cache-providers.generated'))
 setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.generated'))
 setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
+setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<
