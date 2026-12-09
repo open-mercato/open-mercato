@@ -160,7 +160,7 @@ function normalizeNumberInput(value: unknown): number | null {
   return null
 }
 
-export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
+export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKind; placedAt?: { from?: string; to?: string } }) {
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
@@ -174,7 +174,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'createdAt', desc: true }])
   const [search, setSearch] = useUrlSearchState()
-  const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const [filterValues, setFilterValues] = React.useState<FilterValues>(() => placedAt ? { placedAt } : {})
   const [isLoading, setLoading] = React.useState(false)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -381,6 +381,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
           ? t('sales.documents.list.filters.channelUnassigned', '(No channel)')
           : channelOptions.find((opt) => opt.value === val)?.label ?? val,
     } satisfies FilterDef] : []),
+    ...(kind === 'order' ? [{ id: 'placedAt', label: t('sales.documents.history.fields.placedAt'), type: 'dateRange' } satisfies FilterDef] : []),
     {
       id: 'date',
       label: t('sales.documents.list.filters.date', 'Date'),
@@ -437,7 +438,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       formatValue: (val: string) => tagOptions.find((o) => o.value === val)?.label ?? val,
       formatDescription: (val: string) => tagOptions.find((o) => o.value === val)?.description ?? null,
     },
-  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
+  ], [kind, channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -460,6 +461,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       : []
     if (customerIds.length > 0) {
       params.set('customerId', customerIds[0])
+    }
+    const placedAt = filterValues.placedAt
+    if (placedAt && typeof placedAt === 'object' && !Array.isArray(placedAt)) {
+      if (placedAt.from) params.set('placedAtFrom', placedAt.from)
+      if (placedAt.to) params.set('placedAtTo', placedAt.to)
     }
     const date = filterValues.date
     if (date && typeof date === 'object') {
@@ -846,7 +852,8 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
               ]}
             />
           )}
-          perspective={{
+          extensionTableId={kind === 'order' ? extensionPoints.hosts.ordersTable.tableId : extensionPoints.hosts.quotesTable.tableId}
+          perspective={placedAt ? undefined : {
             tableId: kind === 'order'
               ? extensionPoints.hosts.ordersTable.tableId
               : extensionPoints.hosts.quotesTable.tableId,

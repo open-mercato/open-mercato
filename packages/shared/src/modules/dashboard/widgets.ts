@@ -5,6 +5,9 @@ const logger = createLogger('dashboard').child({ component: 'widgets' })
 
 export type DashboardWidgetSize = 'sm' | 'md' | 'lg' | 'full'
 
+/** Minimum card height step; absent means auto (natural content height). */
+export type DashboardWidgetHeight = 'sm' | 'md' | 'lg'
+
 export type DashboardWidgetAccent = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'brand'
 
 export type DashboardDateRangeCompare = 'previous_period' | 'previous_year' | 'none'
@@ -32,6 +35,30 @@ export type DashboardGlobalDateRange = {
   compare: DashboardDateRangeCompare
 }
 
+export type DashboardWidgetVisualization = 'kpi' | 'line' | 'bar' | 'donut' | 'table' | 'list' | 'text'
+
+export type DashboardWidgetPlacement = 'top' | 'middle' | 'bottom'
+
+/**
+ * Machine-readable purpose of a widget: what it is for, when to use it, when not to, and how it
+ * composes with others. Read by the dashboard composer when it assembles a view from a stated
+ * goal, so the knowledge lives next to the component instead of in a human's head.
+ */
+export type DashboardWidgetIntent = {
+  /** Goals or questions the widget answers, as plain sentences. */
+  answers: string[]
+  whenToUse?: string
+  whenNotToUse?: string
+  /** Widgets that answer a similar question differently; pick one of them, not both. */
+  alternativeTo?: string[]
+  /** Widgets this one is strongest next to. */
+  pairsWith?: string[]
+  /** How many instances one view may hold. */
+  maxPerView?: number
+  /** Vertical band the widget belongs to: glanceable numbers top, detail and lists bottom. */
+  placement?: DashboardWidgetPlacement
+}
+
 export type DashboardWidgetMetadata = {
   id: string
   title: string
@@ -45,8 +72,48 @@ export type DashboardWidgetMetadata = {
   category?: string
   icon?: string
   supportsRefresh?: boolean
+  /** Skip the generic card title/description in view mode; the widget body carries its own identity. */
+  hideCardHeader?: boolean
+  /** Drop the card border/background in view mode; the widget body renders its own surface. */
+  chromelessCard?: boolean
   respectsDashboardDateRange?: boolean
   supportsMultipleInstances?: boolean
+  /** What the widget shows, so pickers can render a matching thumbnail. */
+  visualization?: DashboardWidgetVisualization
+  intent?: DashboardWidgetIntent
+}
+
+export type DashboardDeclaredFilterValue = string | number | boolean
+
+/**
+ * A filter over one declared analytics filter field. The selected set is `values` plus, with
+ * `includeEmpty`, the empty value; `in` keeps rows inside the set and `not_in` rows outside it.
+ */
+export type DashboardDeclaredFilter = {
+  operator: 'in' | 'not_in'
+  values: DashboardDeclaredFilterValue[]
+  includeEmpty?: boolean
+}
+
+/** A block filter names a filter field of the block's entity by its id. */
+export type DashboardBlockFilter = DashboardDeclaredFilter & { filterId: string }
+
+/** A view filter names a dimension: a shared one, or `<entityId>.<filterId>` for a field of one entity. */
+export type DashboardViewFilter = DashboardDeclaredFilter & { dimension: string }
+
+export type DashboardGroupSort = {
+  by: 'value' | 'label'
+  direction: 'asc' | 'desc'
+}
+
+/** How one block narrows and orders its own data, on top of the dashboard date range. */
+export type DashboardBlockQuery = {
+  /** Analytics entity the filters and the date field belong to. */
+  entityType: string
+  filters?: DashboardBlockFilter[]
+  /** Analytics date field the block counts by; absent means the date the block asks for itself. */
+  dateField?: string
+  sort?: DashboardGroupSort
 }
 
 export type DashboardLayoutItem = {
@@ -55,8 +122,10 @@ export type DashboardLayoutItem = {
   order: number
   priority?: number
   size?: DashboardWidgetSize
+  height?: DashboardWidgetHeight
   accent?: DashboardWidgetAccent
   settings?: unknown
+  query?: DashboardBlockQuery
 }
 
 export type DashboardWidgetRenderMode = 'view' | 'settings'
@@ -69,6 +138,8 @@ export type DashboardWidgetRenderContext = {
   userEmail?: string | null
   userLabel?: string | null
   dateRange?: DashboardGlobalDateRange
+  /** True while the dashboard is in customize mode; lets widgets surface configuration hints only there. */
+  editing?: boolean
 }
 
 export type DashboardWidgetComponentProps<TSettings = unknown> = {

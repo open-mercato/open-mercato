@@ -112,7 +112,7 @@ describe('computeInsights', () => {
 
     expect(denied.cached).toBe(false)
     expect(denied.metrics.every((metric) => metric.value === 0)).toBe(true)
-    expect(fetchEmpty).toHaveBeenCalledTimes(4)
+    expect(fetchEmpty).toHaveBeenCalledTimes(8)
   })
 
   test('computes deterministic deltas and nulls the delta when previous value is zero', async () => {
@@ -280,7 +280,7 @@ describe('computeInsights', () => {
     expect(first.cached).toBe(false)
     expect(second.cached).toBe(true)
     expect(second.metrics).toEqual(first.metrics)
-    expect(fetchWidgetData).toHaveBeenCalledTimes(4)
+    expect(fetchWidgetData).toHaveBeenCalledTimes(8)
   })
 
   test('threads the caller locale and translated labels into the digest prompt', async () => {

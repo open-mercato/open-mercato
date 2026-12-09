@@ -1,19 +1,30 @@
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
+import { normalizeBlockQuery } from '@open-mercato/shared/modules/dashboard/blockQuery'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { DashboardLayout } from '@open-mercato/core/modules/dashboards/data/entities'
+import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardLayoutSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboards/lib/publicWidgetModuleId'
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
-import { normalizeLayoutState, serializeLayoutStateForStoredShape } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import { normalizeLayoutState, resolveHomeDefault, serializeLayoutStateForStoredShape, type DashboardLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
+import {
+  CRM_DEFAULT_VIEW_KEY,
+  applyCrmDefaultView,
+  buildCrmDefaultView,
+  canSeeCrmDefaultView,
+  isUntouchedLayout,
+  markCrmDefaultViewConsidered,
+} from '@open-mercato/core/modules/dashboards/lib/defaultViews'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createDashboardReadPresentation } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -114,9 +125,8 @@ export async function GET(req: Request) {
   const hasRegisteredWidgets = widgets.length > 0
 
   let layout = await loadScopeLayout(em, scope)
-  const layoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
+  const layoutState: DashboardLayoutState = layout ? normalizeLayoutState(layout.layoutJson) : { items: [] }
   const allowedIdSet = new Set(allowedIds)
-  let items = layoutState.items
   // Drop widgets the caller may no longer see from saved presets too (reindexed), so a
   // preset can never resurrect a forbidden widget when switched to.
   const presets = layoutState.presets?.map((preset) => ({
@@ -126,24 +136,49 @@ export async function GET(req: Request) {
       .map((item, index) => ({ ...item, order: index, priority: index })),
   }))
   const activePresetId = presets?.some((preset) => preset.id === layoutState.activePresetId) ? layoutState.activePresetId : undefined
+  const homeDefault = resolveHomeDefault(layoutState.homeDefault, presets)
+  let state: DashboardLayoutState = {
+    items: layoutState.items,
+    ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
+    ...(presets ? { presets } : {}),
+    ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
+    ...(layoutState.starterViews ? { starterViews: layoutState.starterViews } : {}),
+  }
   let hasChanged = false
 
+  // The CRM view is offered once per layout, to a caller who can see deals: a new layout starts
+  // with it, a layout the user never changed gets it in front, any other layout is only marked.
+  const viewAccess = { allowedWidgetIds: allowedIdSet, grantedFeatures: effectiveFeatures }
+  const offerCrmView = hasRegisteredWidgets
+    && !auth.isApiKey
+    && !state.starterViews?.includes(CRM_DEFAULT_VIEW_KEY)
+    && canSeeCrmDefaultView(viewAccess)
+  const translate = offerCrmView ? (await resolveTranslations()).translate : null
+  const crmView = translate ? buildCrmDefaultView(viewAccess, translate) : null
+
   if (!layout) {
-    const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
-    items = defaults.map((widget, index) => ({
-      id: randomUUID(),
-      widgetId: widget.metadata.id,
-      order: index,
-      priority: index,
-      size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
-      settings: widget.metadata.defaultSettings ?? undefined,
-    }))
+    if (crmView) {
+      state = applyCrmDefaultView(state, crmView, '')
+    } else {
+      const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
+      state = {
+        items: defaults.map((widget, index) => ({
+          id: randomUUID(),
+          widgetId: widget.metadata.id,
+          order: index,
+          priority: index,
+          size: widget.metadata.defaultSize ?? DEFAULT_SIZE,
+          settings: widget.metadata.defaultSettings ?? undefined,
+        })),
+      }
+    }
     if (hasRegisteredWidgets && !auth.isApiKey) {
       layout = em.create(DashboardLayout, {
         userId: scope.userId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-        layoutJson: items,
+        layoutJson: serializeLayoutStateForStoredShape([], state),
         createdAt: new Date(),
       })
       em.persist(layout)
@@ -152,6 +187,7 @@ export async function GET(req: Request) {
   } else if (hasRegisteredWidgets || auth.isApiKey) {
     const existingLayout = layout
     const originalItems = layoutState.items
+    let items = state.items
     const filtered = items.filter((item) => allowedIds.includes(item.widgetId))
     if (filtered.length !== items.length) {
       hasChanged = true
@@ -161,13 +197,21 @@ export async function GET(req: Request) {
     if (haveLayoutItemsChanged(originalItems, items)) {
       hasChanged = true
     }
+    state = { ...state, items }
+    if (crmView && translate) {
+      const untouched = isUntouchedLayout(state, widgets.map((widget) => ({
+        id: widget.metadata.id,
+        defaultEnabled: !!widget.metadata.defaultEnabled,
+        defaultSize: widget.metadata.defaultSize ?? null,
+        defaultSettings: widget.metadata.defaultSettings ?? null,
+      })))
+      state = untouched
+        ? applyCrmDefaultView(state, crmView, translate('dashboards.defaultViews.previousName', 'My dashboard'))
+        : markCrmDefaultViewConsidered(state)
+      hasChanged = true
+    }
     if (!auth.isApiKey) {
-      existingLayout.layoutJson = serializeLayoutStateForStoredShape(existingLayout.layoutJson, {
-        items,
-        ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-        ...(presets ? { presets } : {}),
-        ...(activePresetId ? { activePresetId } : {}),
-      })
+      existingLayout.layoutJson = serializeLayoutStateForStoredShape(existingLayout.layoutJson, state)
     }
     layout = existingLayout
   }
@@ -193,11 +237,13 @@ export async function GET(req: Request) {
   const userLabel = userName || userEmail || scope.userId
 
   const response = {
+    updatedAt: layout?.updatedAt ? layout.updatedAt.toISOString() : null,
     layout: {
-      items,
-      ...(layoutState.preferences ? { preferences: layoutState.preferences } : {}),
-      ...(presets ? { presets } : {}),
-      ...(activePresetId ? { activePresetId } : {}),
+      items: state.items,
+      ...(state.preferences ? { preferences: state.preferences } : {}),
+      ...(state.presets ? { presets: state.presets } : {}),
+      ...(state.activePresetId ? { activePresetId: state.activePresetId } : {}),
+      ...(state.homeDefault ? { homeDefault: state.homeDefault } : {}),
     },
     allowedWidgetIds: allowedIds,
     canConfigure,
@@ -220,6 +266,7 @@ export async function GET(req: Request) {
       icon: widget.metadata.icon ?? null,
       loaderKey: widget.key,
       supportsRefresh: !!widget.metadata.supportsRefresh,
+      visualization: widget.metadata.visualization ?? null,
     })),
   }
 
@@ -328,8 +375,10 @@ export async function PUT(req: Request) {
       order: index,
       priority: index,
       size: item.size ?? DEFAULT_SIZE,
+      height: item.height,
       accent: item.accent,
       settings: item.settings,
+      query: normalizeBlockQuery(item.query),
     }))
     .filter((item) => allowedSet.has(item.widgetId))
 
@@ -340,7 +389,7 @@ export async function PUT(req: Request) {
 
   const sanitizePresetItems = (rawItems: typeof payloadItems) =>
     rawItems
-      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, accent: item.accent, settings: item.settings }))
+      .map((item, index) => ({ id: item.id, widgetId: item.widgetId, order: index, priority: index, size: item.size ?? DEFAULT_SIZE, height: item.height, accent: item.accent, settings: item.settings, query: normalizeBlockQuery(item.query) }))
       .filter((item) => allowedSet.has(item.widgetId))
 
   let layout = await loadScopeLayout(em, scope)
@@ -358,15 +407,62 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Preset item IDs must be unique' }, { status: 400 })
     }
   }
-  const requestedActivePresetId = parsed.data.activePresetId ?? (parsed.data.presets === undefined ? previousState.activePresetId : undefined)
+  const viewsSent = parsed.data.presets !== undefined
+  const requestedActivePresetId = parsed.data.activePresetId ?? (viewsSent ? undefined : previousState.activePresetId)
   const activePresetId = sanitizedPresets?.some((preset) => preset.id === requestedActivePresetId) ? requestedActivePresetId : undefined
+  const homeDefault = resolveHomeDefault(parsed.data.homeDefault ?? (viewsSent ? undefined : previousState.homeDefault), sanitizedPresets)
 
+  // The whole layout (every saved view) is written at once, so a tab holding an older copy must not
+  // replace edits made elsewhere: the client sends the version it loaded and a mismatch answers 409.
+  try {
+    assertOptimisticLock({
+      resourceKind: RESOURCE_KIND,
+      resourceId: scope.userId,
+      expected: readOptimisticLockExpected(req),
+      current: layout?.updatedAt ?? null,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
+  }
+
+  // The user's personal filter sets of shared views stay as stored when a save sends preferences
+  // without them; an explicit map, also an empty one, replaces them.
+  const keptViewFilters = parsed.data.preferences?.viewFilters === undefined ? previousState.preferences?.viewFilters : undefined
+  const storedPreferences = preferences || keptViewFilters
+    ? { ...(preferences ?? {}), ...(keptViewFilters ? { viewFilters: keptViewFilters } : {}) }
+    : undefined
+  // Which starter views the layout was already offered is server bookkeeping the client never
+  // sends, so every save carries it over.
+  const starterViews = previousState.starterViews
   const storedLayout = {
     items: sanitized,
-    ...(preferences ? { preferences } : {}),
+    ...(storedPreferences ? { preferences: storedPreferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
+    ...(starterViews ? { starterViews } : {}),
   }
+
+  // Shares and hide markers of a view that is being deleted go with it. Read before any change is made
+  // to the layout row, so no query runs between a mutation and the flush.
+  const keptIds = new Set((sanitizedPresets ?? []).map((preset) => preset.id))
+  const removedPresetIds = (previousState.presets ?? []).map((preset) => preset.id).filter((id) => !keptIds.has(id))
+  const orphanShares = removedPresetIds.length > 0
+    ? await findWithDecryption(
+        em,
+        DashboardViewShare,
+        {
+          ownerUserId: scope.userId,
+          presetId: { $in: removedPresetIds },
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        },
+        undefined,
+        { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId ?? null },
+      )
+    : []
+  for (const share of orphanShares) em.remove(share)
 
   if (!layout) {
     layout = em.create(DashboardLayout, {
@@ -375,10 +471,12 @@ export async function PUT(req: Request) {
       organizationId: scope.organizationId,
       layoutJson: storedLayout,
       createdAt: new Date(),
+      updatedAt: new Date(),
     })
     em.persist(layout)
   } else {
     layout.layoutJson = storedLayout
+    layout.updatedAt = new Date()
   }
   await em.flush()
 
@@ -386,9 +484,11 @@ export async function PUT(req: Request) {
 
   return NextResponse.json({
     ok: true,
-    ...(preferences ? { preferences } : {}),
+    updatedAt: layout.updatedAt ? layout.updatedAt.toISOString() : null,
+    ...(storedPreferences ? { preferences: storedPreferences } : {}),
     ...(sanitizedPresets && sanitizedPresets.length > 0 ? { presets: sanitizedPresets } : {}),
     ...(activePresetId ? { activePresetId } : {}),
+    ...(homeDefault ? { homeDefault } : {}),
   })
 }
 
@@ -425,6 +525,7 @@ const layoutPutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid layout payload', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
+    { status: 409, description: 'The layout changed since it was loaded (optimistic lock); reload before saving', schema: dashboardsErrorSchema },
     { status: 503, description: 'Widget registry unavailable — the layout was not saved', schema: dashboardsErrorSchema },
   ],
 }

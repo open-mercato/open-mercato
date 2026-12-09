@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAX_DECLARED_FILTERS } from '../../../lib/declaredFilters'
 import { MAX_WIDGET_GROUPS } from '../../../lib/aggregations'
 
 export const aggregateFunctionSchema = z.enum(['count', 'sum', 'avg', 'min', 'max'])
@@ -115,6 +116,27 @@ const widgetDataFilterSchema = z.discriminatedUnion('operator', [
   }),
 ])
 
+const declaredFilterShape = {
+  operator: setFilterOperatorSchema,
+  values: setFilterValueSchema,
+  includeEmpty: z.boolean().optional(),
+}
+
+export const widgetDataViewFilterSchema = z.object({
+  dimension: z.string().min(1).max(120),
+  ...declaredFilterShape,
+})
+
+export const widgetDataFieldFilterSchema = z.object({
+  filterId: z.string().min(1).max(120),
+  ...declaredFilterShape,
+})
+
+export const widgetDataGroupSortSchema = z.object({
+  by: z.enum(['value', 'label']),
+  direction: z.enum(['asc', 'desc']),
+})
+
 export const widgetDataRequestSchema = z.object({
   entityType: z.string().min(1),
   metric: z.object({
@@ -127,9 +149,12 @@ export const widgetDataRequestSchema = z.object({
       granularity: dateGranularitySchema.optional(),
       limit: z.number().int().min(1).max(MAX_WIDGET_GROUPS).optional(),
       resolveLabels: z.boolean().optional(),
+      sort: widgetDataGroupSortSchema.optional(),
     })
     .optional(),
   filters: z.array(widgetDataFilterSchema).optional(),
+  viewFilters: z.array(widgetDataViewFilterSchema).max(MAX_DECLARED_FILTERS).optional(),
+  fieldFilters: z.array(widgetDataFieldFilterSchema).max(MAX_DECLARED_FILTERS).optional(),
   dateRange: z.union([presetDateRangeSchema, customDateRangeSchema]).optional(),
   comparison: z
     .object({
@@ -160,4 +185,5 @@ export const widgetDataResponseSchema = z.object({
     truncated: z.boolean().optional(),
     currency: z.string().nullable().optional(),
   }),
+  skippedViewFilters: z.array(z.string()).optional(),
 })

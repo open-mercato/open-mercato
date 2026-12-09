@@ -20,6 +20,7 @@ import {
 } from './config'
 import type { WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
 import { createCurrencyFormatters } from '@open-mercato/ui/backend/dashboard/currencyFormatters'
+import { formatGroupValueLabel } from '@open-mercato/core/modules/dashboards/lib/groupValueLabel'
 import { UnlabelledAmountNotice } from '@open-mercato/ui/backend/dashboard/UnlabelledAmountNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -30,11 +31,7 @@ async function fetchPipelineData(
   context: DashboardWidgetComponentProps<PipelineSummarySettings>['context'],
   fetchWidgetData: WidgetDataFetcher,
 ): Promise<WidgetDataResponse> {
-  const request = buildPipelineDataRequest(settings)
-  if (settings.dateRangeMode === 'global' && context.dateRange) {
-    request.dateRange = { field: 'createdAt', from: context.dateRange.from, to: context.dateRange.to }
-  }
-  return fetchWidgetData<WidgetDataResponse>(request)
+  return fetchWidgetData<WidgetDataResponse>(buildPipelineDataRequest(settings, context.dateRange))
 }
 
 function formatStageLabel(stage: unknown, t: (key: string, fallback: string) => string): string {
@@ -43,9 +40,7 @@ function formatStageLabel(stage: unknown, t: (key: string, fallback: string) => 
   if (stageStr === '0' || stageStr === 'null' || stageStr === 'undefined') {
     return t('dashboards.analytics.labels.unknown', 'Unknown')
   }
-  return stageStr
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (l) => l.toUpperCase())
+  return formatGroupValueLabel(stageStr, t, t('dashboards.analytics.labels.unknown', 'Unknown'))
 }
 
 const PipelineSummaryWidget: React.FC<DashboardWidgetComponentProps<PipelineSummarySettings>> = ({

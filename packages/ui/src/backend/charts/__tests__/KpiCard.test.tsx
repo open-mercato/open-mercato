@@ -21,6 +21,26 @@ describe('KpiCard', () => {
     expect(screen.getByRole('img', { name: 'Revenue' })).toBeInTheDocument()
   })
 
+  test('renders a signal badge instead of the delta badge and keeps the delta as text', () => {
+    render(
+      <KpiCard
+        title="Orders"
+        value={42}
+        trend={[1, 2, 3, 4, 5, 6, 7, 8]}
+        delta={{ value: 12, direction: 'up' }}
+        comparisonLabel="vs previous period"
+        signal={{ variant: 'neutral', label: 'Within normal range', band: { lower: 0, upper: 10, centre: 5 }, completeCount: 7, highlightIndexes: [3] }}
+      />,
+    )
+
+    expect(screen.getByText('Within normal range')).toBeInTheDocument()
+    expect(screen.getByText(/\+12% vs previous period/)).toBeInTheDocument()
+    const chart = screen.getByRole('img', { name: 'Orders' })
+    expect(chart.querySelector('[data-slot="sparkline-band"]')).not.toBeNull()
+    expect(chart.querySelector('[data-slot="sparkline-incomplete"]')).not.toBeNull()
+    expect(chart.querySelectorAll('[data-slot="sparkline-highlight"]')).toHaveLength(1)
+  })
+
   it.each([
     'target 8:00 — 6:00 to go',
     'of 40:00',

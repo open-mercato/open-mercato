@@ -20,8 +20,9 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { StepIndicator, type StepIndicatorStep, type StepIndicatorStatus } from '@open-mercato/ui/primitives/step-indicator'
 import { DateRangeSelect } from '@open-mercato/ui/backend/date-range'
 import { WidgetDataBatchProvider } from '@open-mercato/ui/backend/dashboard/widgetData'
+import { VisualizationPicker } from '@open-mercato/ui/backend/charts'
 import CustomMetricWidgetClient from './widget.client'
-import { DEFAULT_SETTINGS, hydrateSettings, type CustomMetricSettings, type CustomMetricVisualization } from './config'
+import { DEFAULT_SETTINGS, hydrateSettings, isScalarVisualization, type CustomMetricSettings, type CustomMetricVisualization } from './config'
 import {
   DEFAULT_DATE_RANGE_PRESET,
   GRANULARITY_OPTIONS,
@@ -59,6 +60,7 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
   const [step, setStep] = React.useState(0)
   const [draft, setDraft] = React.useState<CustomMetricSettings>(() => hydrateSettings(initialSettings))
   const [previewDraft, setPreviewDraft] = React.useState<CustomMetricSettings>(draft)
+  const [hoveredVisualization, setHoveredVisualization] = React.useState<CustomMetricVisualization | null>(null)
 
   const isEdit = React.useMemo(() => hydrateSettings(initialSettings).entityType != null, [initialSettings])
 
@@ -77,6 +79,13 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
     return () => clearTimeout(handle)
   }, [draft])
 
+  const previewSettings = React.useMemo(
+    () => hoveredVisualization && hoveredVisualization !== previewDraft.visualization
+      ? normalizeSettings({ ...previewDraft, visualization: hoveredVisualization }, catalog)
+      : previewDraft,
+    [catalog, hoveredVisualization, previewDraft],
+  )
+
   const updateDraft = React.useCallback((next: CustomMetricSettings) => {
     setDraft(normalizeSettings(next, catalog))
   }, [catalog])
@@ -94,12 +103,9 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
     setAiError(null)
     try {
       const result = await generateCustomMetricConfig(prompt)
-      if (!result.aiAvailable) {
-        setAiUnavailable(true)
-        return
-      }
       if (!result.config) {
-        setAiError(t('dashboards.widgets.customMetric.ai.noResult'))
+        if (!result.aiAvailable) setAiUnavailable(true)
+        else setAiError(t('dashboards.widgets.customMetric.ai.noResult'))
         return
       }
       updateDraft(hydrateSettings({ ...DEFAULT_SETTINGS, ...result.config }))
@@ -143,6 +149,11 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
   const hasTimestampGroup = groupFields(entity, 'line').length > 0
   const hasBarGroup = groupFields(entity, 'bar').length > 0
   const hasCategoricalGroup = groupFields(entity, 'donut').length > 0
+  const recommendedVisualization: CustomMetricVisualization = selectedGroup?.kind === 'timestamp'
+    ? 'line'
+    : selectedGroup
+      ? 'bar'
+      : hasTimestampGroup ? 'line' : 'kpi'
   const noSources = !catalogLoading && catalog.length === 0
   const nextDisabled = step === 0 && !draft.entityType
 
@@ -186,14 +197,42 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
   const visualizeStep = (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">{t('dashboards.widgets.customMetric.wizard.visualizeHint')}</p>
-      <div className="space-y-1.5">
-        <Label htmlFor="wizard-visualization" className={labelClass}>{t('dashboards.widgets.customMetric.settings.visualization')}</Label>
-        <Select value={draft.visualization} onValueChange={(value) => updateDraft({ ...draft, visualization: value as CustomMetricVisualization })}>
-          <SelectTrigger id="wizard-visualization" size="sm"><SelectValue /></SelectTrigger>
-          <SelectContent>{VISUALIZATIONS.map((visualization) => <SelectItem key={visualization} value={visualization} disabled={(visualization === 'line' && !hasTimestampGroup) || (visualization === 'bar' && !hasBarGroup) || ((visualization === 'donut' || visualization === 'table') && !hasCategoricalGroup)}>{t(`dashboards.widgets.customMetric.settings.visualization.${visualization}`)}</SelectItem>)}</SelectContent>
-        </Select>
-      </div>
-      {draft.visualization !== 'kpi' ? (
+      <VisualizationPicker
+        aria-label={t('dashboards.widgets.customMetric.settings.visualization')}
+        recommendedLabel={t('dashboards.widgets.customMetric.wizard.recommended', 'Recommended')}
+        value={draft.visualization}
+        onValueChange={(value) => { setHoveredVisualization(null); updateDraft({ ...draft, visualization: value }) }}
+        onPreviewChange={setHoveredVisualization}
+        options={VISUALIZATIONS.map((visualization) => ({
+          value: visualization,
+          label: t(`dashboards.widgets.customMetric.settings.visualization.${visualization}`),
+          recommended: visualization === recommendedVisualization,
+          disabledReason: visualization === 'line' && !hasTimestampGroup
+            ? t('dashboards.widgets.customMetric.wizard.needsDate', 'Needs a date field to group by')
+            : visualization === 'bar' && !hasBarGroup
+              ? t('dashboards.widgets.customMetric.wizard.needsGroup', 'Needs a field to group by')
+              : !isScalarVisualization(visualization) && visualization !== 'line' && visualization !== 'bar' && !hasCategoricalGroup
+                ? t('dashboards.widgets.customMetric.wizard.needsCategory', 'Needs a category field to group by')
+                : null,
+        }))}
+      />
+      {draft.visualization === 'target' ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="wizard-target" className={labelClass}>{t('dashboards.widgets.customMetric.settings.target')}</Label>
+          <Input
+            id="wizard-target"
+            type="number"
+            min={0}
+            className="w-40"
+            value={draft.target ?? ''}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              updateDraft({ ...draft, target: Number.isFinite(next) && next > 0 ? next : null })
+            }}
+          />
+        </div>
+      ) : null}
+      {!isScalarVisualization(draft.visualization) ? (
         <div className="space-y-1.5">
           <Label htmlFor="wizard-group-by" className={labelClass}>{t('dashboards.widgets.customMetric.settings.groupBy')}</Label>
           <Select value={draft.groupByField ?? undefined} disabled={!currentGroupFields.length} onValueChange={(value) => { if (!value) return; updateDraft({ ...draft, groupByField: value }) }}>
@@ -307,7 +346,7 @@ const CustomMetricSetupWizard: React.FC<DashboardWidgetSetupProps<CustomMetricSe
             <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">{t('dashboards.widgets.customMetric.wizard.previewTitle')}</p>
             <div className="min-h-48 rounded-xl border border-border bg-card p-4">
               <WidgetDataBatchProvider>
-                <CustomMetricWidgetClient mode="view" layout={PREVIEW_LAYOUT} settings={previewDraft} context={context} onSettingsChange={noop} refreshToken={0} />
+                <CustomMetricWidgetClient mode="view" layout={PREVIEW_LAYOUT} settings={previewSettings} context={context} onSettingsChange={noop} refreshToken={0} />
               </WidgetDataBatchProvider>
             </div>
           </div>

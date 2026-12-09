@@ -85,7 +85,7 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
       resourceKind: RESOURCE_KIND,
       resourceId: layoutItemId,
       operation: 'update',
-      mutationPayload: { id: layoutItemId, size: parsed.data.size, accent: parsed.data.accent, settings: parsed.data.settings },
+      mutationPayload: { id: layoutItemId, size: parsed.data.size, height: parsed.data.height, accent: parsed.data.accent, settings: parsed.data.settings },
     },
   })
   if (!guardResult.ok) {
@@ -121,6 +121,7 @@ export async function PATCH(req: Request, ctx: { params?: { itemId?: string } })
   items[idx] = {
     ...current,
     size: parsed.data.size ?? current.size ?? DEFAULT_SIZE,
+    height: parsed.data.height ?? current.height,
     accent: parsed.data.accent ?? current.accent,
     settings: parsed.data.settings ?? current.settings,
   }

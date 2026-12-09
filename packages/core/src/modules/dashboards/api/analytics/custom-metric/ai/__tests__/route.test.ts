@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { customMetricAiConfigSchema, sanitizeAiConfig } from '../route'
+import { buildHeuristicConfig, customMetricAiConfigSchema, sanitizeAiConfig } from '../route'
 import type { AnalyticsCatalogResponse } from '../../../catalog/route'
 
 const catalog: AnalyticsCatalogResponse = {
@@ -109,5 +109,15 @@ describe('custom metric AI route helpers', () => {
   test('schema rejects an out-of-range limit and an unknown visualization', () => {
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, limit: 99 }).success).toBe(false)
     expect(customMetricAiConfigSchema.safeParse({ ...baseConfig, visualization: 'pie' }).success).toBe(false)
+  })
+
+  test('falls back to a keyword configuration: orders per day becomes a daily bar of order counts', () => {
+    const result = buildHeuristicConfig('orders per day', catalog)
+    expect(result).toMatchObject({ entityType: 'sales:orders', aggregate: 'count', metricField: 'id', groupByField: 'placedAt', granularity: 'day', visualization: 'bar', title: 'Orders per day' })
+  })
+
+  test('keyword fallback sums revenue and groups by a named categorical field', () => {
+    expect(buildHeuristicConfig('przychód wg statusu', catalog)).toMatchObject({ aggregate: 'sum', metricField: 'grandTotalGrossAmount', groupByField: 'status', visualization: 'donut', granularity: null })
+    expect(buildHeuristicConfig('average order value', catalog)).toMatchObject({ aggregate: 'avg', metricField: 'grandTotalGrossAmount', visualization: 'kpi' })
   })
 })

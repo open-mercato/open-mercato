@@ -144,6 +144,21 @@ export function buildKpiSeriesRequest(key: KpiKey, range: KpiRangeInput): Widget
   }
 }
 
+/** The KPI's measure split by one field of its entity (status, channel, customer), largest groups first. */
+export function buildKpiBreakdownRequest(key: KpiKey, range: KpiRangeInput, field: string, limit = 8): WidgetDataRequest {
+  const definition = KPI_DEFINITIONS[key]
+  return {
+    entityType: definition.entityType,
+    metric: definition.metric,
+    groupBy: { field, limit, resolveLabels: true },
+    dateRange: {
+      field: definition.dateField,
+      from: range.from,
+      to: range.to,
+    },
+  }
+}
+
 export function buildKpiPresetSeriesRequest(key: KpiKey, preset: DateRangePreset): WidgetDataRequest {
   const definition = KPI_DEFINITIONS[key]
   return {
@@ -184,6 +199,17 @@ export function buildKpiWidgetRequests(
     compare: input.compare,
     usesDashboardDateRange: false,
   }
+}
+
+export type KpiDelta = { value: number; direction: 'up' | 'down' | 'unchanged' }
+
+// A zero-valued comparison period has no meaningful percentage baseline
+// (calculatePercentageChange pins it to 100), so treat it as "no comparison"
+// instead of rendering a misleading +100% badge.
+export function resolveKpiDelta(comparison: WidgetDataResponse['comparison']): KpiDelta | undefined {
+  if (!comparison) return undefined
+  if (comparison.value === 0) return undefined
+  return { value: comparison.change, direction: comparison.direction }
 }
 
 export function mapKpiSeriesToTrend(response: WidgetDataResponse): number[] {

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Receipt } from 'lucide-react'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -20,13 +21,19 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { DEFAULT_SETTINGS, hydrateSettings, type AovKpiSettings } from './config'
-import type { WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import type { WidgetDataRequest, WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import { formatShortDate } from '@open-mercato/core/modules/dashboards/lib/formatters'
 import { createCurrencyFormatters } from '@open-mercato/ui/backend/dashboard/currencyFormatters'
 import { UnlabelledAmountNotice } from '@open-mercato/ui/backend/dashboard/UnlabelledAmountNotice'
-import { buildKpiWidgetRequests, mapKpiSeriesToTrend } from '@open-mercato/core/modules/dashboards/lib/kpiRequests'
+import { buildKpiWidgetRequests, mapKpiSeriesToTrend, resolveKpiDelta } from '@open-mercato/core/modules/dashboards/lib/kpiRequests'
+import { resolveKpiSignal, type KpiSignalMode } from '@open-mercato/core/modules/dashboards/lib/kpiSignal'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { ArrowUpRight } from 'lucide-react'
+import { KpiExplorerTrigger } from '@open-mercato/core/modules/dashboards/widgets/dashboard/brief/KpiExplorerTrigger'
 
 const logger = createLogger('dashboards').child({ component: 'aov-kpi' })
+
+type SeriesSource = { response: WidgetDataResponse; request: WidgetDataRequest }
 
 function getWidgetCompare(settings: AovKpiSettings): DashboardDateRangeCompare {
   return settings.showComparison ? 'previous_period' : 'none'
@@ -51,7 +58,7 @@ async function fetchAovData(
   settings: AovKpiSettings,
   context: DashboardWidgetComponentProps<AovKpiSettings>['context'],
   fetchWidgetData: WidgetDataFetcher,
-): Promise<{ data: WidgetDataResponse; trend?: number[]; compare: DashboardDateRangeCompare; usesDashboardDateRange: boolean }> {
+): Promise<{ data: WidgetDataResponse; series?: SeriesSource; compare: DashboardDateRangeCompare; usesDashboardDateRange: boolean }> {
   const requests = buildKpiWidgetRequests('aov', {
     dateRangeMode: settings.dateRangeMode,
     dateRange: settings.dateRange,
@@ -59,16 +66,16 @@ async function fetchAovData(
     dashboardDateRange: context.dateRange,
   })
   const seriesPromise = fetchWidgetData<WidgetDataResponse>(requests.seriesRequest)
-    .then(mapKpiSeriesToTrend)
+    .then((response): SeriesSource => ({ response, request: requests.seriesRequest }))
     .catch((err) => {
       logger.error('Failed to load AOV KPI sparkline data', { err })
       return undefined
     })
-  const [data, trend] = await Promise.all([
+  const [data, series] = await Promise.all([
     fetchWidgetData<WidgetDataResponse>(requests.valueRequest),
     seriesPromise,
   ])
-  return { data, trend, compare: requests.compare, usesDashboardDateRange: requests.usesDashboardDateRange }
+  return { data, series, compare: requests.compare, usesDashboardDateRange: requests.usesDashboardDateRange }
 }
 
 const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
@@ -84,12 +91,19 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [value, setValue] = React.useState<number | null>(null)
   const [delta, setDelta] = React.useState<KpiTrend | undefined>(undefined)
-  const [sparkline, setSparkline] = React.useState<number[] | undefined>(undefined)
+  const [series, setSeries] = React.useState<SeriesSource | undefined>(undefined)
   const [comparisonLabel, setComparisonLabel] = React.useState<string | undefined>(undefined)
   const [currency, setCurrency] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const money = React.useMemo(() => createCurrencyFormatters(currency, '--', locale), [currency, locale])
+  const resolvedSignal = React.useMemo(
+    () => hydrated.signalMode === 'xmr' && series
+      ? resolveKpiSignal(series.response, series.request, { fillMissing: false, t, formatValue: money.formatWithDecimals })
+      : undefined,
+    [hydrated.signalMode, series, t, money.formatWithDecimals],
+  )
+  const sparkline = resolvedSignal?.values ?? (series ? mapKpiSeriesToTrend(series.response) : undefined)
 
   const fetchWidgetData = useWidgetData()
   const showDateRangeControls = hydrated.dateRangeMode === 'custom' || !context.dateRange
@@ -98,19 +112,19 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
     setLoading(true)
     setError(null)
     try {
-      const { data, trend, compare, usesDashboardDateRange } = await fetchAovData(hydrated, context, fetchWidgetData)
+      const { data, series: nextSeries, compare, usesDashboardDateRange } = await fetchAovData(hydrated, context, fetchWidgetData)
       setValue(data.value)
-      setSparkline(trend)
-      setComparisonLabel(getComparisonLabel(compare, hydrated, usesDashboardDateRange, t))
       setCurrency(data.metadata?.currency ?? null)
-      if (data.comparison) {
-        setDelta({
-          value: data.comparison.change,
-          direction: data.comparison.direction,
-        })
-      } else {
-        setDelta(undefined)
-      }
+      setSeries(nextSeries)
+      const resolvedDelta = resolveKpiDelta(data.comparison)
+      setDelta(resolvedDelta)
+      setComparisonLabel(
+        resolvedDelta
+          ? getComparisonLabel(compare, hydrated, usesDashboardDateRange, t)
+          : compare === 'none'
+            ? undefined
+            : t('dashboards.analytics.comparison.noComparison', 'No comparison'),
+      )
     } catch (err) {
       logger.error('Failed to load AOV KPI data', { err })
       setError(t('dashboards.analytics.widgets.aovKpi.error', 'Failed to load data'))
@@ -158,27 +172,53 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
           onCheckedChange={(checked) => onSettingsChange({ ...hydrated, showComparison: checked === true })}
           label={t('dashboards.analytics.settings.showComparison', 'Show comparison')}
         />
+        <div className="space-y-1.5">
+          <label htmlFor="aov-kpi-signal-mode" className="text-xs font-semibold uppercase text-muted-foreground">
+            {t('dashboards.analytics.settings.signalMode', 'Change indicator')}
+          </label>
+          <Select
+            value={hydrated.signalMode}
+            onValueChange={(signalMode) => onSettingsChange({ ...hydrated, signalMode: signalMode as KpiSignalMode })}
+          >
+            <SelectTrigger id="aov-kpi-signal-mode" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="xmr">{t('dashboards.analytics.settings.signalMode.xmr', 'Signal or noise (typical range)')}</SelectItem>
+              <SelectItem value="delta">{t('dashboards.analytics.settings.signalMode.delta', 'Percent change vs previous period')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     )
   }
 
   return (
-    <KpiCard
-      value={value}
-      trend={sparkline}
-      delta={delta}
-      comparisonLabel={comparisonLabel}
-      loading={loading}
-      error={error}
-      formatValue={money.formatWithDecimals}
-      footer={<UnlabelledAmountNotice currency={currency} loading={loading} error={error} />}
-      headerAction={showDateRangeControls ? (
-        <InlineDateRangeSelect
-          value={hydrated.dateRange}
-          onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
-        />
-      ) : null}
-    />
+    <KpiExplorerTrigger metricKey="aov" title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')} context={context} dateRangeMode={hydrated.dateRangeMode ?? 'global'} preset={hydrated.dateRange} disabled={loading || !!error}>
+      <KpiCard appearance="minimal"
+        axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
+        title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')}
+        icon={<Receipt className="size-5" />}
+        accent="var(--chart-1)"
+        value={value}
+        trend={sparkline}
+        signal={resolvedSignal?.signal}
+        delta={delta}
+        comparisonLabel={comparisonLabel}
+        loading={loading}
+        error={error}
+        formatValue={money.formatWithDecimals}
+        footer={<UnlabelledAmountNotice currency={currency} loading={loading} error={error} />}
+        headerAction={showDateRangeControls ? (
+          <span className="relative z-10">
+          <InlineDateRangeSelect
+            value={hydrated.dateRange}
+            onChange={(dateRange) => onSettingsChange({ ...hydrated, dateRange })}
+          />
+          </span>
+        ) : context.editing ? null : <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+      />
+    </KpiExplorerTrigger>
   )
 }
 

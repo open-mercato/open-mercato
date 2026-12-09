@@ -6,7 +6,17 @@ import {
   isValidGranularity,
 } from '../../../lib/aggregations'
 
-export type CustomMetricVisualization = 'kpi' | 'line' | 'bar' | 'donut' | 'table'
+export type CustomMetricVisualization = 'kpi' | 'line' | 'bar' | 'donut' | 'table' | 'breakdown' | 'leader' | 'funnel' | 'statusStrip' | 'target'
+
+/** Forms that show one number (no grouping): a KPI tile and a number against a target. */
+export function isScalarVisualization(visualization: CustomMetricVisualization): boolean {
+  return visualization === 'kpi' || visualization === 'target'
+}
+
+/** Forms drawn by the shared dashboard blocks, which load their own data. */
+export function isBlockVisualization(visualization: CustomMetricVisualization): boolean {
+  return visualization === 'breakdown' || visualization === 'leader' || visualization === 'funnel' || visualization === 'statusStrip' || visualization === 'target'
+}
 export type CustomMetricDateRangeMode = 'global' | 'custom'
 
 export type CustomMetricSettings = {
@@ -20,6 +30,8 @@ export type CustomMetricSettings = {
   title: string
   dateRangeMode: CustomMetricDateRangeMode
   dateRangePreset: DateRangePreset | null
+  /** Goal for the `target` form, in the metric's own unit; `null` until the user sets one. */
+  target?: number | null
 }
 
 export const DEFAULT_SETTINGS: CustomMetricSettings = {
@@ -33,9 +45,10 @@ export const DEFAULT_SETTINGS: CustomMetricSettings = {
   title: '',
   dateRangeMode: 'global',
   dateRangePreset: null,
+  target: null,
 }
 
-const VISUALIZATIONS: readonly CustomMetricVisualization[] = ['kpi', 'line', 'bar', 'donut', 'table']
+const VISUALIZATIONS: readonly CustomMetricVisualization[] = ['kpi', 'line', 'bar', 'donut', 'table', 'breakdown', 'leader', 'funnel', 'statusStrip', 'target']
 
 function cleanOptionalString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -66,5 +79,6 @@ export function hydrateSettings(raw: unknown): CustomMetricSettings {
     title: typeof obj.title === 'string' ? obj.title : DEFAULT_SETTINGS.title,
     dateRangeMode: obj.dateRangeMode === 'custom' ? 'custom' : DEFAULT_SETTINGS.dateRangeMode,
     dateRangePreset: isValidDateRangePreset(obj.dateRangePreset) ? obj.dateRangePreset : null,
+    target: typeof obj.target === 'number' && Number.isFinite(obj.target) && obj.target > 0 ? obj.target : null,
   }
 }

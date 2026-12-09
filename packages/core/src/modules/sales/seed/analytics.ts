@@ -14,6 +14,7 @@ const ORDER_STATUSES = ['draft', 'pending', 'confirmed', 'processing', 'shipped'
 const FULFILLMENT_STATUSES = ['pending', 'in_fulfillment', 'partially_fulfilled', 'fulfilled'] as const
 const PAYMENT_STATUSES = ['unpaid', 'partial', 'paid', 'refunded'] as const
 const DEAL_PIPELINE_STAGES = ['lead', 'qualified', 'proposal', 'negotiation', 'closed_won', 'closed_lost'] as const
+const UNOWNED_DEAL_INTERVAL = 6
 const COUNTRIES = ['US', 'GB', 'DE', 'FR', 'CA', 'AU', 'NL', 'ES', 'IT', 'PL'] as const
 const REGIONS_BY_COUNTRY: Record<string, string[]> = {
   US: ['California', 'New York', 'Texas', 'Florida', 'Illinois', 'Washington', 'Massachusetts'],
@@ -114,6 +115,7 @@ export async function seedSalesAnalyticsData(
   const { resolve } = await createRequestContainer()
   const customerFixtures = resolve<typeof customerAnalyticsFixtures>('customerAnalyticsFixtures')
   const catalogFixtures = resolve<typeof catalogAnalyticsFixtures>('catalogAnalyticsFixtures')
+  const dealOwnerIds = await customerFixtures.loadOwnerIds(em, scope)
   const customers: Array<ReturnType<typeof customerFixtures.createCompany>> = []
   const products: Array<ReturnType<typeof catalogFixtures.createProduct>> = []
 
@@ -313,6 +315,10 @@ export async function seedSalesAnalyticsData(
       pipelineStage,
       valueAmount: toAmount(randomFloat(5000, 500000)),
       probability: probabilityByStage[pipelineStage],
+      closureOutcome: pipelineStage === 'closed_won' ? 'won' : pipelineStage === 'closed_lost' ? 'lost' : null,
+      ownerUserId: dealIndex % UNOWNED_DEAL_INTERVAL === UNOWNED_DEAL_INTERVAL - 1
+        ? null
+        : dealOwnerIds[dealIndex % Math.max(dealOwnerIds.length, 1)] ?? null,
       expectedCloseAt: daysAgo(randomInt(-60, 90)),
       source: randomElement(['inbound', 'outbound', 'referral', 'partner']),
       createdAt: dealCreatedAt,

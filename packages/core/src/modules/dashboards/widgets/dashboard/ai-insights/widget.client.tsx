@@ -1,13 +1,15 @@
 "use client"
 
 import * as React from 'react'
+import { Banknote, Receipt, ShoppingCart, Sparkles, Users } from 'lucide-react'
 import { format } from 'date-fns/format'
 import type { DashboardDateRangeCompare, DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
-import { DeltaBadge } from '@open-mercato/ui/backend/charts'
+import { MetricDelta } from '@open-mercato/ui/backend/charts'
+import { formatDayRange } from '../brief/PeriodSummary'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   DateRangeSelect,
@@ -22,8 +24,12 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type AiInsightsSettings } from './config'
-import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
+import { formatCurrency, formatCurrencyCompact, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import type { InsightMetric, InsightsResult } from '../../../lib/insights'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
+import { Tag } from '@open-mercato/ui/primitives/tag'
+import { InsightFindings } from './InsightFindings'
 
 const logger = createLogger('dashboards').child({ component: 'ai-insights-widget' })
 
@@ -40,6 +46,14 @@ const METRIC_FALLBACKS: Record<InsightMetric['key'], string> = {
   orders: 'Orders',
   aov: 'Average order value',
   new_customers: 'New customers',
+}
+
+
+const METRIC_ICONS: Record<InsightMetric['key'], typeof Banknote> = {
+  revenue: Banknote,
+  orders: ShoppingCart,
+  aov: Receipt,
+  new_customers: Users,
 }
 
 function toIsoDate(date: Date): string {
@@ -69,22 +83,16 @@ function resolveActiveRange(
   return resolvePresetRange((settings.dateRangePreset as DateRangePreset | null) ?? FALLBACK_PRESET)
 }
 
-function formatMetricValue(metric: InsightMetric, value: number): string {
-  if (metric.key === 'revenue') return formatCurrency(value)
-  if (metric.key === 'aov') return formatCurrencyWithDecimals(value)
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
+function formatMetricValue(metric: InsightMetric, value: number, locale?: string): string {
+  if (metric.key === 'revenue') return formatCurrency(value, { locale, currency: metric.currency })
+  if (metric.key === 'aov') return formatCurrencyWithDecimals(value, { locale, currency: metric.currency })
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value)
 }
 
-function deltaDirection(deltaPct: number): 'up' | 'down' | 'unchanged' {
-  if (deltaPct > 0) return 'up'
-  if (deltaPct < 0) return 'down'
-  return 'unchanged'
-}
-
-function formatGeneratedAt(value: string): string {
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) return value
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+// The hero strip trades precision for fit; the exact value lives in the title.
+function formatMetricValueCompact(metric: InsightMetric, value: number, locale?: string): string {
+  if (metric.key === 'revenue' || metric.key === 'aov') return formatCurrencyCompact(value, { locale, currency: metric.currency })
+  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(value)
 }
 
 async function fetchInsights(range: ActiveRange): Promise<InsightsResult> {
@@ -124,6 +132,7 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
   onRefreshStateChange,
 }) => {
   const t = useT()
+  const locale = useLocale()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const activeRange = React.useMemo(() => resolveActiveRange(hydrated, context), [hydrated, context])
   const [data, setData] = React.useState<InsightsResult | null>(null)
@@ -205,72 +214,76 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
 
   if (!data || data.metrics.length === 0) {
     return (
-      <p className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
-        {t('dashboards.widgets.aiInsights.empty', 'No insights are available for this range.')}
-      </p>
+      <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-search" className="size-24" />} title={t('dashboards.widgets.aiInsights.empty', 'No insights are available for this range.')} />
     )
   }
 
+  const findings = data.findings ?? []
+  const comparisonLabel = activeRange.compare === 'previous_year'
+    ? t('dashboards.analytics.comparison.vsLastYear')
+    : activeRange.compare === 'none' ? t('dashboards.analytics.comparison.noComparison') : t('dashboards.analytics.comparison.vsPreviousPeriod')
   return (
-    <div className="space-y-4">
-      <div className="space-y-2">
-        {data.metrics.map((metric) => (
-          <div key={metric.key} className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-foreground">
-                {t(metric.label, METRIC_FALLBACKS[metric.key])}
-              </p>
-              {metric.previousValue !== null ? (
-                <p className="text-xs text-muted-foreground">
-                  {t('dashboards.widgets.aiInsights.previousValue', 'Previous: {value}', {
-                    value: formatMetricValue(metric, metric.previousValue),
-                  })}
-                </p>
-              ) : null}
-            </div>
-            <div className="flex flex-col items-end gap-1">
-              <span className="text-sm font-semibold text-foreground">{formatMetricValue(metric, metric.value)}</span>
-              {metric.deltaPct !== null ? (
-                <DeltaBadge
-                  direction={deltaDirection(metric.deltaPct)}
-                  value={metric.deltaPct * 100}
-                  title={t('dashboards.widgets.aiInsights.deltaTitle', 'Compared with the selected window')}
-                />
-              ) : (
-                <span className="text-xs text-muted-foreground">
-                  {t('dashboards.widgets.aiInsights.noComparison', 'No comparison')}
+    <div className="@container space-y-6">
+      <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2 @3xl:grid-cols-4">
+        {data.metrics.map((metric) => {
+          const MetricIcon = METRIC_ICONS[metric.key] ?? Sparkles
+          const label = t(metric.label, METRIC_FALLBACKS[metric.key])
+          const exactValue = formatMetricValue(metric, metric.value, locale)
+          const valueTitle = metric.previousValue !== null
+            ? `${exactValue}, ${t('dashboards.widgets.aiInsights.previousValue', 'Previous: {value}', {
+                value: formatMetricValue(metric, metric.previousValue, locale),
+              })}`
+            : exactValue
+          return (
+            <div key={metric.key} className="flex min-w-0 flex-col gap-4 rounded-xl bg-muted/40 p-4">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-card text-muted-foreground" aria-hidden="true">
+                  <MetricIcon className="size-4" />
                 </span>
-              )}
+                <p className="min-w-0 truncate text-base leading-tight text-muted-foreground" title={label}>{label}</p>
+              </div>
+              <div className="space-y-2">
+                <p className="truncate text-2xl tabular-nums tracking-tight text-foreground @3xl:text-3xl" title={valueTitle}>
+                  {formatMetricValueCompact(metric, metric.value, locale)}
+                </p>
+                <MetricDelta className="min-h-5" deltaPct={metric.deltaPct} label={metric.deltaPct !== null ? comparisonLabel : null} locale={locale} />
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
 
+      {findings.length > 0 ? (
+        <div className="space-y-3">
+          <h3 className="text-base text-foreground">{t('dashboards.widgets.aiInsights.findings.title', 'What changed')}</h3>
+          <InsightFindings
+            findings={findings}
+            metricLabel={(key) => {
+              const metric = data.metrics.find((entry) => entry.key === key)
+              return metric ? t(metric.label, METRIC_FALLBACKS[key]) : METRIC_FALLBACKS[key]
+            }}
+            rangeLabel={formatDayRange(activeRange.from, activeRange.to, locale)}
+          />
+        </div>
+      ) : null}
+
       {data.digest ? (
-        <div className="space-y-2">
-          <div>
-            <p className="text-overline font-semibold uppercase tracking-widest text-muted-foreground">
-              {t('dashboards.widgets.aiInsights.aiLabel', 'AI-generated')}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {t('dashboards.widgets.aiInsights.generatedAt', 'Generated {date}', {
-                date: formatGeneratedAt(data.digest.generatedAt),
-              })}
-            </p>
+        <div className="space-y-3 rounded-xl bg-brand-violet-soft p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="size-4 text-chart-violet" aria-hidden="true" />
+            <h3 className="text-base text-foreground">{t('dashboards.widgets.aiInsights.aiLabel', 'AI-generated')}</h3>
+            <Tag variant="brand">{t('dashboards.widgets.aiInsights.findings.provenance.generated', 'Numbers checked against data')}</Tag>
           </div>
-          <ul className="space-y-1 text-sm text-foreground">
+          <ul className="space-y-1.5 text-sm text-foreground">
             {data.digest.bullets.map((bullet, idx) => (
-              <li key={`${idx}-${bullet}`} className="flex gap-2">
-                <span className="mt-2 h-1.5 w-1.5 flex-none rounded-full bg-brand-violet" aria-hidden="true" />
-                <span>{bullet}</span>
-              </li>
+              <li key={`${idx}-${bullet}`}>{bullet}</li>
             ))}
           </ul>
         </div>
       ) : null}
 
-      {!data.aiAvailable ? (
-        <p className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      {!data.aiAvailable && context.editing ? (
+        <p className="text-sm text-muted-foreground">
           {t('dashboards.widgets.aiInsights.noProvider', 'Connect an AI provider to show a generated digest.')}
         </p>
       ) : null}

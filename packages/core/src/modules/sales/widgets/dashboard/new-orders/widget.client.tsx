@@ -1,10 +1,9 @@
 "use client"
 
 import * as React from 'react'
-import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Input } from '@open-mercato/ui/primitives/input'
+import { WidgetListRow, WidgetPageSizeField, WidgetSeeAllLink, formatGroupValueLabel, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
 import {
   Select,
   SelectContent,
@@ -13,12 +12,13 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Badge } from '@open-mercato/ui/primitives/badge'
-import { formatRelativeTime } from '@open-mercato/shared/lib/time'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewOrdersSettings, type DatePeriodOption, type SalesNewOrdersSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('sales')
 
@@ -64,12 +64,19 @@ function parseNewOrderItems(payload: NewOrdersApiPayload | null): NewOrderItem[]
     .filter((item): item is NewOrderItem => !!item)
 }
 
-async function loadNewOrders(settings: SalesNewOrdersSettings): Promise<NewOrderItem[]> {
+type DashboardRange = { from: string; to: string } | null
+
+async function loadNewOrders(settings: SalesNewOrdersSettings, dashboardRange: DashboardRange): Promise<NewOrderItem[]> {
+  // The route knows its own periods; the dashboard range travels as a custom range covering whole days.
+  const followsDashboard = settings.datePeriod === 'dashboard'
   const params = new URLSearchParams({
     limit: String(settings.pageSize),
-    datePeriod: settings.datePeriod,
+    datePeriod: followsDashboard ? (dashboardRange ? 'custom' : 'last30d') : settings.datePeriod,
   })
-  if (settings.datePeriod === 'custom') {
+  if (followsDashboard && dashboardRange) {
+    params.set('customFrom', new Date(`${dashboardRange.from}T00:00:00`).toISOString())
+    params.set('customTo', new Date(`${dashboardRange.to}T23:59:59.999`).toISOString())
+  } else if (settings.datePeriod === 'custom') {
     if (settings.customFrom) params.set('customFrom', settings.customFrom)
     if (settings.customTo) params.set('customTo', settings.customTo)
   }
@@ -96,9 +103,13 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
   onSettingsChange,
   refreshToken,
   onRefreshStateChange,
+  context,
 }) => {
   const translate = useT()
   const hydrated = React.useMemo(() => hydrateSalesNewOrdersSettings(settings), [settings])
+  const rangeFrom = context?.dateRange?.from ?? null
+  const rangeTo = context?.dateRange?.to ?? null
+  const dashboardRange = React.useMemo<DashboardRange>(() => (rangeFrom && rangeTo ? { from: rangeFrom, to: rangeTo } : null), [rangeFrom, rangeTo])
   const [items, setItems] = React.useState<NewOrderItem[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -115,7 +126,7 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
     setLoading(true)
     setError(null)
     try {
-      const data = await loadNewOrders(hydrated)
+      const data = await loadNewOrders(hydrated, dashboardRange)
       setItems(data)
     } catch (err) {
       logger.error('Failed to load new orders widget data', { err })
@@ -124,7 +135,7 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
       setLoading(false)
       onRefreshStateChange?.(false)
     }
-  }, [hydrated, onRefreshStateChange, translate])
+  }, [dashboardRange, hydrated, onRefreshStateChange, translate])
 
   React.useEffect(() => {
     refresh().catch(() => {})
@@ -133,25 +144,11 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5">
-          <label htmlFor="sales-new-orders-page-size" className="text-xs font-semibold uppercase text-muted-foreground">
-            {translate('sales.widgets.newOrders.settings.pageSize', 'Number of Orders')}
-          </label>
-          <Input
-            id="sales-new-orders-page-size"
-            type="number"
-            min={1}
-            max={20}
-            className="w-24"
-            value={hydrated.pageSize}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              if (!Number.isFinite(next)) return
-              const clamped = Math.min(20, Math.max(1, Math.floor(next)))
-              onSettingsChange?.({ ...hydrated, pageSize: clamped })
-            }}
-          />
-        </div>
+        <WidgetPageSizeField
+          label={translate('sales.widgets.newOrders.settings.pageSize', 'Number of Orders')}
+          value={hydrated.pageSize}
+          onChange={(pageSize) => onSettingsChange?.({ ...hydrated, pageSize })}
+        />
 
         <div className="space-y-1.5">
           <label htmlFor="sales-new-orders-date-period" className="text-xs font-semibold uppercase text-muted-foreground">
@@ -167,6 +164,7 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="dashboard">{translate('sales.widgets.common.dashboardRange', 'Dashboard date range')}</SelectItem>
               <SelectItem value="last24h">{translate('sales.widgets.newOrders.settings.last24h', 'Last 24 hours')}</SelectItem>
               <SelectItem value="last7d">{translate('sales.widgets.newOrders.settings.last7d', 'Last 7 days')}</SelectItem>
               <SelectItem value="last30d">{translate('sales.widgets.newOrders.settings.last30d', 'Last 30 days')}</SelectItem>
@@ -228,46 +226,26 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
   }
 
   if (!items.length) {
-    return <p className="text-sm text-muted-foreground">{translate('sales.widgets.newOrders.empty', 'No orders found')}</p>
+    return <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={translate('sales.widgets.newOrders.empty', 'No orders found')} />
   }
 
   return (
-    <ul className="space-y-3">
-      {items.map((item) => {
-        const detailHref = resolveDetailHref(item)
-        const amountLabel = formatAmount(item.grossAmount, item.currency, locale)
-        const createdLabel = formatRelativeTime(item.createdAt) ?? ''
-        return (
-          <li key={item.id} className="rounded-md border p-3">
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  {detailHref ? (
-                    <Link href={detailHref} className="text-sm font-semibold text-foreground hover:underline">
-                      {item.orderNumber}
-                    </Link>
-                  ) : (
-                    <span className="text-sm font-semibold text-foreground">{item.orderNumber}</span>
-                  )}
-                  {item.status ? (
-                    <Badge variant="outline" className="text-xs">
-                      {item.status}
-                    </Badge>
-                  ) : null}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {item.customerName ?? translate('sales.widgets.newOrders.noCustomer', 'No customer')}
-                </p>
-                <p className="text-xs text-muted-foreground">{createdLabel}</p>
-              </div>
-              <div className="text-right">
-                <p className="text-sm font-semibold">{amountLabel}</p>
-              </div>
-            </div>
-          </li>
-        )
-      })}
-    </ul>
+    <div className="space-y-4">
+      <ul className="space-y-0.5">
+        {items.map((item) => (
+          <WidgetListRow
+            key={item.id}
+            href={resolveDetailHref(item)}
+            title={item.orderNumber}
+            titleBadge={item.status ? <Tag variant="neutral">{formatGroupValueLabel(item.status, translate, item.status)}</Tag> : null}
+            subtitle={item.customerName ?? translate('sales.widgets.newOrders.noCustomer', 'No customer')}
+            value={formatAmount(item.grossAmount, item.currency, locale)}
+            timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
+          />
+        ))}
+      </ul>
+      <WidgetSeeAllLink href="/backend/sales/orders" label={translate('sales.widgets.common.viewAll', 'View all')} />
+    </div>
   )
 }
 

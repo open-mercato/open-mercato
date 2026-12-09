@@ -111,7 +111,7 @@ test('returns 503 when a trend interceptor supplies malformed scope metadata', a
 
 test.each(['KPI', 'series'])('partitions the cache by the effective %s predicate and preserves the unrestricted key', async (kind) => {
   await GET(new Request(url))
-  const legacyKey = 'dashboards:insights:9e20f8c5e29c3d2a701610e7'
+  const legacyKey = 'dashboards:insights:f5855841c035b25cec912101'
   expect([...entries.keys()]).toEqual([legacyKey])
 
   for (const [owner, cached] of [['owner-a', false], ['owner-b', false], ['owner-a', true]] as const) {

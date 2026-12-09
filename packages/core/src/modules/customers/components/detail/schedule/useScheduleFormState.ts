@@ -15,7 +15,7 @@ export type Participant = {
 
 export type LinkedEntity = {
   id: string
-  type: 'company' | 'deal' | 'offer'
+  type: 'company' | 'deal' | 'offer' | 'sales:order'
   label: string
 }
 

@@ -47,6 +47,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async () => null),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
@@ -125,7 +126,7 @@ describe('#5041: dashboards layout PUT with an empty widget registry', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body).toEqual({ ok: true })
+    expect(body).toEqual({ ok: true, updatedAt: expect.any(String) })
     expect(storedLayout.layoutJson).toMatchObject({ items: [{ widgetId: 'sales-summary' }] })
     expect(em.flush).toHaveBeenCalledTimes(1)
   })

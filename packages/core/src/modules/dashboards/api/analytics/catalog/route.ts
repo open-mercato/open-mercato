@@ -9,6 +9,7 @@ import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib
 import type { AnalyticsEntityConfig, AnalyticsFieldType } from '@open-mercato/shared/modules/analytics'
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
+import { listDateFields, listFilterFields, viewDimensionOf } from '../../../lib/declaredFilters'
 
 const catalogAggregateSchema = z.enum(['sum', 'avg', 'count', 'min', 'max'])
 const catalogFieldKindSchema = z.enum(['numeric', 'text', 'uuid', 'timestamp', 'jsonb'])
@@ -21,11 +22,30 @@ export const analyticsCatalogFieldSchema = z.object({
   groupable: z.boolean(),
 })
 
+export const analyticsCatalogDateFieldSchema = z.object({
+  field: z.string(),
+  label: z.string(),
+  isDefault: z.boolean(),
+})
+
+export const analyticsCatalogFilterFieldSchema = z.object({
+  id: z.string(),
+  kind: z.enum(['user', 'option', 'reference']),
+  label: z.string(),
+  /** Id a dashboard view filter uses for this field: a shared dimension or one scoped to the entity. */
+  dimension: z.string(),
+  /** True when the dimension is shared with other entities. */
+  shared: z.boolean(),
+  via: z.boolean(),
+})
+
 export const analyticsCatalogEntitySchema = z.object({
   entityType: z.string(),
   label: z.string(),
   dateField: z.string().nullable(),
   fields: z.array(analyticsCatalogFieldSchema),
+  dateFields: z.array(analyticsCatalogDateFieldSchema),
+  filterFields: z.array(analyticsCatalogFilterFieldSchema),
 })
 
 export const analyticsCatalogResponseSchema = z.object({
@@ -104,6 +124,7 @@ function resolveFieldLabel(
 function deriveEntityCatalog(
   config: AnalyticsEntityConfig,
   translate: TranslateWithFallback,
+  registry: AnalyticsRegistry,
 ): AnalyticsCatalogResponse['entities'][number] {
   const entityType = config.entityId
 
@@ -120,6 +141,19 @@ function deriveEntityCatalog(
         groupable: isGroupable(field, mapping, config.labelResolvers),
       }))
       .sort((a, b) => a.field.localeCompare(b.field)),
+    dateFields: listDateFields(registry, entityType).map((dateField) => ({
+      field: dateField.field,
+      label: translate(dateField.labelKey, dateField.labelFallback),
+      isDefault: dateField.isDefault,
+    })),
+    filterFields: listFilterFields(registry, entityType).map((filterField) => ({
+      id: filterField.id,
+      kind: filterField.kind,
+      label: translate(filterField.labelKey, filterField.labelFallback),
+      dimension: viewDimensionOf(entityType, filterField),
+      shared: Boolean(filterField.dimension),
+      via: Boolean(filterField.via),
+    })),
   }
 }
 
@@ -140,7 +174,7 @@ export async function buildAnalyticsCatalogResponse(
       if (requiredFeatures.length > 0 && !(await checkFeatures(requiredFeatures))) {
         return null
       }
-      return deriveEntityCatalog(config, translate)
+      return deriveEntityCatalog(config, translate, registry)
     }),
   )
 

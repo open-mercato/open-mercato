@@ -30,8 +30,8 @@ export default function PieChartImpl({
   total,
 }: ImplProps) {
   const getSliceColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
-  const innerRadius = variant === 'donut' ? '60%' : 0
-  const outerRadius = '80%'
+  const innerRadius = variant === 'donut' ? '68%' : 0
+  const outerRadius = '88%'
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -44,8 +44,11 @@ export default function PieChartImpl({
           cy="50%"
           innerRadius={innerRadius}
           outerRadius={outerRadius}
-          paddingAngle={2}
-          strokeWidth={0}
+          paddingAngle={data.length > 1 ? 3 : 0}
+          cornerRadius={4}
+          isAnimationActive={false}
+          stroke="var(--card)"
+          strokeWidth={2}
         >
           {data.map((_, idx) => (
             <Cell key={`cell-${idx}`} fill={getSliceColor(idx)} />

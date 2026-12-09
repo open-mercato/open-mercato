@@ -3,8 +3,8 @@
 import * as React from 'react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useWidgetData, type WidgetDataFetcher } from '@open-mercato/ui/backend/dashboard/widgetData'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { BreakdownList, PieChart, type PieChartDataItem } from '@open-mercato/ui/backend/charts'
 import {
   DateRangeSelect,
   InlineDateRangeSelect,
@@ -19,6 +19,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { DEFAULT_SETTINGS, hydrateSettings, type OrdersByStatusSettings } from './config'
 import type { WidgetDataResponse } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
+import { formatGroupValueLabel } from '@open-mercato/core/modules/dashboards/lib/groupValueLabel'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('dashboards').child({ component: 'orders-by-status' })
@@ -61,7 +62,7 @@ function formatStatusLabel(status: string | null, t: (key: string, fallback: str
   if (key) {
     return t(key, status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()))
   }
-  return status.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())
+  return formatGroupValueLabel(status, t, t('dashboards.analytics.labels.unknown', 'Unknown'))
 }
 
 const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatusSettings>> = ({
@@ -73,6 +74,7 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
   onRefreshStateChange,
 }) => {
   const t = useT()
+  const locale = useLocale()
   const hydrated = React.useMemo(() => hydrateSettings(settings), [settings])
   const [data, setData] = React.useState<PieChartDataItem[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -141,12 +143,13 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
           </label>
           <Select
             value={hydrated.variant}
-            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as 'pie' | 'donut' })}
+            onValueChange={(value) => onSettingsChange({ ...hydrated, variant: value as OrdersByStatusSettings['variant'] })}
           >
             <SelectTrigger id="orders-by-status-variant" size="sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="bars">{t('dashboards.analytics.chartVariant.bars', 'Bars')}</SelectItem>
               <SelectItem value="donut">{t('dashboards.analytics.chartVariant.donut', 'Donut')}</SelectItem>
               <SelectItem value="pie">{t('dashboards.analytics.chartVariant.pie', 'Pie')}</SelectItem>
             </SelectContent>
@@ -167,14 +170,18 @@ const OrdersByStatusWidget: React.FC<DashboardWidgetComponentProps<OrdersByStatu
         </div>
       )}
       <div className="flex-1 min-h-0">
-        <PieChart
-          data={data}
-          loading={loading}
-          error={error}
-          variant={hydrated.variant}
-          colors={['blue', 'emerald', 'amber', 'rose', 'violet', 'cyan']}
-          emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
-        />
+        {hydrated.variant === 'bars' && !loading && !error && data.length > 0 ? (
+          <BreakdownList rows={data.map((item) => ({ label: item.name, value: item.value }))} locale={locale} />
+        ) : (
+          <PieChart
+            data={data}
+            loading={loading}
+            error={error}
+            variant={hydrated.variant === 'pie' ? 'pie' : 'donut'}
+            colors={['indigo', 'teal', 'orange', 'cyan', 'rose', 'violet']}
+            emptyMessage={t('dashboards.analytics.widgets.ordersByStatus.empty', 'No orders for this period')}
+          />
+        )}
       </div>
     </div>
   )

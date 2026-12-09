@@ -28,6 +28,15 @@ Status token structure: `{property}-status-{status}-{role}` where status = `erro
 
 `pink` is a **categorical accent**, not a semantic state: use it for stage/category chips (e.g. pipeline stage badges, Tag variants) where a sixth distinct hue is needed. NEVER map an entity's success/failure state to `pink` — semantic outcomes stay on `error`/`success`/`warning`/`info`/`neutral`.
 
+## Canvas vs surfaces (light mode)
+
+The backend page canvas is a light grey (`bg-canvas`, token `--canvas`) and content sits on white surfaces (`bg-card`, `bg-popover`); the sidebar stays white (`bg-sidebar`) and its active or hovered item takes a light grey tint (`--sidebar-accent`). `bg-background` stays white and is the right choice **inside** a surface (inputs, sticky table headers, dialog bodies). Rules:
+
+- Page-level wrappers and the app shell content column use `bg-canvas`. The top bar and page toolbars docked under it are white (`bg-background/95`, frosted) with a full-width bottom border; a page toolbar renders into the app shell subheader slot (`APP_SHELL_SUBHEADER_SLOT_ID`) so its border runs edge to edge, and it is never taller than the top bar.
+- Cards, tables, forms and any block that groups content use `bg-card` with `border-border` or `shadow-xs`; never place `bg-muted/*` blocks directly on the canvas (they disappear).
+- Inside a white surface, secondary rows and tiles use `bg-muted` / `bg-muted/50`.
+- Dark mode keeps `--canvas` equal to `--background`; do not add `dark:` overrides for this.
+
 ## Brand Colors
 
 Brand colors express identity and are **separate from semantic tokens**. Semantic tokens drive 99% of the UI — brand colors are reserved for brand moments.

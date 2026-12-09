@@ -17,6 +17,7 @@ export const setup: ModuleSetupConfig = {
       'analytics.view',
       'dashboards.insights.view',
       'dashboards.catalog.view',
+      'dashboards.views.share',
     ],
   },
 

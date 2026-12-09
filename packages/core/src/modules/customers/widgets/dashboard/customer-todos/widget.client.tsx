@@ -4,13 +4,15 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Input } from '@open-mercato/ui/primitives/input'
+import { WidgetListRow, WidgetPageSizeField, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateCustomerTodoSettings, type CustomerTodoWidgetSettings } from './config'
 import { resolveExampleIntegrationHref } from '../../../lib/interactionCompatibility'
 import { resolveTodoHref } from '../../../components/detail/utils'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('customers')
 
@@ -75,12 +77,6 @@ async function loadTodos(settings: CustomerTodoWidgetSettings): Promise<TodoLink
     .filter((item): item is TodoLinkSummary => !!item && !!item.id)
 }
 
-function formatDate(value: string | null, locale?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(locale ?? undefined)
-}
 
 function resolveDetailHref(entity: { id: string | null; kind: string | null } | null | undefined): string | null {
   if (!entity?.id) return null
@@ -132,23 +128,11 @@ const CustomerTodosWidget: React.FC<DashboardWidgetComponentProps<CustomerTodoWi
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5">
-          <label htmlFor="customer-todos-page-size" className="text-xs font-semibold uppercase text-muted-foreground">
-            {t('customers.widgets.todos.settings.pageSize')}
-          </label>
-          <Input
-            id="customer-todos-page-size"
-            type="number"
-            min={1}
-            max={20}
-            className="w-24"
-            value={hydrated.pageSize}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              onSettingsChange({ ...hydrated, pageSize: Number.isFinite(next) ? next : hydrated.pageSize })
-            }}
-          />
-        </div>
+        <WidgetPageSizeField
+          label={t('customers.widgets.todos.settings.pageSize')}
+          value={hydrated.pageSize}
+          onChange={(pageSize) => onSettingsChange({ ...hydrated, pageSize })}
+        />
         <p className="text-xs text-muted-foreground">{t('customers.widgets.todos.settings.help')}</p>
       </div>
     )
@@ -163,38 +147,27 @@ const CustomerTodosWidget: React.FC<DashboardWidgetComponentProps<CustomerTodoWi
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.widgets.todos.empty')}</p>
+        <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={t('customers.widgets.todos.empty')} />
       ) : (
-        <ul className="space-y-3">
+        <ul className="space-y-0.5">
           {items.map((item) => {
-            const createdLabel = formatDate(item.createdAt, locale)
             const href = resolveDetailHref(item.entity)
             const exampleHref = resolveExampleIntegrationHref(item)
             const taskHref = exampleHref ?? resolveTodoHref(item.todoSource, item.todoId)
             return (
-              <li key={item.id} className="rounded-md border p-3">
-                <div className="flex items-start justify-between gap-3 text-sm font-medium">
-                  <span>{item.entity.displayName ?? t('customers.widgets.common.unknown')}</span>
-                  <span className="text-xs text-muted-foreground">{createdLabel || t('customers.widgets.common.unknownDate')}</span>
-                </div>
-                <div className="mt-1 space-y-0.5">
-                  <p className="text-sm font-medium text-foreground">
-                    {item.todoTitle ?? t('customers.widgets.todos.untitled')}
-                  </p>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-3 text-xs">
-                  {href ? (
-                    <Link className="text-primary hover:underline" href={href}>
-                      {t('customers.widgets.common.viewRecord')}
-                    </Link>
-                  ) : null}
-                  {taskHref ? (
-                    <Link className="text-primary hover:underline" href={taskHref}>
-                      {t('customers.workPlan.customerTodos.table.actions.openTask')}
-                    </Link>
-                  ) : null}
-                </div>
-              </li>
+              <WidgetListRow
+                key={item.id}
+                href={taskHref ?? href}
+                title={item.todoTitle ?? t('customers.widgets.todos.untitled')}
+                subtitle={item.entity.displayName ?? t('customers.widgets.common.unknown')}
+                timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
+                timestampFallback={t('customers.widgets.common.unknownDate')}
+                footer={taskHref && href ? (
+                  <Link className="text-muted-foreground transition-colors hover:text-foreground hover:underline" href={href}>
+                    {t('customers.widgets.common.viewRecord')}
+                  </Link>
+                ) : null}
+              />
             )
           })}
         </ul>

@@ -2,9 +2,16 @@ import type {
   DashboardDateRangeCompare,
   DashboardDateRangePreset,
   DashboardLayoutItem,
+  DashboardViewFilter,
   DashboardWidgetAccent,
+  DashboardWidgetHeight,
   DashboardWidgetSize,
 } from '@open-mercato/shared/modules/dashboard/widgets'
+import {
+  normalizeBlockQuery,
+  normalizePersonalViewFilters,
+  normalizeViewFilters,
+} from '@open-mercato/shared/modules/dashboard/blockQuery'
 
 export type DashboardLayoutPreferences = {
   dateRange?: {
@@ -13,6 +20,10 @@ export type DashboardLayoutPreferences = {
     to?: string
     compare: DashboardDateRangeCompare
   }
+  /** Filters of a saved view; stored with the view's preferences, like its date range. */
+  filters?: DashboardViewFilter[]
+  /** The user's own filter sets for views shared with them, keyed by view id. */
+  viewFilters?: Record<string, DashboardViewFilter[]>
 }
 
 export type DashboardLayoutPreset = {
@@ -27,13 +38,28 @@ export type DashboardLayoutState = {
   preferences?: DashboardLayoutPreferences
   presets?: DashboardLayoutPreset[]
   activePresetId?: string
+  /** What opens first: the brief, or the id of a saved view. Unset means the brief. */
+  homeDefault?: string
+  /** Keys of the starter views this layout was already considered for; each is offered once. */
+  starterViews?: string[]
 }
 
 export const MAX_DASHBOARD_PRESETS = 12
+const MAX_STARTER_VIEWS = 16
+const MAX_STARTER_VIEW_KEY_LENGTH = 40
+/** `homeDefault` value that opens the brief instead of a saved view. */
+export const DASHBOARD_HOME_BRIEF = 'brief'
+
+export function resolveHomeDefault(raw: unknown, presets: DashboardLayoutPreset[] | undefined): string | undefined {
+  if (typeof raw !== 'string' || raw.length === 0) return undefined
+  if (raw === DASHBOARD_HOME_BRIEF) return raw
+  return presets?.some((preset) => preset.id === raw) ? raw : undefined
+}
 const MAX_PRESET_NAME_LENGTH = 80
 
 const WIDGET_SIZES = ['sm', 'md', 'lg', 'full'] as const satisfies readonly DashboardWidgetSize[]
 const WIDGET_ACCENTS = ['neutral', 'info', 'success', 'warning', 'error', 'brand'] as const satisfies readonly DashboardWidgetAccent[]
+const WIDGET_HEIGHTS = ['sm', 'md', 'lg'] as const satisfies readonly DashboardWidgetHeight[]
 const DATE_RANGE_PRESETS = [
   'today',
   'yesterday',
@@ -63,6 +89,10 @@ function isDashboardWidgetSize(value: unknown): value is DashboardWidgetSize {
 
 function isDashboardWidgetAccent(value: unknown): value is DashboardWidgetAccent {
   return typeof value === 'string' && WIDGET_ACCENTS.some((accent) => accent === value)
+}
+
+function isDashboardWidgetHeight(value: unknown): value is DashboardWidgetHeight {
+  return typeof value === 'string' && WIDGET_HEIGHTS.some((height) => height === value)
 }
 
 function isDashboardDateRangePreset(value: unknown): value is DashboardDateRangePreset {
@@ -110,8 +140,10 @@ export function normalizeLayoutItems(raw: unknown): DashboardLayoutItem[] {
       order: integerOrUndefined(item.order),
       priority: integerOrUndefined(item.priority),
       size: isDashboardWidgetSize(item.size) ? item.size : undefined,
+      height: isDashboardWidgetHeight(item.height) ? item.height : undefined,
       accent: isDashboardWidgetAccent(item.accent) ? item.accent : undefined,
       settings: item.settings,
+      query: normalizeBlockQuery(item.query),
     }))
     .filter((item) => {
       if (!item.id || !item.widgetId) return false
@@ -163,6 +195,10 @@ function normalizePreferences(raw: unknown): DashboardLayoutPreferences | undefi
       preferences.dateRange = dateRange
     }
   }
+  const filters = normalizeViewFilters(raw.filters)
+  if (filters.length > 0) preferences.filters = filters
+  const viewFilters = normalizePersonalViewFilters(raw.viewFilters)
+  if (viewFilters) preferences.viewFilters = viewFilters
 
   return preferences
 }
@@ -195,7 +231,14 @@ export function normalizePresets(raw: unknown): DashboardLayoutPreset[] | undefi
   return presets.length > 0 ? presets : undefined
 }
 
-function isLayoutStateObject(raw: unknown): raw is { items: unknown; preferences?: unknown; presets?: unknown; activePresetId?: unknown } {
+export function normalizeStarterViews(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const keys = raw.filter((key): key is string => typeof key === 'string' && key.length > 0 && key.length <= MAX_STARTER_VIEW_KEY_LENGTH)
+  const unique = [...new Set(keys)].slice(0, MAX_STARTER_VIEWS)
+  return unique.length > 0 ? unique : undefined
+}
+
+function isLayoutStateObject(raw: unknown): raw is { items: unknown; preferences?: unknown; presets?: unknown; activePresetId?: unknown; homeDefault?: unknown; starterViews?: unknown } {
   return isRecord(raw) && Array.isArray(raw.items)
 }
 
@@ -215,11 +258,15 @@ export function normalizeLayoutState(raw: unknown): DashboardLayoutState {
       presets && typeof raw.activePresetId === 'string' && presets.some((preset) => preset.id === raw.activePresetId)
         ? raw.activePresetId
         : undefined
+    const homeDefault = resolveHomeDefault(raw.homeDefault, presets)
+    const starterViews = normalizeStarterViews(raw.starterViews)
     return {
       items: normalizeLayoutItems(raw.items),
       ...(preferences ? { preferences } : {}),
       ...(presets ? { presets } : {}),
       ...(activePresetId ? { activePresetId } : {}),
+      ...(homeDefault ? { homeDefault } : {}),
+      ...(starterViews ? { starterViews } : {}),
     }
   }
 
@@ -230,7 +277,7 @@ export function serializeLayoutStateForStoredShape(
   raw: unknown,
   state: DashboardLayoutState,
 ): DashboardLayoutItem[] | DashboardLayoutState {
-  if (isLegacyLayoutArray(raw)) {
+  if (isLegacyLayoutArray(raw) && !state.presets && !state.starterViews) {
     return state.items
   }
 
@@ -239,5 +286,7 @@ export function serializeLayoutStateForStoredShape(
     ...(state.preferences ? { preferences: state.preferences } : {}),
     ...(state.presets ? { presets: state.presets } : {}),
     ...(state.activePresetId ? { activePresetId: state.activePresetId } : {}),
+    ...(state.homeDefault ? { homeDefault: state.homeDefault } : {}),
+    ...(state.starterViews ? { starterViews: state.starterViews } : {}),
   }
 }

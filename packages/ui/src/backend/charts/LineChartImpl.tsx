@@ -10,8 +10,8 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  ResponsiveContainer,
   Legend,
+  ResponsiveContainer,
 } from 'recharts'
 import { ChartTooltipContent, resolveChartColor } from './ChartUtils'
 import type { LineChartProps } from './LineChart'
@@ -24,6 +24,7 @@ type ImplProps = Pick<
   | 'colors'
   | 'showArea'
   | 'valueFormatter'
+  | 'axisValueFormatter'
   | 'showLegend'
   | 'showGridLines'
   | 'curveType'
@@ -36,6 +37,10 @@ type ImplProps = Pick<
   valueFormatter: (value: number) => string
 }
 
+const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' }
+const AREA_GRADIENT_TOP_RATIO = 1.25
+const AREA_GRADIENT_BOTTOM_RATIO = 0.1
+
 export default function LineChartImpl({
   data,
   index,
@@ -43,6 +48,7 @@ export default function LineChartImpl({
   colors,
   showArea = false,
   valueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   curveType = 'monotone',
@@ -52,8 +58,12 @@ export default function LineChartImpl({
   areaOpacity = 0.2,
   accessibilityLayer = true,
 }: ImplProps) {
+  const gradientId = React.useId().replace(/:/g, '')
   const getLineColor = (idx: number): string => resolveChartColor(colors?.[idx], idx)
   const ChartComponent = showArea ? RechartsAreaChart : RechartsLineChart
+  // Recharts calls tickFormatter(value, index); shield formatters whose second
+  // parameter means something else (e.g. a currency symbol) from the index.
+  const formatTick = (value: number) => (axisValueFormatter ?? valueFormatter)(value)
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -62,35 +72,53 @@ export default function LineChartImpl({
         margin={{ top: 5, right: 10, left: 10, bottom: 5 }}
         accessibilityLayer={accessibilityLayer}
       >
+        {showArea ? (
+          <defs>
+            {categories.map((category, idx) => (
+              <linearGradient key={category} id={`${gradientId}-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={getLineColor(idx)} stopOpacity={Math.min(1, areaOpacity * AREA_GRADIENT_TOP_RATIO)} />
+                <stop offset="100%" stopColor={getLineColor(idx)} stopOpacity={Math.min(1, areaOpacity * AREA_GRADIENT_BOTTOM_RATIO)} />
+              </linearGradient>
+            ))}
+          </defs>
+        ) : null}
         {showGridLines && (
           <CartesianGrid
-            strokeDasharray="3 3"
-            stroke="hsl(var(--border))"
+            vertical={false}
+            stroke="var(--border)"
+            strokeOpacity={0.7}
           />
         )}
         <XAxis
           dataKey={index}
-          tick={{ fontSize: 12 }}
+          tick={AXIS_TICK}
           tickLine={false}
           axisLine={false}
+          tickMargin={8}
+          minTickGap={24}
+          interval="preserveStartEnd"
         />
         <YAxis
-          tickFormatter={valueFormatter}
-          tick={{ fontSize: 12 }}
+          tickFormatter={formatTick}
+          allowDecimals={false}
+          tick={AXIS_TICK}
           tickLine={false}
           axisLine={false}
+          tickMargin={4}
           width={56}
         />
         <Tooltip
           content={<ChartTooltipContent valueFormatter={valueFormatter} categoryLabels={categoryLabels} />}
-          cursor={{ stroke: 'hsl(var(--muted-foreground))', strokeDasharray: '3 3' }}
+          cursor={{ stroke: 'var(--muted-foreground)', strokeOpacity: 0.35 }}
         />
         {showLegend && categories.length > 1 && (
           <Legend
             verticalAlign="top"
             height={36}
+            iconType="circle"
+            iconSize={8}
             formatter={(value) => (
-              <span style={{ color: 'hsl(var(--muted-foreground))', fontSize: '12px' }}>{value}</span>
+              <span style={{ color: 'var(--muted-foreground)', fontSize: '12px' }}>{value}</span>
             )}
           />
         )}
@@ -101,13 +129,13 @@ export default function LineChartImpl({
                 type={curveType}
                 dataKey={category}
                 stroke={getLineColor(idx)}
-                fill={getLineColor(idx)}
-                fillOpacity={areaOpacity}
+                fill={`url(#${gradientId}-${idx})`}
                 strokeWidth={2}
+                strokeLinecap="round"
                 connectNulls={connectNulls}
                 isAnimationActive={animate}
                 dot={false}
-                activeDot={{ r: 4, strokeWidth: 0 }}
+                activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--card)' }}
               />
             ))
           : categories.map((category, idx) => (
@@ -117,10 +145,11 @@ export default function LineChartImpl({
                 dataKey={category}
                 stroke={getLineColor(idx)}
                 strokeWidth={2}
+                strokeLinecap="round"
                 connectNulls={connectNulls}
                 isAnimationActive={animate}
                 dot={false}
-                activeDot={{ r: 4, strokeWidth: 0 }}
+                activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--card)' }}
               />
             ))}
       </ChartComponent>

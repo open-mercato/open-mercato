@@ -10,6 +10,7 @@ import {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { z } from 'zod'
 import { resolveEntityFeatureAccess } from './widgetDataBatch'
+import { analyzeKpiSeries, buildSeriesBuckets, resolveSeriesWindow } from './kpiSignal'
 import {
   buildKpiRequest,
   buildKpiSeriesRequest,
@@ -22,6 +23,9 @@ import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { WidgetDataRequest, WidgetDataResponse } from '../services/widgetDataService'
 
 const INSIGHTS_CACHE_TTL = 3_600_000
+const INSIGHTS_CACHE_VERSION = 4
+const PERIOD_CHANGE_THRESHOLD = 0.2
+const MAX_FINDINGS = 5
 const DIGEST_TIMEOUT_MS = 15_000
 const DIGEST_TEMPERATURE = 0.2
 const MAX_DIGEST_BULLETS = 6
@@ -45,16 +49,42 @@ function resolveDigestLanguage(locale: string | undefined): { code: string; name
 type DigestPayload = z.infer<typeof INSIGHTS_DIGEST_SCHEMA>
 type AiModel = Parameters<typeof generateObject>[0]['model']
 
+export type InsightSignalStatus = 'routine' | 'signal' | 'shift'
+
+export type InsightMetricSignal = {
+  status: InsightSignalStatus
+  direction: 'up' | 'down' | null
+  rule: 'outside-limits' | 'run' | 'near-limit' | null
+  periods: number
+}
+
 export type InsightMetric = {
   key: KpiKey
   label: string
   value: number
   previousValue: number | null
   deltaPct: number | null
+  signal?: InsightMetricSignal | null
+  /** ISO code the amount is denominated in; set only for money metrics whose rows share the scope currency. */
+  currency?: string | null
+}
+
+export type InsightFindingDetector = 'process_behavior' | 'period_change'
+
+export type InsightFinding = {
+  id: string
+  metricKey: KpiKey
+  detector: InsightFindingDetector
+  direction: 'up' | 'down'
+  rule: InsightMetricSignal['rule']
+  deltaPct: number | null
+  periods: number | null
+  severity: number
 }
 
 export type InsightsResult = {
   metrics: InsightMetric[]
+  findings: InsightFinding[]
   digest: { bullets: string[]; generatedAt: string } | null
   aiAvailable: boolean
   cached: boolean
@@ -161,6 +191,7 @@ function buildInsightsCacheKey(
     to: range.to,
     compare: range.compare,
     locale: resolveDigestLanguage(locale).code,
+    version: INSIGHTS_CACHE_VERSION,
     effectiveRequests,
   }))
   return `dashboards:insights:${hash.digest('hex').slice(0, 24)}`
@@ -291,6 +322,17 @@ function buildDigestLabels(deps: ComputeInsightsDeps): Record<KpiKey, string> {
   return labels
 }
 
+const seriesReads = new WeakMap<WidgetDataRequest, Promise<WidgetDataResponse>>()
+
+/** The signal and the digest trend read the same series; one request object is fetched once. */
+function readSeries(deps: ComputeInsightsDeps, seriesRequest: WidgetDataRequest): Promise<WidgetDataResponse> {
+  const pending = seriesReads.get(seriesRequest)
+  if (pending) return pending
+  const read = deps.widgetDataService.fetchWidgetData(seriesRequest)
+  seriesReads.set(seriesRequest, read)
+  return read
+}
+
 async function fetchDigestTrends(
   deps: ComputeInsightsDeps,
   requests: InsightWidgetRequests[],
@@ -299,7 +341,7 @@ async function fetchDigestTrends(
   await Promise.all(
     requests.map(async ({ key, seriesRequest }) => {
       try {
-        const series = await deps.widgetDataService.fetchWidgetData(seriesRequest)
+        const series = await readSeries(deps, seriesRequest)
         const trend = mapKpiSeriesToTrend(series)
         if (trend.length > 0) trends[key] = trend
       } catch {
@@ -382,14 +424,79 @@ async function generateDigest(
   }
 }
 
+async function computeMetricSignal(
+  deps: ComputeInsightsDeps,
+  key: KpiKey,
+  seriesRequest: WidgetDataRequest,
+): Promise<InsightMetricSignal | null> {
+  const window = resolveSeriesWindow(seriesRequest)
+  if (!window) return null
+  try {
+    const series = await readSeries(deps, seriesRequest)
+    const buckets = buildSeriesBuckets(series, window, { fillMissing: key !== 'aov', now: deps.now?.() })
+    const result = analyzeKpiSeries(buckets)
+    if (result.status === 'insufficient') return null
+    return {
+      status: result.status,
+      direction: result.direction,
+      rule: result.rule,
+      periods: result.status === 'shift' ? result.signalIndexes.length : buckets.completeCount,
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Deterministic findings derived from computed metrics only — no model involved — so every
+ * statement on the card can be traced to a detector, a metric and the selected range.
+ */
+export function buildInsightFindings(metrics: InsightMetric[]): InsightFinding[] {
+  const findings: InsightFinding[] = []
+  for (const metric of metrics) {
+    const signal = metric.signal
+    if (signal && signal.status !== 'routine' && signal.direction) {
+      findings.push({
+        id: `${metric.key}:process_behavior`,
+        metricKey: metric.key,
+        detector: 'process_behavior',
+        direction: signal.direction,
+        rule: signal.rule,
+        deltaPct: metric.deltaPct,
+        periods: signal.periods,
+        severity: signal.status === 'signal' ? 3 : 2,
+      })
+      continue
+    }
+    if (metric.deltaPct !== null && Math.abs(metric.deltaPct) >= PERIOD_CHANGE_THRESHOLD && !signal) {
+      findings.push({
+        id: `${metric.key}:period_change`,
+        metricKey: metric.key,
+        detector: 'period_change',
+        direction: metric.deltaPct > 0 ? 'up' : 'down',
+        rule: null,
+        deltaPct: metric.deltaPct,
+        periods: null,
+        severity: 1 + Math.min(Math.abs(metric.deltaPct), 1),
+      })
+    }
+  }
+  return findings
+    .sort((left, right) => right.severity - left.severity)
+    .slice(0, MAX_FINDINGS)
+}
+
 async function buildAuthorizedMetrics(
   deps: ComputeInsightsDeps,
   range: KpiRangeInput,
   requests: InsightWidgetRequests[],
 ): Promise<InsightMetric[]> {
   const metrics = await Promise.all(
-    requests.map(async ({ key, valueRequest }): Promise<InsightMetric> => {
-      const response = await deps.widgetDataService.fetchWidgetData(valueRequest)
+    requests.map(async ({ key, valueRequest, seriesRequest }): Promise<InsightMetric> => {
+      const [response, signal] = await Promise.all([
+        deps.widgetDataService.fetchWidgetData(valueRequest),
+        computeMetricSignal(deps, key, seriesRequest),
+      ])
       const value = normalizeMetricValue(response.value)
       const previousValue = range.compare === 'none'
         ? null
@@ -400,6 +507,8 @@ async function buildAuthorizedMetrics(
         value,
         previousValue,
         deltaPct: calculateDeltaPct(value, previousValue, range.compare),
+        signal,
+        currency: response.metadata?.currency ?? null,
       }
     }),
   )
@@ -447,6 +556,7 @@ export async function computeInsights(
     if (cachedDigest) {
       return {
         metrics: cachedMetrics,
+        findings: buildInsightFindings(cachedMetrics),
         digest: cachedDigest.digest,
         aiAvailable: cachedDigest.aiAvailable,
         cached: true,
@@ -460,6 +570,7 @@ export async function computeInsights(
     })
     return {
       metrics: cachedMetrics,
+      findings: buildInsightFindings(cachedMetrics),
       digest: digestState.digest,
       aiAvailable: digestState.aiAvailable,
       cached: true,
@@ -476,6 +587,7 @@ export async function computeInsights(
 
   return {
     metrics: freshMetrics,
+    findings: buildInsightFindings(freshMetrics),
     digest: digestState.digest,
     aiAvailable: digestState.aiAvailable,
     cached: false,
