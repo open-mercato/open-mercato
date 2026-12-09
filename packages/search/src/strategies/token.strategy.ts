@@ -1,4 +1,4 @@
-import { type Kysely, type Transaction, sql, type RawBuilder } from 'kysely'
+import { type Kysely, type Transaction, sql, type RawBuilder, type QueryExecutorProvider } from 'kysely'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -110,7 +110,7 @@ type TokenMatchRow = {
  * input's plan, so PostgreSQL can still use the tenant/hash index for sparse matches.
  */
 async function selectSingleTokenMatches(
-  db: Kysely<any>,
+  db: QueryExecutorProvider,
   input: {
     arms: readonly RawBuilder<unknown>[]
     predicates: readonly RawBuilder<boolean>[]
