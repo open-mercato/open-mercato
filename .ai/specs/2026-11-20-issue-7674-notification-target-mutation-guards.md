@@ -4,11 +4,11 @@ Status: Implemented, pending review and QA.
 
 ## Behavior
 
-Before claiming a command-backed notification action, run the shared custom-route mutation guard for its target. Keep the recipient and tenant lookup, outer notification guard, and required-feature authorization. The target guard receives the authenticated scope, original request headers, the stored source ID, and the command input.
+Keep the recipient and tenant lookup, outer notification guard, and required-feature authorization. Only the request holding the provisional notification claim can authorize the target, run its mutation guards, or dispatch the command. The target guard receives the authenticated organization scope, original request headers, stored source ID, and command input.
 
-The registered action must identify the trusted guard kind for custom commands. The built-in staff leave and workflow completion commands use their known guard kinds and check the stored source type against that mapping. Every command action requires a stored source ID, including a declared create operation using a preassigned ID. Organization-bound actions require an authorized matching organization selection. The feature check, target guard and command use the notification's stored organization.
+Built-in commands have known target kinds. Custom actions can declare `mutationGuard` metadata on the server-registered action. Workflow quick completion uses the same visibility and ownership check as its own completion route, before target guards run.
 
-A refusal returns the guard's response status and body and leaves the notification pending. Accepted payload transformations reach the command with the stored source ID pinned. The atomic claim rejects changes to the previously checked notification type, organization, source, or action data. Target success callbacks run after the command succeeds. A failed command releases the existing provisional claim and skips the callbacks.
+Target authorization or validation failures release the provisional claim and suppress the command and after-success callbacks. The route preserves mutation guard responses, uses the stored source ID after payload transforms, and runs target callbacks after command success.
 
 ## Migration & Backward Compatibility
 

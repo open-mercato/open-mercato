@@ -42,6 +42,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         ...scope,
         organizationIds: scope.selectionRejected ? [] : scope.organizationIds,
         request: req,
+        actorRoles: ctx.auth?.roles,
       }),
     )
     if (!guarded.ok) return guarded.response

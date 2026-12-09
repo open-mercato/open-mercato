@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import type { CommandRuntimeContext } from '../../lib/commands/types'
 
 export type NotificationStatus = 'unread' | 'read' | 'actioned' | 'dismissed'
 export type NotificationSeverity = 'info' | 'warning' | 'success' | 'error'
@@ -60,6 +61,7 @@ export type NotificationTypeAction = {
   mutationGuard?: {
     resourceKind: string
     operation?: 'create' | 'update' | 'delete'
+    authorize?: (resourceId: string, context: CommandRuntimeContext) => Promise<boolean>
   }
 }
 

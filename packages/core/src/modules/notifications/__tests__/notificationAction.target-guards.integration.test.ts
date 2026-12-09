@@ -10,7 +10,9 @@ import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-g
 import type { MutationGuard, MutationGuardInput, MutationGuardResult } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { notificationTypes as staffNotificationTypes } from '@open-mercato/core/modules/staff/notifications'
 import { notificationTypes as workflowNotificationTypes } from '@open-mercato/core/modules/workflows/notifications'
+import { gateTaskAction } from '@open-mercato/core/modules/workflows/lib/task-visibility-request'
 
+jest.mock('@open-mercato/core/modules/workflows/lib/task-visibility-request', () => ({ gateTaskAction: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/api/context', () => ({ resolveRequestContext: jest.fn() }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(),
@@ -44,6 +46,10 @@ const workflowActionTarget = {
 
 function fixture(actionTarget = staffActionTarget) {
   const calls: string[] = []
+  jest.mocked(gateTaskAction).mockImplementation(async () => {
+    calls.push('workflow.authorize')
+    return { allowed: true } as Awaited<ReturnType<typeof gateTaskAction>>
+  })
   const notification = {
     id: notificationId, type: actionTarget.type, status: 'unread',
     recipientUserId: scope.userId, tenantId: scope.tenantId, organizationId: scope.organizationId,
@@ -118,7 +124,7 @@ function fixture(actionTarget = staffActionTarget) {
   registerMutationGuards([{ moduleId: 'tests', guards }])
   registerNotificationTypes([...staffNotificationTypes, ...workflowNotificationTypes], { replace: true })
   jest.mocked(resolveRequestContext).mockResolvedValue({ ctx: {
-    container, auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+    container, auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId, roles: ['team-member'] },
   } } as Awaited<ReturnType<typeof resolveRequestContext>>)
   jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
     tenantId: scope.tenantId, selectedId: scope.organizationId, filterIds: [scope.organizationId],
@@ -152,10 +158,10 @@ describe('notification action route → service → target mutation guard integr
 
     expect(response.status).toBe(status)
     await expect(response.json()).resolves.toEqual(body)
-    expect(state.calls).toEqual(['notification.validate'])
+    expect(state.calls).toEqual(['notification.validate', 'notification.claim', 'notification.release'])
     expect(state.targetValidate).toHaveBeenCalledTimes(1)
     expect(state.commandBus.execute).not.toHaveBeenCalled()
-    expect(state.updates).toHaveLength(0)
+    expect(state.updates).toHaveLength(2)
     expect(state.notification.status).toBe('unread')
     expect(state.notification.actionedAt).toBeNull()
     expect(state.target.status).toBe('pending')
@@ -167,7 +173,10 @@ describe('notification action route → service → target mutation guard integr
 
   it('runs the target guard for a declared workflow quick action with the workflow grant', async () => {
     const state = fixture(workflowActionTarget)
-    state.targetValidate.mockResolvedValueOnce({ ok: false, status: 423, body: { code: 'target_locked' } })
+    state.targetValidate.mockImplementationOnce(async () => {
+      state.calls.push('target.validate')
+      return { ok: false, status: 423, body: { code: 'target_locked' } }
+    })
 
     expect((await state.run()).status).toBe(423)
     expect(state.rbac.userHasAllFeatures).toHaveBeenCalledWith(scope.userId, ['workflows.tasks.complete'], {
@@ -176,8 +185,31 @@ describe('notification action route → service → target mutation guard integr
     expect(state.targetValidate).toHaveBeenCalledWith(expect.objectContaining({
       resourceKind: workflowActionTarget.resourceKind, resourceId: sourceEntityId, operation: 'update',
     }))
+    expect(gateTaskAction).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { userId: scope.userId, tenantId: scope.tenantId, roleNames: ['team-member'] },
+      taskId: sourceEntityId,
+      organizationId: scope.organizationId,
+      requireOwnership: true,
+    }))
+    expect(state.calls).toEqual([
+      'notification.validate', 'notification.claim', 'workflow.authorize', 'target.validate', 'notification.release',
+    ])
     expect(state.commandBus.execute).not.toHaveBeenCalled()
-    expect(state.updates).toHaveLength(0)
+  })
+
+  it('releases the claim without running target guards when workflow authorization refuses', async () => {
+    const state = fixture(workflowActionTarget)
+    jest.mocked(gateTaskAction).mockResolvedValueOnce({
+      allowed: false, refusal: { status: 404, body: { error: 'Task not found' } },
+    })
+
+    expect((await state.run()).status).toBe(403)
+    expect(state.targetValidate).not.toHaveBeenCalled()
+    expect(state.targetAfter).not.toHaveBeenCalled()
+    expect(state.commandBus.execute).not.toHaveBeenCalled()
+    expect(state.calls).toEqual(['notification.validate', 'notification.claim', 'notification.release'])
+    expect(state.notification.status).toBe('unread')
+    expect((await state.run()).status).toBe(200)
   })
 
   it('runs authorized target actions in order with trusted scope, original headers and guarded input', async () => {
@@ -202,12 +234,12 @@ describe('notification action route → service → target mutation guard integr
     expect(state.commandBus.execute).toHaveBeenCalledWith('staff.leave-requests.accept', expect.objectContaining({
       input: { id: sourceEntityId, decisionComment: 'Guard approved' },
       ctx: expect.objectContaining({
-        auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId },
+        auth: { sub: scope.userId, tenantId: scope.tenantId, orgId: scope.organizationId, roles: ['team-member'] },
         selectedOrganizationId: scope.organizationId, request: expect.any(Request),
       }),
     }))
     expect(state.calls).toEqual([
-      'notification.validate', 'target.validate', 'notification.claim', 'command', 'target.after',
+      'notification.validate', 'notification.claim', 'target.validate', 'command', 'target.after',
       'notification.flush', 'notification.event', 'notification.after',
     ])
     expect(state.notification.status).toBe('actioned')
@@ -240,11 +272,12 @@ describe('notification action route → service → target mutation guard integr
     expect(state.targetAfter).toHaveBeenCalledTimes(1)
   })
 
-  it('does not run target callbacks for a losing concurrent action claim', async () => {
+  it('does not run target validation or callbacks for a losing concurrent action claim', async () => {
     const state = fixture()
     const results = await Promise.all([state.run(), state.run()])
     expect(results.map((response) => response.status).sort()).toEqual([200, 409])
     expect(state.commandBus.execute).toHaveBeenCalledTimes(1)
+    expect(state.targetValidate).toHaveBeenCalledTimes(1)
     expect(state.targetAfter).toHaveBeenCalledTimes(1)
     expect(state.notificationAfter).toHaveBeenCalledTimes(1)
   })
@@ -278,8 +311,8 @@ describe('notification action route → service → target mutation guard integr
     expect(state.updates).toHaveLength(0)
   })
 
-  it('refuses a built-in action when its stored source kind differs from the command target', async () => {
-    const state = fixture()
+  it.each([staffActionTarget, workflowActionTarget])('refuses $commandId when its stored source kind differs', async (actionTarget) => {
+    const state = fixture(actionTarget)
     state.notification.sourceEntityType = 'staff:team_member'
     expect((await state.run()).status).toBe(403)
     expect(state.targetValidate).not.toHaveBeenCalled()
@@ -287,14 +320,12 @@ describe('notification action route → service → target mutation guard integr
     expect(state.updates).toHaveLength(0)
   })
 
-  it('does not claim a notification whose stored source changed after validation', async () => {
+  it('does not claim a notification whose stored source changed after the read', async () => {
     const state = fixture()
-    state.targetValidate.mockImplementationOnce(async () => {
-      state.refreshSource('07a9d427-8ee8-4645-803a-ec66972fca91')
-      return { ok: true, shouldRunAfterSuccess: true }
-    })
+    state.refreshSource('07a9d427-8ee8-4645-803a-ec66972fca91')
 
     expect((await state.run()).status).toBe(409)
+    expect(state.targetValidate).not.toHaveBeenCalled()
     expect(state.commandBus.execute).not.toHaveBeenCalled()
     expect(state.targetAfter).not.toHaveBeenCalled()
     expect(state.notification.status).toBe('unread')
