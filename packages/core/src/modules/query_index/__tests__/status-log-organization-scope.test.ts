@@ -408,6 +408,16 @@ describe('query_index status route — diagnostics of tenant-less rows (#12018)'
     expect(errors.get('err-own')).toMatchObject({ payload: { tenantId: TENANT, id: 'own-record' } })
   })
 
+  it('withholds them from a caller whose role is named superadmin but who lacks the isSuperAdmin flag', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'user-1', roles: ['superadmin'] })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
+
+    const { errors, logs } = await readRows()
+
+    expect(errors.get('err-platform')).toMatchObject({ message: 'platform-wide failure', payload: null, stack: null })
+    expect(logs.get('log-platform')).toMatchObject({ message: 'platform-wide failure', details: null })
+  })
+
   it('returns the full diagnostics of platform-wide rows to a superadmin', async () => {
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'admin-1', isSuperAdmin: true })
     mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
