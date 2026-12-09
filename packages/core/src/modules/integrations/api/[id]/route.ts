@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getBundle, getBundleIntegrations, getIntegration } from '@open-mercato/shared/modules/integrations/types'
@@ -18,7 +19,7 @@ import {
   integrationApiRoutePaths,
   runIntegrationsReadBeforeInterceptors,
 } from '../umes-read'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 
 const idParamsSchema = z.object({ id: z.string().min(1) })
 
@@ -72,7 +73,8 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -91,11 +93,11 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
   }
 
-  const container = await createRequestContainer()
   const beforeInterceptors = await runIntegrationsReadBeforeInterceptors({
     routePath: integrationApiRoutePaths.detail,
     request: req,
     auth,
+    organizationId,
     container,
   })
   if (!beforeInterceptors.ok) {
@@ -168,6 +170,7 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
     routePath: integrationApiRoutePaths.detail,
     request: req,
     auth,
+    organizationId,
     container,
     interceptorRequest: beforeInterceptors.request,
     beforeMetadata: beforeInterceptors.metadataByInterceptor,

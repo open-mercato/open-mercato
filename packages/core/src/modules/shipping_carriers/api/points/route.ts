@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { ShippingCarrierService } from '../../lib/shipping-service'
 import { shippingCarrierUpstreamErrorResponse } from '../../lib/upstream-error-response'
 import { searchDropOffPointsQuerySchema } from '../../data/validators'
@@ -27,11 +28,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 422 })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
   const service = container.resolve('shippingCarrierService') as ShippingCarrierService
   try {
     const points = await service.searchDropOffPoints({
       ...parsed.data,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
     return NextResponse.json({ points })

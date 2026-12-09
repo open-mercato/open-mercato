@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
@@ -36,7 +37,8 @@ export async function GET(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -53,7 +55,6 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Invalid query', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 
@@ -101,7 +102,8 @@ export async function POST(req: Request) {
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = resolveActiveOrganizationId(auth)
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
     return organizationScopeRequiredResponse()
   }
@@ -110,7 +112,6 @@ export async function POST(req: Request) {
   const parsed = createMappingSchema.safeParse(payload)
   if (!parsed.success) return invalidPayloadResponse(parsed.error)
 
-  const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const scope = { organizationId, tenantId: auth.tenantId }
 

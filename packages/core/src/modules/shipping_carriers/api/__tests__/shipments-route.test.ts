@@ -34,8 +34,13 @@ function validPayload(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   jest.clearAllMocks()
   consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
-  ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ tenantId: 'tenant_1', orgId: 'org_1' })
-  ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: () => ({ createShipment }) })
+  ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user_1', tenantId: 'tenant_1', orgId: 'org_1' })
+  ;(createRequestContainer as jest.Mock).mockResolvedValue({
+    resolve: (name: string) => {
+      if (name === 'em' || name === 'rbacService') throw new Error(`[internal] Unexpected container resolve: ${name}`)
+      return { createShipment }
+    },
+  })
   ;(readJsonSafe as jest.Mock).mockResolvedValue(validPayload({ idempotencyKey: 'idem-1' }))
 })
 

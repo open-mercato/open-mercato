@@ -34,6 +34,7 @@ describe('integrations read-route UMES helpers', () => {
       routePath: integrationApiRoutePaths.logs,
       request,
       auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1', features: ['integrations.view'] },
+      organizationId: 'org-1',
       container: { resolve: jest.fn(() => ({})) } as any,
     })
 
@@ -69,6 +70,7 @@ describe('integrations read-route UMES helpers', () => {
       routePath: integrationApiRoutePaths.list,
       request: new Request('http://localhost/api/integrations'),
       auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1', features: ['integrations.view'] },
+      organizationId: 'org-1',
       container: { resolve: jest.fn(() => ({})) } as any,
       interceptorRequest: {
         method: 'GET',
@@ -114,6 +116,7 @@ describe('integrations read-route UMES helpers', () => {
       routePath: integrationApiRoutePaths.detail,
       request: new Request('http://localhost/api/integrations/gateway_stripe'),
       auth: { tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1', features: ['integrations.view'] },
+      organizationId: 'org-1',
       container: { resolve: jest.fn(() => ({})) } as any,
       interceptorRequest: {
         method: 'GET',

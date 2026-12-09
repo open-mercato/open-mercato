@@ -14,9 +14,18 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   })),
 }))
 
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const resolveOrganizationScopeForRequest = jest.fn()
+  return {
+    resolveOrganizationScopeForRequest,
+    resolveAuthorizedOrganizationIdForRequest: jest.fn(
+      async (args: { auth?: { orgId?: string | null } | null }) => {
+        const scope = await resolveOrganizationScopeForRequest(args)
+        return scope?.selectedId ?? args.auth?.orgId ?? null
+      },
+    ),
+  }
+})
 
 jest.mock('../../lib/bulkDelete', () => ({
   CATALOG_PRODUCT_BULK_DELETE_QUEUE: 'catalog-product-bulk-delete',
@@ -24,7 +33,10 @@ jest.mock('../../lib/bulkDelete', () => ({
 }))
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { QueuePublicationTimeoutError } from '@open-mercato/queue/publication'
 import { getCatalogQueue } from '../../lib/bulkDelete'
 import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../../lib/enqueueBulkJob'
@@ -70,6 +82,39 @@ describe('catalog bulk-delete route — organization scoping', () => {
     expect(enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         scope: expect.objectContaining({ organizationId: 'org-selected', tenantId: 'tenant-1' }),
+      }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+    )
+  })
+
+  it('scopes the job to the organization the dispatcher authorized when the home organization is not allowed', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-home',
+    })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+      tenantId: 'tenant-1',
+    })
+    ;(resolveAuthorizedOrganizationIdForRequest as jest.Mock).mockResolvedValueOnce('org-b')
+
+    const response = await POST(request({
+      confirm: true,
+      ids: ['11111111-1111-4111-8111-111111111111'],
+      scope: 'selected',
+    }))
+
+    expect(response.status).toBe(202)
+    expect(createJob).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-b' }),
+    )
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: expect.objectContaining({ organizationId: 'org-b', tenantId: 'tenant-1' }),
       }),
       { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createSessionSchema } from '../../data/validators'
@@ -35,10 +36,14 @@ export async function POST(req: Request) {
 
   const amountExact = resolveExactDecimal((payload as Record<string, unknown> | null)?.amount, parsed.data.amount) ?? undefined
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
   const precisionError = await findAmountPrecisionError(container, {
     amount: amountExact ?? parsed.data.amount,
     currencyCode: parsed.data.currencyCode,
-    scope: { organizationId: auth.orgId, tenantId: auth.tenantId },
+    scope: { organizationId, tenantId: auth.tenantId },
   })
   if (precisionError) {
     return NextResponse.json(precisionError, { status: 400 })
@@ -47,7 +52,7 @@ export async function POST(req: Request) {
     container,
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: null,
@@ -81,7 +86,7 @@ export async function POST(req: Request) {
       cancelUrl: parsed.data.cancelUrl,
       metadata: parsed.data.metadata,
       presentation: parsed.data.presentation,
-      organizationId: auth.orgId as string,
+      organizationId,
       tenantId: auth.tenantId,
     })
 
@@ -90,7 +95,7 @@ export async function POST(req: Request) {
 
     await runPaymentGatewayMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub ?? '',
       resourceKind: gatewayTransactionResourceKind,
       resourceId: transaction.id,

@@ -23,13 +23,15 @@ const mockCrudMutationGuardService = {
   afterMutationSuccess: jest.fn(),
 }
 
+const mockContainerResolve = jest.fn((token: string) => {
+  if (token === 'dataSyncRunService') return mockSyncRunService
+  if (token === 'dataSyncScheduleService') return mockScheduleService
+  if (token === 'crudMutationGuardService') return mockCrudMutationGuardService
+  return null
+})
+
 const mockCreateRequestContainer = jest.fn(async () => ({
-  resolve: (token: string) => {
-    if (token === 'dataSyncRunService') return mockSyncRunService
-    if (token === 'dataSyncScheduleService') return mockScheduleService
-    if (token === 'crudMutationGuardService') return mockCrudMutationGuardService
-    return null
-  },
+  resolve: mockContainerResolve,
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -57,7 +59,7 @@ import { POST as startRun } from '../run'
 // 401 as an expired session — so the integrations page looped through /api/auth/session/refresh
 // forever. Integrations was fixed in #4224; data_sync kept reproducing the loop.
 function allOrganizationsAuth() {
-  return { sub: 'user-1', tenantId: ACTOR_TENANT_ID, orgId: null, actorOrgId: ACTOR_ORG_ID }
+  return { sub: 'user-1', tenantId: ACTOR_TENANT_ID, orgId: null, actorOrgId: ACTOR_ORG_ID, isSuperAdmin: true }
 }
 
 // When the super-admin cookie override also switches tenants, `actorTenantId` preserves the
@@ -207,7 +209,7 @@ describe('data_sync routes in a foreign-tenant all-organizations scope', () => {
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
     expect(mockSyncRunService.listRuns).not.toHaveBeenCalled()
-    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockContainerResolve).not.toHaveBeenCalled()
   })
 
   it('never persists a schedule with a cross-tenant organization/tenant pair', async () => {
@@ -217,7 +219,7 @@ describe('data_sync routes in a foreign-tenant all-organizations scope', () => {
     await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
     expect(mockScheduleService.saveSchedule).not.toHaveBeenCalled()
     expect(mockCrudMutationGuardService.validateMutation).not.toHaveBeenCalled()
-    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockContainerResolve).not.toHaveBeenCalled()
   })
 
   it('never starts or enqueues a run with a cross-tenant organization/tenant pair', async () => {
@@ -227,6 +229,6 @@ describe('data_sync routes in a foreign-tenant all-organizations scope', () => {
     await expect(response.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
     expect(mockStartDataSyncRun).not.toHaveBeenCalled()
     expect(mockCrudMutationGuardService.validateMutation).not.toHaveBeenCalled()
-    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockContainerResolve).not.toHaveBeenCalled()
   })
 })
