@@ -98,6 +98,10 @@ function grantFeatureOnlyToApiKeyCreator() {
   userHasAllFeaturesMock.mockImplementation(async (principalId: unknown) => principalId === apiKeyCreatorId)
 }
 
+function grantFeatureOnlyToApiKey() {
+  userHasAllFeaturesMock.mockImplementation(async (principalId: unknown) => principalId === apiKeyPrincipal)
+}
+
 describe('customer label route scoping', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -304,28 +308,36 @@ describe('customer label route scoping', () => {
       },
     )
 
-    it('assigns a label when the key itself holds the feature and keeps the creator as actor', async () => {
-      mockApiKeyAuth()
-      em.findOne.mockResolvedValueOnce({ id: entityId, kind: 'person' })
+    it.each([
+      ['assign', assignLabel, 'http://localhost/api/customers/labels/assign', 'person', 'customers.people.manage', 'customers.person', 'customers.labels.assign', 201],
+      ['unassign', unassignLabel, 'http://localhost/api/customers/labels/unassign', 'company', 'customers.companies.manage', 'customers.company', 'customers.labels.unassign', 200],
+    ] as const)(
+      '%s succeeds when only the key itself holds the feature and keeps the creator as actor',
+      async (_name, handler, url, kind, requiredFeature, resourceKind, commandId, expectedStatus) => {
+        mockApiKeyAuth()
+        grantFeatureOnlyToApiKey()
+        em.findOne.mockResolvedValueOnce({ id: entityId, kind })
 
-      const response = await assignLabel(
-        new Request('http://localhost/api/customers/labels/assign', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ labelId, entityId, organizationId }),
-        }),
-      )
+        const response = await handler(
+          new Request(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ labelId, entityId, organizationId }),
+          }),
+        )
 
-      expect(response.status).toBe(201)
-      expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
-        apiKeyPrincipal,
-        ['customers.people.manage'],
-        { tenantId, organizationId },
-      )
-      expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
-        expect.objectContaining({ userId: apiKeyCreatorId, resourceKind: 'customers.person' }),
-      )
-      expect(commandBusExecuteMock).toHaveBeenCalledWith('customers.labels.assign', expect.anything())
-    })
+        expect(response.status).toBe(expectedStatus)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledTimes(1)
+        expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+          apiKeyPrincipal,
+          [requiredFeature],
+          { tenantId, organizationId },
+        )
+        expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
+          expect.objectContaining({ userId: apiKeyCreatorId, resourceKind }),
+        )
+        expect(commandBusExecuteMock).toHaveBeenCalledWith(commandId, expect.anything())
+      },
+    )
   })
 })
