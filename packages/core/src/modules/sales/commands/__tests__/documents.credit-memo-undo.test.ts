@@ -109,6 +109,24 @@ function buildSnapshot(overrides: Partial<CreditMemoHeaderSnapshot> = {}) {
   }
 }
 
+function buildAfterSnapshot(overrides: Partial<CreditMemoHeaderSnapshot> = {}) {
+  return buildSnapshot({
+    creditMemoNumber: 'CM-AFTER',
+    status: 'issued',
+    reason: 'After reason',
+    issueDate: '2026-07-05T00:00:00.000Z',
+    currencyCode: 'PLN',
+    subtotalNetAmount: '100',
+    subtotalGrossAmount: '123',
+    taxTotalAmount: '23',
+    grandTotalNetAmount: '100',
+    grandTotalGrossAmount: '123',
+    metadata: { nested: { b: 2, a: 1 }, source: 'after' },
+    updatedAt: AFTER_UPDATED_AT,
+    ...overrides,
+  })
+}
+
 function makeCreditMemoEntity(overrides: Partial<SalesCreditMemo> = {}): SalesCreditMemo {
   return Object.assign(new SalesCreditMemo(), {
     id: CREDIT_MEMO_ID,
@@ -140,7 +158,8 @@ function makeHarness(
   options: {
     authTenantId?: string
     authOrgId?: string
-    onBegin?: () => void
+    onLock?: () => void
+    allowSnapshotRefresh?: boolean
   } = {},
 ) {
   let inTransaction = false
@@ -150,7 +169,6 @@ function makeHarness(
     },
     begin: jest.fn(async () => {
       inTransaction = true
-      options.onBegin?.()
     }),
     commit: jest.fn(async () => {
       inTransaction = false
@@ -160,13 +178,19 @@ function makeHarness(
     }),
     findOne: jest.fn(async (
       entity: unknown,
-      _where: unknown,
+      where: unknown,
       findOptions?: FindOptions,
       scope?: DecryptionScope,
     ) => {
       if (entity !== SalesCreditMemo) return null
       expect(inTransaction).toBe(true)
-      expect(findOptions).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+      expect(where).toEqual({ id: CREDIT_MEMO_ID, organizationId: ORG_ID, tenantId: TENANT_ID, deletedAt: null })
+      if (options.allowSnapshotRefresh && findOptions?.lockMode === undefined) {
+        expect(findOptions).toMatchObject({ refresh: true })
+      } else {
+        expect(findOptions).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        options.onLock?.()
+      }
       expect(scope).toEqual({ organizationId: ORG_ID, tenantId: TENANT_ID })
       return currentRow
     }),
@@ -209,26 +233,16 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
 
   const getHandler = () => {
     const handler = commandRegistry.get('sales.credit_memos.update')
-    if (!handler) throw new Error('sales.credit_memos.update command not registered')
+    if (!handler) throw new Error('[internal] sales.credit_memos.update command not registered')
     return handler
   }
 
-  it('locks the scoped live row and restores before fields when the current row matches the logged after snapshot', async () => {
+  it.each([
+    ['timestamped', AFTER_UPDATED_AT],
+    ['legacy', undefined],
+  ])('restores a matching %s snapshot under the scoped row lock', async (_format, updatedAt) => {
     const before = buildSnapshot()
-    const after = buildSnapshot({
-      creditMemoNumber: 'CM-AFTER',
-      status: 'issued',
-      reason: 'After reason',
-      issueDate: '2026-07-05T00:00:00.000Z',
-      currencyCode: 'PLN',
-      subtotalNetAmount: '100',
-      subtotalGrossAmount: '123',
-      taxTotalAmount: '23',
-      grandTotalNetAmount: '100',
-      grandTotalGrossAmount: '123',
-      metadata: { nested: { b: 2, a: 1 }, source: 'after' },
-      updatedAt: AFTER_UPDATED_AT,
-    })
+    const after = buildAfterSnapshot({ updatedAt })
     const current = makeCreditMemoEntity({
       subtotalNetAmount: '100.0000',
       subtotalGrossAmount: '123.00',
@@ -243,7 +257,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
       input: {},
       logEntry: { commandPayload: { undo: { before, after } } },
       ctx,
-    } as never)
+    })
 
     expect(em.begin).toHaveBeenCalledTimes(1)
     expect(em.findOne).toHaveBeenCalledWith(
@@ -276,20 +290,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
 
   it('refuses with 409 and rolls back without overwriting when a later edit modified a header field', async () => {
     const before = buildSnapshot()
-    const after = buildSnapshot({
-      creditMemoNumber: 'CM-AFTER',
-      status: 'issued',
-      reason: 'After reason',
-      issueDate: '2026-07-05T00:00:00.000Z',
-      currencyCode: 'PLN',
-      subtotalNetAmount: '100',
-      subtotalGrossAmount: '123',
-      taxTotalAmount: '23',
-      grandTotalNetAmount: '100',
-      grandTotalGrossAmount: '123',
-      metadata: { source: 'after', nested: { a: 1, b: 2 } },
-      updatedAt: undefined,
-    })
+    const after = buildAfterSnapshot({ updatedAt: undefined })
     const current = makeCreditMemoEntity({
       reason: 'Later concurrent edit',
     })
@@ -300,7 +301,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({
       status: 409,
       body: { error: englishTranslations['sales.documents.errors.undoStaleCreditMemo'] },
@@ -330,20 +331,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
     ['customFieldSetId', { customFieldSetId: '77777777-7777-4777-8777-777777777777' }],
   ])('refuses with 409 when %s diverged after the logged update', async (_field, divergence) => {
     const before = buildSnapshot()
-    const after = buildSnapshot({
-      creditMemoNumber: 'CM-AFTER',
-      status: 'issued',
-      reason: 'After reason',
-      issueDate: '2026-07-05T00:00:00.000Z',
-      currencyCode: 'PLN',
-      subtotalNetAmount: '100',
-      subtotalGrossAmount: '123',
-      taxTotalAmount: '23',
-      grandTotalNetAmount: '100',
-      grandTotalGrossAmount: '123',
-      metadata: { source: 'after', nested: { a: 1, b: 2 } },
-      updatedAt: undefined,
-    })
+    const after = buildAfterSnapshot({ updatedAt: undefined })
     const current = makeCreditMemoEntity(divergence)
     const { em, ctx } = makeHarness(current)
 
@@ -352,7 +340,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({ status: 409 })
 
     expect(em.flush).not.toHaveBeenCalled()
@@ -362,23 +350,10 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
 
   it('refuses with 409 when a concurrent edit commits before the undo row lock is acquired', async () => {
     const before = buildSnapshot()
-    const after = buildSnapshot({
-      creditMemoNumber: 'CM-AFTER',
-      status: 'issued',
-      reason: 'After reason',
-      issueDate: '2026-07-05T00:00:00.000Z',
-      currencyCode: 'PLN',
-      subtotalNetAmount: '100',
-      subtotalGrossAmount: '123',
-      taxTotalAmount: '23',
-      grandTotalNetAmount: '100',
-      grandTotalGrossAmount: '123',
-      metadata: { source: 'after', nested: { a: 1, b: 2 } },
-      updatedAt: AFTER_UPDATED_AT,
-    })
+    const after = buildAfterSnapshot()
     const current = makeCreditMemoEntity()
     const { em, ctx } = makeHarness(current, {
-      onBegin: () => {
+      onLock: () => {
         current.updatedAt = new Date(LATER_UPDATED_AT)
       },
     })
@@ -389,7 +364,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({
       status: 409,
       body: { error: polishTranslations['sales.documents.errors.undoStaleCreditMemo'] },
@@ -411,7 +386,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({
       status: 409,
       body: { error: englishTranslations['sales.documents.errors.undoStaleCreditMemo'] },
@@ -422,17 +397,36 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
     expect(em.rollback).toHaveBeenCalledTimes(1)
   })
 
-  it('restores legacy undo payloads without an after snapshot while still taking the scoped row lock', async () => {
+  it('keeps the later edit when the log contains no after snapshot to verify', async () => {
     const before = buildSnapshot()
     const current = makeCreditMemoEntity({ reason: 'Changed later' })
     const { em, ctx } = makeHarness(current)
 
-    await getHandler().undo!({
+    await expect(getHandler().undo!({
       input: {},
       logEntry: { commandPayload: { undo: { before } } },
       ctx,
-    } as never)
+    })).rejects.toMatchObject({ status: 409 })
 
+    expect(current.reason).toBe('Changed later')
+    expect(em.getReference).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+
+  it('compares the stored snapshotAfter when the undo envelope only contains before', async () => {
+    const before = buildSnapshot()
+    const current = makeCreditMemoEntity()
+    const { em, ctx } = makeHarness(current)
+    const logEntry = { commandPayload: { undo: { before } }, snapshotAfter: buildAfterSnapshot() }
+
+    current.reason = 'Changed later'
+    await expect(getHandler().undo!({ input: {}, logEntry, ctx })).rejects.toMatchObject({ status: 409 })
+    expect(current.reason).toBe('Changed later')
+    expect(em.flush).not.toHaveBeenCalled()
+
+    current.reason = 'After reason'
+    await getHandler().undo!({ input: {}, logEntry, ctx })
     expect(current.reason).toBe('Before reason')
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(em.commit).toHaveBeenCalledTimes(1)
@@ -449,7 +443,7 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx: wrongTenant.ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({ status: 403 })
     expect(wrongTenant.em.begin).not.toHaveBeenCalled()
     expect(wrongTenant.em.findOne).not.toHaveBeenCalled()
@@ -460,38 +454,53 @@ describe('sales.credit_memos.update undo staleness and locking', () => {
         input: {},
         logEntry: { commandPayload: { undo: { before, after } } },
         ctx: wrongOrg.ctx,
-      } as never),
+      }),
     ).rejects.toMatchObject({ status: 403 })
     expect(wrongOrg.em.begin).not.toHaveBeenCalled()
     expect(wrongOrg.em.findOne).not.toHaveBeenCalled()
   })
 
-  it('captures updatedAt in credit memo after snapshots', async () => {
-    const current = makeCreditMemoEntity()
-    const findOne = jest.fn(async (entity: unknown) => (entity === SalesCreditMemo ? current : null))
-    const em = {
-      fork() {
-        return this
-      },
-      findOne,
-      find: jest.fn(async () => []),
+  it('logs the states on either side of the update flush and protects a subsequent edit', async () => {
+    const current = makeCreditMemoEntity({ reason: 'At prepare', updatedAt: new Date(BEFORE_UPDATED_AT) })
+    const { em, ctx } = makeHarness(current, { allowSnapshotRefresh: true })
+    const handler = getHandler()
+    const input = {
+      id: CREDIT_MEMO_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      reason: 'Our update',
     }
-    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-    container.register({ em: asValue(em) })
-    const ctx = {
-      container,
-      auth: { tenantId: TENANT_ID, orgId: ORG_ID, sub: 'user-1' },
-      selectedOrganizationId: ORG_ID,
-      organizationScope: null,
-      organizationIds: [ORG_ID],
-    } as CommandRuntimeContext
 
-    const snapshot = await getHandler().captureAfter?.(
-      { id: CREDIT_MEMO_ID, organizationId: ORG_ID, tenantId: TENANT_ID } as never,
-      { creditMemoId: CREDIT_MEMO_ID } as never,
-      ctx,
-    ) as { creditMemo: CreditMemoHeaderSnapshot } | null
+    const prepared = await handler.prepare?.(input, ctx)
+    current.reason = 'Committed before our update'
+    em.flush.mockImplementation(async () => {
+      if (current.reason === input.reason) current.updatedAt = new Date(AFTER_UPDATED_AT)
+    })
+    const result = await handler.execute(input, ctx)
+    expect(result).toStrictEqual({ creditMemoId: CREDIT_MEMO_ID })
+    expect(em.findOne.mock.calls.map(([, , options]) => options)).toEqual([
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { refresh: true },
+    ])
+    expect(em.commit).toHaveBeenCalledTimes(1)
 
-    expect(snapshot?.creditMemo.updatedAt).toEqual(new Date(AFTER_UPDATED_AT))
+    current.reason = 'Committed after our update'
+    current.updatedAt = new Date(LATER_UPDATED_AT)
+    const after = await handler.captureAfter?.(input, result, ctx)
+    const log = await handler.buildLog?.({ input, result, ctx, snapshots: { ...prepared, after } })
+    expect(log?.changes).toEqual({ reason: { from: 'Committed before our update', to: 'Our update' } })
+    const commandPayload: unknown = JSON.parse(JSON.stringify(log?.payload))
+    expect(commandPayload).toMatchObject({
+      undo: {
+        before: { creditMemo: { reason: 'Committed before our update', updatedAt: BEFORE_UPDATED_AT } },
+        after: { creditMemo: { reason: 'Our update', updatedAt: AFTER_UPDATED_AT } },
+      },
+    })
+
+    em.flush.mockClear()
+    await expect(handler.undo!({ input, ctx, logEntry: { commandPayload } })).rejects.toMatchObject({ status: 409 })
+    expect(current.reason).toBe('Committed after our update')
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
   })
 })
