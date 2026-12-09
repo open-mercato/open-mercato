@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
@@ -16,6 +16,10 @@
     "./lib/availability": {
       "types": "./src/lib/availability/index.ts",
       "default": "./dist/lib/availability/index.js"
+    },
+    "./lib/backups/storage-driver": {
+      "types": "./src/lib/backups/storage-driver.ts",
+      "default": "./dist/lib/backups/storage-driver.js"
     },
     "./lib/openapi": {
       "types": "./src/lib/openapi/index.ts",
@@ -25,6 +29,14 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/money": {
+      "types": "./src/lib/money/index.ts",
+      "default": "./dist/lib/money/index.js"
+    },
+    "./lib/money/internal": null,
+    "./lib/money/internal.ts": null,
+    "./lib/money/internal.tsx": null,
+    "./lib/money/internal.js": null,
     "./lib/catalog-visibility": {
       "types": "./src/lib/catalog-visibility/index.ts",
       "default": "./dist/lib/catalog-visibility/index.js"
@@ -52,6 +64,22 @@
     "./lib/auth/principal-service": {
       "types": "./src/lib/auth/principal-service.ts",
       "default": "./dist/lib/auth/principal-service.js"
+    },
+    "./lib/auth/readScope": {
+      "types": "./src/lib/auth/readScope.ts",
+      "default": "./dist/lib/auth/readScope.js"
+    },
+    "./lib/auth/superAdmin": {
+      "types": "./src/lib/auth/superAdmin.ts",
+      "default": "./dist/lib/auth/superAdmin.js"
+    },
+    "./lib/auth/readScopeUnsafe": {
+      "types": "./src/lib/auth/readScopeUnsafe.ts",
+      "default": "./dist/lib/auth/readScopeUnsafe.js"
+    },
+    "./lib/testing/readScope": {
+      "types": "./src/lib/testing/readScope.ts",
+      "default": "./dist/lib/testing/readScope.js"
     },
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
@@ -81,9 +109,29 @@
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
     },
+    "./lib/search/dictionary": {
+      "types": "./src/lib/search/dictionary.ts",
+      "default": "./dist/lib/search/dictionary.js"
+    },
+    "./lib/search/fieldPolicy": {
+      "types": "./src/lib/search/fieldPolicy.ts",
+      "default": "./dist/lib/search/fieldPolicy.js"
+    },
+    "./lib/search/storageMode": {
+      "types": "./src/lib/search/storageMode.ts",
+      "default": "./dist/lib/search/storageMode.js"
+    },
+    "./lib/search/tokenKey": {
+      "types": "./src/lib/search/tokenKey.ts",
+      "default": "./dist/lib/search/tokenKey.js"
+    },
     "./lib/search/tokenLookup": {
       "types": "./src/lib/search/tokenLookup.ts",
       "default": "./dist/lib/search/tokenLookup.js"
+    },
+    "./modules/search": {
+      "types": "./src/modules/search.ts",
+      "default": "./dist/modules/search.js"
     },
     "./modules/generators": {
       "types": "./src/modules/generators/index.ts",

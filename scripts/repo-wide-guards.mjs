@@ -53,6 +53,22 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages and apps — production imports of the deprecated mutation guard helpers (#11199)',
       },
       {
+        path: 'src/__tests__/auth-null-command-context.test.ts',
+        scans: 'every apps/* and packages/* src root and the create-app template — `auth: null` command contexts without a tenant id outside the allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-is-enabled-gate.test.ts',
+        scans: 'every apps/* and packages/* src root — `isEnabled()` gates in front of encrypt paths outside the classified allowlist (KMS-unavailable policy Phase 2)',
+      },
+      {
+        path: 'src/__tests__/encryption-key-getter-callers.test.ts',
+        scans: 'every apps/* and packages/* src root, the create-app template and scripts/ — calls of the deprecated tenant key getters outside the allowlist',
+      },
+      {
+        path: 'src/__tests__/read-scope-constructors.test.ts',
+        scans: 'packages and apps sources plus the create-app template — ReadScope constructors: readScopeUnsafe outside its two allowlisted importers, lib/testing/readScope in production code or re-exported from a barrel, systemScope imported under a module api/ directory',
+      },
+      {
         path: 'src/__tests__/di-classic-proxy.test.ts',
         scans: 'module DI registrations across packages, host apps and the create-app template — CLASSIC factories require PROXY for destructuring',
       },
@@ -127,6 +143,14 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
+      },
+      {
+        path: 'src/__tests__/privacy-table-coverage.test.ts',
+        scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
+      },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
       },
     ],
   },
@@ -299,6 +323,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/security/__tests__/enterprise-notification-category-labels.test.ts',
         scans: 'every packages/* and apps/* module i18n dictionary — translated notification category headings for enterprise notification types (#7095)',
+      },
+      {
+        path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
+        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
       },
     ],
   },
