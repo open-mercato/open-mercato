@@ -95,6 +95,7 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
     create: (_entity: unknown, data: Partial<CommunicationChannel>) => (channel = { id: CHANNEL_ID, ...data }),
     persist: () => undefined,
     flush: async () => undefined,
+    transactional: async (work: () => Promise<unknown>) => work(),
   }
   const usedStates = new Set<string>()
   const services: Record<string, unknown> = {
@@ -103,8 +104,10 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
     integrationCredentialsService: {
       resolve: async (_integrationId: string, scope: { userId?: string | null }) =>
         scope.userId ? savedCredentials : { clientId: 'client-id', clientSecret: 'client-secret' },
-      save: async (_integrationId: string, credentials: Record<string, unknown>) => {
+      resolveById: async () => savedCredentials,
+      saveInstance: async (_integrationId: string, _channelId: string, credentials: Record<string, unknown>) => {
         savedCredentials = credentials
+        return 'credential-row'
       },
     },
   }

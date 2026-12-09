@@ -25,7 +25,10 @@ import ingestInboundMessageCommand, {
   COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID,
   type IngestInboundMessageInput,
 } from '../ingest-inbound-message'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createInboundEmailContactLookup } from '../../../customers/lib/findPeopleByAddresses'
 import { normalizedInboundMessageSchema } from '../../data/validators'
 import { resolveCommunicationChannelsSystemUserId } from '../../lib/system-user'
 import { composeMessageSchema } from '../../../messages/data/validators'
@@ -213,6 +216,38 @@ describe('ingestInboundMessageCommand email admission', () => {
 
     await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
     expect(entityManager.flush).not.toHaveBeenCalled()
+  })
+
+  it('retries admission without a current contact key and admits the message after recovery', async () => {
+    const { entityManager, execute, lookup, context } = setup()
+    const readKey = {
+      tenantId: input.scope.tenantId,
+      key: Buffer.alloc(32, 71).toString('base64'),
+      fetchedAt: Date.now(),
+    }
+    const currentKey = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(readKey)
+    lookup.mockImplementation(createInboundEmailContactLookup(entityManager as unknown as EntityManager, {
+      getEncryptedFieldNames: async () => ['primary_email'],
+      getReadDeks: async () => [readKey],
+      getCurrentReadDek: currentKey,
+    }))
+    const sender = { id: 'crm-person', primaryEmail: input.message.senderIdentifier }
+    jest.mocked(findWithDecryption)
+      .mockResolvedValueOnce([{
+        ...sender,
+        primaryEmail: encryptWithAesGcm(sender.primaryEmail, readKey.key).value,
+      }] as never)
+      .mockResolvedValueOnce([sender] as never)
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).rejects.toMatchObject({ transient: true })
+    expect(entityManager.persist).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    await expect(ingestInboundMessageCommand.execute(input, context)).resolves.toMatchObject({
+      status: 'created',
+      contactPersonId: sender.id,
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   it('retries a concurrent conversation insert before composing the message', async () => {
