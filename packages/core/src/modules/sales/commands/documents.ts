@@ -207,7 +207,7 @@ import {
 } from "../lib/externalAmounts";
 import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
-import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
+import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
@@ -1519,19 +1519,11 @@ async function applyDocumentUpdate({
     }
   }
   if (input.statusEntryId !== undefined) {
-    const statusValue = await resolveDictionaryEntryValue(
+    const statusValue = await resolveSalesStatusValue(
       em,
       input.statusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.statusEntryId && !statusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as any).statusEntryId = input.statusEntryId ?? null;
     (entity as any).status = statusValue;
   }
@@ -1546,19 +1538,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.paymentStatusEntryId !== undefined) {
-    const paymentStatusValue = await resolveDictionaryEntryValue(
+    const paymentStatusValue = await resolveSalesStatusValue(
       em,
       input.paymentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.paymentStatusEntryId && !paymentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     // Both columns, like the statusEntryId branch above and like order create:
     // moving the id without its derived text leaves a self-contradicting row.
     (entity as SalesOrder).paymentStatusEntryId =
@@ -1574,19 +1558,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.fulfillmentStatusEntryId !== undefined) {
-    const fulfillmentStatusValue = await resolveDictionaryEntryValue(
+    const fulfillmentStatusValue = await resolveSalesStatusValue(
       em,
       input.fulfillmentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.fulfillmentStatusEntryId && !fulfillmentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as SalesOrder).fulfillmentStatusEntryId =
       input.fulfillmentStatusEntryId ?? null;
     (entity as SalesOrder).fulfillmentStatus = fulfillmentStatusValue;
@@ -3672,15 +3648,14 @@ async function applyOrderLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3690,6 +3665,10 @@ async function applyOrderLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesOrderLine, {
@@ -3767,15 +3746,14 @@ async function applyQuoteLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3785,6 +3763,10 @@ async function applyQuoteLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesQuoteLine, {
@@ -3868,7 +3850,7 @@ async function replaceQuoteLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -4011,7 +3993,7 @@ async function replaceOrderLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -5631,10 +5613,10 @@ const createQuoteCommand = {
       deliveryWindow,
       paymentMethod,
     } = await resolveDocumentReferences(ctx.container, em, parsed);
-    const quoteStatus = await resolveDictionaryEntryValue(
+    const quoteStatus = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
     await assertLineServicesExistInScope(
       em,
@@ -6791,8 +6773,9 @@ const updateOrderCommand = {
           previousStatus = normalizeStatusValue(order.status);
           if (parsed.statusEntryId && !isCancelledOrderStatus(previousStatus)) {
             const requestedStatus = normalizeStatusValue(
-              await resolveDictionaryEntryValue(em, parsed.statusEntryId, {
+              await resolveSalesStatusValue(em, parsed.statusEntryId, {
                 tenantId: order.tenantId,
+                organizationId: order.organizationId,
               }),
             );
             if (isCancelledOrderStatus(requestedStatus)) {
@@ -7060,9 +7043,9 @@ const createOrderCommand = {
       | CacheStrategy
       | undefined;
     const [status, fulfillmentStatus, paymentStatus] = await Promise.all([
-      resolveCachedDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
     ]);
     const {
       customerSnapshot: resolvedCustomerSnapshot,
@@ -10975,10 +10958,10 @@ const createInvoiceCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -11292,7 +11275,7 @@ const updateInvoiceCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId, organizationId: invoice.organizationId });
     }
 
     applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
@@ -11585,10 +11568,10 @@ const createCreditMemoCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -11875,7 +11858,7 @@ const updateCreditMemoCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId });
     }
 
     applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);

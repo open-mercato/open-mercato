@@ -7,6 +7,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'customers',
     entityType: 'person',
+    previewRequiredFeatures: ['customers.people.view'],
     messageTypes: objectMessageTypes,
     entityId: 'customers:customer_person_profile',
     optionLabelField: 'name',
@@ -34,6 +35,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'customers',
     entityType: 'company',
+    previewRequiredFeatures: ['customers.companies.view'],
     messageTypes: objectMessageTypes,
     entityId: 'customers:customer_company_profile',
     optionLabelField: 'name',
@@ -61,6 +63,7 @@ export const messageObjectTypes: MessageObjectTypeDefinition[] = [
   {
     module: 'customers',
     entityType: 'deal',
+    previewRequiredFeatures: ['customers.deals.view'],
     messageTypes: objectMessageTypes,
     entityId: 'customers:customer_deal',
     optionLabelField: 'title',

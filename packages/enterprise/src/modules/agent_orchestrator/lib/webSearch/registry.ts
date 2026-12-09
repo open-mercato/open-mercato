@@ -2,10 +2,13 @@ import type { AwilixContainer } from 'awilix'
 import {
   createHttpClient,
   createSearchEngine,
+  createUnavailableAdapter,
   instantiateAdapter,
   resolveAdapterModules,
   type AdapterRegistryEntry,
   type EngineAdapterEntry,
+  type InstantiatedAdapter,
+  type LoadedAdapterModule,
   type ResultCache,
   type SearchEngine,
   type SearchEngineResult,
@@ -50,6 +53,22 @@ export function hostCapabilitiesFor(adapterId: string, container: AwilixContaine
   return {
     resolveModel: () => createModelFactory(container).resolveModel({ moduleId: 'agent_orchestrator' }),
   }
+}
+
+export function buildWebSearchAdapter(
+  entry: LoadedAdapterModule,
+  settings: WebSearchSettings,
+  container: AwilixContainer,
+): InstantiatedAdapter {
+  const { module: { id }, packageName } = entry
+  if (settings.unreadableSecrets?.adapterIds.has(id)) {
+    const reason = settings.unreadableSecrets.reason
+    return { id, packageName, adapter: createUnavailableAdapter(id, reason), error: reason }
+  }
+  return instantiateAdapter(entry, {
+    ...((settings.adapterOptions[id] as Record<string, unknown> | undefined) ?? {}),
+    ...hostCapabilitiesFor(id, container),
+  })
 }
 
 function resolveCache(container: AwilixContainer, tenantId: string | null): ResultCache<SearchEngineResult> | null {
@@ -120,10 +139,7 @@ export function buildWebSearchEngine(options: BuildEngineOptions): BuiltEngine {
   for (const loaded of registry.loaded) {
     const id = loaded.module.id
     const configured = policyById.get(id)
-    const built = instantiateAdapter(loaded, {
-      ...((settings.adapterOptions[id] as Record<string, unknown> | undefined) ?? {}),
-      ...hostCapabilitiesFor(id, container),
-    })
+    const built = buildWebSearchAdapter(loaded, settings, container)
     if (built.error) {
       problems.push({ id, packageName: loaded.packageName, reason: built.error })
     }
