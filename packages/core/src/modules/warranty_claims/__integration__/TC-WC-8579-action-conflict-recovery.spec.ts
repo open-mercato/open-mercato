@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type APIRequestContext, type APIResponse, type Page, type Request, type Response, type Route } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { test, type RecoveryAction, type RecoveryFixture } from './helpers/actionConflictFixtures'
 import {
@@ -29,9 +28,23 @@ function isActionResponse(response: Response, action: RecoveryAction) {
   return new URL(response.url()).pathname === actionPath(action) && response.request().method() === 'POST'
 }
 
+const SCOPE_COOKIE_NAMES = new Set(['om_selected_tenant', 'om_selected_org'])
+
+async function signInBrowser(page: Page, recovery: RecoveryFixture) {
+  const context = page.context()
+  const scopeCookies = (await context.cookies()).filter((cookie) => SCOPE_COOKIE_NAMES.has(cookie.name))
+  const form = new URLSearchParams({ email: recovery.email, password: recovery.password })
+  const response = await page.request.post('/api/auth/login', {
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    data: form.toString(),
+  })
+  expect(response.ok(), `browser sign-in for the owned recovery user (${response.status()})`).toBeTruthy()
+  if (scopeCookies.length) await context.addCookies(scopeCookies)
+}
+
 async function openClaim(page: Page, recovery: RecoveryFixture, action: RecoveryAction) {
   await acknowledgeGlobalNotices(page)
-  await getAuthToken(page.request, recovery.email, recovery.password)
+  await signInBrowser(page, recovery)
   await page.goto(`/backend/warranty_claims/${recovery.claim.id}`)
   await expect(actionButton(page, action)).toBeEnabled()
   await page.evaluate(() => {
