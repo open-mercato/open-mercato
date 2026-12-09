@@ -384,7 +384,7 @@ Each phase leaves a working application and ships with the listed tests, its i18
 2. Add direct declarations to `customers` and `sales`, including `ownerUserId` and its label resolver.
 3. Add `viewFilters`, `fieldFilters`, `groupBy.sort` and `skippedViewFilters` to schema, service, query builders and batch; `tenantScoped` and `fallbackLabelColumn` in the label resolver.
 4. Extend the catalog route; add `filter-values`.
-5. Tests: unit (registry, resolver, cache key, sort); TC-DASH-013 to TC-DASH-017.
+5. Tests: unit (registry, resolver, cache key, sort); TC-DASH-023 to TC-DASH-027.
 
 ### Phase 2: Block query and date meaning
 1. UI mapping for block header, Data section and value popover, approved.
@@ -426,11 +426,11 @@ Playwright, self-contained: fixtures created through the API in setup and remove
 
 | Id | Phase | Covers |
 |---|---|---|
-| TC-DASH-013 | 1 | `widgets/data`: a view filter on a direct field narrows the result; an undeclared dimension is reported in `skippedViewFilters`; `includeEmpty` adds unowned rows |
-| TC-DASH-014 | 1 | `widgets/data`: `dateRange.field` set to the deals' expected close date counts by that date; the catalog lists both dates with the default marked |
-| TC-DASH-015 | 1 | `widgets/data`: `fieldFilters` narrows; an unknown `filterId` returns 400; `groupBy.sort` ascending with a limit returns the smallest groups |
-| TC-DASH-016 | 1 | `analytics/catalog` lists `filterFields` and `dateFields` according to the caller's features |
-| TC-DASH-017 | 1 | `analytics/filter-values` returns only values present in the caller's organization and honours `search` |
+| TC-DASH-023 | 1 | `widgets/data`: a view filter on a direct field narrows the result; an undeclared dimension is reported in `skippedViewFilters`; `includeEmpty` adds unowned rows |
+| TC-DASH-024 | 1 | `widgets/data`: `dateRange.field` set to the deals' expected close date counts by that date; the catalog lists both dates with the default marked |
+| TC-DASH-025 | 1 | `widgets/data`: `fieldFilters` narrows; an unknown `filterId` returns 400; `groupBy.sort` ascending with a limit returns the smallest groups |
+| TC-DASH-026 | 1 | `analytics/catalog` lists `filterFields` and `dateFields` according to the caller's features |
+| TC-DASH-027 | 1 | `analytics/filter-values` returns only values present in the caller's organization and honours `search` |
 | TC-DASH-018 | 4 | the owner filter narrows orders through the customer; a caller without `customers.view` gets it skipped |
 | TC-DASH-019 | 2 | layout round trip keeps `item.query`; malformed entries are dropped |
 | TC-DASH-020 | 5 | `blocks/assist`: facts equal the data route for the same request; no provider returns facts with `aiAvailable: false`; a caller without `dashboards.configure` never gets a proposal; the 21st call in a minute returns 429 |
@@ -592,7 +592,7 @@ Compliant with one recorded deviation (D1). Ready for the pre-implementation aud
 
 | Phase | Status | Date | Notes |
 |-------|--------|------|-------|
-| Phase 1: Catalog and data request | Done, uncommitted | 2026-11-26 | Unit suites green; integration spec TC-DASH-013 to 017 |
+| Phase 1: Catalog and data request | Done, uncommitted | 2026-11-26 | Unit suites green; integration spec TC-DASH-023 to 027 |
 | Phase 2: Block query and date meaning | Done, uncommitted | 2026-11-27 | Unit suites green; TC-DASH-019 and TC-DB2-022 pass; checked at 390, 768, 1024 and 1440 px, light and dark |
 | Phase 3: View filters | Done, uncommitted | 2026-11-27 | Unit suites green; TC-DASH-021, TC-DB2-020 and TC-DB2-021 pass; checked at 390, 768, 1024 and 1440 px, light and dark |
 | Phase 4: Owner through the customer | Not started | | |
@@ -607,7 +607,7 @@ Compliant with one recorded deviation (D1). Ready for the pre-implementation aud
 - [x] `POST /api/dashboards/analytics/filter-values`
 - [x] Declarations and labels in `customers` and `sales` (five locales), generic date label in `dashboards`
 - [x] Unit tests: `declaredFilters`, `filterValues`, `aggregations`, `widgetDataService`, catalog route
-- [x] Integration spec `TC-DASH-013-017-declared-filters.spec.ts`
+- [x] Integration spec `TC-DASH-023-027-declared-filters.spec.ts`
 
 ### Phase 2: Detailed progress
 - [x] Shared types (`DashboardBlockQuery`, `DashboardBlockFilter`, `DashboardViewFilter`) and `normalizeBlockQuery` in `packages/shared/src/modules/dashboard/blockQuery.ts`

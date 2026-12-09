@@ -6,7 +6,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 type DashboardSize = 'sm' | 'md' | 'lg' | 'full'
 type DashboardLayoutItem = { id: string; widgetId: string; order: number; priority?: number; size?: DashboardSize; settings?: unknown }
 type DashboardLayoutPreferences = { dateRange?: { preset: 'last_30_days' | 'custom'; from?: string; to?: string; compare: 'previous_period' | 'previous_year' | 'none' } }
-type DashboardLayoutState = { layout?: { items?: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences } | DashboardLayoutItem[] }
+type DashboardLayoutState = { layout?: { items?: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences; presets?: DashboardView[]; activePresetId?: string; homeDefault?: string } | DashboardLayoutItem[] }
 
 const API = { layout: '/api/dashboards/layout' }
 const WIDGET_IDS = {
@@ -19,9 +19,45 @@ function layoutItems(widgetIds: string[]): DashboardLayoutItem[] {
   return widgetIds.map((widgetId, index) => ({ id: randomUUID(), widgetId, order: index, priority: index, size: 'sm', settings: null }))
 }
 
-function normalizeLayoutPayload(state: DashboardLayoutState): { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences } {
-  if (Array.isArray(state.layout)) return { items: state.layout }
-  return { items: state.layout?.items ?? [], ...(state.layout?.preferences ? { preferences: state.layout.preferences } : {}) }
+type DashboardView = { id: string; name: string; items: DashboardLayoutItem[] }
+
+type DashboardLayoutPayload = {
+  items: DashboardLayoutItem[]
+  preferences?: DashboardLayoutPreferences
+  presets?: DashboardView[]
+  activePresetId?: string
+  homeDefault?: string
+}
+
+function normalizeLayoutPayload(state: DashboardLayoutState): DashboardLayoutPayload {
+  if (Array.isArray(state.layout)) return { items: state.layout, presets: [] }
+  const layout = state.layout ?? {}
+  return {
+    items: layout.items ?? [],
+    ...(layout.preferences ? { preferences: layout.preferences } : {}),
+    presets: layout.presets ?? [],
+    ...(layout.activePresetId ? { activePresetId: layout.activePresetId } : {}),
+    ...(layout.homeDefault ? { homeDefault: layout.homeDefault } : {}),
+  }
+}
+
+/**
+ * The dashboard opens on the caller's default view, so the widgets under test go into a view of
+ * their own that is made the default. Writing the original payload back removes it again.
+ */
+function qaViewPayload(
+  original: DashboardLayoutPayload,
+  items: DashboardLayoutItem[],
+  preferences: DashboardLayoutPreferences,
+): DashboardLayoutPayload {
+  const viewId = randomUUID()
+  return {
+    items,
+    preferences,
+    presets: [...(original.presets ?? []), { id: viewId, name: `QA ${viewId.slice(0, 8)}`, items }],
+    activePresetId: viewId,
+    homeDefault: viewId,
+  }
 }
 
 async function readLayout(request: APIRequestContext, token: string): Promise<DashboardLayoutState> {
@@ -30,7 +66,7 @@ async function readLayout(request: APIRequestContext, token: string): Promise<Da
   return (await readJsonSafe<DashboardLayoutState>(response)) ?? {}
 }
 
-async function putLayout(request: APIRequestContext, token: string, payload: { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences }): Promise<void> {
+async function putLayout(request: APIRequestContext, token: string, payload: DashboardLayoutPayload): Promise<void> {
   const response = await apiRequest(request, 'PUT', API.layout, { token, data: payload })
   expect(response.status(), 'PUT /api/dashboards/layout should return 200').toBe(200)
 }
@@ -52,21 +88,21 @@ test.describe('TC-DB2-006: Custom Metric setup wizard', () => {
     const originalLayout = normalizeLayoutPayload(await readLayout(request, adminToken))
 
     try {
-      await putLayout(request, adminToken, {
-        items: layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi]),
-        preferences: { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
-      })
+      await putLayout(request, adminToken, qaViewPayload(
+        originalLayout,
+        layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi]),
+        { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
+      ))
 
       await loginWithToken(page, request, adminToken)
       await page.goto('/backend', { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: /^Orders$/i })).toBeVisible({ timeout: 30_000 })
 
-      await page.getByRole('button', { name: /^Customize$/i }).click()
-      await page.getByRole('button', { name: /^Add widget$/i }).click()
-      const addDialog = page.getByRole('dialog', { name: /^Add widget$/i })
-      await expect(addDialog).toBeVisible()
-      await addDialog.getByRole('button', { name: /Custom metric/i }).click()
-      await addDialog.getByRole('button', { name: /^Add widget$/i }).click()
+      const tools = page.getByRole('toolbar', { name: /^View tools$/i })
+      await tools.getByRole('button', { name: /^Add widget$/i }).click()
+      const drawer = page.getByRole('dialog', { name: /^Add widget$/i })
+      await expect(drawer).toBeVisible()
+      await drawer.getByRole('button', { name: /Single metric$/i }).click()
 
       // The guided wizard opens instead of silently dropping an empty card.
       const wizard = page.getByRole('dialog', { name: /Create custom metric/i })
@@ -85,6 +121,9 @@ test.describe('TC-DB2-006: Custom Metric setup wizard', () => {
       await expect(finish).toBeEnabled()
       await finish.click()
       await expect(wizard).toBeHidden()
+
+      // The wizard adds the widget to the draft; Save stores the layout.
+      await tools.getByRole('button', { name: /^Save$/i }).click()
 
       // A CONFIGURED custom metric is persisted (entityType set — not an empty default).
       await expect

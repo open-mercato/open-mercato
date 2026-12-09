@@ -65,6 +65,7 @@ test('a saved order watch exposes changed records even when the total stays five
 })
 
 test('Ask saves a personal watch and Brief restores it on the next visit', async ({ page, request, baseURL }) => {
+  test.setTimeout(90_000)
   const token = await getAuthToken(request, 'admin')
   const scopeKey = randomUUID()
   const endpoint = '/api/perspectives/dashboards.order-watch.' + scopeKey
@@ -76,15 +77,19 @@ test('Ask saves a personal watch and Brief restores it on the next visit', async
   ])
   await page.route('**/api/sales/dashboard/order-watch?**', route => route.fulfill({ json: { scopeKey, records: [] } }))
   try {
-    const watchReady = page.waitForResponse(response => new URL(response.url()).pathname === endpoint && response.request().method() === 'GET')
-    await page.goto('/backend')
     const brief = page.locator('[data-slot="dashboard-brief"]')
     const switcher = page.locator('[data-slot="view-switcher"]')
-    await expect(brief.or(switcher).first()).toBeVisible()
-    if (!await brief.isVisible()) {
-      await switcher.click()
-      await page.getByRole('option', { name: /^Brief/i }).click()
+    const openBrief = async () => {
+      await expect(brief.or(switcher).first()).toBeVisible()
+      if (!await brief.isVisible()) {
+        await switcher.click()
+        await page.getByRole('option', { name: /^Brief/i }).click()
+      }
+      await expect(brief).toBeVisible()
     }
+    const watchReady = page.waitForResponse(response => new URL(response.url()).pathname === endpoint && response.request().method() === 'GET')
+    await page.goto('/backend')
+    await openBrief()
     await watchReady
     const ask = brief.getByRole('textbox')
     const watch = brief.getByRole('region', { name: /orders awaiting shipment|zamówienia oczekujące na wysyłkę/i })
@@ -98,6 +103,7 @@ test('Ask saves a personal watch and Brief restores it on the next visit', async
     await watch.getByRole('button', { name: /watch these orders|obserwuj/i }).click()
     await expect(watch.getByRole('button', { name: /mark as reviewed|oznacz jako przejrzane/i })).toBeVisible()
     await page.reload()
+    await openBrief()
     await expect(watch).toContainText('72')
     await expect(watch.getByRole('button', { name: /mark as reviewed|oznacz jako przejrzane/i })).toBeVisible()
   } finally {

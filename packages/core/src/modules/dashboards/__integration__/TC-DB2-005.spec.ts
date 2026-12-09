@@ -28,6 +28,9 @@ type DashboardLayoutState = {
   layout?: {
     items?: DashboardLayoutItem[]
     preferences?: DashboardLayoutPreferences
+    presets?: DashboardView[]
+    activePresetId?: string
+    homeDefault?: string
   } | DashboardLayoutItem[]
 }
 
@@ -58,11 +61,44 @@ function lastDaysRange(days: number): { from: string; to: string } {
   }
 }
 
-function normalizeLayoutPayload(state: DashboardLayoutState): { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences } {
-  if (Array.isArray(state.layout)) return { items: state.layout }
+type DashboardView = { id: string; name: string; items: DashboardLayoutItem[] }
+
+type DashboardLayoutPayload = {
+  items: DashboardLayoutItem[]
+  preferences?: DashboardLayoutPreferences
+  presets?: DashboardView[]
+  activePresetId?: string
+  homeDefault?: string
+}
+
+function normalizeLayoutPayload(state: DashboardLayoutState): DashboardLayoutPayload {
+  if (Array.isArray(state.layout)) return { items: state.layout, presets: [] }
+  const layout = state.layout ?? {}
   return {
-    items: state.layout?.items ?? [],
-    ...(state.layout?.preferences ? { preferences: state.layout.preferences } : {}),
+    items: layout.items ?? [],
+    ...(layout.preferences ? { preferences: layout.preferences } : {}),
+    presets: layout.presets ?? [],
+    ...(layout.activePresetId ? { activePresetId: layout.activePresetId } : {}),
+    ...(layout.homeDefault ? { homeDefault: layout.homeDefault } : {}),
+  }
+}
+
+/**
+ * The dashboard opens on the caller's default view, so the widgets under test go into a view of
+ * their own that is made the default. Writing the original payload back removes it again.
+ */
+function qaViewPayload(
+  original: DashboardLayoutPayload,
+  items: DashboardLayoutItem[],
+  preferences: DashboardLayoutPreferences,
+): DashboardLayoutPayload {
+  const viewId = randomUUID()
+  return {
+    items,
+    preferences,
+    presets: [...(original.presets ?? []), { id: viewId, name: `QA ${viewId.slice(0, 8)}`, items }],
+    activePresetId: viewId,
+    homeDefault: viewId,
   }
 }
 
@@ -76,7 +112,7 @@ async function readLayout(request: APIRequestContext, token: string): Promise<Da
 async function putLayout(
   request: APIRequestContext,
   token: string,
-  payload: { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences },
+  payload: DashboardLayoutPayload,
 ): Promise<void> {
   const response = await apiRequest(request, 'PUT', API.layout, { token, data: payload })
   expect(response.status(), 'PUT /api/dashboards/layout should return 200').toBe(200)
@@ -115,15 +151,13 @@ async function selectWizardOption(page: Page, wizard: Locator, label: string | R
   await page.getByRole('option', { name: option }).click()
 }
 
-// Adding a Custom Metric opens the guided setup wizard; the widget is only
-// persisted (layout PUT) once the wizard is finished with "Add to dashboard".
-async function addCustomMetricWidget(page: Page): Promise<void> {
-  await page.getByRole('button', { name: /^Add widget$/i }).click()
-  const dialog = page.getByRole('dialog', { name: /^Add widget$/i })
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: /Custom metric/i }).click()
-  await dialog.getByRole('button', { name: /^Add widget$/i }).click()
-  await expect(dialog).toBeHidden()
+// A new chart is picked by its kind in the add-widget drawer, which opens the guided setup
+// wizard. The wizard adds the widget to the draft; the layout is stored on Save.
+async function pickNewChart(page: Page, kind: RegExp): Promise<void> {
+  const drawer = page.getByRole('dialog', { name: /^Add widget$/i })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: kind }).click()
+  await expect(drawer).toBeHidden()
   await expect(page.getByRole('dialog', { name: /^Create custom metric$/i })).toBeVisible()
 }
 
@@ -133,15 +167,13 @@ async function configureLineMetric(page: Page): Promise<void> {
   await wizard.getByRole('button', { name: /^Next$/i }).click()
   await selectWizardOption(page, wizard, /^Aggregation$/i, /^Count$/i)
   await wizard.getByRole('button', { name: /^Next$/i }).click()
-  await selectWizardOption(page, wizard, /^Visualization$/i, /^Line$/i)
+  await wizard.getByRole('radiogroup', { name: /^Visualization$/i }).getByRole('radio', { name: /Line$/i }).click()
   await selectWizardOption(page, wizard, /^Group by$/i, /Placed at/i)
   await selectWizardOption(page, wizard, /^Granularity$/i, /^Day$/i)
   await wizard.getByRole('button', { name: /^Next$/i }).click()
   await wizard.getByLabel(/^Title$/i).fill('Orders by day')
-  const save = waitForLayoutPut(page)
   await wizard.getByRole('button', { name: /^Add to dashboard$/i }).click()
   await expect(wizard).toBeHidden()
-  await save
 }
 
 async function configureKpiMetric(page: Page): Promise<void> {
@@ -150,13 +182,11 @@ async function configureKpiMetric(page: Page): Promise<void> {
   await wizard.getByRole('button', { name: /^Next$/i }).click()
   await selectWizardOption(page, wizard, /^Aggregation$/i, /^Count$/i)
   await wizard.getByRole('button', { name: /^Next$/i }).click()
-  await selectWizardOption(page, wizard, /^Visualization$/i, /^KPI$/i)
+  await wizard.getByRole('radiogroup', { name: /^Visualization$/i }).getByRole('radio', { name: /^KPI$/i }).click()
   await wizard.getByRole('button', { name: /^Next$/i }).click()
   await wizard.getByLabel(/^Title$/i).fill('Orders count')
-  const save = waitForLayoutPut(page)
   await wizard.getByRole('button', { name: /^Add to dashboard$/i }).click()
   await expect(wizard).toBeHidden()
-  await save
 }
 
 // Authenticate the browser context by transplanting the auth cookies that the API
@@ -198,28 +228,32 @@ test.describe('TC-DB2-005: custom metric widget', () => {
         }),
       )
 
-      await putLayout(request, adminToken, {
-        items: [],
-        preferences: { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
-      })
+      await putLayout(request, adminToken, qaViewPayload(
+        originalLayout,
+        [],
+        { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
+      ))
 
       await loginWithToken(page, request, adminToken)
       await page.goto('/backend', { waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('heading', { name: /Good (morning|afternoon|evening)/i })).toBeVisible()
-
-      await page.getByRole('button', { name: /^Customize$/i }).click()
-      await addCustomMetricWidget(page)
+      // An empty view offers to describe it or to pick widgets; picking opens the catalog.
+      await page.getByRole('button', { name: /^Pick widgets myself$/i }).click()
+      await pickNewChart(page, /Line$/i)
       await configureLineMetric(page)
 
       const lineChartHeading = page.getByRole('heading', { name: /^Orders by day$/i })
       await expect(lineChartHeading).toBeVisible()
-      await expect(lineChartHeading.locator('xpath=ancestor::div[contains(@class, "rounded-lg")]').locator('svg').first()).toBeVisible()
+      await expect(page.locator('section').filter({ has: lineChartHeading }).locator('svg').first()).toBeVisible()
 
-      await addCustomMetricWidget(page)
+      const tools = page.getByRole('toolbar', { name: /^View tools$/i })
+      await tools.getByRole('button', { name: /^Add widget$/i }).click()
+      await pickNewChart(page, /Single metric$/i)
       await configureKpiMetric(page)
       await expect(page.getByText(/^Orders count$/i)).toBeVisible()
 
-      await page.getByRole('button', { name: /^Done$/i }).click()
+      const saved = waitForLayoutPut(page)
+      await tools.getByRole('button', { name: /^Save$/i }).click()
+      await saved
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: /^Orders by day$/i })).toBeVisible()
       await expect(page.getByText(/^Orders count$/i)).toBeVisible()

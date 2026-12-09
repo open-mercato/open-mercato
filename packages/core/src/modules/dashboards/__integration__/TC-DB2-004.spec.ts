@@ -28,6 +28,9 @@ type DashboardLayoutState = {
   layout?: {
     items?: DashboardLayoutItem[]
     preferences?: DashboardLayoutPreferences
+    presets?: DashboardView[]
+    activePresetId?: string
+    homeDefault?: string
   } | DashboardLayoutItem[]
 }
 
@@ -87,11 +90,44 @@ function layoutItems(widgetIds: string[]): DashboardLayoutItem[] {
   }))
 }
 
-function normalizeLayoutPayload(state: DashboardLayoutState): { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences } {
-  if (Array.isArray(state.layout)) return { items: state.layout }
+type DashboardView = { id: string; name: string; items: DashboardLayoutItem[] }
+
+type DashboardLayoutPayload = {
+  items: DashboardLayoutItem[]
+  preferences?: DashboardLayoutPreferences
+  presets?: DashboardView[]
+  activePresetId?: string
+  homeDefault?: string
+}
+
+function normalizeLayoutPayload(state: DashboardLayoutState): DashboardLayoutPayload {
+  if (Array.isArray(state.layout)) return { items: state.layout, presets: [] }
+  const layout = state.layout ?? {}
   return {
-    items: state.layout?.items ?? [],
-    ...(state.layout?.preferences ? { preferences: state.layout.preferences } : {}),
+    items: layout.items ?? [],
+    ...(layout.preferences ? { preferences: layout.preferences } : {}),
+    presets: layout.presets ?? [],
+    ...(layout.activePresetId ? { activePresetId: layout.activePresetId } : {}),
+    ...(layout.homeDefault ? { homeDefault: layout.homeDefault } : {}),
+  }
+}
+
+/**
+ * The dashboard opens on the caller's default view, so the widgets under test go into a view of
+ * their own that is made the default. Writing the original payload back removes it again.
+ */
+function qaViewPayload(
+  original: DashboardLayoutPayload,
+  items: DashboardLayoutItem[],
+  preferences: DashboardLayoutPreferences,
+): DashboardLayoutPayload {
+  const viewId = randomUUID()
+  return {
+    items,
+    preferences,
+    presets: [...(original.presets ?? []), { id: viewId, name: `QA ${viewId.slice(0, 8)}`, items }],
+    activePresetId: viewId,
+    homeDefault: viewId,
   }
 }
 
@@ -105,7 +141,7 @@ async function readLayout(request: APIRequestContext, token: string): Promise<Da
 async function putLayout(
   request: APIRequestContext,
   token: string,
-  payload: { items: DashboardLayoutItem[]; preferences?: DashboardLayoutPreferences },
+  payload: DashboardLayoutPayload,
 ): Promise<void> {
   const response = await apiRequest(request, 'PUT', API.layout, { token, data: payload })
   expect(response.status(), 'PUT /api/dashboards/layout should return 200').toBe(200)
@@ -187,10 +223,11 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
         }),
       )
 
-      await putLayout(request, adminToken, {
-        items: layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi, WIDGET_IDS.aovKpi]),
-        preferences: { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
-      })
+      await putLayout(request, adminToken, qaViewPayload(
+        originalLayout,
+        layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi, WIDGET_IDS.aovKpi]),
+        { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
+      ))
 
       await loginWithToken(page, request, adminToken)
 
@@ -214,36 +251,31 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
 
       await expect(page.getByRole('heading', { name: /^Orders$/i })).toBeVisible()
       await expect(page.getByRole('heading', { name: /^Revenue$/i })).toBeVisible()
-      await expect(page.getByRole('img', { name: /KPI trend/i }).first()).toBeVisible()
+      await expect(page.getByRole('img', { name: /^Orders$/i }).first(), 'the KPI card draws its trend').toBeVisible()
       // Interacting with the picker while the initial widget-data batch is still in
       // flight on a cold server races the range-change refetch — settle first.
       await initialBatchSettled
 
       const lastSeven = lastDaysRange(7)
       const batchRequestPromise = page.waitForRequest((batchRequest) => hasBatchRange(batchRequest, lastSeven), { timeout: 60_000 })
-      // The popover interaction is retried as ONE complete attempt (open → select →
-      // settle → apply → label committed). Rationale: an instant option→Apply click can
-      // race Radix's post-draft re-measure and land as an outside-dismiss (popover closes
-      // without applying); the settle pause plus the strict trigger-label postcondition
-      // make each attempt self-verifying. The network assertion below stays strict.
+      // A preset applies as soon as it is picked and closes the popover. The attempt is retried
+      // as a whole (open, pick, trigger committed); the network assertion below stays strict.
+      const popover = page.locator('[data-radix-popper-content-wrapper]')
       await expect(async () => {
-        // .first() everywhere: when the popover is open, its preset option ALSO matches
-        // the trigger's label text, and a bare getByRole click is a strict-mode violation.
-        const option = page.getByRole('button', { name: /^Last 7 days$/i }).first()
-        if (!(await option.isVisible().catch(() => false))) {
-          await page.getByRole('button', { name: /^Last (7|30) days /i }).first().click({ timeout: 3_000 })
-          await expect(option).toBeVisible({ timeout: 1_500 })
+        const preset = popover.getByRole('button', { name: /^Last 7 days$/i })
+        if (!(await preset.isVisible().catch(() => false))) {
+          await page.getByRole('button', { name: /^Last (7|30) days$/i }).first().click({ timeout: 3_000 })
+          await expect(preset).toBeVisible({ timeout: 1_500 })
         }
-        await option.click()
-        await expect(page.locator('#dashboard-v2-range-from')).toHaveValue(lastSeven.from, { timeout: 1_000 })
-        await page.waitForTimeout(350)
-        await page.getByRole('button', { name: /^Apply$/i }).click({ timeout: 3_000 })
-        await expect(
-          page.getByRole('button', { name: new RegExp(`^Last 7 days ${lastSeven.from} - ${lastSeven.to}$`, 'i') }),
-        ).toBeVisible({ timeout: 2_000 })
+        await preset.click({ timeout: 3_000 })
+        await expect(page.getByRole('button', { name: /^Last 7 days$/i }).first()).toHaveAttribute(
+          'title',
+          `${lastSeven.from} - ${lastSeven.to}`,
+          { timeout: 2_000 },
+        )
       }).toPass({ timeout: 45_000 })
       await batchRequestPromise
-      await expect(page.getByRole('button', { name: new RegExp(`Last 7 days ${lastSeven.from} - ${lastSeven.to}`, 'i') })).toBeVisible()
+      await expect(page.getByRole('button', { name: /^Last 7 days$/i }).first()).toBeVisible()
       await expect(page.getByRole('heading', { name: /^Orders$/i })).toBeVisible()
     } finally {
       await putLayout(request, adminToken, originalLayout)
@@ -259,22 +291,24 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
     const originalLayout = normalizeLayoutPayload(await readLayout(request, adminToken))
 
     try {
-      await putLayout(request, adminToken, {
-        items: layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi, WIDGET_IDS.aovKpi]),
-        preferences: { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
-      })
+      await putLayout(request, adminToken, qaViewPayload(
+        originalLayout,
+        layoutItems([WIDGET_IDS.ordersKpi, WIDGET_IDS.revenueKpi, WIDGET_IDS.aovKpi]),
+        { dateRange: { preset: 'last_30_days', compare: 'previous_period' } },
+      ))
 
       await loginWithToken(page, request, adminToken)
       await page.goto('/backend', { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: /^Orders$/i })).toBeVisible({ timeout: 30_000 })
 
-      await page.getByRole('button', { name: /^Customize$/i }).click()
-      // Customize mode remounts the cards with drag handles — let listeners attach.
+      const tools = page.getByRole('toolbar', { name: /^View tools$/i })
+      await tools.getByRole('button', { name: /^Edit$/i }).click()
+      // Editing remounts the cards with drag handles — let listeners attach.
       await expect(page.getByRole('button', { name: /^Move widget$/i }).first()).toBeVisible()
       await page.waitForTimeout(500)
 
-      // Persistence is asserted by polling the API state after each action instead of
-      // racing PUT response events — immune to save-queue timing on a busy machine.
+      // Editing is a draft: nothing is stored until Save. Persistence is then asserted by
+      // polling the API state instead of racing PUT response events.
       const persistedItems = async () => normalizeLayoutPayload(await readLayout(request, adminToken)).items
 
       // Pointer-based dnd-kit drag (the reliable way to drive dnd-kit in Playwright;
@@ -291,24 +325,21 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
         await page.mouse.up()
         await expect(page.getByRole('heading', { name: /^(Orders|Revenue)$/ }).first()).toHaveText('Revenue', { timeout: 1_500 })
       }).toPass({ timeout: 30_000 })
-      await expect
-        .poll(async () => (await persistedItems())[0]?.widgetId, { timeout: 20_000 })
-        .toBe(WIDGET_IDS.revenueKpi)
 
-      await page.getByRole('button', { name: /^Size$/i }).first().click()
-      await page.getByRole('button', { name: /^Full width$/i }).click()
-      await expect
-        .poll(async () => (await persistedItems()).some((item) => item.size === 'full'), { timeout: 20_000 })
-        .toBe(true)
+      // The drag sensor swallows a click that lands within a few milliseconds of the drop.
+      await page.waitForTimeout(300)
+      await page.getByRole('button', { name: /^Customize tile$/i }).first().click()
+      const properties = page.locator('[data-slot="widget-properties"]')
+      await properties.getByRole('radio', { name: /^Full$/i }).click()
+      await properties.getByRole('button', { name: /^Done$/i }).click()
 
-      await page.getByRole('button', { name: /^Add widget$/i }).click()
-      const dialog = page.getByRole('dialog', { name: /^Add widget$/i })
-      await expect(dialog).toBeVisible()
-      await dialog.getByRole('button', { name: /Custom metric/i }).click()
-      await dialog.getByRole('button', { name: /^Add widget$/i }).click()
+      await tools.getByRole('button', { name: /^Add widget$/i }).click()
+      const drawer = page.getByRole('dialog', { name: /^Add widget$/i })
+      await expect(drawer).toBeVisible()
+      await drawer.getByRole('button', { name: /Single metric$/i }).click()
 
-      // Adding Custom metric now opens a guided setup wizard instead of dropping an
-      // empty card at the bottom. Configure the minimum (a data source) and finish.
+      // A new chart opens a guided setup wizard instead of dropping an empty card at the
+      // bottom. Configure the minimum (a data source) and finish.
       const wizard = page.getByRole('dialog', { name: /Create custom metric/i })
       await expect(wizard).toBeVisible()
       await wizard.getByLabel('Data source').click()
@@ -318,11 +349,18 @@ test.describe('TC-DB2-004: /backend dashboard v2 UI', () => {
       }
       await wizard.getByRole('button', { name: /Add to dashboard/i }).click()
       await expect(wizard).toBeHidden()
+
+      await tools.getByRole('button', { name: /^Save$/i }).click()
+      await expect
+        .poll(async () => (await persistedItems())[0]?.widgetId, { timeout: 20_000 })
+        .toBe(WIDGET_IDS.revenueKpi)
+      await expect
+        .poll(async () => (await persistedItems()).some((item) => item.size === 'full'), { timeout: 20_000 })
+        .toBe(true)
       await expect
         .poll(async () => (await persistedItems()).some((item) => item.widgetId === WIDGET_IDS.customMetric), { timeout: 20_000 })
         .toBe(true)
 
-      await page.getByRole('button', { name: /^Done$/i }).click()
       await page.reload({ waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: /^Orders$/i })).toBeVisible()
 

@@ -100,7 +100,7 @@ async function cleanupActor(request: APIRequestContext, superadminToken: string 
 }
 
 test.describe('TC-DB2-008: custom metric AI config API', () => {
-  test('gates by feature, validates input, and degrades to config:null without an AI provider', async ({ request }) => {
+  test('gates by feature, validates input, and degrades to a wording-based config without an AI provider', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
@@ -145,9 +145,13 @@ test.describe('TC-DB2-008: custom metric AI config API', () => {
       const body = await readJsonSafe<AiResponse>(okResponse)
       expect(okResponse.status(), 'authorized request should return 200').toBe(200)
       expect(typeof body?.aiAvailable).toBe('boolean')
-      // CI has no AI provider configured, so the endpoint degrades deterministically.
+      // CI has no AI provider configured, so the endpoint degrades deterministically: it
+      // reports that, and still reads the chart kind, grouping and period out of the wording.
       expect(body?.aiAvailable).toBe(false)
-      expect(body?.config ?? null).toBeNull()
+      expect(body?.config?.entityType).toBe('sales:orders')
+      expect(body?.config?.visualization).toBe('line')
+      expect(body?.config?.aggregate).toBe('count')
+      expect(body?.config?.granularity).toBe('day')
     } finally {
       await cleanupActor(request, superadminToken, catalogActor)
       await cleanupActor(request, superadminToken, noCatalogActor)

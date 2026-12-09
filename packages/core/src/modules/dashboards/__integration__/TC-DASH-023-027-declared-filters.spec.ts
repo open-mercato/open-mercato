@@ -4,7 +4,7 @@ import { createDealFixture, deleteEntityIfExists } from '@open-mercato/core/help
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 /**
- * TC-DASH-013 to TC-DASH-017: declared dashboard filters, phase 1 of
+ * TC-DASH-023 to TC-DASH-027: declared dashboard filters, phase 1 of
  * `.ai/specs/2026-11-26-dashboard-v2-filters-and-date-meaning.md`.
  *
  * Drives the real chain (route, declared filter resolution, aggregation SQL, PostgreSQL) for view
@@ -65,8 +65,8 @@ async function countDeals(
   return body?.value
 }
 
-test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
-  test('TC-DASH-013: a view filter narrows by dimension and reports where it cannot apply', async ({ request }) => {
+test.describe('TC-DASH-023 to 027: declared dashboard filters', () => {
+  test('TC-DASH-023: a view filter narrows by dimension and reports where it cannot apply', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const employeeToken = await getAuthToken(request, 'employee')
     const adminId = userIdFromToken(adminToken)
@@ -75,9 +75,9 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     const dealIds: string[] = []
 
     try {
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-013 admin ${stamp}`, ownerUserId: adminId }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-013 employee ${stamp}`, ownerUserId: employeeId }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-013 unowned ${stamp}` }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-023 admin ${stamp}`, ownerUserId: adminId }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-023 employee ${stamp}`, ownerUserId: employeeId }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-023 unowned ${stamp}` }))
 
       const owner = (operator: 'in' | 'not_in', includeEmpty?: boolean) => ({
         viewFilters: [{ dimension: 'owner', operator, values: [adminId], ...(includeEmpty ? { includeEmpty } : {}) }],
@@ -128,14 +128,14 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     }
   })
 
-  test('TC-DASH-014: a request counts by the date it names', async ({ request }) => {
+  test('TC-DASH-024: a request counts by the date it names', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const stamp = Date.now()
     const dealIds: string[] = []
 
     try {
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-014 march ${stamp}`, expectedCloseAt: '2031-03-10T12:00:00.000Z' }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-014 june ${stamp}`, expectedCloseAt: '2031-06-10T12:00:00.000Z' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-024 march ${stamp}`, expectedCloseAt: '2031-03-10T12:00:00.000Z' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-024 june ${stamp}`, expectedCloseAt: '2031-06-10T12:00:00.000Z' }))
 
       const march = { from: '2031-03-01', to: '2031-03-31' }
       expect(
@@ -160,15 +160,15 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     }
   })
 
-  test('TC-DASH-015: a block filter narrows by filter id and groups follow the requested order', async ({ request }) => {
+  test('TC-DASH-025: a block filter narrows by filter id and groups follow the requested order', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const stamp = Date.now()
     const dealIds: string[] = []
 
     try {
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-015 open a ${stamp}`, status: 'open' }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-015 open b ${stamp}`, status: 'open' }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-015 progress ${stamp}`, status: 'in_progress' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-025 open a ${stamp}`, status: 'open' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-025 open b ${stamp}`, status: 'open' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-025 progress ${stamp}`, status: 'in_progress' }))
 
       expect(
         await countDeals(request, adminToken, dealIds, {
@@ -211,7 +211,7 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     }
   })
 
-  test('TC-DASH-016: the catalog lists filter fields with the dimension a view filter uses', async ({ request }) => {
+  test('TC-DASH-026: the catalog lists filter fields with the dimension a view filter uses', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
 
     const response = await apiRequest(request, 'GET', API.catalog, { token: adminToken })
@@ -250,7 +250,7 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     ])
   })
 
-  test('TC-DASH-017: filter values come from the data and carry resolved labels', async ({ request }) => {
+  test('TC-DASH-027: filter values come from the data and carry resolved labels', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const employeeToken = await getAuthToken(request, 'employee')
     const adminId = userIdFromToken(adminToken)
@@ -264,9 +264,9 @@ test.describe('TC-DASH-013 to 017: declared dashboard filters', () => {
     }
 
     try {
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-017 admin ${stamp}`, ownerUserId: adminId, status: 'open' }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-017 employee ${stamp}`, ownerUserId: employeeId, status: 'open' }))
-      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-017 unowned ${stamp}`, status: 'open' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-027 admin ${stamp}`, ownerUserId: adminId, status: 'open' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-027 employee ${stamp}`, ownerUserId: employeeId, status: 'open' }))
+      dealIds.push(await createDealFixture(request, adminToken, { title: `QA DASH-027 unowned ${stamp}`, status: 'open' }))
 
       const owners = await filterValues({ entityTypes: ['customers:deals', 'sales:orders'], dimension: 'owner' })
       expect(owners.status, `filter values should answer 200, got ${JSON.stringify(owners.body)}`).toBe(200)

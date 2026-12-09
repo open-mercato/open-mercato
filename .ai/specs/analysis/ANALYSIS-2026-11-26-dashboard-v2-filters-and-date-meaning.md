@@ -50,7 +50,7 @@ None. All required sections are present, including integration coverage per phas
 | Architecture, Catalog | The label resolver adds `organization_id = ANY(scope)` to its lookup (`resolveGroupLabels`). `users` rows belong to one organization or none, so owners from another organization of the tenant would get no label | Add optional `tenantScoped?: boolean` to `AnalyticsLabelResolverConfig`; the users resolver sets it and the lookup then scopes by tenant only |
 | Architecture, Data request | Today an unmapped `dateRange.field` and an unmapped raw filter field are skipped without an error, so a typo returns unfiltered numbers | Keep the existing behaviour for `filters` and `dateRange.field` (changing it would break callers). State that `fieldFilters` is strict (400) and that the client offers only declared dates |
 | Architecture, Data request | Group order and limit are applied in SQL (`ORDER BY value DESC NULLS LAST LIMIT n`) and again in the encrypted group path | State that `groupBy.sort` changes both places and that label order needs resolved labels, so `by: 'label'` sorts after label resolution within the fetched groups (limit 100) |
-| Testing | TC-DASH-014 tests `dateField` | Retarget to `dateRange.field` with a declared second date (deals `expectedCloseAt`) |
+| Testing | TC-DASH-024 tests `dateField` | Retarget to `dateRange.field` with a declared second date (deals `expectedCloseAt`) |
 
 ## AGENTS.md Compliance
 

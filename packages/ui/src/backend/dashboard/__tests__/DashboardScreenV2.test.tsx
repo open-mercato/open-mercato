@@ -362,6 +362,43 @@ describe('DashboardScreenV2', () => {
     expect(screen.getByTestId('widget-body')).toBeInTheDocument()
   })
 
+  it('preserves an open wizard draft throughout a background layout reload', async () => {
+    function MockWizard() {
+      const [draft, setDraft] = React.useState('')
+      return <input aria-label="Metric draft" value={draft} onChange={(event) => setDraft(event.target.value)} />
+    }
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo', supportsMultipleInstances: true },
+      Widget: () => <div>Ready widget</div>,
+      SetupWizard: MockWizard,
+    })
+    const layoutReads = () => (apiCall as jest.Mock).mock.calls.filter(([url, init]) => url === '/api/dashboards/layout' && !init?.method).length
+
+    const { rerender } = renderWithProviders(<DashboardScreenV2 />, { dict })
+    await screen.findByText('Ready widget')
+    fireEvent.click(screen.getByRole('button', { name: 'Add widget' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add widget' })
+    fireEvent.click(within(drawer).getByRole('button', { name: /Widget Foo/ }))
+    const draft = await screen.findByRole('textbox', { name: 'Metric draft' })
+    fireEvent.change(draft, { target: { value: 'Orders by day' } })
+
+    const readsBeforeReload = layoutReads()
+    let finishReload!: () => void
+    ;(apiCall as jest.Mock).mockReturnValueOnce(new Promise((resolve) => {
+      finishReload = () => resolve({ ok: true, status: 200, result: layoutResponse })
+    }))
+    mockOrganizationScopeVersion += 1
+    rerender(<DashboardScreenV2 />)
+
+    await waitFor(() => expect(layoutReads()).toBe(readsBeforeReload + 1))
+    expect(draft).toBeInTheDocument()
+    expect(draft).toHaveValue('Orders by day')
+    await act(async () => { finishReload() })
+    expect(screen.getByRole('textbox', { name: 'Metric draft' })).toBe(draft)
+    expect(draft).toHaveValue('Orders by day')
+  })
+
   it('cancel without changes exits editing without a confirmation or a save', async () => {
     ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: layoutResponse })
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({

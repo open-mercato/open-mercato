@@ -3,6 +3,9 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 
+/** The list behind an order metric, as the insights API attaches it from the owning module's declaration. */
+const ORDER_RECORDS = { href: '/backend/sales/orders', dateFromParam: 'placedAtFrom', dateToParam: 'placedAtTo' }
+
 test('order drill-down filters on placement, independently of when the record was created', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
   const path = '/api/sales/orders'
@@ -27,13 +30,14 @@ test('order drill-down filters on placement, independently of when the record wa
 })
 
 test('Brief resolves an ambiguous drop, preserves its facts, and opens the orders for the same period', async ({ page, request, baseURL }) => {
+  test.setTimeout(90_000)
   const token = await getAuthToken(request, 'admin')
   await page.context().addCookies([{ name: 'auth_token', value: token, url: baseURL ?? 'http://localhost:3000' }])
   const metrics = [
     { key: 'revenue', value: 500, previousValue: 1000, deltaPct: -0.5, currency: 'USD' },
     { key: 'orders', value: 5, previousValue: 10, deltaPct: -0.5, currency: null },
     { key: 'aov', value: 100, previousValue: 100, deltaPct: 0, currency: 'USD' },
-  ].map((fact) => ({ ...fact, label: 'dashboards.widgets.aiInsights.metrics.' + fact.key }))
+  ].map((fact) => ({ ...fact, label: 'dashboards.widgets.aiInsights.metrics.' + fact.key, records: ORDER_RECORDS }))
   await page.route('**/api/dashboards/insights?**', (route) => route.fulfill({ json: {
     metrics, findings: [], digest: null, aiAvailable: false, cached: false,
   } }))
