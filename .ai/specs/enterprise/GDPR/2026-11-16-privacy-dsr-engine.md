@@ -20,7 +20,7 @@ Enterprise `privacy` owns the governance layer, including tenant-configured busi
 | Find and export a data subject | [Subject export](2026-11-25-data-exit-gdpr-subject-export.md), including the workbench at `/backend/config/data-exit/subject` |
 | Anonymize, erase, or retry a subject run or batch | [Subject erasure](2026-12-08-data-exit-gdpr-subject-erasure.md), including mode-specific permissions and driver-owned cleanup |
 | Schedule age-based retention and purge a soft-deleted tenant | This spec |
-| Record and review requests before execution | Separate Enterprise Privacy intake spec. Its operator actions hand off to Data Exit planning, confirmation and execution. |
+| Record and review requests before execution | [Enterprise Privacy request inbox](https://github.com/open-mercato/open-mercato/pull/12034). Its operator actions hand off to Data Exit planning, confirmation and execution. |
 
 ### Tenant export
 
