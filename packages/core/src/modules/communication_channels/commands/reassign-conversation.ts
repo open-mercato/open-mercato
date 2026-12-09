@@ -6,7 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ChannelThreadMapping, CommunicationChannel, ExternalConversation } from '../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../lib/access-control'
+import { ChannelAccessDeniedError, assertCanManageChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -170,6 +170,15 @@ const mailboxAssignmentSnapshotSchema = z.object({
 
 type MailboxAssignmentSnapshot = z.infer<typeof mailboxAssignmentSnapshotSchema>
 
+const redoSnapshotSchema = z.object({
+  threadMappingId: z.string().uuid(),
+  conversationId: z.string().uuid(),
+  tenantId: z.string().uuid().optional(),
+  previousAssignedUserId: reassignConversationSchema.shape.assignedUserId,
+  newAssignedUserId: reassignConversationSchema.shape.assignedUserId,
+  mailbox: mailboxAssignmentSnapshotSchema.optional(),
+})
+
 export interface ReassignConversationUndoSnapshot {
   threadMappingId: string
   conversationId: string
@@ -232,22 +241,31 @@ export const COMMUNICATION_CHANNELS_REASSIGN_CONVERSATION_COMMAND_ID =
 async function executeReassignment(
   rawInput: ReassignConversationInput,
   ctx: CommandRuntimeContext,
-  redoSnapshot?: ReassignConversationUndoSnapshot | null,
+  redoLog?: CommandUndoLogEntry,
 ): Promise<ReassignConversationResult> {
   const input = reassignConversationSchema.parse(rawInput) as ReassignConversationInput
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
   const dscope = {
     tenantId: input.scope.tenantId,
     organizationId: input.scope.organizationId ?? null,
   }
+  const redoSnapshot = redoLog ? extractRedoSnapshot(redoLog) : null
+  if (redoLog && (
+    (redoLog.tenantId != null && redoLog.tenantId.toLowerCase() !== dscope.tenantId.toLowerCase()) ||
+    (redoLog.organizationId !== undefined && redoLog.organizationId?.toLowerCase() !== dscope.organizationId?.toLowerCase()) ||
+    (redoSnapshot?.tenantId && redoSnapshot.tenantId.toLowerCase() !== dscope.tenantId.toLowerCase())
+  )) {
+    throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
+  }
 
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
   const mapping = await findOneWithDecryption(
     em,
     ChannelThreadMapping,
     {
       messageThreadId: input.threadId,
-      tenantId: input.scope.tenantId,
-      organizationId: input.scope.organizationId ?? null,
+      ...dscope,
+      ...(redoSnapshot && { id: redoSnapshot.threadMappingId }),
+      ...(redoSnapshot?.mailbox && { channelId: redoSnapshot.mailbox.channelId }),
     },
     { orderBy: { createdAt: 'asc', id: 'asc' } },
     dscope,
@@ -262,7 +280,7 @@ async function executeReassignment(
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
-    { id: mapping.channelId, tenantId: input.scope.tenantId },
+    { id: mapping.channelId, tenantId: dscope.tenantId, ...channelOrgScopeWhere(dscope.organizationId) },
     undefined,
     dscope,
   )
@@ -277,7 +295,10 @@ async function executeReassignment(
     return { status: 'access_denied', reason: denialReason }
   }
 
-  if (redoSnapshot === null) return throwReassignRedoConflict()
+  const nextAssignedUserId = normalizeAssignedUserId(input.assignedUserId)
+  if (redoLog && (!redoSnapshot || normalizeAssignedUserId(redoSnapshot.newAssignedUserId) !== nextAssignedUserId)) {
+    return throwReassignRedoConflict()
+  }
 
   const applied = await em.transactional(async (tem) => {
     const mailboxScope = { ...dscope, channelId: mapping.channelId, messageThreadId: input.threadId }
@@ -302,7 +323,8 @@ async function executeReassignment(
         primary.mapping.id !== redoSnapshot.threadMappingId ||
         primary.conversation.id !== redoSnapshot.conversationId ||
         (mailbox && (mailbox.channelId !== mailboxScope.channelId ||
-          mailbox.organizationId !== mailboxScope.organizationId || mailbox.messageThreadId !== input.threadId)) ||
+          mailbox.organizationId?.toLowerCase() !== mailboxScope.organizationId?.toLowerCase() ||
+          mailbox.messageThreadId.toLowerCase() !== input.threadId.toLowerCase())) ||
         assignments.length !== previous.length ||
         !assignments.every(({ mapping, conversation }) => {
           const expected = byMapping.get(mapping.id)
@@ -312,7 +334,6 @@ async function executeReassignment(
         })
       ) return throwReassignRedoConflict()
     }
-    const nextAssignedUserId = normalizeAssignedUserId(input.assignedUserId)
     if (assignments.every(({ mapping, conversation }) =>
       normalizeAssignedUserId(mapping.assignedUserId) === nextAssignedUserId &&
       normalizeAssignedUserId(conversation.assignedUserId) === nextAssignedUserId,
@@ -432,8 +453,7 @@ const reassignConversationCommand: CommandHandler<
     }
   },
   async redo({ input, ctx, logEntry }) {
-    const snapshot = extractRedoSnapshot(logEntry)
-    const result = await executeReassignment(input, ctx, snapshot)
+    const result = await executeReassignment(input, ctx, logEntry ?? {})
     if (result.status === 'access_denied' || result.status === 'no_channel_link') {
       throw new CrudHttpError(404, { error: await resolveThreadNotFoundMessage() })
     }
@@ -472,7 +492,7 @@ const reassignConversationCommand: CommandHandler<
       ? await findOneWithDecryption(
           em,
           CommunicationChannel,
-          { id: mapping.channelId, tenantId },
+          { id: mapping.channelId, tenantId, ...channelOrgScopeWhere(mapping.organizationId) },
           undefined,
           dscope,
         )
@@ -612,10 +632,8 @@ export function extractSnapshotFromLog(logEntry: unknown): ReassignConversationU
 function extractRedoSnapshot(logEntry: CommandUndoLogEntry): ReassignConversationUndoSnapshot | null {
   const candidates = [extractSharedUndoPayload<unknown>(logEntry), logEntry.snapshotBefore]
   for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'object' || !('previousAssignedUserId' in candidate)) continue
-    if (!reassignConversationSchema.shape.assignedUserId.safeParse(candidate.previousAssignedUserId).success) continue
-    const snapshot = extractUndoPayload(candidate)
-    if (snapshot) return snapshot
+    const snapshot = redoSnapshotSchema.safeParse(candidate)
+    if (snapshot.success) return snapshot.data
   }
   return null
 }

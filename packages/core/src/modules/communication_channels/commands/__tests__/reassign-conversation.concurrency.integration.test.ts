@@ -363,6 +363,55 @@ describeWithPostgres('reassign-conversation against concurrent reassignments on 
     }
   }, CASE_TIMEOUT_MS)
 
+  it('redoes the recorded mailbox when another mailbox now sorts first on the thread', async () => {
+    const target = await seed(USER_A, { channelOwner: ACTOR })
+    const result = await reassign(target, USER_B)
+    if (result.status !== 'reassigned') throw new Error('[internal] expected completed reassignment')
+    await undoRecordedReassignment(target, result)
+    const other = await seed(USER_C, {
+      tenantId: target.tenantId, threadId: target.threadId, channelOwner: USER_C, createdAt: new Date(0),
+    })
+
+    const replay = await reassignConversationCommand.redo!({
+      input: reassignInput(target, USER_B), ctx: commandCtx(), logEntry: { commandPayload: { undo: result.undo } },
+    })
+
+    expect(replay.status).toBe('reassigned')
+    expect(await owners(target)).toEqual({ mapping: USER_B, conversation: USER_B })
+    expect(await owners(other)).toEqual({ mapping: USER_C, conversation: USER_C })
+  }, CASE_TIMEOUT_MS)
+
+  it.each([false, true])('checks channel organization on redo and permits tenant-wide channels (foreign: %s)', async (foreign) => {
+    const channel = await seed(USER_C, { organizationId: foreign ? randomUUID() : null })
+    const target = await seed(USER_A, { tenantId: channel.tenantId, channelId: channel.channelId, organizationId: randomUUID() })
+
+    const outcome = await settle(Promise.resolve(reassignConversationCommand.redo!({
+      input: reassignInput(target, USER_B), ctx: commandCtx(), logEntry: reassignmentLog(target, USER_A, USER_B),
+    })))
+
+    if (foreign) {
+      expect(outcome).toMatchObject({ ok: false, error: { status: 404, body: { error: 'Thread not found' } } })
+      await expect(undoReassign(target, USER_C, USER_A)).rejects.toMatchObject({ status: 404, body: { error: 'Thread not found' } })
+      expect(await owners(target)).toEqual({ mapping: USER_A, conversation: USER_A })
+    } else {
+      expect(outcome).toMatchObject({ ok: true, value: { status: 'reassigned' } })
+      expect(await owners(target)).toEqual({ mapping: USER_B, conversation: USER_B })
+    }
+  }, CASE_TIMEOUT_MS)
+
+  it('refuses a legacy snapshot that cannot verify a second mailbox assignment', async () => {
+    const target = await seed(USER_A, { createdAt: new Date(0) })
+    const other = await seed(USER_C, target)
+
+    const outcome = await settle(Promise.resolve(reassignConversationCommand.redo!({
+      input: reassignInput(target, USER_B), ctx: commandCtx(), logEntry: reassignmentLog(target, USER_A, USER_B),
+    })))
+
+    expect(outcome).toMatchObject({ ok: false, error: { status: 409, body: { code: REDO_CONFLICT_CODE } } })
+    expect(await owners(target)).toEqual({ mapping: USER_A, conversation: USER_A })
+    expect(await owners(other)).toEqual({ mapping: USER_C, conversation: USER_C })
+  }, CASE_TIMEOUT_MS)
+
   it('adopts an outbound provider reference while a mailbox reassignment waits', async () => {
     const threadId = randomUUID()
     const primary = await seed(USER_A, {
@@ -439,20 +488,23 @@ describeWithPostgres('reassign-conversation against concurrent reassignments on 
 
   it('refuses to redo A->B when a concurrent A->C reassignment commits first', async () => {
     const target = await seed(USER_A)
+    const redo = () => Promise.resolve(reassignConversationCommand.redo!({
+      input: reassignInput(target, USER_B),
+      ctx: commandCtx(),
+      logEntry: reassignmentLog(target, USER_A, USER_B),
+    }))
     const gate = armGate('ExternalConversation')
     const reassigning = settle(reassign(target, USER_C))
     await gate.reached.promise
-    const redoing = settle(Promise.resolve(reassignConversationCommand.redo!({
-      input: { threadId: target.threadId, assignedUserId: USER_B, scope: { tenantId: target.tenantId, organizationId: null } },
-      ctx: commandCtx(),
-      logEntry: reassignmentLog(target, USER_A, USER_B),
-    })))
-    await waitForLockWaiterOrSettled(redoing)
+    const redoing = settle(redo())
+    const waited = await waitForLockWaiterOrSettled(redoing)
     gate.release.resolve()
 
     const [reassignOutcome, redoOutcome] = await Promise.all([reassigning, redoing])
+    expect(waited).toBe(true)
     expect(reassignOutcome).toMatchObject({ ok: true, value: { status: 'reassigned' } })
     expect(redoOutcome).toMatchObject({ ok: false, error: { status: 409, body: { code: REDO_CONFLICT_CODE } } })
+    await expect(redo()).rejects.toMatchObject({ status: 409, body: { code: REDO_CONFLICT_CODE } })
     expect(await owners(target)).toEqual({ mapping: USER_C, conversation: USER_C })
   }, CASE_TIMEOUT_MS)
 
