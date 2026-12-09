@@ -1782,7 +1782,7 @@ async function replaceLegacySearchTokensForBatch(
 
   const rows = effectivePayloads.flatMap((payload) => buildSearchTokenRows({ ...payload, config, guardCiphertext: guardFor(payload) }))
   if (!rows.length) {
-    await db.transaction().execute(async (trx) => {
+    const runDelete = async (trx: SearchTokenExecutor): Promise<void> => {
       for (const bucket of scopeBuckets.values()) {
         const ids = Array.from(bucket.ids)
         if (!ids.length) continue
@@ -1803,7 +1803,12 @@ async function replaceLegacySearchTokensForBatch(
         }
         await deleteQuery.execute()
       }
-    })
+    }
+    if ((db as { isTransaction?: boolean }).isTransaction === true) {
+      await runDelete(db)
+    } else {
+      await db.transaction().execute(runDelete)
+    }
     return
   }
 
@@ -1898,7 +1903,7 @@ async function replaceLegacySearchTokensForBatch(
   })
   if (!changedRecordKeys.size) return
 
-  await db.transaction().execute(async (trx) => {
+  const runWrite = async (trx: SearchTokenExecutor): Promise<void> => {
     for (const [bucketKey, bucket] of scopeBuckets.entries()) {
       const changed = changedIdsByBucket.get(bucketKey)
       if (!changed?.size) continue
@@ -1925,15 +1930,21 @@ async function replaceLegacySearchTokensForBatch(
     for (const batch of chunk(payloadWithTimestamps, INSERT_BATCH_SIZE)) {
       await trx.insertInto('search_tokens' as any).values(batch as any).execute()
     }
-  })
+  }
+  if ((db as { isTransaction?: boolean }).isTransaction === true) {
+    await runWrite(db)
+  } else {
+    await db.transaction().execute(runWrite)
+  }
 }
 
 export async function replaceSearchTokensForBatch(
   db: Kysely<any>,
   allPayloads: Array<BuildTokenOptions & { doc: Record<string, unknown> }>,
-  options?: { scopeDeleteToDocFields?: boolean },
+  options?: { trx?: SearchTokenExecutor; scopeDeleteToDocFields?: boolean },
 ): Promise<void> {
   if (!allPayloads.length) return
+  const executor = options?.trx ?? db
   const scopeDeleteToDocFields = options?.scopeDeleteToDocFields === true
   const excludedBuckets = new Map<string, {
     entityType: string
@@ -1957,9 +1968,9 @@ export async function replaceSearchTokensForBatch(
     return false
   })
 
-  await withSearchTokenStorageModeRetry(db, async (mode: SearchTokenStorageMode) => {
+  await withSearchTokenStorageModeRetry(executor, async (mode: SearchTokenStorageMode) => {
     if (excludedBuckets.size) {
-      await runReadCommittedTransaction(db, async (trx) => {
+      await runReadCommittedTransaction(executor, async (trx) => {
         const compactTargetTable: 'search_tokens' | 'search_tokens_v2' | null =
           mode === 'compact_v2'
             ? 'search_tokens'
@@ -2078,7 +2089,7 @@ export async function replaceSearchTokensForBatch(
 
     if (mode === 'compact_v2') {
       for (const group of byEntity.values()) {
-        await writeCompactBatchToTable(db, 'search_tokens', group, {
+        await writeCompactBatchToTable(executor, 'search_tokens', group, {
           config,
           guardFor,
           preservedRecordIds,
@@ -2092,7 +2103,7 @@ export async function replaceSearchTokensForBatch(
 
     for (const group of byEntity.values()) {
       await replaceLegacySearchTokensForBatch(
-        db,
+        executor,
         group,
         config,
         guardFor,
@@ -2103,7 +2114,7 @@ export async function replaceSearchTokensForBatch(
 
     if (mode === 'legacy_v1_with_shadow') {
       for (const group of byEntity.values()) {
-        await writeCompactBatchToTable(db, 'search_tokens_v2', group, {
+        await writeCompactBatchToTable(executor, 'search_tokens_v2', group, {
           config,
           guardFor,
           preservedRecordIds,

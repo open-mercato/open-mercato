@@ -29,6 +29,7 @@ import {
   setStorageModeForTests,
 } from './storageMode'
 import { createPostgresReadService } from './read'
+import { createPostgresRankedService } from './ranked'
 import type {
   SearchTokenHostCallbacks,
   SearchTokenPostgresSupport,
@@ -116,6 +117,11 @@ export function createPostgresSearchTokenProvider(
     lookupEntityTypeIds: dictionary.lookupEntityTypeIds,
     lookupFieldIds: dictionary.lookupFieldIds,
   })
+  const ranked = createPostgresRankedService(host, {
+    withStorageModeRetry: storageMode.withStorageModeRetry,
+    lookupEntityTypeId: dictionary.lookupEntityTypeId,
+    lookupEntityTypeIds: dictionary.lookupEntityTypeIds,
+  })
 
   const postgresSupport: SearchTokenPostgresSupport = {
     lookupEntityTypeId: dictionary.lookupEntityTypeId,
@@ -154,11 +160,11 @@ export function createPostgresSearchTokenProvider(
     buildExclusionPredicate: read.buildExclusionPredicate,
     findEntityIds: read.findEntityIds,
     findEntityIdsAcrossSources: read.findEntityIdsAcrossSources,
-    searchRankedCandidates: () => notImplemented('searchRankedCandidates'),
+    searchRankedCandidates: ranked.searchRankedCandidates,
     replaceForRecord: () => notImplemented('replaceForRecord'),
     replaceForBatch: () => notImplemented('replaceForBatch'),
     deleteForRecord: () => notImplemented('deleteForRecord'),
-    purgeEntity: () => notImplemented('purgeEntity'),
+    purgeEntity: ranked.purgeEntity,
     purgeOrphans: () => notImplemented('purgeOrphans'),
     retireScopedCatalogue: () => notImplemented('retireScopedCatalogue'),
   }
