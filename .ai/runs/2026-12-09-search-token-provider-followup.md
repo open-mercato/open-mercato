@@ -64,8 +64,8 @@ Close all 8 actionable follow-up items surfaced by the post-merge code review (`
 
 ### Phase 3: Fix `packed.smoke.test.ts` PR CI selection and local stale-`dist/` guard
 
-- [ ] 3.1 Wire cross-workspace trigger for `packed.smoke.test.ts` in `scripts/ci/run-related-unit-tests.mts`, update `scripts/repo-wide-guards.mjs` rationale, and add unit tests
-- [ ] 3.2 Guard `packed.smoke.test.ts` against silently packing stale local `dist/` without racing parallel builds
+- [x] 3.1 Wire cross-workspace trigger for `packed.smoke.test.ts` in `scripts/ci/run-related-unit-tests.mts`, update `scripts/repo-wide-guards.mjs` rationale, and add unit tests — `f7dcf6a6a8`
+- [x] 3.2 Guard `packed.smoke.test.ts` against silently packing stale local `dist/` without racing parallel builds — `f7dcf6a6a8`
 
 ### Phase 4: Apply low-severity follow-up fixes and documentation alignment
 
