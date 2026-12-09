@@ -7,6 +7,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import * as entities from '@open-mercato/core/modules/warranty_claims/data/entities'
 import { WarrantyClaim, WarrantyClaimEvent, WarrantyClaimLine } from '@open-mercato/core/modules/warranty_claims/data/entities'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { deleteClaimLineCommand, setClaimLineAssessmentCommand, updateClaimLineCommand } from '@open-mercato/core/modules/warranty_claims/commands/claim-lines'
 import { OPTIMISTIC_LOCK_HEADER } from './helpers'
 
@@ -30,7 +31,7 @@ test.describe('TC-WC-8661: actual line commands in the native PostgreSQL integra
     orm = await MikroORM.init({
       clientUrl,
       schema,
-      entities: Object.values(entities),
+      entities: [...Object.values(entities), EncryptionMap],
       extensions: [SchemaGenerator],
       pool: { min: 0, max: 8 },
       driverOptions: { statement_timeout: 10000, lock_timeout: 10000, connectionTimeoutMillis: 5000, options: `-c search_path=${schema}` },
