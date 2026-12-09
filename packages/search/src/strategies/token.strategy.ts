@@ -176,7 +176,14 @@ export class TokenSearchStrategy implements SearchStrategy {
       .groupBy(['entity_type' as any, 'entity_id' as any, 'organization_id' as any])
       .having(sql<SqlBool>`count(distinct token_hash) >= ${minMatches}`)
       .orderBy(sql`count(distinct token_hash) desc`)
+      .orderBy('entity_type')
+      .orderBy('entity_id')
+      .orderBy('organization_id')
       .limit(limit)
+
+    if (options.offset !== undefined) {
+      queryBuilder = queryBuilder.offset(options.offset)
+    }
 
     if (scope.blockedEntityTypes.length) {
       queryBuilder = queryBuilder.where((expression) => expression('entity_type', 'not in', [...scope.blockedEntityTypes]))
