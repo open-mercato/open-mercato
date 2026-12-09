@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findEntityIdsBySearchTokens, type SearchTokenDatabase } from '@open-mercato/shared/lib/search/tokenLookup'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { CheckoutLink, CheckoutTransaction } from '../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../lib/constants'
 import { handleCheckoutRouteError, requireAdminContext, userHasCheckoutFeature } from '../helpers'
@@ -51,6 +52,7 @@ export async function GET(req: Request) {
         query: search,
         fields: ['email', 'first_name', 'last_name'],
         scope: { tenantId: auth.tenantId, organizationId: auth.orgId },
+        keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
       })
       if (tokenMatch.matched && tokenMatch.ids.length) {
         searchOr.push({ id: { $in: tokenMatch.ids } })

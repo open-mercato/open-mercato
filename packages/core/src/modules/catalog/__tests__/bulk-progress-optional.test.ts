@@ -56,6 +56,7 @@ import {
   requireCatalogProgressService,
   resolveCatalogProgressService,
 } from '../lib/bulkProgress'
+import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../lib/enqueueBulkJob'
 
 const makeRequest = (path: string, body: unknown) =>
   new Request(`http://localhost${path}`, {
@@ -111,7 +112,10 @@ describe('catalog bulk operations when the progress module is optional (#9610)',
       expect(response.status).toBe(202)
       await expect(response.json()).resolves.toMatchObject({ ok: true, progressJobId })
       expect(createJobMock).toHaveBeenCalledTimes(1)
-      expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ progressJobId }))
+      expect(enqueueMock).toHaveBeenCalledWith(
+        expect.objectContaining({ progressJobId }),
+        { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+      )
     })
 
     it('returns a translated 503 with the existing response shape when progress is disabled', async () => {

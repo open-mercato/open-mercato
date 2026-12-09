@@ -6,6 +6,15 @@ import {
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { hashToken } from '@open-mercato/shared/lib/search/tokenize'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuth = jest.fn()
 const mockRbac = { userHasAllFeatures: jest.fn() }

@@ -1,15 +1,18 @@
 /** @jest-environment node */
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
 import { serializeAdvancedFilter, serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { enrichers } from '../../../../data/enrichers'
-import { StaffTimeReport, StaffTimeReportProject } from '../../../../data/entities'
+import { StaffTimeReport } from '../../../../data/entities'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess } from '../../../../lib/time-tracking/access'
 import { RATES_FEATURE } from '../../../../lib/time-tracking/moneyVisibility'
 import { interceptors } from '../../../interceptors'
 import { GET } from '../route'
+import { POST as closeReport } from '../[id]/close/route'
+import { GET as listTimeEntries } from '../../time-entries/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: userId, tenantId, orgId: organizationId }),
@@ -57,22 +60,34 @@ const userHasAllFeatures = jest.fn(async (_userId: string, required: string[]) =
   return authorizeFeatures(required, { grantedFeatures })
 })
 const find = jest.fn(async (entity: unknown) => {
-  if (entity === StaffTimeReportProject) return [{ reportId }]
   if (entity === StaffTimeReport) {
     return [{ id: reportId, status: 'closed', totalBillableMinutes: 120, totalAmount: '25.00', currencyCode: 'USD' }]
   }
   return []
 })
-const em = { fork: () => em, find }
+const scopedReportsQuery = jest.fn(async (_query: CompiledQuery) => ({ rows: [{ report_id: reportId }] }))
+const db = new Kysely<unknown>({ dialect: {
+  createAdapter: () => new PostgresAdapter(),
+  createDriver: () => new DummyDriver(),
+  createQueryCompiler: () => new PostgresQueryCompiler(),
+  createIntrospector: (instance: Kysely<unknown>) => new PostgresIntrospector(instance),
+} })
+const dbExecutor = db.getExecutor() as unknown as { executeQuery: typeof scopedReportsQuery }
+dbExecutor.executeQuery = scopedReportsQuery
+const em = { fork: () => em, find, getKysely: () => db }
 const query = jest.fn(async (_entity: string, _options: QueryOptions) => ({ items: [{ ...row }], total: 1 }))
 const store = new Map<string, unknown>()
 const cache = {
-  get: async (key: string) => store.get(key),
+  get: jest.fn(async (key: string) => store.get(key)),
   set: async (key: string, value: unknown) => { store.set(key, value) },
 }
+const closeReportCommand = jest.fn(async () => ({ result: {
+  reportId, totalAmount: 25, lockedEntryCount: 1, totalBillableMinutes: 120, totalNonbillableMinutes: 0,
+} }))
 const services: Record<string, unknown> = {
   em,
   queryEngine: { query },
+  commandBus: { execute: closeReportCommand },
   cache,
   rbacService: { userHasAllFeatures, getGrantedFeatures: async () => grantedFeatures },
 }
@@ -176,14 +191,14 @@ describe('time report list money visibility', () => {
     })
     await list(params)
     expect(query.mock.calls[0]?.[1].filters).toEqual({
-      $and: [{ id: { $in: [reportId] } }, { status: { $eq: 'closed' } }],
+      $and: [{ tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } }, { status: { $eq: 'closed' } }],
     })
 
     grantedFeatures.push(RATES_FEATURE)
     await list(params)
     expect(query.mock.calls[1]?.[1].filters).toMatchObject({
       $and: [
-        { id: { $in: [reportId] } },
+        { tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } },
         { $and: [{ status: { $eq: 'closed' } }, { $or: [
           expect.objectContaining({ total_amount: expect.anything() }),
           { currency_code: { $eq: 'USD' } },
@@ -193,12 +208,12 @@ describe('time report list money visibility', () => {
   })
 
   it('uses a fresh list when the same caller loses rates access', async () => {
-    grantedFeatures.push(RATES_FEATURE)
+    grantedFeatures.push(MANAGE_PROJECTS_FEATURE, RATES_FEATURE)
     expect((await list()).items[0]).toHaveProperty('total_amount', '25.00')
     await list()
     expect(query).toHaveBeenCalledTimes(1)
 
-    grantedFeatures = [reportsView]
+    grantedFeatures = [reportsView, MANAGE_PROJECTS_FEATURE]
     expect((await list()).items[0]).not.toHaveProperty('total_amount')
     expect(query).toHaveBeenCalledTimes(2)
     expect((await list()).items[0]).not.toHaveProperty('total_amount')
@@ -216,9 +231,62 @@ describe('time report list money visibility', () => {
     }))
     expect(query.mock.calls[0]?.[1].filters).toEqual({
       $and: [
-        { id: { $in: [reportId] } },
+        { tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } },
         { status: { $eq: 'closed' }, title: { $eq: 'Weekly report' } },
       ],
+    })
+  })
+
+  it('uses a fresh grouped all-project selector for membership-scoped report lists', async () => {
+    await list()
+    await list()
+    expect(query).toHaveBeenCalledTimes(2)
+    expect(scopedReportsQuery).toHaveBeenCalledTimes(2)
+    const statement = scopedReportsQuery.mock.calls[0]?.[0]
+    expect(statement?.sql).toContain('group by "links"."report_id" having bool_and(links.time_project_id = ANY(')
+    expect(statement?.parameters).toEqual([tenantId, organizationId, `{${projectId}}`])
+  })
+
+  it('preserves valid pagination for large authorized report portfolios', async () => {
+    const rows = Array.from({ length: 10_001 }, (_, index) => ({
+      report_id: `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`,
+    }))
+    scopedReportsQuery.mockResolvedValueOnce({ rows })
+    await list({ page: '2', pageSize: '50' })
+    expect(query).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      page: { page: 2, pageSize: 50 },
+      filters: expect.objectContaining({ id: { $in: rows.map(({ report_id }) => report_id) } }),
+    }))
+  })
+
+  it('refuses a rate predicate before looking up a previously cached time-entry list', async () => {
+    grantedFeatures = [MANAGE_PROJECTS_FEATURE, 'staff.timesheets.manage_all', 'staff.timesheets.view', RATES_FEATURE]
+    const url = new URL('http://localhost/api/staff/timesheets/time-entries')
+    url.search = new URLSearchParams(serializeAdvancedFilter({
+      logic: 'and', conditions: [{ id: 'rate', field: 'rate_currency_code', operator: 'is', value: 'USD' }],
+    })).toString()
+    expect((await listTimeEntries(new Request(url))).status).toBe(200)
+    expect((await listTimeEntries(new Request(url))).status).toBe(200)
+    expect(query).toHaveBeenCalledTimes(1)
+
+    grantedFeatures = grantedFeatures.filter((feature) => feature !== RATES_FEATURE)
+    cache.get.mockClear()
+    const denied = await listTimeEntries(new Request(url))
+    expect(denied.status).toBe(403)
+    expect(cache.get).not.toHaveBeenCalled()
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('returns a close response approved for the caller’s rates permission (%s)', async (canSeeRates) => {
+    grantedFeatures = ['staff.timesheets.lock', ...(canSeeRates ? [RATES_FEATURE] : [])]
+    const response = await closeReport(new Request(`http://localhost/api/staff/timesheets/reports/${reportId}/close`, {
+      method: 'POST',
+    }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      totalAmount: canSeeRates ? 25 : 0,
+      totalBillableMinutes: 120,
+      status: 'closed',
     })
   })
 

@@ -10,6 +10,9 @@ export const dataExit: DataExitModuleDeclaration = {
     'query_index:indexer_error_log': { reason: 'Operational indexer diagnostics.' },
     'query_index:indexer_status_log': { reason: 'Operational indexer diagnostics.' },
     'query_index:search_token': { reason: DERIVED },
+    'query_index:search_token_entity_type': { reason: 'Shared cross-tenant entity-type dictionary for compact search_tokens (derived schema metadata; never exported per tenant).' },
+    'query_index:search_token_field': { reason: 'Shared cross-tenant field-name dictionary for compact search_tokens (derived schema metadata; never exported per tenant).' },
+    'query_index:search_token_backfill_state': { reason: 'Operational search_tokens backfill/rekey cursor state.' },
   },
 }
 

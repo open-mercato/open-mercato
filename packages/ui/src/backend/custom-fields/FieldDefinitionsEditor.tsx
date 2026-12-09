@@ -75,6 +75,11 @@ export type FieldDefinitionsEditorProps = {
   onReorder?: (from: number, to: number) => void
   onTranslate?: (definition: FieldDefinition, index: number) => void
   renderFieldActions?: (definition: FieldDefinition, index: number) => React.ReactNode
+  renderFieldExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+    index: number,
+  ) => React.ReactNode
   listRef?: React.Ref<HTMLDivElement>
   listProps?: React.HTMLAttributes<HTMLDivElement>
   singleFieldsetPerRecord?: boolean
@@ -184,6 +189,7 @@ export function FieldDefinitionsEditor({
   onReorder,
   onTranslate,
   renderFieldActions,
+  renderFieldExtras,
   listRef,
   listProps,
   translate,
@@ -519,6 +525,9 @@ export function FieldDefinitionsEditor({
             onRemoveGroup={removeGroup}
             onTranslate={onTranslate ? () => onTranslate(definition, index) : undefined}
             actions={renderFieldActions?.(definition, index)}
+            renderExtras={renderFieldExtras
+              ? (currentDefinition, onPatch) => renderFieldExtras(currentDefinition, onPatch, index)
+              : undefined}
             translate={t}
           />
         </div>
@@ -571,6 +580,10 @@ type FieldDefinitionCardProps = {
   onRemoveGroup?: (fieldsetCode: string, groupCode: string) => void
   onTranslate?: () => void
   actions?: React.ReactNode
+  renderExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+  ) => React.ReactNode
   translate?: TranslateFn
 }
 
@@ -588,6 +601,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
   onRemoveGroup,
   onTranslate,
   actions,
+  renderExtras,
   translate,
 }: FieldDefinitionCardProps) {
   const [local, setLocal] = React.useState<FieldDefinition>(definition)
@@ -1364,6 +1378,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
           contentClassName="gap-1 [&_label]:text-xs [&_label]:font-normal"
         />
       </div>
+      {renderExtras ? renderExtras(local, (patch) => apply(patch, true)) : null}
     </div>
     <Dialog
       open={optionDialogOpen}

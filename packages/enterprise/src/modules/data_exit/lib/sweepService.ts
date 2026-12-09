@@ -131,6 +131,7 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
         }
         run.status = 'expired'
         run.resumable = false
+        run.archivePassword = null
         run.lastHeartbeatAt = now
         await tx.flush()
         return true

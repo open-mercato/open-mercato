@@ -1,0 +1,112 @@
+/** @jest-environment node */
+
+const tenantId = 'c0d21744-50e1-46ac-bf86-f3e2ab6b78a1'
+const organizationId = '701ab616-9386-4476-add3-bd58020ffaa1'
+const mockFindWithDecryption = jest.fn()
+const authServiceMock = {
+  verifyPassword: jest.fn(async (user: { email: string }) => user.email !== 'employee@acme.com'),
+}
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => ({ resolve: () => authServiceMock }),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+}))
+
+const originalEnv = { ...process.env }
+
+async function loadRoute() {
+  let route: typeof import('@open-mercato/core/modules/auth/api/demo-accounts') | undefined
+  jest.isolateModules(() => {
+    route = require('@open-mercato/core/modules/auth/api/demo-accounts')
+  })
+  if (!route) throw new Error('[internal] route not loaded')
+  return route
+}
+
+describe('GET /api/auth/demo-accounts', () => {
+  beforeEach(() => {
+    process.env = { ...originalEnv, NODE_ENV: 'development' }
+    delete process.env.OM_INIT_SUPERADMIN_EMAIL
+    delete process.env.OM_INIT_SUPERADMIN_PASSWORD
+    delete process.env.OM_INIT_ADMIN_EMAIL
+    delete process.env.OM_INIT_ADMIN_PASSWORD
+    delete process.env.OM_INIT_EMPLOYEE_EMAIL
+    delete process.env.OM_INIT_EMPLOYEE_PASSWORD
+    process.env.OM_LOGIN_DEMO_ACCOUNTS = 'true'
+    process.env.OM_LOGIN_DEMO_TENANT_ID = tenantId
+    process.env.OM_LOGIN_DEMO_ORGANIZATION_ID = organizationId
+    jest.clearAllMocks()
+    authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }) => user.email !== 'employee@acme.com')
+    mockFindWithDecryption.mockResolvedValue([
+      { email: 'superadmin@acme.com' },
+      { email: 'admin@acme.com' },
+      { email: 'employee@acme.com' },
+    ])
+  })
+
+  afterAll(() => {
+    process.env = originalEnv
+  })
+
+  it('returns only accounts that still accept the default password', async () => {
+    const { GET } = await loadRoute()
+    const body = await (await GET()).json()
+    expect(body.accounts.map((account: { email: string }) => account.email)).toEqual(['superadmin@acme.com', 'admin@acme.com'])
+  })
+
+  it('skips accounts that resolve to more than one user', async () => {
+    mockFindWithDecryption.mockResolvedValue([
+      { email: 'superadmin@acme.com' },
+      { email: 'admin@acme.com' },
+      { email: 'admin@acme.com' },
+    ])
+    const { GET } = await loadRoute()
+    const body = await (await GET()).json()
+    expect(body.accounts.map((account: { role: string }) => account.role)).toEqual(['superadmin'])
+  })
+
+  it('queries only the configured tenant and organization', async () => {
+    const { GET } = await loadRoute()
+    await GET()
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId, organizationId, deletedAt: null, isConfirmed: true }),
+      undefined,
+      { tenantId, organizationId },
+    )
+  })
+
+  it('returns an empty list without a configured scope', async () => {
+    delete process.env.OM_LOGIN_DEMO_ORGANIZATION_ID
+    const { GET } = await loadRoute()
+    expect(await (await GET()).json()).toEqual({ accounts: [] })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('verifies configured OM_INIT_*_PASSWORD overrides against the stored user password', async () => {
+    process.env.OM_INIT_ADMIN_PASSWORD = 'custom-dev-admin-password'
+    authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }, password?: string) => {
+      if (user.email === 'admin@acme.com') return password === 'custom-dev-admin-password'
+      return user.email === 'superadmin@acme.com' && password === 'secret'
+    })
+    const { GET } = await loadRoute()
+    const body = await (await GET()).json()
+    expect(body.accounts).toEqual([
+      { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
+      { role: 'admin', email: 'admin@acme.com', password: 'custom-dev-admin-password' },
+    ])
+  })
+
+  it('returns an empty list in production without touching the database', async () => {
+    process.env.NODE_ENV = 'production'
+    const { GET } = await loadRoute()
+    const body = await (await GET()).json()
+    expect(body.accounts).toEqual([])
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+})

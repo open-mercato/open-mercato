@@ -109,6 +109,7 @@ export interface FullTextSearchDriver {
 
   // Index management (optional)
   clearIndex?(tenantId: string): Promise<void>
+  clearOrganization?(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void>
   recreateIndex?(tenantId: string): Promise<void>
 
   // Document retrieval for enrichment (optional)

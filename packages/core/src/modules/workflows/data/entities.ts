@@ -255,6 +255,7 @@ export interface WorkflowInstanceMetadata {
   labels?: Record<string, string>
   attention?: WorkflowInstanceAttention | null
   errorHandler?: WorkflowInstanceErrorHandlerMetadata | null
+  subWorkflowAncestors?: readonly string[]
   /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
   initialExecutionStarted?: boolean
   /**

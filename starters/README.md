@@ -4,7 +4,8 @@ Everything starts with **one command** — the [`@open-mercato/starter`](../pack
 
 ```bash
 npx @open-mercato/starter     # anywhere — clones the repo first if needed
-yarn om                       # inside a clone
+node packages/starter/bin/om-start.mjs  # inside a fresh clone
+yarn setup                   # inside a clone with dependencies installed
 ```
 
 No Node yet? Use the pre-Node bootstraps shipped with the package (portable Node 24, no admin): `packages/starter/platform/start.cmd` (Windows double-click), `start.ps1`, or `start.sh` — see the package README.

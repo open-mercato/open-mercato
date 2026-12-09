@@ -17,6 +17,7 @@ import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accoun
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   findEntityIdsBySearchTokens,
   type SearchTokenDatabase,
@@ -101,6 +102,7 @@ export async function GET(req: Request) {
         tenantId: auth.tenantId,
         organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
       },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
     })
     if (tokenMatch.matched && tokenMatch.ids.length > 0) {
       searchFilter.push({ id: { $in: tokenMatch.ids } })

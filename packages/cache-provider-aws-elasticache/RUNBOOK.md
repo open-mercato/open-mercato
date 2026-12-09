@@ -64,5 +64,7 @@ Keys are removed per namespace by the tests. After an aborted run, delete `om:{<
 |---|---|
 | `unavailable` — "not activated" | Enterprise flag missing in that process |
 | `unavailable` — "could not obtain a credential from AWS IAM" | No role/credentials in the SDK default chain |
-| `WRONGPASS` in redacted warnings | Wrong `userId`/`replicationGroupId`/region, user not IAM-enabled, or missing `elasticache:Connect` |
-| `timeout` at initialization | Security group, VPC routing, DNS or TLS name mismatch |
+| `unavailable` — "failed to initialize", with `ReplyError` in the connection warning | Wrong `userId`/`replicationGroupId`/region, user not IAM-enabled, or missing `elasticache:Connect` |
+| `timeout`, or `unavailable` "failed to initialize" with an `Error` or no connection warning | Security group, VPC routing, DNS or TLS name mismatch |
+
+Redacted warnings carry only the error name, never the server reply (`WRONGPASS`). `ReplyError` means the server rejected a command, which during initialization points at authentication or permissions; the live profile (section 3) records the exact `auth:*` code.

@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { isEncryptedReadEnabled } from './readGate'
 import { isEncryptionUnavailableError } from './encryptionUnavailableError'
 import { decryptCustomFieldValue } from './customFieldValues'
@@ -7,6 +8,7 @@ import type { DecryptStatus, TenantDataEncryptionService } from './tenantDataEnc
 export type IndexDocScope = {
   tenantId: string | null
   organizationId?: string | null
+  em?: EntityManager
 }
 
 async function decryptValue(
@@ -72,10 +74,13 @@ export async function decryptIndexDocForSearch(
   }
 
   let working: Record<string, unknown> = doc
+  const decryptOptions = status || scope.em
+    ? { ...(status ? { status } : {}), ...(scope.em ? { em: scope.em } : {}) }
+    : undefined
   const decryptEntity = async (targetEntityId: string) => {
     const args = [targetEntityId, working, scope.tenantId ?? null, scope.organizationId ?? null] as const
-    const decrypted = status
-      ? await service.decryptEntityPayload(...args, { status })
+    const decrypted = decryptOptions
+      ? await service.decryptEntityPayload(...args, decryptOptions)
       : await service.decryptEntityPayload(...args)
     working = { ...working, ...decrypted }
   }

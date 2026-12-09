@@ -14,17 +14,25 @@ These steps set up this monorepo, which is what you need to change Open Mercato 
 
 ### Quick start
 
-With [Node.js](https://nodejs.org/en/download) installed, one command does everything:
+From an existing clone, run `yarn setup` at the repository root. If this clone has never had its dependencies installed, run the same starter directly:
+
+```bash
+node packages/starter/bin/om-start.mjs
+```
+
+Starting without a clone? With [Node.js](https://nodejs.org/en/download) installed, the starter can clone the repository for you:
 
 ```bash
 npx @open-mercato/starter
 ```
 
-Already inside a clone? Run `node packages/starter/bin/om-start.mjs` the first time: Yarn refuses to run a workspace script such as `yarn setup` before the first `yarn install`, and `npx @open-mercato/starter` inside a clone resolves the not-yet-installed local package. Once dependencies are installed, `yarn setup` (the same starter as `yarn om up`) does the same. Without a service flag it reuses configured services that answer and verify, starts Compose on the configured ports when nothing answers, and starts an isolated stack on free ports when those ports belong to something else; without Docker and usable services it stops with the [Without Docker](README.md#without-docker) guide. Interactive terminals show that pick as the default and offer `--ephemeral` (disposable Testcontainers services), `--random-ports` (an isolated persistent Compose stack with free ports), or `--infra` (Compose on configured ports). The isolated options update the corresponding service URLs and ports together. Ephemeral services and temporary settings are cleaned up when the foreground session ends. `--no-infra` remains an explicit reuse alias. If setup fails, it prints manual setup commands.
+The starter checks for Node 24, handles corporate proxies and TLS interception, creates missing environment files and secrets, installs dependencies, builds workspace packages and generates registries. It applies pending migrations, initializes demo data when needed, and starts the dev runtime. Open `http://localhost:3000/backend` and use the credentials printed on first setup.
 
-The starter clones the repo if needed, audits your machine (`doctor`, which expects Node 24), handles corporate proxies and TLS interception, generates `.env` and secrets, starts the infra containers, initializes the database and boots the supervised dev runtime. Re-running it resumes where it stopped. Inside a clone use `yarn om`. No Node at all? Use the no-admin bootstraps in [`packages/starter/platform/`](packages/starter/platform/) (`start.cmd` on Windows, `start.sh` on macOS and Linux). A container runtime ([Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Rancher Desktop](https://rancherdesktop.io)) is detected and guided, never installed for you. See [`packages/starter/README.md`](packages/starter/README.md); the first run needs about 20 GB of free disk.
+By default, setup reuses verified PostgreSQL, Redis and Meilisearch services, starts Compose on free configured ports, or starts an isolated Compose stack on free ports when the configured ones are occupied. Use `--ephemeral` for disposable Testcontainers services, `--random-ports` for persistent isolated services, `--infra` for Compose on configured ports, or `--no-infra` to reuse your configured services without Docker. Ephemeral services and temporary settings are cleaned up at the end of the session. If setup fails, it prints the manual commands. See the [starter reference](packages/starter/README.md) and [Without Docker](README.md#without-docker).
 
-### Manual steps (macOS and Linux)
+For a machine without Node, use the no-admin bootstraps in [`packages/starter/platform/`](packages/starter/platform/) (`start.cmd` on Windows, `start.sh` on macOS and Linux). The first run needs about 20 GB of free disk. See also [Developing on Windows](#developing-on-windows).
+
+### Clone and set up with Yarn
 
 ```bash
 brew install node@24   # or: nvm install 24 && nvm use 24
@@ -33,14 +41,16 @@ corepack enable        # uses the Yarn version pinned in package.json
 git clone https://github.com/open-mercato/open-mercato.git
 cd open-mercato
 yarn install
-yarn infra:up                                 # PostgreSQL, Redis, Meilisearch (see starters/README.md)
-cp apps/mercato/.env.example apps/mercato/.env # the defaults work with yarn infra:up
-yarn dev:greenfield                           # builds, generates, initializes and starts the app
+yarn setup
 ```
 
-`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy: on a fresh, empty database `mercato init` (run by `yarn dev:greenfield`, `yarn setup` or `yarn initialize`) generates a key into `apps/mercato/.env`. Keep that key — data encrypted with it is unreadable without it.
+### Resume or reinstall a local environment
 
-In the monorepo, `yarn dev:greenfield` keeps its established reset behavior: it drops all tables in the configured database and seeds it again before starting development. Standalone `yarn setup` preserves initialized data; `yarn setup --reinstall` explicitly resets it. Open `http://localhost:3000/backend`; the credentials are printed in the terminal. Windows users: see [Developing on Windows](#developing-on-windows).
+Run `yarn setup` to resume an interrupted setup, set up a re-cloned checkout, or refresh your environment after pulling updates. It keeps initialized data in the selected database and seeds an empty database. Use `yarn dev` for day-to-day starts once the environment is set up.
+
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep the generated key. If you reuse an existing data volume, restore its matching connection settings and original encryption keys so the app can read encrypted data.
+
+To deliberately wipe and reseed an existing monorepo database, stop the app, confirm that `DATABASE_URL` points to the intended disposable local database, and run `yarn reinstall` while its services are running. Then run `yarn setup` to bring the environment back up. The generated standalone app's reset command is `yarn setup --reinstall`.
 
 ### Seed data
 
@@ -52,10 +62,10 @@ Working with an AI coding agent in this repository? Run `yarn install-skills` af
 
 ### Running multiple persistent local instances
 
-To keep two long-lived local instances on the same PostgreSQL server, pass an optional database-name override to `yarn dev` or `yarn dev:greenfield` (in a generated app also `yarn setup`):
+For initial setup, create a database for each instance and set its `DATABASE_URL` in `apps/mercato/.env` before running `yarn setup --no-infra` against your running services. To switch databases on later starts, pass an optional database-name override to `yarn dev`:
 
 ```bash
-yarn dev:greenfield --database-name=my_db     # explicit name; a .env update is offered (default yes)
+yarn dev --database-name=my_db                # explicit name; a .env update is offered (default yes)
 yarn dev --database-name                      # derive the name from the current directory
 yarn dev --database-name=review_1720 --no-update-env   # one-off run that does not touch .env
 ```

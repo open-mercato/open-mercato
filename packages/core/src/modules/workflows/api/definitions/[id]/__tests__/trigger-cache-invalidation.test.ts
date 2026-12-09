@@ -42,9 +42,10 @@ const overrideRecord = {
 }
 
 const mockEm = {
-  findOne: jest.fn(async () => null as unknown),
+  transactional: jest.fn(async (write: (em: unknown) => Promise<unknown>) => write(mockEm)),
+  findOne: jest.fn(async (_entity: unknown, _filter: Record<string, unknown>, _options: unknown) => null as unknown),
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data, id: DEFINITION_ID })),
-  persist: jest.fn(),
+  persist: jest.fn(function persist(this: { flush: () => Promise<void> }) { return this }),
   remove: jest.fn(),
   count: jest.fn(async () => 0),
   flush: jest.fn(async () => undefined),
@@ -134,6 +135,7 @@ describe('workflows definition customize/reset-to-code/publish trigger cache inv
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID })
     mockEm.findOne.mockResolvedValue(null)
     mockEm.count.mockResolvedValue(0)
+    mockEm.flush.mockResolvedValue(undefined)
   })
 
   it('invalidates the trigger cache when customize creates the override row', async () => {
@@ -154,14 +156,25 @@ describe('workflows definition customize/reset-to-code/publish trigger cache inv
     expect(mockInvalidateTriggerCache).toHaveBeenCalledWith(TENANT_ID, ORG_ID)
   })
 
-  it('invalidates for the revived row\'s own organization, not the caller\'s', async () => {
+  it('does not refresh or invalidate a sibling organization’s override when the version is reserved', async () => {
     const siblingOrgId = '123e4567-e89b-12d3-a456-426614174003'
-    mockEm.findOne.mockResolvedValue({ ...overrideRecord, organizationId: siblingOrgId })
+    const siblingOverride = { ...overrideRecord, organizationId: siblingOrgId, deletedAt: new Date() }
+    mockEm.findOne.mockImplementation(async (_entity, filter) =>
+      filter.organizationId === ORG_ID ? null : siblingOverride,
+    )
+    mockEm.flush.mockRejectedValueOnce(Object.assign(new Error('[internal] Duplicate workflow version'), { code: '23505' }))
     const context = { params: Promise.resolve({ id: `code:${WORKFLOW_ID}` }) }
     const res = await customize(request(`code:${WORKFLOW_ID}/customize`) as never, context as never)
 
-    expect(res.status).toBe(200)
-    expect(mockInvalidateTriggerCache).toHaveBeenCalledWith(TENANT_ID, siblingOrgId)
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ code: 'WORKFLOW_CODE_OVERRIDE_CONFLICT' })
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: WORKFLOW_ID, tenantId: TENANT_ID, organizationId: ORG_ID }),
+      expect.objectContaining({ lockMode: expect.anything() }),
+    )
+    expect(siblingOverride.deletedAt).toBeInstanceOf(Date)
+    expect(mockInvalidateTriggerCache).not.toHaveBeenCalled()
   })
 
   it('invalidates the trigger cache when reset-to-code removes the override row', async () => {

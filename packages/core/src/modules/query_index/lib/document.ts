@@ -18,6 +18,11 @@ export type IndexCustomFieldValue = {
   tenantId?: string | null
 }
 
+/**
+ * @deprecated `search_text` is no longer written to `search_tokens`; retained in
+ * `entity_indexes.doc` only as a bridge for `OM_SEARCH_ENABLED=false` / no-token
+ * fallback queries. earliest-removal=0.13.0
+ */
 export const AGGREGATE_SEARCH_FIELD = 'search_text'
 
 export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
@@ -123,6 +128,11 @@ function collectAggregateSearchValues(
   return []
 }
 
+/**
+ * @deprecated `search_text` is retained in `entity_indexes.doc` only as a compatibility
+ * bridge through `0.12.x` and is no longer written to `search_tokens`.
+ * earliest-removal=0.13.0
+ */
 export function attachAggregateSearchField(
   doc: Record<string, unknown>,
   options: AggregateSearchOptions = {},
@@ -151,6 +161,10 @@ export function attachAggregateSearchField(
 }
 
 /**
+ * @deprecated `search_text` is retained in `entity_indexes.doc` only as a compatibility
+ * bridge through `0.12.x` and is no longer written to `search_tokens`.
+ * earliest-removal=0.13.0
+ *
  * Recomputes the aggregate on a shallow copy of `doc`.
  *
  * Search tokens are built from the *decrypted* index document, while the document

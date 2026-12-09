@@ -483,6 +483,28 @@ describe('Workflow Definitions API', () => {
       })
     })
 
+    test('refuses to save a workflow that directly calls itself', async () => {
+      const definition = {
+        steps: [
+          { stepId: 'start', stepName: 'Start', stepType: 'START' },
+          { stepId: 'sub', stepName: 'Child', stepType: 'SUB_WORKFLOW', config: { subWorkflowId: validDefinition.workflowId } },
+          { stepId: 'end', stepName: 'End', stepType: 'END' },
+        ],
+        transitions: [
+          { transitionId: 'start-to-sub', fromStepId: 'start', toStepId: 'sub', trigger: 'auto' },
+          { transitionId: 'sub-to-end', fromStepId: 'sub', toStepId: 'end', trigger: 'auto' },
+        ],
+      }
+      const response = await createDefinition(new NextRequest('http://localhost/api/workflows/definitions', {
+        method: 'POST',
+        body: JSON.stringify({ ...validDefinition, definition }),
+      }))
+
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toMatchObject({ code: 'WORKFLOW_SUB_WORKFLOW_SELF_REFERENCE' })
+      expect(mockEm.flush).not.toHaveBeenCalled()
+    })
+
     test('rejects unsafe mapping targets at the create authoring boundary', async () => {
       jest.mocked(resolveTranslations).mockResolvedValueOnce({
         locale: 'pl',

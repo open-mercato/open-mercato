@@ -135,7 +135,23 @@ describe('resolvePoolConfig', () => {
 })
 
 describe('instrumentPrimaryPool', () => {
+  const GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY = Symbol.for(
+    '@open-mercato/shared.primaryPoolInstrumentation',
+  )
+
   afterEach(async () => {
+    const globalStore = globalThis as unknown as Record<
+      symbol,
+      { entries?: Map<unknown, { dispose(): void }> } | undefined
+    >
+    const instrumentationStore = globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+    if (instrumentationStore?.entries instanceof Map) {
+      for (const entry of Array.from(instrumentationStore.entries.values())) {
+        entry.dispose()
+      }
+    }
+    delete globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+
     const {
       resetTelemetryMetricCollectors,
       resetTelemetryRuntime,
@@ -458,5 +474,436 @@ describe('instrumentPrimaryPool', () => {
     expect(new Set(points.map((point) => point.labels?.pool))).toEqual(new Set(['primary']))
 
     dispose()
+  })
+
+  it('aggregates gauges across multiple coexisting primary pools without disposing earlier pools', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { instrumentPrimaryPool } = await import('../mikro')
+    const { collectTelemetryMetrics } = await import('../../telemetry/runtime')
+    const points = await registerMetricRecorder()
+
+    const originalConnectA = jest.fn(() => Promise.resolve({ id: 'client-a' }))
+    const originalConnectB = jest.fn(() => Promise.resolve({ id: 'client-b' }))
+    const poolA = Object.assign(new EventEmitter(), {
+      totalCount: 20,
+      idleCount: 1,
+      waitingCount: 129,
+      options: { max: 20 },
+      connect: originalConnectA,
+    }) as unknown as ObservablePool
+    const poolB = Object.assign(new EventEmitter(), {
+      totalCount: 3,
+      idleCount: 2,
+      waitingCount: 4,
+      options: { max: 20 },
+      connect: originalConnectB,
+    }) as unknown as ObservablePool
+
+    const disposeA = instrumentPrimaryPool(poolA)
+    const wrappedConnectA = poolA.connect
+    const disposeB = instrumentPrimaryPool(poolB)
+
+    expect(poolA.connect).toBe(wrappedConnectA)
+    expect(poolA.connect).not.toBe(originalConnectA)
+    expect(poolB.connect).not.toBe(originalConnectB)
+
+    collectTelemetryMetrics()
+
+    expect(points).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 3,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 20,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 133,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 40,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+    ])
+
+    disposeA()
+    disposeB()
+  })
+
+  it('coexists across duplicated module instances sharing globalThis', async () => {
+    const { EventEmitter } = await import('node:events')
+    const points = await registerMetricRecorder()
+
+    const firstLoad = await import('../mikro')
+    const originalConnectA = jest.fn(() => Promise.resolve({ id: 'client-a' }))
+    const poolA = Object.assign(new EventEmitter(), {
+      totalCount: 18,
+      idleCount: 2,
+      waitingCount: 40,
+      options: { max: 20 },
+      connect: originalConnectA,
+    }) as unknown as ObservablePool
+    const disposeA = firstLoad.instrumentPrimaryPool(poolA)
+    const wrappedConnectA = poolA.connect
+
+    jest.resetModules()
+
+    const secondLoad = await import('../mikro')
+    const originalConnectB = jest.fn(() => Promise.resolve({ id: 'client-b' }))
+    const poolB = Object.assign(new EventEmitter(), {
+      totalCount: 2,
+      idleCount: 2,
+      waitingCount: 0,
+      options: { max: 20 },
+      connect: originalConnectB,
+    }) as unknown as ObservablePool
+    const disposeB = secondLoad.instrumentPrimaryPool(poolB)
+
+    expect(poolA.connect).toBe(wrappedConnectA)
+
+    const { collectTelemetryMetrics } = await import('../../telemetry/runtime')
+    collectTelemetryMetrics()
+
+    expect(points).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 4,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 16,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 40,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 40,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+    ])
+
+    disposeA()
+    disposeB()
+    expect(poolA.connect).toBe(originalConnectA)
+    expect(poolB.connect).toBe(originalConnectB)
+  })
+
+  it('disposes only the target pool while preserving gauges and wait_time for remaining pools', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { instrumentPrimaryPool } = await import('../mikro')
+    const { collectTelemetryMetrics } = await import('../../telemetry/runtime')
+    const points = await registerMetricRecorder()
+
+    const originalConnectA = jest.fn(() => Promise.resolve({ id: 'client-a' }))
+    const originalConnectB = jest.fn(() => Promise.resolve({ id: 'client-b' }))
+    const poolA = Object.assign(new EventEmitter(), {
+      totalCount: 15,
+      idleCount: 3,
+      waitingCount: 10,
+      options: { max: 20 },
+      connect: originalConnectA,
+    }) as unknown as ObservablePool
+    const poolB = Object.assign(new EventEmitter(), {
+      totalCount: 6,
+      idleCount: 2,
+      waitingCount: 1,
+      options: { max: 15 },
+      connect: originalConnectB,
+    }) as unknown as ObservablePool
+
+    const timesA = [100, 350]
+    const timesB = [1_000, 1_750, 2_000, 2_500]
+    const disposeA = instrumentPrimaryPool(poolA, () => timesA.shift() ?? 350)
+    const disposeB = instrumentPrimaryPool(poolB, () => timesB.shift() ?? 2_500)
+
+    await poolA.connect()
+    await poolB.connect()
+    expect(points.filter((point) => point.name === 'om.db.pool.wait_time')).toEqual([
+      {
+        kind: 'histogram',
+        name: 'om.db.pool.wait_time',
+        value: 0.25,
+        labels: { pool: 'primary' },
+        unit: 's',
+      },
+      {
+        kind: 'histogram',
+        name: 'om.db.pool.wait_time',
+        value: 0.75,
+        labels: { pool: 'primary' },
+        unit: 's',
+      },
+    ])
+
+    points.length = 0
+    disposeA()
+    expect(poolA.connect).toBe(originalConnectA)
+    expect(poolB.connect).not.toBe(originalConnectB)
+
+    collectTelemetryMetrics()
+    await poolA.connect()
+    await poolB.connect()
+
+    expect(points).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 2,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 4,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 1,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 15,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'histogram',
+        name: 'om.db.pool.wait_time',
+        value: 0.5,
+        labels: { pool: 'primary' },
+        unit: 's',
+      },
+    ])
+
+    points.length = 0
+    disposeB()
+    expect(poolB.connect).toBe(originalConnectB)
+    collectTelemetryMetrics()
+    expect(points).toEqual([])
+  })
+
+  it('re-instrumenting the same pool is idempotent and leaves other active pools intact', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { instrumentPrimaryPool } = await import('../mikro')
+    const { collectTelemetryMetrics } = await import('../../telemetry/runtime')
+    const points = await registerMetricRecorder()
+
+    const originalConnectA = jest.fn(() => Promise.resolve({ id: 'client-a' }))
+    const originalConnectB = jest.fn(() => Promise.resolve({ id: 'client-b' }))
+    const poolA = Object.assign(new EventEmitter(), {
+      totalCount: 10,
+      idleCount: 2,
+      waitingCount: 5,
+      options: { max: 20 },
+      connect: originalConnectA,
+    }) as unknown as ObservablePool
+    const poolB = Object.assign(new EventEmitter(), {
+      totalCount: 4,
+      idleCount: 1,
+      waitingCount: 2,
+      options: { max: 10 },
+      connect: originalConnectB,
+    }) as unknown as ObservablePool
+
+    const disposeAFirst = instrumentPrimaryPool(poolA, () => 100)
+    const disposeB = instrumentPrimaryPool(poolB, () => 200)
+    const wrappedConnectB = poolB.connect
+    const disposeASecond = instrumentPrimaryPool(poolA, () => 300)
+
+    expect(poolB.connect).toBe(wrappedConnectB)
+    await poolA.connect()
+    collectTelemetryMetrics()
+
+    expect(originalConnectA).toHaveBeenCalledTimes(1)
+    expect(points.filter((point) => point.name === 'om.db.pool.wait_time')).toHaveLength(1)
+    expect(points.filter((point) => point.kind === 'gauge')).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 3,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 11,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 7,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 30,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+    ])
+
+    disposeAFirst()
+    expect(poolA.connect).not.toBe(originalConnectA)
+    disposeASecond()
+    expect(poolA.connect).toBe(originalConnectA)
+    expect(poolB.connect).toBe(wrappedConnectB)
+
+    points.length = 0
+    collectTelemetryMetrics()
+    expect(points).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 1,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 3,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 2,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 10,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+    ])
+
+    disposeB()
+  })
+
+  it('prunes ended pools during collection and skips already-ended pools', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { instrumentPrimaryPool } = await import('../mikro')
+    const { collectTelemetryMetrics } = await import('../../telemetry/runtime')
+    const points = await registerMetricRecorder()
+
+    const originalConnectA = jest.fn(() => Promise.resolve({ id: 'client-a' }))
+    const originalConnectB = jest.fn(() => Promise.resolve({ id: 'client-b' }))
+    const originalConnectEnded = jest.fn(() => Promise.resolve({ id: 'client-ended' }))
+    const poolA = Object.assign(new EventEmitter(), {
+      totalCount: 10,
+      idleCount: 4,
+      waitingCount: 3,
+      options: { max: 20 },
+      ended: false,
+      connect: originalConnectA,
+    }) as unknown as ObservablePool
+    const poolB = Object.assign(new EventEmitter(), {
+      totalCount: 5,
+      idleCount: 1,
+      waitingCount: 2,
+      options: { max: 10 },
+      ended: false,
+      connect: originalConnectB,
+    }) as unknown as ObservablePool
+    const alreadyEndedPool = Object.assign(new EventEmitter(), {
+      totalCount: 5,
+      idleCount: 5,
+      waitingCount: 0,
+      options: { max: 10 },
+      ended: true,
+      connect: originalConnectEnded,
+    }) as unknown as ObservablePool
+
+    const disposeA = instrumentPrimaryPool(poolA)
+    const disposeB = instrumentPrimaryPool(poolB)
+    const disposeEnded = instrumentPrimaryPool(alreadyEndedPool)
+    expect(alreadyEndedPool.connect).toBe(originalConnectEnded)
+
+    poolA.ended = true
+    collectTelemetryMetrics()
+    expect(poolA.connect).toBe(originalConnectA)
+    expect(points).toEqual([
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 1,
+        labels: { pool: 'primary', state: 'idle' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.connections',
+        value: 4,
+        labels: { pool: 'primary', state: 'used' },
+        unit: '{connection}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.pending_requests',
+        value: 2,
+        labels: { pool: 'primary' },
+        unit: '{request}',
+      },
+      {
+        kind: 'gauge',
+        name: 'om.db.pool.max',
+        value: 10,
+        labels: { pool: 'primary' },
+        unit: '{connection}',
+      },
+    ])
+
+    points.length = 0
+    poolB.ended = true
+    collectTelemetryMetrics()
+    expect(poolB.connect).toBe(originalConnectB)
+    expect(points).toEqual([])
+
+    disposeA()
+    disposeB()
+    disposeEnded()
   })
 })

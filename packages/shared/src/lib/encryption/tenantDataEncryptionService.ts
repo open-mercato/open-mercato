@@ -22,6 +22,7 @@ import {
 import { isTenantDataEncryptionEnabled, isEncryptionDebugEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 import { readSelectedKmsDriverId } from './kms-driver'
 import { EncryptionUnavailableError, isEncryptionUnavailableError } from './encryptionUnavailableError'
+import { assertScopeProvisioningBinding } from './scopeProvisioning'
 import { createLogger } from '../logger'
 import { tryGetModules } from '../modules/registry'
 import { reportTelemetryError } from '../telemetry/runtime'
@@ -149,9 +150,29 @@ const toSnakeCase = (value: string): string =>
 const toCamelCase = (value: string): string =>
   value.replace(/_([a-z])/g, (_, c) => c.toUpperCase())
 
+const FIELD_CANDIDATES_CACHE_CAP = 4096
+const alternateFieldCandidatesCache = new Map<string, readonly string[]>()
+
+function getAlternateFieldCandidates(key: string): readonly string[] {
+  const cached = alternateFieldCandidatesCache.get(key)
+  if (cached !== undefined) return cached
+  const snake = toSnakeCase(key)
+  const camel = toCamelCase(key)
+  const alternates: string[] = []
+  if (snake !== key) alternates.push(snake)
+  if (camel !== key && camel !== snake) alternates.push(camel)
+  if (alternateFieldCandidatesCache.size >= FIELD_CANDIDATES_CACHE_CAP) {
+    alternateFieldCandidatesCache.clear()
+  }
+  alternateFieldCandidatesCache.set(key, alternates)
+  return alternates
+}
+
 function findKey(obj: Record<string, unknown>, key: string): string | null {
-  const candidates = [key, toSnakeCase(key), toCamelCase(key)]
-  for (const candidate of candidates) {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) return key
+  const alternates = getAlternateFieldCandidates(key)
+  for (let i = 0; i < alternates.length; i += 1) {
+    const candidate = alternates[i]
     if (Object.prototype.hasOwnProperty.call(obj, candidate)) return candidate
   }
   return null
@@ -570,7 +591,7 @@ export class TenantDataEncryptionService {
       if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
     }
     this.systemDefaultMaps = new Map(
-      (opts?.defaultEncryptionMaps ?? [])
+      declaredMaps
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
     )
@@ -688,6 +709,12 @@ export class TenantDataEncryptionService {
 
   private usesStrictWriteKeys(): boolean {
     return typeof this.kms.resolveTenantWriteDek === 'function' && !this.usesOverriddenGetDek()
+  }
+
+  isKmsConfigured(): boolean {
+    if (this.kms.isConfigured?.() === false) return false
+    if (typeof this.kms.describeMode === 'function' && this.kms.describeMode() === 'none') return false
+    return true
   }
 
   private readStrictWriteEntry(keyId: string): StrictWriteEntry | null {
@@ -817,6 +844,19 @@ export class TenantDataEncryptionService {
     }
     if (preview) return null
     return answerMissingWriteDek(keyId, options, cause, this.strictProvider)
+  }
+
+  async provisionNewScopeDek(keyId: string): Promise<TenantDek | null> {
+    if (!isTenantDataEncryptionEnabled()) return null
+    if (!this.kms.provisionNewScopeDek) return this.requireWriteDek(keyId, { provisionFirst: true })
+    try {
+      if (this.kms.scopeProvisioningIdentity) {
+        await assertScopeProvisioningBinding(this.em, this.kms.scopeProvisioningIdentity)
+      }
+      return await this.kms.provisionNewScopeDek(keyId)
+    } catch (error) {
+      return answerMissingWriteDek(keyId, { secret: true }, error, this.strictProvider)
+    }
   }
 
   /**
@@ -1002,6 +1042,41 @@ export class TenantDataEncryptionService {
     const held = this.usesStrictWriteKeys() ? this.lookupCurrentReadDek(keyId) : null
     if (!held) return others
     return [held, ...others.filter((dek) => dek.key !== held.key)]
+  }
+
+  /**
+   * Like {@link getReadDeks}, except under a strict primary key store (`vault` / `vault+env-fallback`)
+   * a primary outage or failure throws `EncryptionUnavailableError` instead of silently returning
+   * fallback-only keys. A healthy primary that legitimately has no key for `keyId` still returns
+   * configured fallback keys.
+   */
+  async getStrictReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
+    if (!keyId) return []
+    if (!this.usesStrictWriteKeys()) {
+      if (typeof this.kms.getStrictTenantReadDeks === 'function') {
+        let listed: TenantDek[]
+        try {
+          listed = await this.kms.getStrictTenantReadDeks(keyId)
+        } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
+          throw new EncryptionUnavailableError({
+            retryAfterSeconds: encryptionRetryAfterSeconds(),
+            cause: err,
+          })
+        }
+        const current = await this.currentReadDek(keyId)
+        if (!current) return listed
+        return [current, ...listed.filter((dek) => dek.key !== current.key)]
+      }
+      return this.getReadDeks(keyId)
+    }
+    if (this.kms.isConfigured?.() === false) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+    const primary = await this.lookupStrictWriteDek(keyId, false)
+    const others = await this.getOtherReadDeks(keyId, primary)
+    if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
+    return others
   }
 
   /**
@@ -1698,10 +1773,16 @@ export class TenantDataEncryptionService {
       if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
       return payload
     }
-    debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    if (isEncryptionDebugEnabled()) {
+      debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    }
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-    if (!unopened.length || !keyId) return finish(decrypted)
+    if (!unopened.length) {
+      if (status) status.readKeyAvailable = status.readKeyAvailable !== false
+      return decrypted
+    }
+    if (!keyId) return finish(decrypted)
     let otherDeks: TenantDek[]
     try {
       otherDeks = await this.getOtherReadDeks(keyId, dek)

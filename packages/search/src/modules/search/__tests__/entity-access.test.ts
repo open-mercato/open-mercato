@@ -1,4 +1,6 @@
-import type { SearchEntityConfig } from '@open-mercato/shared/modules/search'
+import type { SearchEntityConfig, SearchModuleConfig } from '@open-mercato/shared/modules/search'
+import { SearchIndexer } from '../../../indexer/search-indexer'
+import type { SearchService } from '../../../service'
 import {
   canReadSearchEntity,
   filterSearchResultsByEntityAccess,
@@ -284,5 +286,119 @@ describe('superadmin configuration validation', () => {
     expect(canReadSearchEntity(config.entityId, invalidLookup, subject)).toBe(false)
     expect(resolveReadableEntityTypes(invalidLookup, subject, [config.entityId])).toEqual([])
     expect(filterSearchResultsByEntityAccess([result(config.entityId, 'hidden')], invalidLookup, subject)).toEqual([])
+  })
+})
+
+describe('real SearchIndexer policy-only enabled: false enforcement', () => {
+  const originalCustomerBaseFlag = process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
+
+  afterEach(() => {
+    if (originalCustomerBaseFlag === undefined) delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
+    else process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY = originalCustomerBaseFlag
+  })
+
+  function buildRealIndexer(): SearchIndexer {
+    const moduleConfigs: SearchModuleConfig[] = [
+      {
+        entities: [
+          {
+            entityId: 'customers:customer_person_profile',
+            enabled: true,
+            aclFeatures: ['customers.people.view'],
+          },
+          {
+            entityId: 'customers:customer_entity',
+            enabled: false,
+            aclFeatures: ['customers.people.view'],
+          },
+          {
+            entityId: 'customers:customer_interaction',
+            enabled: false,
+            aclFeatures: ['customers.activities.view'],
+          },
+          {
+            entityId: 'phone_calls:phone_call',
+            enabled: false,
+            aclFeatures: ['phone_calls.view'],
+          },
+          {
+            entityId: 'documents:document',
+            enabled: false,
+          },
+        ],
+      },
+    ]
+    const fakeService = {
+      search: jest.fn(),
+      index: jest.fn(),
+      delete: jest.fn(),
+    } as unknown as SearchService
+    return new SearchIndexer(fakeService, moduleConfigs, {
+      encryptedCustomFieldKeysResolver: async () => new Set(),
+    })
+  }
+
+  it('denies enabled: false policy-only entities for both regular users and superadmins on real SearchIndexer', () => {
+    delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
+    const indexer = buildRealIndexer()
+    const policyOnlyIds = [
+      'customers:customer_entity',
+      'customers:customer_interaction',
+      'phone_calls:phone_call',
+      'documents:document',
+    ]
+
+    for (const entityId of policyOnlyIds) {
+      const regularReasons: SearchEntityDenyReason[] = []
+      expect(
+        canReadSearchEntity(entityId, indexer, { grantedFeatures: ['*'] }, { onDeny: (_id, r) => regularReasons.push(r) }),
+      ).toBe(false)
+      expect(regularReasons).toEqual(['unconfigured'])
+
+      const superAdminReasons: SearchEntityDenyReason[] = []
+      expect(
+        canReadSearchEntity(
+          entityId,
+          indexer,
+          { grantedFeatures: ['*'], isSuperAdmin: true },
+          { onDeny: (_id, r) => superAdminReasons.push(r) },
+        ),
+      ).toBe(false)
+      expect(superAdminReasons).toEqual(['unconfigured'])
+    }
+
+    expect(
+      canReadSearchEntity('customers:customer_person_profile', indexer, { grantedFeatures: ['*'], isSuperAdmin: true }),
+    ).toBe(true)
+
+    expect(
+      resolveReadableEntityTypes(
+        indexer,
+        { grantedFeatures: ['*'], isSuperAdmin: true },
+        ['customers:customer_person_profile', ...policyOnlyIds],
+      ),
+    ).toEqual(['customers:customer_person_profile'])
+
+    expect(
+      filterSearchResultsByEntityAccess(
+        [
+          result('customers:customer_person_profile', 'p-1'),
+          ...policyOnlyIds.map((entityId, idx) => result(entityId, `d-${idx}`)),
+        ],
+        indexer,
+        { grantedFeatures: ['*'], isSuperAdmin: true },
+      ),
+    ).toEqual([result('customers:customer_person_profile', 'p-1')])
+  })
+
+  it('preserves OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY=true opt-in for superadmin while keeping other enabled: false entities denied', () => {
+    process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY = 'true'
+    const indexer = buildRealIndexer()
+    const superAdmin = { grantedFeatures: ['*'], isSuperAdmin: true }
+
+    expect(canReadSearchEntity('customers:customer_entity', indexer, superAdmin)).toBe(true)
+    expect(canReadSearchEntity('phone_calls:phone_call', indexer, superAdmin)).toBe(false)
+    expect(canReadSearchEntity('customers:customer_interaction', indexer, superAdmin)).toBe(false)
+    expect(canReadSearchEntity('documents:document', indexer, superAdmin)).toBe(false)
   })
 })

@@ -59,13 +59,17 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   const rootEnv = path.join(repoRoot, '.env')
   const appEnvExample = path.join(repoRoot, 'apps', 'mercato', '.env.example')
   const appEnv = path.join(repoRoot, 'apps', 'mercato', '.env')
-  const encryptionSettings = ['OM_KMS_DRIVER', 'OM_KMS_DRIVER_STARTUP_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_CACHE_MS', 'TENANT_DATA_ENCRYPTION', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_KV_PATH', 'VAULT_REQUEST_TIMEOUT_MS', 'VAULT_RECOVERY_COOLDOWN_MS', 'FORMS_ENCRYPTION_MASTER_KEY', 'FORMS_ENCRYPTION_KMS_KEY_ID']
+  const encryptionSettings = ['OM_KMS_DRIVER', 'OM_KMS_DRIVER_STARTUP_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_TIMEOUT_MS', 'OM_KMS_DRIVER_PROBE_CACHE_MS', 'TENANT_DATA_ENCRYPTION', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN', 'VAULT_KV_PATH', 'VAULT_REQUEST_TIMEOUT_MS', 'VAULT_RECOVERY_COOLDOWN_MS', 'FORMS_ENCRYPTION_MASTER_KEY', 'FORMS_ENCRYPTION_KMS_KEY_ID', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'OM_SEARCH_TOKEN_OLD_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER', 'OM_SEARCH_ENABLED']
   const rootSettings = () => fs.existsSync(rootEnv) ? parseEnv(fs.readFileSync(rootEnv, 'utf8')) : {}
   const configuredValue = (key) => [env[key], rootSettings()[key], extraDefaults[key]].find(value =>
     // Preserve a set-but-empty selector so driver validation rejects it instead of using a fallback.
     key === 'OM_KMS_DRIVER' ? value !== undefined : String(value ?? '').trim(),
   )
+  const encryptionExplicitlyDisabled = ['0', 'false', 'no', 'n', 'off', 'disable', 'disabled'].includes(
+    String(configuredValue('TENANT_DATA_ENCRYPTION') ?? '').trim().toLowerCase(),
+  )
   const encryptionConfigured = ['OM_KMS_DRIVER', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'VAULT_ADDR', 'VAULT_TOKEN'].some(key => configuredValue(key) !== undefined)
+    || (encryptionExplicitlyDisabled && ['OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER'].some(key => configuredValue(key) !== undefined))
   const freshEnvironment = !fs.existsSync(rootEnv) && !fs.existsSync(appEnv) && !encryptionConfigured
   const renderEncryptionValues = (text, values) => {
     try { return replaceValues(text, values) }
@@ -120,7 +124,9 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
       const suppliedSettings = Object.fromEntries(encryptionSettings.map(key => [key, configuredValue(key)]).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))
       content = renderEncryptionValues(content, suppliedSettings)
       content = replaceEnvLine(content, 'AUTH_SECRET', secretHex(32))
-      content = replaceEnvLine(content, 'LOOKUP_HASH_PEPPER', secretHex(16))
+      if (configuredValue('LOOKUP_HASH_PEPPER') === undefined) {
+        content = replaceEnvLine(content, 'LOOKUP_HASH_PEPPER', secretHex(32))
+      }
       // 127.0.0.1, never `localhost`: on modern Windows localhost resolves
       // to ::1 first while the published container ports listen on IPv4.
       content = replaceEnvLine(

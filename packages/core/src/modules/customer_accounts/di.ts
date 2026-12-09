@@ -15,6 +15,7 @@ import { CustomerTokenService } from '@open-mercato/core/modules/customer_accoun
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { CustomerInvitationService } from '@open-mercato/core/modules/customer_accounts/services/customerInvitationService'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
+import { createCustomerAccountsPrivacyHandler } from './lib/privacy'
 
 type DomainCacheService = {
   get: (key: string, options?: unknown) => Promise<unknown>
@@ -74,6 +75,13 @@ export function register(container: AppContainer) {
   container.register({ customerTokenService: asClass(CustomerTokenService).scoped() })
   container.register({ customerRbacService: asClass(CustomerRbacService).scoped() })
   container.register({ customerInvitationService: asClass(CustomerInvitationService).scoped() })
+  container.register({
+    customerAccountsPrivacyHandler: asFunction(({ em }: { em: EntityManager }) =>
+      createCustomerAccountsPrivacyHandler(em),
+    )
+      .scoped()
+      .proxy(),
+  })
   container.register({
     [databaseUsageRetentionProviderKey('customer_accounts')]: asValue(
       createCustomerAccountsRetentionProvider(),

@@ -1,8 +1,19 @@
 /** @jest-environment node */
 
+import { RawQueryFragment } from '@mikro-orm/postgresql'
 import { DELETE, GET, POST, PUT } from '@open-mercato/core/modules/auth/api/users/route'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { ARRAY_BOUND_LIST_THRESHOLD } from '@open-mercato/shared/lib/query/array-bound-list'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const mockGetAuthFromRequest = jest.fn()
 const mockLoadAcl = jest.fn()
@@ -227,7 +238,7 @@ describe('GET /api/auth/users', () => {
       mockEm,
       User,
       expect.any(Object),
-      { limit: 20, offset: 20 },
+      { limit: 20, offset: 20, orderBy: { id: 'ASC' } },
       { tenantId, organizationId },
     )
     expect(storedUser.email).toBe('encrypted-email:v1')
@@ -353,6 +364,53 @@ describe('GET /api/auth/users', () => {
       organizationId,
     })
     expect(body.isSuperAdmin).toBe(false)
+  })
+
+  test('guards large search_tokens user ID matches against PostgreSQL 65,535 bind-parameter limit using ANY(?::uuid[])', async () => {
+    const totalMatched = ARRAY_BOUND_LIST_THRESHOLD + 5
+    const matchedIds = Array.from({ length: totalMatched }, (_, idx) => {
+      const hex = idx.toString(16).padStart(12, '0')
+      return `423e4567-e89b-12d3-a456-${hex}`
+    })
+    mockSearchTokenExecute.mockResolvedValueOnce(matchedIds.map((id) => ({ entity_id: id })))
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [
+        {
+          id: matchedIds[0],
+          email: 'user0@acme.com',
+          name: 'User 0',
+          tenantId,
+          organizationId,
+        },
+      ],
+      totalMatched,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?search=acme&page=2&pageSize=25'))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.total).toBe(totalMatched)
+    expect(body.totalPages).toBe(Math.ceil(totalMatched / 25))
+    expect(mockFindAndCountWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      User,
+      expect.any(Object),
+      { limit: 25, offset: 25, orderBy: { id: 'ASC' } },
+      { tenantId, organizationId },
+    )
+    const where = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string | symbol, unknown>> }
+    // No clause may carry a 5,005-element `$in` parameter array.
+    expect(where.$and.some((clause) => Array.isArray((clause.id as { $in?: unknown[] } | undefined)?.$in))).toBe(false)
+    // Instead, a raw fragment binds ONE PostgreSQL `uuid[]` array literal parameter.
+    const rawClause = where.$and.find((clause) => Object.getOwnPropertySymbols(clause).length > 0)
+    expect(rawClause).toBeDefined()
+    const rawSymbol = Object.getOwnPropertySymbols(rawClause!)[0]!
+    const fragment = RawQueryFragment.getKnownFragment(rawSymbol)
+    expect(fragment).toBeDefined()
+    expect(fragment!.sql).toContain('"id" = ANY(?::uuid[])')
+    expect(fragment!.params).toHaveLength(1)
+    expect(fragment!.params[0]).toBe(`{${matchedIds.join(',')}}`)
   })
 
   test('includes matching organization names in the unified search clause', async () => {
@@ -756,6 +814,63 @@ describe('GET /api/auth/users', () => {
       { id: { $in: [matchedUserId] } },
     ]))
     expect(body.items).toHaveLength(1)
+  })
+
+  test('passes authorized organization scope (organizationIds / organizationId) into search_tokens lookups', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    const matchedUserId = '423e4567-e89b-12d3-a456-426614174011'
+    mockSearchTokenExecute.mockResolvedValueOnce([{ entity_id: matchedUserId }])
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: matchedUserId, email: 'org-scoped@example.com', name: 'Org Scoped', tenantId, organizationId: secondaryOrganizationId }],
+      1,
+    ])
+
+    const response = await GET(makeRequest('/api/auth/users?search=orgscoped'))
+    expect(response.status).toBe(200)
+    expect(mockSearchTokenWhere).toHaveBeenCalledWith(
+      'organization_id',
+      'in',
+      [secondaryOrganizationId, descendantOrganizationId],
+    )
+
+    mockSearchTokenWhere.mockClear()
+    mockSearchTokenExecute.mockReset()
+    mockSearchTokenExecute.mockResolvedValueOnce([{ entity_id: matchedUserId }])
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([
+      [{ id: matchedUserId, email: 'org-scoped@example.com', name: 'Org Scoped', tenantId, organizationId: descendantOrganizationId }],
+      1,
+    ])
+
+    const narrowedResponse = await GET(makeRequest(`/api/auth/users?search=orgscoped&organizationId=${descendantOrganizationId}`))
+    expect(narrowedResponse.status).toBe(200)
+    expect(mockSearchTokenWhere).toHaveBeenCalledWith('organization_id', '=', descendantOrganizationId)
+
+    // Explicit organizationId outside effectiveOrganizationIds fails closed with zero search_tokens SQL
+    mockSelectFrom.mockClear()
+    mockSearchTokenWhere.mockClear()
+    mockSearchTokenExecute.mockReset()
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      tenantId,
+    })
+
+    const disallowedResponse = await GET(makeRequest(`/api/auth/users?search=orgscoped&organizationId=${organizationId}`))
+    expect(disallowedResponse.status).toBe(200)
+    expect(await disallowedResponse.json()).toEqual({ items: [], total: 0, totalPages: 1, isSuperAdmin: false })
+    expect(mockSelectFrom).not.toHaveBeenCalled()
   })
 
   test('intersects search matches with an existing role-based id filter', async () => {
