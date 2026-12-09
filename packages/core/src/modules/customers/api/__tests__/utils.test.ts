@@ -1,4 +1,12 @@
 import {
+  type CompiledQuery,
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+} from 'kysely'
+import {
   withScopedPayload,
   findMatchingEntityIdsBySearchTokensAcrossSources,
   findMatchingEntityIdsWithQueryEngine,
@@ -6,32 +14,63 @@ import {
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
+
+const postgresCompiler = new Kysely<any>({
+  dialect: {
+    createAdapter: () => new PostgresAdapter(),
+    createDriver: () => new DummyDriver(),
+    createIntrospector: (instance) => new PostgresIntrospector(instance),
+    createQueryCompiler: () => new PostgresQueryCompiler(),
+  },
+})
+
+function attachSqlExecutor(
+  target: Record<string, unknown>,
+  onExecute: (compiled: CompiledQuery) => Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>,
+) {
+  return {
+    ...target,
+    getExecutor() {
+      const base = postgresCompiler.getExecutor()
+      return {
+        ...base,
+        compileQuery: (node: unknown) => base.compileQuery(node as any),
+        transformQuery: (node: unknown) => base.transformQuery(node as any),
+        executeQuery: async (compiled: CompiledQuery) => ({
+          rows: await onExecute(compiled),
+        }),
+      }
+    },
+  }
+}
+
 type FakeDbOptions = {
   customFieldDefs?: Array<Record<string, unknown>>
-  searchTokenRowsByEntity?: Record<string, Array<{ entity_id: string }>>
-  mapRowsByTable?: Record<string, Array<Record<string, unknown>>>
-  onSearchTokenExecute?: () => Promise<void> | void
+  unionRows?: Array<{ entity_id: string }>
+  onUnionExecute?: (compiled: CompiledQuery) => Promise<Array<{ entity_id: string }> | void> | Array<{ entity_id: string }> | void
 }
 
 function createFakeDb(options: FakeDbOptions) {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const {
     customFieldDefs = [],
-    searchTokenRowsByEntity = {},
-    mapRowsByTable = {},
-    onSearchTokenExecute,
+    unionRows = [],
+    onUnionExecute,
   } = options
+  const executedUnionQueries: CompiledQuery[] = []
 
   const makeBuilder = () => {
-    const state: { table: string | null; conditions: Record<string, unknown> } = {
-      table: null,
-      conditions: {},
-    }
+    const state: { table: string | null } = { table: null }
     const builder: Record<string, unknown> = {
       selectFrom(table: string) {
         state.table = table
@@ -40,8 +79,7 @@ function createFakeDb(options: FakeDbOptions) {
       select() {
         return builder
       },
-      where(column: unknown, _op?: unknown, value?: unknown) {
-        if (typeof column === 'string') state.conditions[column] = value
+      where() {
         return builder
       },
       groupBy() {
@@ -52,22 +90,30 @@ function createFakeDb(options: FakeDbOptions) {
       },
       async execute() {
         if (state.table === 'custom_field_defs') return customFieldDefs
-        if (state.table === 'search_tokens') {
-          if (onSearchTokenExecute) await onSearchTokenExecute()
-          const entityType = state.conditions['entity_type']
-          return typeof entityType === 'string' ? searchTokenRowsByEntity[entityType] ?? [] : []
-        }
-        return mapRowsByTable[state.table ?? ''] ?? []
+        return []
       },
     }
     return builder
   }
 
-  return {
-    selectFrom(table: string) {
-      return makeBuilder().selectFrom(table)
-    },
-  }
+  return Object.assign(
+    attachSqlExecutor(
+      {
+        selectFrom(table: string) {
+          return makeBuilder().selectFrom(table)
+        },
+      },
+      async (compiled) => {
+        executedUnionQueries.push(compiled)
+        if (onUnionExecute) {
+          const override = await onUnionExecute(compiled)
+          if (override) return override
+        }
+        return unionRows
+      },
+    ),
+    { executedUnionQueries },
+  )
 }
 
 function createCtxWithDb(db: unknown) {
@@ -148,15 +194,13 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
     expect(result).toBeNull()
   })
 
-  it('unions matched ids across sources and applies id mapping', async () => {
+  it('merges direct and mapped sources in a single UNION ALL SQL query', async () => {
     const db = createFakeDb({
-      searchTokenRowsByEntity: {
-        'customers:person': [{ entity_id: 'person-1' }, { entity_id: 'person-2' }],
-        'customers:address': [{ entity_id: 'address-9' }],
-      },
-      mapRowsByTable: {
-        customer_addresses: [{ person_id: 'person-2' }, { person_id: 'person-3' }],
-      },
+      unionRows: [
+        { entity_id: 'person-1' },
+        { entity_id: 'person-2' },
+        { entity_id: 'person-3' },
+      ],
     })
     const ctx = createCtxWithDb(db)
 
@@ -173,36 +217,25 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
       ],
     })
 
-    expect(result).not.toBeNull()
-    expect(new Set(result as string[])).toEqual(new Set(['person-1', 'person-2', 'person-3']))
+    expect(result).toEqual(['person-1', 'person-2', 'person-3'])
+    expect(db.executedUnionQueries).toHaveLength(1)
+    const compiled = db.executedUnionQueries[0]
+    expect(compiled.sql).toContain('union all')
+    expect(compiled.sql).toContain('inner join "customer_addresses" as m on "m"."id"::text = st.entity_id')
+    expect(compiled.sql).toContain('"m"."person_id"')
+    expect(compiled.parameters).toContain('customers:person')
+    expect(compiled.parameters).toContain('customers:address')
   })
 
-  it('resolves token sources concurrently rather than sequentially', async () => {
-    let inFlight = 0
-    let maxInFlight = 0
-    const onSearchTokenExecute = () =>
-      new Promise<void>((resolve) => {
-        inFlight += 1
-        maxInFlight = Math.max(maxInFlight, inFlight)
-        setTimeout(() => {
-          inFlight -= 1
-          resolve()
-        }, 0)
-      })
-
+  it('evaluates multi-word queries across sources with GROUP BY + HAVING count(distinct token_hash)', async () => {
     const db = createFakeDb({
-      searchTokenRowsByEntity: {
-        'customers:person': [{ entity_id: 'person-1' }],
-        'customers:address': [{ entity_id: 'address-1' }],
-      },
-      mapRowsByTable: { customer_addresses: [{ person_id: 'person-9' }] },
-      onSearchTokenExecute,
+      unionRows: [{ entity_id: 'person-cross-source' }],
     })
     const ctx = createCtxWithDb(db)
 
-    await findMatchingEntityIdsBySearchTokensAcrossSources({
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({
       ctx,
-      query: 'ada',
+      query: 'Discuss pricing',
       sources: [
         { entityType: 'customers:person', fields: ['name'] },
         {
@@ -213,7 +246,38 @@ describe('customers api utils - findMatchingEntityIdsBySearchTokensAcrossSources
       ],
     })
 
-    expect(maxInFlight).toBe(2)
+    expect(result).toEqual(['person-cross-source'])
+    expect(db.executedUnionQueries).toHaveLength(1)
+    const compiled = db.executedUnionQueries[0]
+    expect(compiled.sql).toContain('union all')
+    expect(compiled.sql).toContain('group by combined.resolved_entity_id')
+    expect(compiled.sql).toContain('having count(distinct combined.token_hash) >=')
+  })
+})
+
+describe('customers api utils - single-SQL join eliminates 65,535-parameter mapping round trip (#11537)', () => {
+  it('joins the mapping table directly in SQL without passing entity IDs back from JS', async () => {
+    const db = createFakeDb({
+      unionRows: [{ entity_id: 'person-1' }],
+    })
+
+    const result = await findMatchingEntityIdsBySearchTokensAcrossSources({
+      ctx: createCtxWithDb(db),
+      query: 'lin',
+      sources: [
+        {
+          entityType: 'customers:address',
+          fields: ['city'],
+          mapToEntityIds: { table: 'customer_addresses', targetColumn: 'person_id' },
+        },
+      ],
+    })
+
+    expect(result).toEqual(['person-1'])
+    expect(db.executedUnionQueries).toHaveLength(1)
+    const compiled = db.executedUnionQueries[0]
+    expect(compiled.sql).toContain('inner join "customer_addresses" as m on "m"."id"::text = st.entity_id')
+    expect(compiled.sql).not.toContain('in ($')
   })
 })
 
@@ -240,10 +304,9 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     } = options
     const lookups: Array<unknown> = []
     const mappings: string[] = []
-    const db = {
+    const rawDb = {
       selectFrom(table: string) {
         const conditions: Record<string, unknown> = {}
-        let isLookup = false
         const matchesOrganization = (organizationId: string) => {
           const wanted = conditions.organization_id
           if (wanted === undefined) return true
@@ -255,22 +318,11 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
             if (typeof column === 'string') conditions[column.replace('search_tokens.', '')] = value
             return builder
           },
-          groupBy() {
-            isLookup = true
-            return builder
-          },
+          groupBy: () => builder,
           having: () => builder,
           limit: () => builder,
           async execute() {
-            if (table === 'customer_people') {
-              mappings.push(table)
-              return [{ entity_id: 'person-from-profile' }]
-            }
-            if (table !== 'search_tokens' || !isLookup) return []
-            if (conditions.entity_type === PERSON) lookups.push(conditions.organization_id)
-            return matches.filter(
-              (row) => (row.entity_type ?? PERSON) === conditions.entity_type && matchesOrganization(row.organization_id),
-            )
+            return []
           },
           async executeTakeFirst() {
             if (probeError) throw probeError
@@ -286,6 +338,43 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
         return builder
       },
     }
+    const db = attachSqlExecutor(rawDb, (compiled) => {
+      const KNOWN_FIELD_NAMES = new Set([
+        'display_name',
+        'primary_email',
+        'primary_phone',
+        'first_name',
+        'last_name',
+        'preferred_name',
+        'legal_name',
+        'brand_name',
+        'search_text',
+      ])
+      const orgArrayParam = compiled.parameters.find(
+        (param): param is string[] =>
+          Array.isArray(param) &&
+          param.length > 0 &&
+          param.every((item) => typeof item === 'string' && !item.includes(':') && !/^[a-f0-9]{16,}$/i.test(item)) &&
+          !param.some((item) => KNOWN_FIELD_NAMES.has(item)),
+      )
+      const hasOrgPredicate =
+        compiled.sql.includes('"st"."organization_id"') || compiled.sql.includes('st.organization_id')
+      const scopedOrgs = hasOrgPredicate ? (orgArrayParam ?? null) : null
+      lookups.push(scopedOrgs ?? undefined)
+      if (compiled.sql.includes('join "customer_people"')) {
+        mappings.push('customer_people')
+      }
+      const matchedIds = new Set<string>()
+      for (const row of matches) {
+        if (scopedOrgs && !scopedOrgs.includes(row.organization_id)) continue
+        if ((row.entity_type ?? PERSON) === PROFILE) {
+          matchedIds.add('person-from-profile')
+        } else {
+          matchedIds.add(row.entity_id)
+        }
+      }
+      return Array.from(matchedIds).map((entity_id) => ({ entity_id }))
+    })
     const ctx = {
       auth: { tenantId: 'tenant-1' },
       selectedOrganizationId,
@@ -348,12 +437,18 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
     ['the query is blank', '   ', {}],
     ['no fragment is long enough to tokenize', 'a', {}],
     ['search is disabled', 'ada', { OM_SEARCH_ENABLED: 'false' }],
-    ['ILIKE is enabled for non-encrypted fields', 'ada', { OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS: 'true' }],
   ])('keeps the text filter when %s', async (_case, query, env) => {
     Object.assign(process.env, env)
     const { ctx } = createScopedCtx({})
 
     await expect(resolve(ctx, query)).resolves.toBeNull()
+  })
+
+  it('returns an empty list even when OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS is enabled (#11862)', async () => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    const { ctx } = createScopedCtx({})
+
+    await expect(resolve(ctx, 'ada')).resolves.toEqual([])
   })
 
   it.each([
@@ -385,10 +480,10 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
         },
       } as AdvancedFilterTree,
     ],
-  ])('keeps the text filter for %s', async (_case, listQuery, tree) => {
+  ])('returns an empty list without text fallback for %s (#11862)', async (_case, listQuery, tree) => {
     const { ctx } = createScopedCtx({})
 
-    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toBeNull()
+    await expect(resolve(ctx, 'ada', listQuery, tree)).resolves.toEqual([])
   })
 
   it('stays empty for a base field sort and advanced rule', async () => {
@@ -493,12 +588,13 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
 describe('customers api utils - search organization scope (#9007)', () => {
   type RecordedQuery = { table: string; conditions: Record<string, unknown> }
 
-  function createRecordingDb(rows: Record<string, Array<Record<string, unknown>>>) {
-    const queries: RecordedQuery[] = []
-    const db = {
+  function createRecordingDb(unionRows: Array<{ entity_id: string }>) {
+    const executedUnionQueries: CompiledQuery[] = []
+    const selectQueries: RecordedQuery[] = []
+    const rawDb = {
       selectFrom(table: string) {
         const recorded: RecordedQuery = { table, conditions: {} }
-        queries.push(recorded)
+        selectQueries.push(recorded)
         const builder: Record<string, unknown> = {
           select: () => builder,
           groupBy: () => builder,
@@ -508,13 +604,17 @@ describe('customers api utils - search organization scope (#9007)', () => {
             return builder
           },
           async execute() {
-            return rows[table] ?? []
+            return table === 'search_tokens' ? unionRows : []
           },
         }
         return builder
       },
     }
-    return { db, queries }
+    const db = attachSqlExecutor(rawDb, (compiled) => {
+      executedUnionQueries.push(compiled)
+      return unionRows
+    })
+    return { db, executedUnionQueries, selectQueries }
   }
 
   type OrganizationScopeFixture = Pick<CrudCtx, 'selectedOrganizationId' | 'organizationIds'>
@@ -543,10 +643,10 @@ describe('customers api utils - search organization scope (#9007)', () => {
   ]
 
   it('searches the selected organization and its descendants when a parent is selected', async () => {
-    const { db, queries } = createRecordingDb({
-      search_tokens: [{ entity_id: 'record-in-child' }],
-      customer_people: [{ entity_id: 'person-in-child' }],
-    })
+    const { db, executedUnionQueries } = createRecordingDb([
+      { entity_id: 'record-in-child' },
+      { entity_id: 'person-in-child' },
+    ])
     const ctx = createScopedCtx(db, {
       selectedOrganizationId: 'org-parent',
       organizationIds: ['org-parent', 'org-child'],
@@ -555,49 +655,50 @@ describe('customers api utils - search organization scope (#9007)', () => {
     const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: personSources })
 
     expect(new Set(result as string[])).toEqual(new Set(['record-in-child', 'person-in-child']))
-    const tokenQueries = queries.filter((query) => query.table === 'search_tokens')
-    expect(tokenQueries).toHaveLength(2)
-    for (const query of tokenQueries) {
-      expect(query.conditions.organization_id).toEqual(['org-parent', 'org-child'])
-    }
-    const mapQuery = queries.find((query) => query.table === 'customer_people')
-    expect(mapQuery?.conditions.organization_id).toEqual(['org-parent', 'org-child'])
+    expect(executedUnionQueries).toHaveLength(1)
+    const compiled = executedUnionQueries[0]
+    expect(compiled.sql).toContain('"st"."organization_id" = any(')
+    expect(compiled.sql).toContain('"m"."organization_id" = any(')
+    const orgParams = compiled.parameters.filter(
+      (param) => Array.isArray(param) && param.length === 2 && param[0] === 'org-parent' && param[1] === 'org-child',
+    )
+    expect(orgParams.length).toBeGreaterThanOrEqual(3)
   })
 
   it('falls back to the selected organization when no organization list is resolved', async () => {
-    const { db, queries } = createRecordingDb({ search_tokens: [{ entity_id: 'record-1' }] })
+    const { db, selectQueries } = createRecordingDb([{ entity_id: 'record-1' }])
     const ctx = createScopedCtx(db, { selectedOrganizationId: 'org-1', organizationIds: null })
 
     await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: [personSources[0]] })
 
-    const tokenQuery = queries.find((query) => query.table === 'search_tokens')
+    const tokenQuery = selectQueries.find((query) => query.table === 'search_tokens')
     expect(tokenQuery?.conditions.organization_id).toEqual(['org-1'])
   })
 
   it('leaves organization unrestricted only for an unrestricted ("All organizations") scope', async () => {
-    const { db, queries } = createRecordingDb({ search_tokens: [{ entity_id: 'record-1' }] })
+    const { db, selectQueries } = createRecordingDb([{ entity_id: 'record-1' }])
     const ctx = createScopedCtx(db, { selectedOrganizationId: null, organizationIds: null })
 
     const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: [personSources[0]] })
 
     expect(result).toEqual(['record-1'])
-    const tokenQuery = queries.find((query) => query.table === 'search_tokens')
+    const tokenQuery = selectQueries.find((query) => query.table === 'search_tokens')
     expect(tokenQuery).toBeDefined()
     expect(tokenQuery?.conditions).not.toHaveProperty('organization_id')
   })
 
   it('matches nothing for an explicitly empty organization scope instead of searching tenant-wide', async () => {
-    const { db, queries } = createRecordingDb({
-      search_tokens: [{ entity_id: 'record-elsewhere' }],
-      customer_people: [{ entity_id: 'person-elsewhere' }],
-    })
+    const { db, executedUnionQueries, selectQueries } = createRecordingDb([
+      { entity_id: 'record-elsewhere' },
+      { entity_id: 'person-elsewhere' },
+    ])
     const ctx = createScopedCtx(db, { selectedOrganizationId: null, organizationIds: [] })
 
     const result = await findMatchingEntityIdsBySearchTokensAcrossSources({ ctx, query: 'alpha', sources: personSources })
 
     expect(result).toEqual([])
-    expect(queries.some((query) => query.table === 'search_tokens')).toBe(false)
-    expect(queries.some((query) => query.table === 'customer_people')).toBe(false)
+    expect(executedUnionQueries).toHaveLength(0)
+    expect(selectQueries.some((query) => query.table === 'search_tokens')).toBe(false)
   })
 })
 

@@ -1,0 +1,71 @@
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import type { MessageObject } from '../data/entities'
+import { getMessageObjectType } from './message-objects-registry'
+import type { MessageScope } from './routeHelpers'
+
+const logger = createLogger('messages').child({ component: 'object-presentation' })
+
+type RbacService = {
+  getGrantedFeatures: (
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<string[]>
+}
+
+export async function resolveMessageViewerFeatures(
+  container: Pick<AppContainer, 'resolve'>,
+  scope: MessageScope,
+): Promise<string[] | undefined> {
+  try {
+    const rbac = container.resolve<RbacService>('rbacService')
+    return await rbac?.getGrantedFeatures?.(scope.userId, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+  } catch {
+    return undefined
+  }
+}
+
+export async function resolveMessageObjectPresentation(
+  item: MessageObject,
+  scope: MessageScope,
+  container: Pick<AppContainer, 'resolve'>,
+  grantedFeatures: readonly string[] | undefined,
+  options: { loadPreview: boolean; allowRecordAuthorization: boolean },
+): Promise<{ snapshot: Record<string, unknown> | null; preview: ObjectPreviewData | null }> {
+  const hidden = { snapshot: null, preview: null }
+  if (!grantedFeatures) return hidden
+
+  const objectType = getMessageObjectType(item.entityModule, item.entityType)
+  if (!objectType) return hidden
+  const required = objectType.previewRequiredFeatures ?? []
+  if (required.length === 0 && !objectType.loadAuthorizedPreview) return hidden
+  if (!authorizeFeatures(required, { grantedFeatures })) return hidden
+
+  const previewScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  let preview: ObjectPreviewData | null = null
+  try {
+    if (objectType.loadAuthorizedPreview) {
+      if (!options.allowRecordAuthorization) return hidden
+      preview = await objectType.loadAuthorizedPreview(item.entityId, {
+        ...previewScope,
+        userId: scope.userId,
+        grantedFeatures,
+        container,
+      })
+      if (!preview) return hidden
+    } else if (options.loadPreview && objectType.loadPreview) {
+      preview = await objectType.loadPreview(item.entityId, previewScope)
+    }
+  } catch (error) {
+    logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
+    reportTelemetryError(error, { module: 'messages', code: 'messages.object_preview_failed' })
+    if (objectType.loadAuthorizedPreview) return hidden
+  }
+  return { snapshot: item.entitySnapshot ?? null, preview: options.loadPreview ? preview : null }
+}

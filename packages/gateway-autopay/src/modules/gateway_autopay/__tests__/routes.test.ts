@@ -1,3 +1,4 @@
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   registerTelemetryRuntime,
@@ -265,13 +266,14 @@ describe('GET /api/gateway_autopay/return', () => {
   it.each(['undecryptable', 'no-dek'] as const)(
     'still completes the return for the verifying tenant when another candidate has %s credentials',
     async (reason) => {
+      const unreadableTenantId = `tenant-${reason}`
       const reportError = jest.fn()
       registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
-      const tenantA = makeTransaction({ id: 'txn-a', tenantId: 'tenant-a', organizationId: 'org-a' })
+      const tenantA = makeTransaction({ id: 'txn-a', tenantId: unreadableTenantId, organizationId: 'org-a' })
       const tenantB = makeTransaction({ id: 'txn-b', tenantId: 'tenant-b', organizationId: 'org-b' })
       findMock.mockResolvedValue([tenantA, tenantB] as never)
       credentialsService.resolve.mockImplementationOnce(async () => {
-        throw new CredentialsEncryptionUnavailableError('tenant-a', reason)
+        throw new CredentialsEncryptionUnavailableError(unreadableTenantId, reason)
       })
       paymentGatewayService.getPaymentStatus.mockResolvedValue({ status: 'captured' })
 
@@ -282,10 +284,34 @@ describe('GET /api/gateway_autopay/return', () => {
       expect(paymentGatewayService.getPaymentStatus).toHaveBeenCalledWith('txn-b', { organizationId: 'org-b', tenantId: 'tenant-b' })
       expect(reportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), {
         module: 'gateway_autopay',
-        code: 'gateway_autopay.return_failed',
+        code: 'gateway_autopay.return_credentials_unavailable',
+        attributes: { tenantId: unreadableTenantId, reason },
       })
     },
   )
+
+  it('reports unreadable credentials once per tenant and reason, not on every return', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    const unreadable = (reason: 'no-dek' | 'undecryptable') =>
+      async (_integrationId: string, scope: { tenantId: string }): Promise<Record<string, unknown>> => {
+        throw new CredentialsEncryptionUnavailableError(scope.tenantId, reason)
+      }
+    const request = () => returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    for (const tenantId of ['tenant-once-1', 'tenant-once-1', 'tenant-once-2']) {
+      findMock.mockResolvedValue([makeTransaction({ tenantId })] as never)
+      credentialsService.resolve.mockImplementationOnce(unreadable('no-dek'))
+      const response = await request()
+      expect(response.status).toBe(503)
+      await expect(response.text()).resolves.toContain('Payment status temporarily unavailable')
+    }
+    findMock.mockResolvedValue([makeTransaction({ tenantId: 'tenant-once-1' })] as never)
+    credentialsService.resolve.mockImplementationOnce(unreadable('undecryptable'))
+    await request()
+
+    expect(reportError).toHaveBeenCalledTimes(3)
+  })
 
   it('answers 503 with Retry-After when nothing verifies and a candidate was skipped for a key outage', async () => {
     findMock.mockResolvedValue([makeTransaction()] as never)
@@ -310,6 +336,17 @@ describe('GET /api/gateway_autopay/return', () => {
 
     expect(response.status).toBe(400)
     expect(response.headers.get('Retry-After')).toBeNull()
+  })
+
+  it('answers the temporary page when the payment rows themselves cannot be read during a key outage', async () => {
+    findMock.mockRejectedValue(new EncryptionUnavailableError())
+
+    const response = await returnGet(new Request(returnUrl(signedReturn('key-a'))))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    await expect(response.text()).resolves.toContain('Payment status temporarily unavailable')
+    expect(paymentGatewayService.getPaymentStatus).not.toHaveBeenCalled()
   })
 
   it('still answers 500 when a candidate credential read fails for an unrelated reason', async () => {

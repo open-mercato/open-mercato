@@ -63,7 +63,13 @@ const events = [
    * business narrative must never have to know which. `milestoneKey` is the
    * business vocabulary; `stepId` rides along for the trace, not for matching.
    */
-  { id: 'workflows.instance.milestone_reached', label: 'Workflow Milestone Reached', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'workflows.instance.milestone_reached',
+    label: 'Workflow Milestone Reached',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: ['instanceId', 'workflowId', 'milestoneKey', 'stepId', 'occurredAt', 'tenantId', 'organizationId'],
+  },
 
   // User Task Events
   { id: 'workflows.task.assigned', label: 'Task Assigned', entity: 'task', category: 'lifecycle' },
