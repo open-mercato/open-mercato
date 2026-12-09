@@ -59,8 +59,8 @@ Close all 8 actionable follow-up items surfaced by the post-merge code review (`
 
 ### Phase 2: Unify `replaceForBatch` transaction handling and deadlock-free advisory locking
 
-- [ ] 2.1 Propagate explicit `inCallerTx` through `locks.ts` and `write.ts` batch helpers with unit tests
-- [ ] 2.2 Acquire all shadow advisory locks once in sorted hash order for multi-entity caller transactions in `replaceForBatch` with unit and PostgreSQL concurrency tests
+- [x] 2.1 Propagate explicit `inCallerTx` through `locks.ts` and `write.ts` batch helpers with unit tests — `3583c1bc6a`
+- [x] 2.2 Acquire all shadow advisory locks once in sorted hash order for multi-entity caller transactions in `replaceForBatch` with unit and PostgreSQL concurrency tests — `3583c1bc6a`
 
 ### Phase 3: Fix `packed.smoke.test.ts` PR CI selection and local stale-`dist/` guard
 
