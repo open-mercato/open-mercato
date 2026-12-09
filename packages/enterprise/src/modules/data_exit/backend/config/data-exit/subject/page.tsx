@@ -34,6 +34,10 @@ import {
   TableRow,
 } from '@open-mercato/ui/primitives/table'
 import { DataExitLoadError } from '../../../../components/LoadError'
+import {
+  ArchivePasswordFields,
+  validateArchivePasswordInputs,
+} from '../../../../components/ArchivePasswordFields'
 import { formatNumber } from '../../../../components/format'
 import type {
   DataExitOptions,
@@ -206,6 +210,11 @@ function GdprSubjectExportWorkbench({
 
   const [fieldError, setFieldError] = React.useState<string | null>(null)
   const [actionError, setActionError] = React.useState<string | null>(null)
+  const [archiveEncrypted, setArchiveEncrypted] = React.useState(false)
+  const [archivePassword, setArchivePassword] = React.useState('')
+  const [archivePasswordConfirm, setArchivePasswordConfirm] = React.useState('')
+  const [archivePasswordError, setArchivePasswordError] = React.useState<string | null>(null)
+  const [archivePasswordConfirmError, setArchivePasswordConfirmError] = React.useState<string | null>(null)
   const [runningDryRun, setRunningDryRun] = React.useState(false)
   const [estimating, setEstimating] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
@@ -443,6 +452,16 @@ function GdprSubjectExportWorkbench({
 
   const handleExport = React.useCallback(async () => {
     if (selectedSubjects.length === 0 || stale) return
+    const passwordValidation = validateArchivePasswordInputs({
+      enabled: archiveEncrypted,
+      password: archivePassword,
+      confirmPassword: archivePasswordConfirm,
+      t,
+    })
+    setArchivePasswordError(passwordValidation.passwordError)
+    setArchivePasswordConfirmError(passwordValidation.confirmError)
+    if (passwordValidation.passwordError || passwordValidation.confirmError) return
+
     const fallback = t('data_exit.form.submitFailed', 'Could not start the data exit.')
     let runId: string | undefined
     let completed = false
@@ -459,6 +478,7 @@ function GdprSubjectExportWorkbench({
           subjectCount: selectedSubjects.length,
           identifierKinds: [identifierKind],
           includeFiles: true,
+          archiveEncrypted,
         },
         isCurrent,
         headerMode: 'request-local',
@@ -477,6 +497,7 @@ function GdprSubjectExportWorkbench({
                 subjects: selectedSubjects.map(({ kind, id, maskedLabel }) => ({ kind, id, maskedLabel })),
                 identifiers: [{ kind: identifierKind, value: identifierValue.trim() }],
                 includeFiles: true,
+                ...(archiveEncrypted ? { archivePassword } : {}),
               }),
             },
             { fallback: null, inheritScopedHeaders: false },
@@ -499,6 +520,9 @@ function GdprSubjectExportWorkbench({
     }
   }, [
     activeOptions.isSuperAdmin,
+    archiveEncrypted,
+    archivePassword,
+    archivePasswordConfirm,
     exportContext,
     identifierKind,
     identifierValue,
@@ -537,7 +561,7 @@ function GdprSubjectExportWorkbench({
         <p className="text-sm text-muted-foreground">
           {t(
             'data_exit.subject.subtitle',
-            'Export every record held for one person (GDPR Art. 15 / 20). Confirm matched people and review counts per module before queueing the archive.',
+            'Export every record held for one person (data subject access request). Confirm matched people and review counts per module before queueing the archive.',
           )}
         </p>
       </div>
@@ -651,7 +675,7 @@ function GdprSubjectExportWorkbench({
               <p className="text-muted-foreground">
                 {t(
                   'data_exit.subject.formatNote',
-                  'JSON, decrypted (the person’s own data), files included. Plain mode is required for an Art. 15 copy.',
+                  'JSON, decrypted (the person’s own data), files included. Plain mode is required for a readable subject data copy.',
                 )}
               </p>
             </div>
@@ -734,7 +758,7 @@ function GdprSubjectExportWorkbench({
           <p className="text-sm text-muted-foreground">
             {t(
               'data_exit.subject.emptyDescription',
-              'This lookup was recorded in the action log (without storing the identifier value) so you can document the negative Art. 15 response.',
+              'This lookup was recorded in the action log (without storing the identifier value) so you can document the negative subject access response.',
             )}
           </p>
         </section>
@@ -897,6 +921,28 @@ function GdprSubjectExportWorkbench({
               ) : null}
             </div>
           ) : null}
+
+          <ArchivePasswordFields
+            enabled={archiveEncrypted}
+            password={archivePassword}
+            confirmPassword={archivePasswordConfirm}
+            passwordError={archivePasswordError}
+            confirmError={archivePasswordConfirmError}
+            disabled={submitting}
+            onEnabledChange={(next) => {
+              setArchiveEncrypted(next)
+              setArchivePasswordError(null)
+              setArchivePasswordConfirmError(null)
+            }}
+            onPasswordChange={(next) => {
+              setArchivePassword(next)
+              if (archivePasswordError) setArchivePasswordError(null)
+            }}
+            onConfirmPasswordChange={(next) => {
+              setArchivePasswordConfirm(next)
+              if (archivePasswordConfirmError) setArchivePasswordConfirmError(null)
+            }}
+          />
 
           <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border">
             <Button

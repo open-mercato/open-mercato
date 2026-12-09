@@ -26,6 +26,15 @@ export const dataExitSubjectRefSchema = z.object({
   maskedLabel: z.string().max(200).optional(),
 })
 
+export const DATA_EXIT_ARCHIVE_PASSWORD_MIN_LENGTH = 8
+export const DATA_EXIT_ARCHIVE_PASSWORD_MAX_LENGTH = 128
+
+export const dataExitArchivePasswordSchema = z
+  .string()
+  .min(DATA_EXIT_ARCHIVE_PASSWORD_MIN_LENGTH)
+  .max(DATA_EXIT_ARCHIVE_PASSWORD_MAX_LENGTH)
+  .refine((value) => value.trim().length > 0, { message: 'Archive password cannot be blank.' })
+
 export const dataExitCreateRunSchema = dataExitScopeInputSchema
   .extend({
     kind: z.enum(['scope', 'subject']).default('scope'),
@@ -33,6 +42,7 @@ export const dataExitCreateRunSchema = dataExitScopeInputSchema
     scheduledFor: z.coerce.date().nullable().optional(),
     subjects: z.array(dataExitSubjectRefSchema).min(1).max(20).optional(),
     identifiers: z.array(dataExitSubjectIdentifierSchema).max(10).optional(),
+    archivePassword: dataExitArchivePasswordSchema.nullable().optional(),
   })
   .superRefine((value, ctx) => {
     if (value.kind === 'subject' && (!value.subjects || value.subjects.length === 0)) {

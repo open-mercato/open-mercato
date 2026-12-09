@@ -34,6 +34,7 @@ export const dataExitRunSchema = z.object({
   kind: z.string(),
   mode: z.enum(['encrypted', 'plain']),
   includeFiles: z.boolean(),
+  archiveEncrypted: z.boolean().optional(),
   partSizeBytes: z.number(),
   moduleIds: z.array(z.string()).nullable(),
   status: z.string(),

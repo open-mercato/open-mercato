@@ -17,11 +17,11 @@ describe('data_exit privacy handler and encryption map', () => {
     findWithDecryptionMock.mockReset()
   })
 
-  it('declares encryption for data_exit:data_exit_run.subject_request', () => {
+  it('declares encryption for data_exit:data_exit_run.subject_request and archive_password', () => {
     expect(defaultEncryptionMaps).toEqual([
       {
         entityId: 'data_exit:data_exit_run',
-        fields: [{ field: 'subject_request' }],
+        fields: [{ field: 'subject_request' }, { field: 'archive_password' }],
       },
     ])
   })

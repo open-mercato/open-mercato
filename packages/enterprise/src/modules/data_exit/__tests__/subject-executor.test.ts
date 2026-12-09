@@ -279,4 +279,71 @@ describe('executeSubjectExport', () => {
       expect(doc.notCovered).toContainEqual({ moduleId: 'customers', reason: errorCode })
     }
   })
+
+  it('encrypts the subject export archive with AES-256 when archivePassword is provided and never writes the password inside', async () => {
+    const password = 'Subject-Export-Secret-2026!'
+    const registry = buildSubjectPrivacyRegistry(modules)
+    const handlers: Record<string, PrivacyHandler> = {
+      customersPrivacyHandler: {
+        async exportSubject() {
+          return {
+            sections: [
+              {
+                key: 'person',
+                records: [{ id: personId, displayName: 'Anna Nowak', primaryEmail: 'anna@example.com' }],
+              },
+            ],
+          }
+        },
+      },
+      customerAccountsPrivacyHandler: {
+        async exportSubject() {
+          return { sections: [] }
+        },
+      },
+    }
+
+    const sealedPaths: string[] = []
+    const result = await executeSubjectExport(
+      {
+        runId: 'run-encrypted-subject-1',
+        scope: { tenantId, organizationId: null },
+        subjectRequest: {
+          subjects: [{ kind: 'customers:person', id: personId, maskedLabel: 'A*** N****' }],
+          identifiers: [{ kind: 'email', value: 'anna@example.com' }],
+        },
+        includeFiles: false,
+        partSizeBytes: 10 * 1024 * 1024,
+        workspaceDir,
+        registry,
+        archivePassword: password,
+      },
+      {
+        resolveHandler: (dc) => handlers[dc.handler] ?? null,
+        onSeal: async (part) => {
+          const copyPath = path.join(workspaceDir, `sealed-enc-${part.seq}.zip`)
+          await fs.copyFile(part.filePath, copyPath)
+          sealedPaths.push(copyPath)
+        },
+      },
+    )
+
+    expect(result.status).toBe('completed')
+    expect(sealedPaths).toHaveLength(1)
+
+    const rawArchive = await fs.readFile(sealedPaths[0], 'latin1')
+    expect(rawArchive).not.toContain('anna@example.com')
+    expect(rawArchive).not.toContain(password)
+
+    expect(() => readZip(sealedPaths[0])).toThrow(/Password required/)
+    expect(() => readZip(sealedPaths[0], { password: 'wrong-password-123' })).toThrow(/Wrong password/)
+
+    const decrypted = readZip(sealedPaths[0], { password })
+    expect(decrypted.every((entry) => entry.encrypted)).toBe(true)
+    const entryMap = new Map(decrypted.map((entry) => [entry.name, entry.data.toString('utf8')]))
+    expect(entryMap.get('README.txt')).toContain('AES-256 (WinZip AE-2, password-protected)')
+    expect(entryMap.get('modules/customers/person.jsonl')).toContain('anna@example.com')
+    expect(entryMap.get('subject.json')).not.toContain(password)
+    expect(entryMap.get('README.txt')).not.toContain(password)
+  })
 })

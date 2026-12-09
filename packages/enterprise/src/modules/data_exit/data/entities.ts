@@ -52,7 +52,7 @@ export type DataExitEstimateSnapshot = {
 @Index({ name: 'data_exit_runs_tenant_created_idx', properties: ['tenantId', 'createdAt'] })
 @Index({ name: 'data_exit_runs_status_scheduled_idx', properties: ['status', 'scheduledFor'] })
 export class DataExitRun {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'kind' | 'includeFiles' | 'resumable' | 'attempt' | 'cancelRequested'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'kind' | 'includeFiles' | 'archiveEncrypted' | 'resumable' | 'attempt' | 'cancelRequested'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -74,6 +74,12 @@ export class DataExitRun {
 
   @Property({ name: 'include_files', type: 'boolean', default: true })
   includeFiles: boolean = true
+
+  @Property({ name: 'archive_encrypted', type: 'boolean', default: false })
+  archiveEncrypted: boolean = false
+
+  @Property({ name: 'archive_password', type: 'text', nullable: true })
+  archivePassword?: string | null
 
   @Property({ name: 'part_size_bytes', type: 'bigint' })
   partSizeBytes!: string

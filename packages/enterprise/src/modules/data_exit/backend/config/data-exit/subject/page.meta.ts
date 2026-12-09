@@ -28,6 +28,7 @@ export const metadata = {
   pageOrder: 903,
   icon: subjectExportIcon,
   pageContext: 'settings' as const,
+  navHidden: true,
   breadcrumb: [
     { label: 'Data exit', labelKey: 'data_exit.title', href: '/backend/config/data-exit' },
     { label: 'GDPR subject export', labelKey: 'data_exit.subject.title' },

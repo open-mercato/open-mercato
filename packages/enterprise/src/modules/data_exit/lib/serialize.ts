@@ -28,6 +28,7 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     kind: run.kind,
     mode: run.mode,
     includeFiles: run.includeFiles,
+    archiveEncrypted: Boolean(run.archiveEncrypted),
     partSizeBytes: Number(run.partSizeBytes),
     moduleIds: run.moduleIds ?? null,
     status: run.status,

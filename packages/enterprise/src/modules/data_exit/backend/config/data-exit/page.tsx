@@ -3,6 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { Lock } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -109,8 +110,21 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'mode',
         header: t('data_exit.list.columns.mode', 'Encrypted data'),
-        cell: ({ row }) =>
-          row.original.mode === 'plain' ? t('data_exit.mode.plain', 'Decrypted (plain)') : t('data_exit.mode.encrypted', 'Kept encrypted'),
+        cell: ({ row }) => (
+          <div className="flex flex-col gap-0.5">
+            <span>
+              {row.original.mode === 'plain'
+                ? t('data_exit.mode.plain', 'Decrypted (plain)')
+                : t('data_exit.mode.encrypted', 'Kept encrypted')}
+            </span>
+            {row.original.archiveEncrypted ? (
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Lock className="size-3" aria-hidden="true" />
+                {t('data_exit.archivePassword.badge', 'AES-256 password-protected')}
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
         accessorKey: 'includeFiles',

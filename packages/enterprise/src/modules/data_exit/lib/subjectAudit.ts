@@ -30,6 +30,7 @@ export type SubjectDsrAuditInput = {
   totalRecords?: number
   totalFiles?: number
   scanIncomplete?: boolean
+  archiveEncrypted?: boolean
 }
 
 const ACTION_LABELS: Record<SubjectDsrAuditInput['action'], string> = {
@@ -51,6 +52,7 @@ export async function recordSubjectDsrAction(
     ...(input.totalRecords !== undefined ? { totalRecords: input.totalRecords } : {}),
     ...(input.totalFiles !== undefined ? { totalFiles: input.totalFiles } : {}),
     ...(input.scanIncomplete !== undefined ? { scanIncomplete: input.scanIncomplete } : {}),
+    ...(input.archiveEncrypted !== undefined ? { archiveEncrypted: input.archiveEncrypted } : {}),
   }
 
   try {

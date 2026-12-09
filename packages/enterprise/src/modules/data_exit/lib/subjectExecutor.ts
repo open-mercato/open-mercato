@@ -144,6 +144,7 @@ export type ExecuteSubjectExportInput = {
   partSizeBytes: number
   workspaceDir: string
   registry: SubjectPrivacyRegistry
+  archivePassword?: string | null
   resume?: ExecutorCheckpoint | null
 }
 
@@ -228,12 +229,14 @@ export async function executeSubjectExport(
     currentItem: states.find((s) => s.status === 'running')?.strategyId ?? null,
   })
 
+  const archiveEncrypted = Boolean(input.archivePassword && input.archivePassword.length > 0)
   const partSet = new ZipPartSet({
     workspaceDir: input.workspaceDir,
     partSizeBytes: input.partSizeBytes,
     startSeq: (input.resume?.partSeq ?? 0) + 1,
     filePrefix: input.runId,
-    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: 'plain', seq }),
+    archivePassword: input.archivePassword,
+    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: 'plain', seq, archiveEncrypted }),
     onSeal: async (part) => {
       for (const id of part.attachmentIds) sealedWritten.add(id)
       parts.push({
@@ -511,7 +514,7 @@ export async function executeSubjectExport(
           ...(legacyIncomplete ? [{ moduleId: 'data_exit', reason: 'checkpoint_manifest_unavailable' }] : []),
         ],
         coverLetter: {
-          basis: 'GDPR Art. 15 / Art. 20',
+          basis: 'Data subject access and portability request',
           generatedAt: finishedAt,
           notice:
             'This archive contains personal data held by enabled Open Mercato modules for the requested data subject(s). Password hashes, lookup hashes, session tokens, and credentials are omitted.',

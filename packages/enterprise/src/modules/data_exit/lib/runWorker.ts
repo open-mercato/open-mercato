@@ -26,6 +26,7 @@ const logger = createLogger('data_exit').child({ component: 'run-worker' })
 
 export type RunRuntime = Omit<ExecutorDeps, 'onSeal' | 'onProgress' | 'isCancelled' | 'now'> & {
   plan: DataExitPlan
+  archivePassword?: string | null
 }
 
 export type FinalStatus = 'completed' | 'incomplete' | 'cancelled' | 'failed'
@@ -216,7 +217,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       }
       await hooks?.onStarted?.(run, resume !== null)
 
-      const { plan, ...runtimeDeps } = runtime
+      const { plan, archivePassword, ...runtimeDeps } = runtime
       result = await executeDataExit(
         {
           runId: run.id,
@@ -226,6 +227,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
           partSizeBytes,
           plan,
           workspaceDir: workspace.directory,
+          archivePassword,
           resume,
         },
         {

@@ -94,17 +94,22 @@ export async function POST(req: Request) {
     ? await authorizeSubjectScope(ctx, parsed.data)
     : await authorizeScope(ctx, parsed.data)
   if (!authorized.ok) return authorized.response
+  const archivePassword = parsed.data.archivePassword ?? null
+  const archiveEncrypted = Boolean(archivePassword)
+  const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data
+  void _omittedArchivePassword
   const guardPayload = isSubjectRun
     ? {
         kind: 'subject',
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         includeFiles: parsed.data.includeFiles,
+        archiveEncrypted,
         partSizeBytes: parsed.data.partSizeBytes,
         subjectCount: parsed.data.subjects?.length ?? 0,
         identifierKinds: Array.from(new Set((parsed.data.identifiers ?? []).map((entry) => entry.kind))),
       }
-    : ({ ...parsed.data, ...authorized.scope } as Record<string, unknown>)
+    : ({ ...parsedWithoutPassword, archiveEncrypted, ...authorized.scope } as Record<string, unknown>)
   const guarded = await runDataExitGuards(ctx, req, {
     resourceId: 'new',
     operation: 'create',
@@ -114,9 +119,12 @@ export async function POST(req: Request) {
   })
   if (!guarded.ok) return guarded.response
   const { includeFiles = parsed.data.includeFiles, partSizeBytes = parsed.data.partSizeBytes } = guarded.payload
+  const { archivePassword: _ignoredGuardPassword, ...sanitizedGuardPayload } = guarded.payload
+  void _ignoredGuardPassword
   const guardedInput = dataExitCreateRunSchema.safeParse({
     ...parsed.data,
-    ...(isSubjectRun ? { includeFiles, partSizeBytes } : guarded.payload),
+    ...(isSubjectRun ? { includeFiles, partSizeBytes } : sanitizedGuardPayload),
+    archivePassword,
     ...authorized.scope,
   })
   if (!guardedInput.success) return apiError('validation_failed', 400, { fieldErrors: guardedInput.error.flatten().fieldErrors })
@@ -151,6 +159,7 @@ export async function POST(req: Request) {
         : null,
       mode: isSubjectRun ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
+      archivePassword,
       partSizeBytes: input.partSizeBytes,
       moduleIds: isSubjectRun ? null : (input.moduleIds ?? null),
       scheduledFor: isSubjectRun ? null : (input.scheduledFor ?? null),
@@ -169,6 +178,7 @@ export async function POST(req: Request) {
       resourceId: run.id,
       identifierKinds: (input.identifiers ?? []).map((entry) => entry.kind),
       subjectCount: input.subjects?.length ?? 0,
+      archiveEncrypted,
     })
   }
   if (run.status === 'queued') {

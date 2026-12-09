@@ -189,7 +189,8 @@ describe('GdprSubjectExportPage', () => {
     expect(screen.getByTestId('subject-export-button').textContent).toContain('Export 2 people')
 
     // Toggle the secondary auth:user match ON -> triggers re-estimate and updates count to 3 people
-    const checkboxes = screen.getAllByRole('checkbox')
+    const matchedSection = screen.getByTestId('subject-matched-people')
+    const checkboxes = Array.from(matchedSection.querySelectorAll('[role="checkbox"]'))
     expect(checkboxes).toHaveLength(3)
     fireEvent.click(checkboxes[2])
 
@@ -210,6 +211,7 @@ describe('GdprSubjectExportPage', () => {
       subjectCount: 3,
       identifierKinds: ['email'],
       includeFiles: true,
+      archiveEncrypted: false,
     })
     await act(async () => {
       expect(await context.retryLastMutation()).toBe(true)
@@ -372,5 +374,92 @@ describe('GdprSubjectExportPage', () => {
     fireEvent.click(checkboxes[4])
     await waitFor(() => expect(exportButton.textContent).toBe('Eksportuj 0 osób'))
     expect(exportButton.disabled).toBe(true)
+  })
+
+  it('validates archive password when encryption is enabled and omits password from guard payload', async () => {
+    const postedBodies: Array<Record<string, unknown>> = []
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: { body?: string }) => {
+      if (url === '/api/data_exit/options') return Promise.resolve({ ok: true, status: 200, result: DEFAULT_OPTIONS })
+      if (url === '/api/data_exit/subjects/identifier-kinds') {
+        return Promise.resolve({ ok: true, status: 200, result: DEFAULT_KINDS })
+      }
+      if (url === '/api/data_exit/subjects/resolve') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: {
+            subjects: [
+              {
+                kind: 'customers:person',
+                id: 'person-1',
+                maskedLabel: 'Anna K. (a***@example.com)',
+                matchedBy: [{ kind: 'email', moduleId: 'customers' }],
+                defaultSelected: true,
+              },
+            ],
+            unmatchedKinds: [],
+            scanIncomplete: false,
+          },
+        })
+      }
+      if (url === '/api/data_exit/subjects/estimate') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: {
+            classes: [
+              {
+                classId: 'customers.people',
+                moduleId: 'customers',
+                sections: [{ key: 'person', records: 1 }],
+                records: 1,
+                files: 0,
+                bytes: 200,
+                method: 'count',
+                capped: false,
+                status: 'ok',
+              },
+            ],
+            totals: { records: 1, files: 0, bytes: 200 },
+            notCovered: [],
+          },
+        })
+      }
+      if (url === '/api/data_exit/runs') {
+        postedBodies.push(JSON.parse(init?.body ?? '{}') as Record<string, unknown>)
+        return Promise.resolve({ ok: true, status: 202, result: { runId: 'run-enc-99', status: 'queued' } })
+      }
+      return Promise.resolve({ ok: false, status: 404, result: null })
+    })
+
+    renderWithProviders(<GdprSubjectExportPage />)
+
+    fireEvent.change(await screen.findByTestId('subject-identifier-value'), {
+      target: { value: 'anna@example.com' },
+    })
+    fireEvent.click(screen.getByTestId('subject-dry-run-button'))
+
+    const exportButton = (await screen.findByTestId('subject-export-button')) as HTMLButtonElement
+    await waitFor(() => expect(exportButton.disabled).toBe(false))
+
+    fireEvent.click(screen.getByTestId('archive-encrypt-toggle'))
+    fireEvent.change(screen.getByTestId('archive-password-input'), { target: { value: 'short' } })
+    fireEvent.change(screen.getByTestId('archive-password-confirm'), { target: { value: 'mismatch' } })
+    fireEvent.click(exportButton)
+
+    expect(await screen.findByText('Use at least 8 characters.')).toBeTruthy()
+    expect(screen.getByText('Passwords do not match.')).toBeTruthy()
+    expect(postedBodies).toHaveLength(0)
+
+    const validPassword = 'Secure-Archive-Password-2026!'
+    fireEvent.change(screen.getByTestId('archive-password-input'), { target: { value: validPassword } })
+    fireEvent.change(screen.getByTestId('archive-password-confirm'), { target: { value: validPassword } })
+    fireEvent.click(exportButton)
+
+    await waitFor(() => expect(postedBodies).toHaveLength(1))
+    expect(postedBodies[0].archivePassword).toBe(validPassword)
+    expect(mockTriggerEvent).toHaveBeenCalled()
+    expect(JSON.stringify(mockTriggerEvent.mock.calls)).not.toContain(validPassword)
+    expect(mockPush).toHaveBeenCalledWith('/backend/config/data-exit/run-enc-99')
   })
 })

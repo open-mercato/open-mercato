@@ -17,6 +17,7 @@ export type CreateRunInput = {
   subjectRequest?: DataExitSubjectRequest | null
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
+  archivePassword?: string | null
   partSizeBytes: number
   moduleIds: string[] | null
   scheduledFor: Date | null
@@ -55,6 +56,8 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
       subjectRequest: kind === 'subject' ? (input.subjectRequest ?? null) : null,
       mode: kind === 'subject' ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
+      archiveEncrypted: Boolean(input.archivePassword && input.archivePassword.length > 0),
+      archivePassword: input.archivePassword && input.archivePassword.length > 0 ? input.archivePassword : null,
       partSizeBytes: String(input.partSizeBytes),
       moduleIds: input.moduleIds,
       status: scheduled ? 'scheduled' : 'queued',
@@ -318,6 +321,9 @@ async function applyRunFinalization(tx: EntityManager, run: DataExitRun, input: 
   run.retentionExpiresAt = input.retentionExpiresAt ?? null
   run.lastHeartbeatAt = now
   run.leaseId = null
+  if (input.status === 'completed' || input.status === 'incomplete') {
+    run.archivePassword = null
+  }
   await tx.flush()
   return run
 }

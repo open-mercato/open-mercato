@@ -7,6 +7,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 40,
     },
   ],
+  'menu:sidebar:settings': [
+    {
+      widgetId: 'data_exit.injection.subject-export-menu',
+      priority: 40,
+    },
+  ],
 }
 
 export default injectionTable

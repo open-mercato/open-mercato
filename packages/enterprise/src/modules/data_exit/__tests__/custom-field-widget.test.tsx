@@ -9,6 +9,7 @@ import CustomFieldPrivacyIdentifierWidget, {
 } from '../widgets/injection/custom-field-privacy-identifier/widget.client'
 import injectionTable from '../widgets/injection-table'
 import widgetModule from '../widgets/injection/custom-field-privacy-identifier/widget'
+import subjectMenuWidget from '../widgets/injection/subject-export-menu/widget'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
@@ -54,6 +55,26 @@ describe('CustomFieldPrivacyIdentifierWidget', () => {
     ])
     expect(widgetModule.metadata.id).toBe('data_exit.injection.custom-field-privacy-identifier')
     expect(widgetModule.metadata.features).toEqual(['data_exit.subject_export'])
+  })
+
+  it('registers GDPR subject export directly in the settings sidebar gated by data_exit.subject_export', () => {
+    expect(injectionTable['menu:sidebar:settings']).toEqual([
+      {
+        widgetId: 'data_exit.injection.subject-export-menu',
+        priority: 40,
+      },
+    ])
+    expect(subjectMenuWidget.metadata.id).toBe('data_exit.injection.subject-export-menu')
+    expect(subjectMenuWidget.metadata.features).toEqual(['data_exit.subject_export'])
+    expect(subjectMenuWidget.menuItems).toEqual([
+      expect.objectContaining({
+        id: 'backend-config-data-exit-subject',
+        href: '/backend/config/data-exit/subject',
+        labelKey: 'data_exit.subject.nav',
+        groupId: 'data_exit.settings.section',
+        features: ['data_exit.subject_export'],
+      }),
+    ])
   })
 
   it('renders nothing for unsupported field kinds when no identifier is set', () => {

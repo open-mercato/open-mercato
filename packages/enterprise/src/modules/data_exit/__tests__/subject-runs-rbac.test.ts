@@ -264,4 +264,143 @@ describe('subject runs RBAC and export_plain exemption', () => {
       identifierKinds: ['national_id'],
     })
   })
+
+  it('POST /runs strips archivePassword from guard payloads, stores it on createRunRecord, and serializeRun exposes only archiveEncrypted', async () => {
+    const secret = 'Super-Secret-Archive-2026!'
+    const afterSuccess = jest.fn(async () => {})
+    resolveRequestMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'dpo-1', tenantId, isApiKey: false },
+        em: {},
+        container: {},
+      },
+    })
+    authorizeSubjectScopeMock.mockResolvedValue({
+      ok: true,
+      scope: { tenantId, organizationId: orgId },
+    })
+    runGuardsMock.mockResolvedValue({
+      ok: true,
+      payload: {
+        includeFiles: true,
+        partSizeBytes: 64 * 1024 * 1024,
+        archivePassword: 'guard-attempted-override',
+      },
+      afterSuccess,
+    })
+    createRunRecordMock.mockResolvedValue({
+      id: runId,
+      tenantId,
+      organizationId: orgId,
+      kind: 'subject',
+      mode: 'plain',
+      status: 'queued',
+      archiveEncrypted: true,
+      archivePassword: secret,
+      requestedByUserId: 'dpo-1',
+      progressJobId: null,
+    })
+
+    const res = await createRun(
+      new Request('http://localhost/api/data_exit/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'subject',
+          organizationId: orgId,
+          includeFiles: true,
+          subjects: [{ kind: 'customers:person', id: 'p-1' }],
+          identifiers: [{ kind: 'email', value: 'anna@example.com' }],
+          archivePassword: secret,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(202)
+    expect(runGuardsMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          archiveEncrypted: true,
+        }),
+      }),
+    )
+    const guardCallPayload = runGuardsMock.mock.calls[0][2].payload as Record<string, unknown>
+    expect('archivePassword' in guardCallPayload).toBe(false)
+    expect(JSON.stringify(guardCallPayload)).not.toContain(secret)
+    expect(recordSubjectAuditMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        archiveEncrypted: true,
+      }),
+    )
+    expect(JSON.stringify(recordSubjectAuditMock.mock.calls)).not.toContain(secret)
+
+    expect(createRunRecordMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        archivePassword: secret,
+      }),
+    )
+
+    const serialized = serializeRun({
+      id: runId,
+      tenantId,
+      organizationId: orgId,
+      kind: 'subject',
+      mode: 'plain',
+      includeFiles: true,
+      archiveEncrypted: true,
+      archivePassword: secret,
+      partSizeBytes: '1048576',
+      moduleIds: null,
+      status: 'queued',
+      resumable: false,
+      cancelRequested: false,
+      scheduledFor: null,
+      startedAt: null,
+      finishedAt: null,
+      retentionExpiresAt: null,
+      requestedByUserId: 'dpo-1',
+      progressJobId: null,
+      totals: { records: 0, files: 0, bytes: 0, parts: 0 },
+      estimate: null,
+      subjectRequest: null,
+      attempt: 0,
+      lastHeartbeatAt: null,
+      errorCode: null,
+      createdAt: new Date('2026-12-09T10:00:00.000Z'),
+      updatedAt: new Date('2026-12-09T10:00:00.000Z'),
+    } as any)
+    expect(serialized.archiveEncrypted).toBe(true)
+    expect(JSON.stringify(serialized)).not.toContain(secret)
+    expect('archivePassword' in serialized).toBe(false)
+  })
+
+  it('POST /runs rejects archivePassword shorter than 8 characters', async () => {
+    resolveRequestMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'dpo-1', tenantId, isApiKey: false },
+        em: {},
+        container: {},
+      },
+    })
+    const res = await createRun(
+      new Request('http://localhost/api/data_exit/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'subject',
+          organizationId: orgId,
+          subjects: [{ kind: 'customers:person', id: 'p-1' }],
+          archivePassword: 'short',
+        }),
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(createRunRecordMock).not.toHaveBeenCalled()
+  })
 })

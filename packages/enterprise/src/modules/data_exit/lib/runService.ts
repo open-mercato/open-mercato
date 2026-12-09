@@ -5,6 +5,7 @@ import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments/lib/attachment-service'
@@ -94,12 +95,37 @@ export function createContainerPartStorage(container: AwilixContainer): PartStor
   })
 }
 
+async function resolveRunArchivePassword(
+  em: EntityManager,
+  run: DataExitRun,
+  decryptedRun?: DataExitRun | null,
+): Promise<string | null> {
+  if (!run.archiveEncrypted) return null
+  const loaded =
+    decryptedRun !== undefined
+      ? decryptedRun
+      : await findOneWithDecryption(
+          em.fork(),
+          DataExitRun,
+          { id: run.id },
+          undefined,
+          { tenantId: run.tenantId, organizationId: run.organizationId ?? undefined },
+        )
+  const password = loaded?.archivePassword ?? null
+  if (!password || looksLikeEncryptedPayload(password)) {
+    throw new DataExitError('encryption_key_unavailable', 'Archive password could not be decrypted')
+  }
+  return password
+}
+
 export async function loadRunRuntime(container: AwilixContainer, run: DataExitRun, config: DataExitRuntimeConfig): Promise<RunRuntime> {
   const scope = runScope(run)
   const runtime = await loadDataExitPlan(container, { scope, moduleIds: run.moduleIds ?? null })
   const decrypt = createRowDecryptor(container, runtime.em)
+  const archivePassword = await resolveRunArchivePassword(runtime.em, run)
   return {
     plan: runtime.plan,
+    archivePassword,
     exec: runtime.exec,
     decrypt,
     strategyContext: createStrategyContextFactory({
@@ -183,6 +209,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
       if (!subjectRequest || !Array.isArray(subjectRequest.subjects) || subjectRequest.subjects.length === 0) {
         throw new DataExitError('invalid_subject_request', 'Subject export run is missing subject request payload')
       }
+      const archivePassword = await resolveRunArchivePassword(em, run, decryptedRun)
       const registry = buildSubjectPrivacyRegistry()
       const planItems = buildSubjectPlanItems(registry, subjectRequest.subjects)
       await ensureRunItems(em.fork(), run, { items: planItems })
@@ -196,6 +223,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
           partSizeBytes: Number(run.partSizeBytes),
           workspaceDir: ctx.workspaceDir,
           registry,
+          archivePassword,
           resume: ctx.resume,
         },
         {

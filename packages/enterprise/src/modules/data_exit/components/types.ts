@@ -31,6 +31,7 @@ export type DataExitRunRow = {
   kind?: 'scope' | 'subject'
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
+  archiveEncrypted?: boolean
   partSizeBytes: number
   moduleIds: string[] | null
   status: string
