@@ -1,6 +1,7 @@
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
-import { createCustomersPrivacyHandler } from '../privacy'
+import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from '../privacy'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -115,5 +116,135 @@ describe('customersPrivacyHandler', () => {
       displayName: 'Jane Doe',
       primaryEmail: 'jane@example.com',
     })
+  })
+
+  it('finds CRM person by email via decrypting scan fallback when primary_email_hash is null (#12006)', async () => {
+    findWithDecryptionMock
+      // Indexed email lookup returns nothing (no primary_email_hash in pre-0.11 org)
+      .mockResolvedValueOnce([])
+      // Unindexed primaryEmailHash: null decrypting scan returns the decrypted person row
+      .mockResolvedValueOnce([
+        {
+          id: personId,
+          kind: 'person',
+          primaryEmail: 'Legacy.Person@Example.com',
+          primaryEmailHash: null,
+        },
+      ])
+
+    const markScanIncomplete = jest.fn()
+    const handler = createCustomersPrivacyHandler({} as any, null)
+    const found = await handler.findSubjects!(
+      { tenantId, organizationId: orgId },
+      { identifiers: [{ kind: 'email', value: 'legacy.person@example.com' }] },
+      { markScanIncomplete },
+    )
+
+    expect(found).toEqual([{ kind: 'customers:person', id: personId }])
+    expect(markScanIncomplete).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      CustomerEntity,
+      expect.objectContaining({
+        tenantId,
+        organizationId: orgId,
+        kind: 'person',
+        primaryEmail: { $ne: null },
+        primaryEmailHash: null,
+      }),
+      expect.objectContaining({ orderBy: { id: 'asc' } }),
+      { tenantId, organizationId: orgId },
+    )
+  })
+
+  it('marks scanIncomplete when email fallback scan hits deadline or unreadable ciphertext (#12006)', async () => {
+    const fakeDek = Buffer.alloc(32, 7).toString('base64')
+    const encryptedEmail = encryptWithAesGcm('secret@example.com', fakeDek).value
+
+    findWithDecryptionMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: personId,
+          kind: 'person',
+          primaryEmail: encryptedEmail,
+          primaryEmailHash: null,
+        },
+      ])
+
+    const markScanIncomplete = jest.fn()
+    const handler = createCustomersPrivacyHandler({} as any, null)
+    const found = await handler.findSubjects!(
+      { tenantId, organizationId: orgId },
+      { identifiers: [{ kind: 'email', value: 'secret@example.com' }] },
+      { markScanIncomplete },
+    )
+
+    expect(found).toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
+
+    findWithDecryptionMock.mockReset().mockResolvedValueOnce([])
+    const markTimeout = jest.fn()
+    await handler.findSubjects!(
+      { tenantId, organizationId: orgId },
+      { identifiers: [{ kind: 'email', value: 'secret@example.com' }] },
+      { deadlineMs: Date.now() - 1, markScanIncomplete: markTimeout },
+    )
+    expect(markTimeout).toHaveBeenCalledTimes(1)
+  })
+
+  it('resolves customer_person_profile record IDs and maps them back to scoped customers:person subjects (#12007)', async () => {
+    const profileId = '00000000-0000-4000-8000-000000000031'
+    const otherOrgProfileId = '00000000-0000-4000-8000-000000000032'
+    const companyProfileId = '00000000-0000-4000-8000-000000000033'
+    const em = {
+      find: jest.fn(async (entity: unknown, where: any) => {
+        if (entity === CustomerPersonProfile && where.entity === personId) {
+          return [{ id: profileId }]
+        }
+        if (entity === CustomerPersonProfile && where.id?.$in) {
+          return [
+            {
+              id: profileId,
+              entity: { id: personId, kind: 'person', tenantId, organizationId: orgId },
+            },
+            {
+              id: otherOrgProfileId,
+              entity: {
+                id: '00000000-0000-4000-8000-000000000099',
+                kind: 'person',
+                tenantId,
+                organizationId: '00000000-0000-4000-8000-000000000999',
+              },
+            },
+            {
+              id: companyProfileId,
+              entity: {
+                id: '00000000-0000-4000-8000-000000000098',
+                kind: 'company',
+                tenantId,
+                organizationId: orgId,
+              },
+            },
+          ]
+        }
+        return []
+      }),
+    } as any
+
+    const recordIds = await customerPersonProfilePrivacyLink.resolveRecordIdsForSubject(
+      em,
+      { tenantId, organizationId: orgId },
+      personId,
+    )
+    expect(recordIds).toEqual([profileId])
+
+    const subjectMap = await customerPersonProfilePrivacyLink.resolveSubjectIdsForRecords(
+      em,
+      { tenantId, organizationId: orgId },
+      [profileId, otherOrgProfileId, companyProfileId, 'not-a-uuid'],
+    )
+    expect(Array.from(subjectMap.entries())).toEqual([[profileId, personId]])
   })
 })

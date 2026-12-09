@@ -1,10 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { decryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
+  DEFAULT_PRIVACY_CUSTOM_FIELD_ENTITY_TO_SUBJECT_KIND,
   extractLookupIdentifiers,
+  getPrivacyEntitySubjectLinks,
   normalizePrivacyIdentifier,
   type PrivacyCountResult,
+  type PrivacyEntitySubjectLink,
   type PrivacyExportResult,
   type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
@@ -36,10 +40,7 @@ export interface EntitiesPrivacyService {
 }
 
 const ENTITY_ID_TO_SUBJECT_KIND: Record<string, string> = {
-  'customers:customer_entity': 'customers:person',
-  'auth:user': 'auth:user',
-  'customer_accounts:customer_user': 'customer_accounts:user',
-  'staff:staff_team_member': 'staff:team_member',
+  ...DEFAULT_PRIVACY_CUSTOM_FIELD_ENTITY_TO_SUBJECT_KIND,
 }
 
 const SUBJECT_KIND_TO_ENTITY_IDS: Record<string, string[]> = {
@@ -210,6 +211,7 @@ export type EntitiesPrivacyHandlerOptions = {
   batchSize?: number
   defaultBudgetMs?: number
   now?: () => number
+  subjectLinks?: readonly PrivacyEntitySubjectLink[]
 }
 
 export function createEntitiesPrivacyHandler(
@@ -221,6 +223,26 @@ export function createEntitiesPrivacyHandler(
   const batchSize = options.batchSize ?? DEFAULT_CUSTOM_FIELD_SCAN_BATCH_SIZE
   const defaultBudgetMs = options.defaultBudgetMs ?? DEFAULT_CUSTOM_FIELD_SCAN_BUDGET_MS
   const now = options.now ?? (() => Date.now())
+  const resolveActiveLinks = (): readonly PrivacyEntitySubjectLink[] =>
+    options.subjectLinks ?? getPrivacyEntitySubjectLinks()
+
+  const buildRecordRefsForSubject = async (
+    scope: PrivacyScope,
+    subject: PrivacySubject,
+  ): Promise<PrivacyRecordRef[]> => {
+    const refs: PrivacyRecordRef[] = mapSubjectKindToEntityIds(subject.kind).map((entityType) => ({
+      entityType,
+      recordId: subject.id,
+    }))
+    for (const link of resolveActiveLinks()) {
+      if (link.subjectKind !== subject.kind) continue
+      const linkedRecordIds = await link.resolveRecordIdsForSubject(em, scope, subject.id)
+      for (const recordId of linkedRecordIds) {
+        refs.push({ entityType: link.entityId, recordId })
+      }
+    }
+    return refs
+  }
 
   return {
     async findSubjects(
@@ -259,11 +281,20 @@ export function createEntitiesPrivacyHandler(
         }
       }
 
+      const activeLinks = resolveActiveLinks()
+      const linkByEntityId = new Map<string, PrivacyEntitySubjectLink>(
+        activeLinks.map((link) => [link.entityId, link]),
+      )
+
       const flaggedDefs = Array.from(bestByEntityKey.values()).filter((def) => {
         const kind = typeof def.configJson?.privacyIdentifierKind === 'string'
           ? def.configJson.privacyIdentifierKind.trim()
           : ''
-        return kind.length > 0 && valuesByKind.has(kind)
+        if (kind.length === 0 || !valuesByKind.has(kind)) return false
+        return (
+          Object.prototype.hasOwnProperty.call(ENTITY_ID_TO_SUBJECT_KIND, def.entityId) ||
+          linkByEntityId.has(def.entityId)
+        )
       })
 
       if (flaggedDefs.length === 0) return []
@@ -278,11 +309,16 @@ export function createEntitiesPrivacyHandler(
         const targetValues = valuesByKind.get(identifierKind)
         if (!targetValues || targetValues.size === 0) continue
 
+        const entityLink = linkByEntityId.get(def.entityId)
+        const pendingLinkedRecordIds = new Set<string>()
+        let timedOut = false
+
         let lastId: string | null = null
         for (;;) {
           if (now() >= deadline) {
             opts?.markScanIncomplete?.()
-            return Array.from(matched.values())
+            timedOut = true
+            break
           }
 
           const where: Record<string, unknown> = {
@@ -308,20 +344,46 @@ export function createEntitiesPrivacyHandler(
                   })
                 : rawValue
             if (decrypted === null || decrypted === undefined) continue
+            if (typeof decrypted === 'string' && looksLikeEncryptedPayload(decrypted)) {
+              opts?.markScanIncomplete?.()
+              continue
+            }
             const normalized = normalizePrivacyIdentifier({
               kind: identifierKind,
               value: String(decrypted),
             })
             if (targetValues.has(normalized.value)) {
-              const subjectKind = mapEntityIdToSubjectKind(def.entityId)
-              const dedupeKey = `${subjectKind}\0${row.recordId}`
-              if (!matched.has(dedupeKey)) {
-                matched.set(dedupeKey, { kind: subjectKind, id: row.recordId })
+              if (entityLink) {
+                pendingLinkedRecordIds.add(row.recordId)
+              } else {
+                const subjectKind = mapEntityIdToSubjectKind(def.entityId)
+                const dedupeKey = `${subjectKind}\0${row.recordId}`
+                if (!matched.has(dedupeKey)) {
+                  matched.set(dedupeKey, { kind: subjectKind, id: row.recordId })
+                }
               }
             }
           }
 
           if (batch.length < batchSize) break
+        }
+
+        if (entityLink && pendingLinkedRecordIds.size > 0) {
+          const resolvedSubjects = await entityLink.resolveSubjectIdsForRecords(
+            em,
+            scope,
+            Array.from(pendingLinkedRecordIds),
+          )
+          for (const subjectId of resolvedSubjects.values()) {
+            const dedupeKey = `${entityLink.subjectKind}\0${subjectId}`
+            if (!matched.has(dedupeKey)) {
+              matched.set(dedupeKey, { kind: entityLink.subjectKind, id: subjectId })
+            }
+          }
+        }
+
+        if (timedOut) {
+          return Array.from(matched.values())
         }
       }
 
@@ -332,11 +394,7 @@ export function createEntitiesPrivacyHandler(
       if (!request.subject) {
         return { sections: [], files: 0 }
       }
-      const entityIds = mapSubjectKindToEntityIds(request.subject.kind)
-      const refs: PrivacyRecordRef[] = entityIds.map((entityType) => ({
-        entityType,
-        recordId: request.subject!.id,
-      }))
+      const refs = await buildRecordRefsForSubject(request.scope, request.subject)
       const count = await entitiesPrivacyService.countValues(request.scope, refs)
       return {
         sections: count > 0 ? [{ key: 'custom_field_values', records: count }] : [],
@@ -348,11 +406,7 @@ export function createEntitiesPrivacyHandler(
       if (!request.subject) {
         return { sections: [] }
       }
-      const entityIds = mapSubjectKindToEntityIds(request.subject.kind)
-      const refs: PrivacyRecordRef[] = entityIds.map((entityType) => ({
-        entityType,
-        recordId: request.subject!.id,
-      }))
+      const refs = await buildRecordRefsForSubject(request.scope, request.subject)
       const values = await entitiesPrivacyService.exportValues(request.scope, refs)
       return {
         sections: values.length > 0 ? [{ key: 'custom_field_values', records: values }] : [],

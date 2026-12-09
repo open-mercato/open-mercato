@@ -1,10 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
   normalizePrivacyIdentifierValue,
   type PrivacyCountResult,
+  type PrivacyEntitySubjectLink,
   type PrivacyExportFileRef,
   type PrivacyExportResult,
   type PrivacyFindSubjectsOptions,
@@ -52,6 +53,69 @@ function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
   }
+}
+
+export const customerPersonProfilePrivacyLink: PrivacyEntitySubjectLink = {
+  entityId: 'customers:customer_person_profile',
+  subjectKind: 'customers:person',
+  async resolveRecordIdsForSubject(rawEm: unknown, scope: PrivacyScope, personId: string): Promise<string[]> {
+    if (!scope.tenantId || !UUID_RE.test(personId)) return []
+    const em = rawEm as EntityManager
+    const profiles = await em.find(
+      CustomerPersonProfile,
+      { entity: personId, ...scopeWhere(scope) },
+      { fields: ['id'] },
+    )
+    return profiles
+      .map((profile) => profile.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+  },
+  async resolveSubjectIdsForRecords(
+    rawEm: unknown,
+    scope: PrivacyScope,
+    recordIds: readonly string[],
+  ): Promise<Map<string, string>> {
+    const resolved = new Map<string, string>()
+    if (!scope.tenantId || recordIds.length === 0) return resolved
+    const validIds = Array.from(new Set(recordIds.filter((id) => UUID_RE.test(id))))
+    if (validIds.length === 0) return resolved
+    const em = rawEm as EntityManager
+    const profiles = await em.find(
+      CustomerPersonProfile,
+      { id: { $in: validIds }, ...scopeWhere(scope) },
+      { populate: ['entity'] },
+    )
+    const unpopulatedEntityIds = new Map<string, string>()
+    for (const profile of profiles) {
+      if (typeof profile.entity === 'object' && profile.entity) {
+        const entity = profile.entity
+        if (entity.kind && entity.kind !== 'person') continue
+        if (entity.tenantId && entity.tenantId !== scope.tenantId) continue
+        if (scope.organizationId && entity.organizationId && entity.organizationId !== scope.organizationId) {
+          continue
+        }
+        if (entity.id) resolved.set(profile.id, entity.id)
+      } else if (typeof profile.entity === 'string' && UUID_RE.test(profile.entity)) {
+        unpopulatedEntityIds.set(profile.id, profile.entity)
+      }
+    }
+    if (unpopulatedEntityIds.size > 0) {
+      const entities = await em.find(
+        CustomerEntity,
+        {
+          id: { $in: Array.from(new Set(unpopulatedEntityIds.values())) },
+          kind: 'person',
+          ...scopeWhere(scope),
+        },
+        { fields: ['id'] },
+      )
+      const validEntityIds = new Set(entities.map((entity) => entity.id))
+      for (const [profileId, entityId] of unpopulatedEntityIds.entries()) {
+        if (validEntityIds.has(entityId)) resolved.set(profileId, entityId)
+      }
+    }
+    return resolved
+  },
 }
 
 export function createCustomersPrivacyHandler(
@@ -121,10 +185,51 @@ export function createCustomersPrivacyHandler(
           decryptScope,
         )
         for (const entity of indexedMatches) {
+          if (looksLikeEncryptedPayload(entity.primaryEmail)) {
+            opts?.markScanIncomplete?.()
+            continue
+          }
           const decrypted = typeof entity.primaryEmail === 'string' ? entity.primaryEmail.trim().toLowerCase() : ''
           if (emailSet.has(decrypted)) {
             found.set(entity.id, { kind: 'customers:person', id: entity.id })
           }
+        }
+
+        // Decrypting scan fallback for rows without an email blind index (for example
+        // pre-0.11 organizations whose encryption map lacks primary_email_hash) or
+        // unindexed mixed-case emails.
+        let lastId: string | null = null
+        for (;;) {
+          if (Date.now() >= deadline) {
+            opts?.markScanIncomplete?.()
+            break
+          }
+          const batch: CustomerEntity[] = await findWithDecryption(
+            em,
+            CustomerEntity,
+            {
+              ...baseScope,
+              kind: 'person' as const,
+              primaryEmail: { $ne: null },
+              primaryEmailHash: null,
+              ...(lastId ? { id: { $gt: lastId } } : {}),
+            },
+            { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+            decryptScope,
+          )
+          if (batch.length === 0) break
+          for (const entity of batch) {
+            lastId = entity.id
+            if (looksLikeEncryptedPayload(entity.primaryEmail)) {
+              opts?.markScanIncomplete?.()
+              continue
+            }
+            const decrypted = typeof entity.primaryEmail === 'string' ? entity.primaryEmail.trim().toLowerCase() : ''
+            if (decrypted && emailSet.has(decrypted)) {
+              found.set(entity.id, { kind: 'customers:person', id: entity.id })
+            }
+          }
+          if (batch.length < SCAN_BATCH_SIZE) break
         }
       }
 
@@ -148,6 +253,10 @@ export function createCustomersPrivacyHandler(
                 decryptScope,
               )
               for (const entity of indexed) {
+                if (looksLikeEncryptedPayload(entity.primaryPhone)) {
+                  opts?.markScanIncomplete?.()
+                  continue
+                }
                 const digits = normalizePhoneLookupDigits(entity.primaryPhone)
                 if (phoneDigitSet.has(digits)) {
                   found.set(entity.id, { kind: 'customers:person', id: entity.id })
@@ -179,6 +288,10 @@ export function createCustomersPrivacyHandler(
             if (batch.length === 0) break
             for (const entity of batch) {
               lastId = entity.id
+              if (looksLikeEncryptedPayload(entity.primaryPhone)) {
+                opts?.markScanIncomplete?.()
+                continue
+              }
               const digits = normalizePhoneLookupDigits(entity.primaryPhone)
               if (digits && phoneDigitSet.has(digits)) {
                 found.set(entity.id, { kind: 'customers:person', id: entity.id })
@@ -212,6 +325,10 @@ export function createCustomersPrivacyHandler(
           if (batch.length === 0) break
           for (const company of batch) {
             lastId = company.id
+            if (looksLikeEncryptedPayload(company.taxId)) {
+              opts?.markScanIncomplete?.()
+              continue
+            }
             const normalizedTax =
               typeof company.taxId === 'string' ? normalizePrivacyIdentifierValue(company.taxId, 'upper_alnum') : ''
             if (normalizedTax && taxSet.has(normalizedTax)) {
@@ -300,9 +417,20 @@ export function createCustomersPrivacyHandler(
       let files = 0
       let bytes = 0
       if (attachmentService?.listByRecordRefs) {
-        const attachments = await attachmentService.listByRecordRefs(request.scope, [
-          { entityType: 'customers:customer_entity', recordId: person.id },
-        ])
+        const attachmentRefs = [{ entityType: 'customers:customer_entity', recordId: person.id }]
+        if (profiles > 0 && typeof em.find === 'function') {
+          const profileRows = await em.find(
+            CustomerPersonProfile,
+            { entity: person.id, ...base },
+            { fields: ['id'] },
+          )
+          for (const profileRow of profileRows) {
+            if (profileRow.id) {
+              attachmentRefs.push({ entityType: 'customers:customer_person_profile', recordId: profileRow.id })
+            }
+          }
+        }
+        const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         files = attachments.length
         bytes = attachments.reduce((sum, item) => sum + item.fileSize, 0)
       }
@@ -592,9 +720,13 @@ export function createCustomersPrivacyHandler(
 
       const files: PrivacyExportFileRef[] = []
       if (attachmentService?.listByRecordRefs) {
-        const attachments = await attachmentService.listByRecordRefs(request.scope, [
+        const attachmentRefs = [
           { entityType: 'customers:customer_entity', recordId: person.id },
-        ])
+          ...profiles
+            .filter((profile) => Boolean(profile.id))
+            .map((profile) => ({ entityType: 'customers:customer_person_profile', recordId: profile.id })),
+        ]
+        const attachments = await attachmentService.listByRecordRefs(request.scope, attachmentRefs)
         for (const item of attachments) {
           files.push({ attachmentId: item.attachmentId, fileName: item.fileName })
         }

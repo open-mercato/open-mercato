@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getSupportedPrivacyCustomFieldEntityIds } from '@open-mercato/shared/modules/privacy'
 import { resolveDataExitRequest } from '../../../lib/apiContext'
 import { dataExitErrorSchema } from '../../../lib/apiSchemas'
 import { buildSubjectPrivacyRegistry } from '../../../lib/subjectRegistry'
@@ -23,6 +24,7 @@ export async function GET(req: Request) {
       ...(entry.subjectKind ? { subjectKind: entry.subjectKind } : {}),
       modules: entry.modules,
     })),
+    supportedEntityIds: getSupportedPrivacyCustomFieldEntityIds(),
   })
 }
 
@@ -36,6 +38,7 @@ const identifierKindResponseSchema = z.object({
       modules: z.array(z.string()),
     }),
   ),
+  supportedEntityIds: z.array(z.string()).optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {

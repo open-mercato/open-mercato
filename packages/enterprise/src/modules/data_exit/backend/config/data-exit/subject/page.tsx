@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Search, ShieldCheck } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -149,6 +149,27 @@ export default function GdprSubjectExportPage() {
   )
 }
 
+function formatExportPeopleLabel(
+  count: number,
+  locale: string | undefined,
+  t: ReturnType<typeof useT>,
+): string {
+  if (count === 1) {
+    return t('data_exit.subject.exportOne', 'Export 1 person')
+  }
+  const formattedCount = formatNumber(count)
+  let category: Intl.LDMLPluralRule = 'other'
+  try {
+    category = new Intl.PluralRules(locale ?? 'en').select(count)
+  } catch {
+    category = 'other'
+  }
+  if (category === 'few') {
+    return t('data_exit.subject.exportFew', 'Export {count} people', { count: formattedCount })
+  }
+  return t('data_exit.subject.exportMany', 'Export {count} people', { count: formattedCount })
+}
+
 function GdprSubjectExportWorkbench({
   initialOptions,
   identifierKinds,
@@ -157,6 +178,7 @@ function GdprSubjectExportWorkbench({
   identifierKinds: SubjectIdentifierKindItem[]
 }) {
   const t = useT()
+  const locale = useOptionalLocale()
   const router = useRouter()
   const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'data-exit-subject-export' })
 
@@ -491,12 +513,12 @@ function GdprSubjectExportWorkbench({
   ])
 
   const anyCapped = Boolean(estimateResult?.classes.some((entry) => entry.capped))
-  const exportButtonLabel =
-    selectedSubjects.length === 1
-      ? t('data_exit.subject.exportOne', 'Export 1 person')
-      : t('data_exit.subject.exportMany', 'Export {count} people', {
-          count: formatNumber(selectedSubjects.length),
-        })
+  const emptyEstimate =
+    estimateResult !== null &&
+    estimateResult.totals.records === 0 &&
+    estimateResult.totals.files === 0 &&
+    !estimateResult.classes.some((entry) => entry.status === 'failed')
+  const exportButtonLabel = formatExportPeopleLabel(selectedSubjects.length, locale, t)
 
   return (
     <div className="space-y-6">
@@ -690,12 +712,12 @@ function GdprSubjectExportWorkbench({
       ) : resolveResult?.scanIncomplete ? (
         <Alert status="warning" data-testid="subject-scan-incomplete">
           <AlertTitle>
-            {t('data_exit.subject.scanIncompleteTitle', 'Encrypted custom-field scan timed out')}
+            {t('data_exit.subject.scanIncompleteTitle', 'Encrypted field scan incomplete')}
           </AlertTitle>
           <AlertDescription>
             {t(
               'data_exit.subject.scanIncompleteBody',
-              'The bounded 30-second decrypting scan finished early. Matches below may be partial; use the CLI for very large tenants.',
+              'The bounded 30-second decrypting scan finished early or encountered unreadable encrypted values. Matches below may be partial; use the CLI for very large tenants.',
             )}
           </AlertDescription>
         </Alert>
@@ -880,7 +902,7 @@ function GdprSubjectExportWorkbench({
             <Button
               type="button"
               onClick={() => void handleExport()}
-              disabled={selectedSubjects.length === 0 || submitting || estimating || stale}
+              disabled={selectedSubjects.length === 0 || submitting || estimating || stale || emptyEstimate}
               data-testid="subject-export-button"
             >
               {submitting ? <Spinner className="mr-2 size-4" /> : null}

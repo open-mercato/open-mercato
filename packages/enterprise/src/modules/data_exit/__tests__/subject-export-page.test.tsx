@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import plDict from '../i18n/pl.json'
 import GdprSubjectExportPage from '../backend/config/data-exit/subject/page'
 
 const mockPush = jest.fn()
@@ -294,4 +295,82 @@ describe('GdprSubjectExportPage', () => {
     expect(resolveLookup).toHaveBeenCalledTimes(2)
   })
 
+  it('uses Polish plural rules for 0, 1, 2, and 5 selected people and disables export at 0 records (#12008, #12007)', async () => {
+    const fiveSubjects = Array.from({ length: 5 }, (_, idx) => ({
+      kind: 'customers:person',
+      id: `person-${idx + 1}`,
+      maskedLabel: `Person ${idx + 1}`,
+      matchedBy: [{ kind: 'email', moduleId: 'customers' }],
+      defaultSelected: true,
+    }))
+
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: { body?: string }) => {
+      if (url === '/api/data_exit/options') return Promise.resolve({ ok: true, status: 200, result: DEFAULT_OPTIONS })
+      if (url === '/api/data_exit/subjects/identifier-kinds') {
+        return Promise.resolve({ ok: true, status: 200, result: DEFAULT_KINDS })
+      }
+      if (url === '/api/data_exit/subjects/resolve') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: { subjects: fiveSubjects, unmatchedKinds: [], scanIncomplete: false },
+        })
+      }
+      if (url === '/api/data_exit/subjects/estimate') {
+        const body = JSON.parse(init?.body ?? '{}') as { subjects: Array<{ id: string }> }
+        const onlyLast = body.subjects.length === 1 && body.subjects[0].id === 'person-5'
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: {
+            classes: onlyLast
+              ? []
+              : [
+                  {
+                    classId: 'customers.people',
+                    moduleId: 'customers',
+                    sections: [{ key: 'person', records: body.subjects.length }],
+                    records: body.subjects.length,
+                    files: 0,
+                    bytes: 0,
+                    method: 'count',
+                    capped: false,
+                    status: 'ok',
+                  },
+                ],
+            totals: { records: onlyLast ? 0 : body.subjects.length, files: 0, bytes: 0 },
+            notCovered: [],
+          },
+        })
+      }
+      return Promise.resolve({ ok: false, status: 404, result: null })
+    })
+
+    renderWithProviders(<GdprSubjectExportPage />, { locale: 'pl', dict: plDict })
+
+    const input = await screen.findByTestId('subject-identifier-value')
+    fireEvent.change(input, { target: { value: 'anna@example.com' } })
+    fireEvent.click(screen.getByTestId('subject-dry-run-button'))
+
+    const exportButton = (await screen.findByTestId('subject-export-button')) as HTMLButtonElement
+    await waitFor(() => expect(exportButton.textContent).toBe('Eksportuj 5 osób'))
+    expect(exportButton.disabled).toBe(false)
+
+    const checkboxes = screen.getAllByRole('checkbox')
+    // Uncheck 3 -> 2 selected ("few" -> "osoby")
+    fireEvent.click(checkboxes[0])
+    fireEvent.click(checkboxes[1])
+    fireEvent.click(checkboxes[2])
+    await waitFor(() => expect(exportButton.textContent).toBe('Eksportuj 2 osoby'))
+
+    // Uncheck 1 more -> 1 selected (only person-5 left, whose dry run returns 0 records -> button disabled)
+    fireEvent.click(checkboxes[3])
+    await waitFor(() => expect(exportButton.textContent).toBe('Eksportuj 1 osobę'))
+    await waitFor(() => expect(exportButton.disabled).toBe(true))
+
+    // Uncheck last -> 0 selected ("many" -> "0 osób", disabled)
+    fireEvent.click(checkboxes[4])
+    await waitFor(() => expect(exportButton.textContent).toBe('Eksportuj 0 osób'))
+    expect(exportButton.disabled).toBe(true)
+  })
 })

@@ -32,8 +32,11 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
     const suffix = randomUUID().replaceAll('-', '').slice(0, 10)
     const fieldKey = `qa_pesel_${suffix}`
     const nationalIdValue = `900101${suffix.slice(0, 5).toUpperCase()}`
+    const profileFieldKey = `qa_profile_pesel_${suffix}`
+    const profileNationalIdValue = `870303${suffix.slice(0, 5).toUpperCase()}`
 
-    // 1. Register an encrypted text custom field on customers:customer_entity flagged national_id
+    // 1. Register encrypted text custom fields on both customers:customer_entity and
+    //    customers:customer_person_profile flagged national_id (#12007)
     const defRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/entities/definitions.batch', {
       token,
       selectedOrgId: organization.id,
@@ -53,7 +56,7 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
         ],
       },
     })
-    expect(defRes.status(), 'POST /api/entities/definitions.batch should succeed').toBe(200)
+    expect(defRes.status(), 'POST /api/entities/definitions.batch (customer_entity) should succeed').toBe(200)
     cleanup.unshift(async () => {
       await apiRequestWithSelectedOrg(request, 'DELETE', '/api/entities/definitions', {
         token,
@@ -62,7 +65,35 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
       }).catch(() => undefined)
     })
 
-    // 2. Create a CRM person with the encrypted national_id custom field
+    const profileDefRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/entities/definitions.batch', {
+      token,
+      selectedOrgId: organization.id,
+      data: {
+        entityId: 'customers:customer_person_profile',
+        definitions: [
+          {
+            key: profileFieldKey,
+            kind: 'text',
+            isActive: true,
+            configJson: {
+              label: `Profile PESEL ${suffix}`,
+              encrypted: true,
+              privacyIdentifierKind: 'national_id',
+            },
+          },
+        ],
+      },
+    })
+    expect(profileDefRes.status(), 'POST /api/entities/definitions.batch (customer_person_profile) should succeed').toBe(200)
+    cleanup.unshift(async () => {
+      await apiRequestWithSelectedOrg(request, 'DELETE', '/api/entities/definitions', {
+        token,
+        selectedOrgId: organization.id,
+        data: { entityId: 'customers:customer_person_profile', key: profileFieldKey },
+      }).catch(() => undefined)
+    })
+
+    // 2. Create a CRM person with both encrypted national_id custom fields
     const personRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/people', {
       token,
       selectedOrgId: organization.id,
@@ -73,6 +104,7 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
         primaryEmail: `jan.nowak.${suffix}@example.com`,
         customFields: {
           [fieldKey]: nationalIdValue,
+          [profileFieldKey]: profileNationalIdValue,
         },
       },
     })
@@ -105,7 +137,30 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
     expect(matched, 'Person must be resolved via encrypted national_id custom field').toBeTruthy()
     expect(matched?.matchedBy.some((m) => m.kind === 'national_id' && m.moduleId === 'entities')).toBe(true)
 
-    // 4. Queue subject export and verify decrypted custom field value in archive
+    // 3b. Resolve via the Customer Person profile custom field -> must map to customers:person, not profile kind
+    const profileResolveRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/resolve', {
+      token,
+      data: {
+        organizationId: organization.id,
+        identifiers: [{ kind: 'national_id', value: ` ${profileNationalIdValue.toLowerCase()} ` }],
+      },
+    })
+    expect(profileResolveRes.status()).toBe(200)
+    const profileResolved = await readJsonSafe<{
+      subjects: Array<{ kind: string; id: string; matchedBy: Array<{ kind: string; moduleId: string }> }>
+      scanIncomplete: boolean
+    }>(profileResolveRes)
+    expect(profileResolved?.scanIncomplete).toBe(false)
+    expect(
+      profileResolved?.subjects.some((s) => s.kind === 'customers:person' && s.id === personId),
+      'Customer Person profile custom field lookup must resolve to customers:person',
+    ).toBe(true)
+    expect(
+      profileResolved?.subjects.some((s) => s.kind === 'customers:customer_person_profile'),
+      'Lookup must not emit raw customers:customer_person_profile subject rows',
+    ).toBe(false)
+
+    // 4. Queue subject export and verify both entity and profile decrypted custom field values in archive
     const created = await createRun(request, token, {
       kind: 'subject',
       organizationId: organization.id,
@@ -122,10 +177,19 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
     const entityRows = readArchiveRows(entries, 'entities')
     expect(
       entityRows.some((row) => row.fieldKey === fieldKey && row.value === nationalIdValue && row.recordId === personId),
-      'Archive must contain the decrypted custom field value',
+      'Archive must contain the decrypted customer_entity custom field value',
+    ).toBe(true)
+    expect(
+      entityRows.some(
+        (row) =>
+          row.entityId === 'customers:customer_person_profile' &&
+          row.fieldKey === profileFieldKey &&
+          row.value === profileNationalIdValue,
+      ),
+      'Archive must contain the decrypted customer_person_profile custom field value (#12007)',
     ).toBe(true)
 
-    // 5. Verify the injected GDPR subject identifier widget renders on the system entity editor
+    // 5. Verify the injected GDPR subject identifier widget renders on both entity and person profile editors
     await login(page, 'superadmin')
     await page.context().addCookies([
       {
@@ -135,6 +199,9 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
       },
     ])
     await page.goto('/backend/entities/system/customers%3Acustomer_entity', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByTestId('custom-field-privacy-identifier-widget').first()).toBeVisible()
+    await expect(page.getByTestId('custom-field-privacy-identifier-widget').first()).toContainText('national_id')
+    await page.goto('/backend/entities/system/customers%3Acustomer_person_profile', { waitUntil: 'domcontentloaded' })
     await expect(page.getByTestId('custom-field-privacy-identifier-widget').first()).toBeVisible()
     await expect(page.getByTestId('custom-field-privacy-identifier-widget').first()).toContainText('national_id')
   } finally {

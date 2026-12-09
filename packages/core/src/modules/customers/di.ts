@@ -6,12 +6,13 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerPrivacyEntitySubjectLink } from '@open-mercato/shared/modules/privacy'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
-import { createCustomersPrivacyHandler } from './lib/privacy'
+import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerReferenceReader } from './services/customerReferenceReader'
@@ -76,9 +77,12 @@ registerOptimisticLockReaders({
   [RESOURCE_KIND_PEOPLE]: readCustomerPersonUpdatedAt,
 })
 
+registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
+
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 
 export function register(container: AppContainer) {
+  registerPrivacyEntitySubjectLink(customerPersonProfilePrivacyLink)
   container.register({
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),

@@ -401,3 +401,63 @@ export function getPrivacyDeclarations(
       .map((mod) => ({ moduleId: mod.id, declaration: mod.privacy })),
   )
 }
+
+export const DEFAULT_PRIVACY_CUSTOM_FIELD_ENTITY_TO_SUBJECT_KIND: Readonly<Record<string, string>> = {
+  'customers:customer_entity': 'customers:person',
+  'auth:user': 'auth:user',
+  'customer_accounts:customer_user': 'customer_accounts:user',
+  'staff:staff_team_member': 'staff:team_member',
+}
+
+export type PrivacyEntitySubjectLink = {
+  /** Entity id stored in `custom_field_values.entity_id` (for example `customers:customer_person_profile`). */
+  entityId: string
+  /** Canonical privacy subject kind (for example `customers:person`). */
+  subjectKind: string
+  /** Resolve all scoped record IDs of `entityId` belonging to `subjectId`. */
+  resolveRecordIdsForSubject: (
+    em: unknown,
+    scope: PrivacyScope,
+    subjectId: string,
+  ) => Promise<string[]>
+  /** Map matched `entityId` record IDs back to their canonical in-scope `subjectId`. */
+  resolveSubjectIdsForRecords: (
+    em: unknown,
+    scope: PrivacyScope,
+    recordIds: readonly string[],
+  ) => Promise<Map<string, string>>
+}
+
+const PRIVACY_ENTITY_SUBJECT_LINKS_KEY = '__openMercatoPrivacyEntitySubjectLinks'
+
+type GlobalPrivacyLinksStore = typeof globalThis & {
+  [PRIVACY_ENTITY_SUBJECT_LINKS_KEY]?: Map<string, PrivacyEntitySubjectLink>
+}
+
+function getPrivacyEntitySubjectLinksMap(): Map<string, PrivacyEntitySubjectLink> {
+  const store = globalThis as GlobalPrivacyLinksStore
+  if (!store[PRIVACY_ENTITY_SUBJECT_LINKS_KEY]) {
+    store[PRIVACY_ENTITY_SUBJECT_LINKS_KEY] = new Map<string, PrivacyEntitySubjectLink>()
+  }
+  return store[PRIVACY_ENTITY_SUBJECT_LINKS_KEY]
+}
+
+export function registerPrivacyEntitySubjectLink(link: PrivacyEntitySubjectLink): void {
+  getPrivacyEntitySubjectLinksMap().set(link.entityId, link)
+}
+
+export function unregisterPrivacyEntitySubjectLink(entityId: string): void {
+  getPrivacyEntitySubjectLinksMap().delete(entityId)
+}
+
+export function getPrivacyEntitySubjectLinks(): readonly PrivacyEntitySubjectLink[] {
+  return Array.from(getPrivacyEntitySubjectLinksMap().values())
+}
+
+export function getSupportedPrivacyCustomFieldEntityIds(): string[] {
+  const ids = new Set<string>(Object.keys(DEFAULT_PRIVACY_CUSTOM_FIELD_ENTITY_TO_SUBJECT_KIND))
+  for (const link of getPrivacyEntitySubjectLinksMap().values()) {
+    ids.add(link.entityId)
+  }
+  return Array.from(ids).sort((a, b) => a.localeCompare(b))
+}

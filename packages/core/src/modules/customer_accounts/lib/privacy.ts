@@ -1,10 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   getLookupValuesByKind,
   type PrivacyCountResult,
   type PrivacyExportResult,
+  type PrivacyFindSubjectsOptions,
   type PrivacyHandler,
   type PrivacyLookup,
   type PrivacyRequest,
@@ -22,6 +23,8 @@ import {
 } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SCAN_BATCH_SIZE = 500
+const DEFAULT_SCAN_BUDGET_MS = 30_000
 
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
@@ -51,7 +54,11 @@ export function createCustomerAccountsPrivacyHandler(em: EntityManager): Privacy
   }
 
   return {
-    async findSubjects(scope: PrivacyScope, lookup: PrivacyLookup): Promise<PrivacySubject[]> {
+    async findSubjects(
+      scope: PrivacyScope,
+      lookup: PrivacyLookup,
+      opts?: PrivacyFindSubjectsOptions,
+    ): Promise<PrivacySubject[]> {
       if (!scope.tenantId) return []
       const portalUserIds = getLookupValuesByKind(lookup, 'portal_user_id').filter((id) => UUID_RE.test(id))
       const emails = getLookupValuesByKind(lookup, 'email')
@@ -60,6 +67,7 @@ export function createCustomerAccountsPrivacyHandler(em: EntityManager): Privacy
       const found = new Map<string, PrivacySubject>()
       const baseScope = scopeWhere(scope)
       const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+      const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
 
       if (portalUserIds.length > 0) {
         const direct = await findWithDecryption(
@@ -91,10 +99,47 @@ export function createCustomerAccountsPrivacyHandler(em: EntityManager): Privacy
           decryptScope,
         )
         for (const user of matches) {
+          if (looksLikeEncryptedPayload(user.email)) {
+            opts?.markScanIncomplete?.()
+            continue
+          }
           const decryptedEmail = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
           if (emailSet.has(decryptedEmail)) {
             found.set(user.id, { kind: 'customer_accounts:user', id: user.id })
           }
+        }
+
+        let lastId: string | null = null
+        for (;;) {
+          if (Date.now() >= deadline) {
+            opts?.markScanIncomplete?.()
+            break
+          }
+          const batch: CustomerUser[] = await findWithDecryption(
+            em,
+            CustomerUser,
+            {
+              ...baseScope,
+              email: { $ne: null },
+              emailHash: null,
+              ...(lastId ? { id: { $gt: lastId } } : {}),
+            },
+            { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+            decryptScope,
+          )
+          if (batch.length === 0) break
+          for (const user of batch) {
+            lastId = user.id
+            if (looksLikeEncryptedPayload(user.email)) {
+              opts?.markScanIncomplete?.()
+              continue
+            }
+            const decryptedEmail = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
+            if (decryptedEmail && emailSet.has(decryptedEmail)) {
+              found.set(user.id, { kind: 'customer_accounts:user', id: user.id })
+            }
+          }
+          if (batch.length < SCAN_BATCH_SIZE) break
         }
       }
 

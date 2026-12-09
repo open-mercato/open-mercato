@@ -136,4 +136,47 @@ describe('CustomFieldPrivacyIdentifierWidget', () => {
       },
     })
   })
+
+  it('renders on customers:customer_person_profile and hides on non-subject entities when unset (#12007)', async () => {
+    const onChange = jest.fn()
+    const { container, rerender } = renderWithProviders(
+      <CustomFieldPrivacyIdentifierWidget
+        context={{
+          entityId: 'catalog:catalog_product',
+          definition: { key: 'sku', kind: 'text', configJson: {} },
+          onChange,
+        }}
+      />,
+    )
+    expect(container.firstChild).toBeNull()
+    expect(apiCall).not.toHaveBeenCalled()
+
+    rerender(
+      <CustomFieldPrivacyIdentifierWidget
+        context={{
+          entityId: 'customers:customer_person_profile',
+          definition: { key: 'pesel', kind: 'text', configJson: { label: 'PESEL' } },
+          onChange,
+        }}
+      />,
+    )
+    expect(await screen.findByRole('combobox', { name: 'GDPR subject identifier' })).toBeTruthy()
+  })
+
+  it('still renders on a non-subject entity when privacyIdentifierKind was previously set so it can be cleared', async () => {
+    renderWithProviders(
+      <CustomFieldPrivacyIdentifierWidget
+        context={{
+          entityId: 'catalog:catalog_product',
+          definition: {
+            key: 'legacy_code',
+            kind: 'text',
+            configJson: { privacyIdentifierKind: 'national_id' },
+          },
+          onChange: jest.fn(),
+        }}
+      />,
+    )
+    expect(await screen.findByRole('combobox', { name: 'GDPR subject identifier' })).toBeTruthy()
+  })
 })

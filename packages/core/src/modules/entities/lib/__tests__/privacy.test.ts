@@ -1,5 +1,10 @@
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { upsertCustomFieldDefSchema } from '@open-mercato/shared/modules/entities/validators'
+import {
+  registerPrivacyEntitySubjectLink,
+  unregisterPrivacyEntitySubjectLink,
+  type PrivacyEntitySubjectLink,
+} from '@open-mercato/shared/modules/privacy'
 import { CustomFieldDef, CustomFieldValue } from '../../data/entities'
 import { createEntitiesPrivacyHandler, createEntitiesPrivacyService } from '../privacy'
 
@@ -167,5 +172,225 @@ describe('entities privacy service and identifier resolver', () => {
       value: 'secret-id-99',
       deletedAt: '2026-12-02T10:00:00.000Z',
     })
+  })
+
+  it('includes linked entity custom fields (customers:customer_person_profile) in count, export, and lookup (#12007)', async () => {
+    const personId = '00000000-0000-4000-8000-000000000101'
+    const profileId = '00000000-0000-4000-8000-000000000202'
+    const encryptedPesel = encryptWithAesGcm('87030398765', fakeDek).value
+
+    const defs = [
+      {
+        id: 'def-entity',
+        entityId: 'customers:customer_entity',
+        key: 'loyalty_note',
+        kind: 'text',
+        tenantId,
+        organizationId: null,
+        isActive: true,
+        deletedAt: null,
+        configJson: { encrypted: false },
+        updatedAt: new Date(),
+      },
+      {
+        id: 'def-profile-pronouns',
+        entityId: 'customers:customer_person_profile',
+        key: 'preferred_pronouns',
+        kind: 'text',
+        tenantId,
+        organizationId: null,
+        isActive: true,
+        deletedAt: null,
+        configJson: { encrypted: false },
+        updatedAt: new Date(),
+      },
+      {
+        id: 'def-profile-pesel',
+        entityId: 'customers:customer_person_profile',
+        key: 'pesel',
+        kind: 'text',
+        tenantId,
+        organizationId: null,
+        isActive: true,
+        deletedAt: null,
+        configJson: { encrypted: true, privacyIdentifierKind: 'national_id' },
+        updatedAt: new Date(),
+      },
+      {
+        id: 'def-product-ignored',
+        entityId: 'catalog:catalog_product',
+        key: 'sku_code',
+        kind: 'text',
+        tenantId,
+        organizationId: null,
+        isActive: true,
+        deletedAt: null,
+        configJson: { encrypted: false, privacyIdentifierKind: 'national_id' },
+        updatedAt: new Date(),
+      },
+    ]
+
+    const storedValues = [
+      {
+        id: 'val-1',
+        entityId: 'customers:customer_entity',
+        recordId: personId,
+        fieldKey: 'loyalty_note',
+        valueText: 'VIP',
+        organizationId: orgId,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      },
+      {
+        id: 'val-2',
+        entityId: 'customers:customer_person_profile',
+        recordId: profileId,
+        fieldKey: 'preferred_pronouns',
+        valueText: 'they/them',
+        organizationId: orgId,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      },
+      {
+        id: 'val-3',
+        entityId: 'customers:customer_person_profile',
+        recordId: profileId,
+        fieldKey: 'pesel',
+        valueText: encryptedPesel,
+        organizationId: orgId,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      },
+      {
+        id: 'val-4',
+        entityId: 'catalog:catalog_product',
+        recordId: 'prod-1',
+        fieldKey: 'sku_code',
+        valueText: '87030398765',
+        organizationId: orgId,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      },
+    ]
+
+    const link: PrivacyEntitySubjectLink = {
+      entityId: 'customers:customer_person_profile',
+      subjectKind: 'customers:person',
+      resolveRecordIdsForSubject: jest.fn(async (_em, _scope, subjectId) => (subjectId === personId ? [profileId] : [])),
+      resolveSubjectIdsForRecords: jest.fn(async (_em, _scope, recordIds) => {
+        const map = new Map<string, string>()
+        if (recordIds.includes(profileId)) map.set(profileId, personId)
+        return map
+      }),
+    }
+
+    const em = {
+      find: jest.fn(async (entity: unknown, where: any) => {
+        if (entity === CustomFieldDef) return defs
+        if (entity === CustomFieldValue) {
+          if (where.entityId && where.fieldKey) {
+            return storedValues.filter((row) => row.entityId === where.entityId && row.fieldKey === where.fieldKey)
+          }
+          const pairs: Array<{ entityId: string; recordId: string }> = where.$and?.[0]?.$or ?? []
+          return storedValues.filter((row) =>
+            pairs.some((pair) => pair.entityId === row.entityId && pair.recordId === row.recordId),
+          )
+        }
+        return []
+      }),
+      count: jest.fn(async (_entity: unknown, where: any) => {
+        const pairs: Array<{ entityId: string; recordId: string }> = where.$and?.[0]?.$or ?? []
+        return storedValues.filter((row) =>
+          pairs.some((pair) => pair.entityId === row.entityId && pair.recordId === row.recordId),
+        ).length
+      }),
+    } as any
+
+    registerPrivacyEntitySubjectLink(link)
+    try {
+      const service = createEntitiesPrivacyService(em, encryptionService)
+      const handler = createEntitiesPrivacyHandler(em, service, encryptionService)
+
+      const found = await handler.findSubjects!(
+        { tenantId, organizationId: orgId },
+        { identifiers: [{ kind: 'national_id', value: '87030 398765' }] },
+      )
+      expect(found).toEqual([{ kind: 'customers:person', id: personId }])
+
+      const count = await handler.countSubject!({
+        scope: { tenantId, organizationId: orgId },
+        subject: { kind: 'customers:person', id: personId },
+        lookup: {},
+      })
+      expect(count).toEqual({ sections: [{ key: 'custom_field_values', records: 3 }], files: 0 })
+
+      const exported = await handler.exportSubject({
+        scope: { tenantId, organizationId: orgId },
+        subject: { kind: 'customers:person', id: personId },
+        lookup: {},
+      })
+      expect(exported.sections[0].records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ entityId: 'customers:customer_entity', fieldKey: 'loyalty_note', value: 'VIP' }),
+          expect.objectContaining({
+            entityId: 'customers:customer_person_profile',
+            fieldKey: 'preferred_pronouns',
+            value: 'they/them',
+          }),
+          expect.objectContaining({
+            entityId: 'customers:customer_person_profile',
+            fieldKey: 'pesel',
+            value: '87030398765',
+          }),
+        ]),
+      )
+    } finally {
+      unregisterPrivacyEntitySubjectLink('customers:customer_person_profile')
+    }
+  })
+
+  it('marks scanIncomplete when an encrypted custom field value cannot be decrypted', async () => {
+    const defs = [
+      {
+        id: 'def-1',
+        entityId: 'customers:customer_entity',
+        key: 'pesel',
+        kind: 'text',
+        tenantId,
+        organizationId: null,
+        isActive: true,
+        deletedAt: null,
+        configJson: { encrypted: true, privacyIdentifierKind: 'national_id' },
+        updatedAt: new Date(),
+      },
+    ]
+    const undecryptableCiphertext = encryptWithAesGcm('87030398765', fakeDek).value
+    const em = {
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === CustomFieldDef) return defs
+        return [
+          {
+            id: 'val-1',
+            entityId: 'customers:customer_entity',
+            recordId: 'person-1',
+            fieldKey: 'pesel',
+            valueText: undecryptableCiphertext,
+          },
+        ]
+      }),
+      count: jest.fn(async () => 0),
+    } as any
+
+    const markScanIncomplete = jest.fn()
+    const service = createEntitiesPrivacyService(em, null)
+    const handler = createEntitiesPrivacyHandler(em, service, null)
+
+    const subjects = await handler.findSubjects!(
+      { tenantId, organizationId: orgId },
+      { identifiers: [{ kind: 'national_id', value: '87030398765' }] },
+      { markScanIncomplete },
+    )
+    expect(subjects).toEqual([])
+    expect(markScanIncomplete).toHaveBeenCalledTimes(1)
   })
 })
