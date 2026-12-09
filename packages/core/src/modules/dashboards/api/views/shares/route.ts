@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -28,23 +29,23 @@ export const metadata = {
 type ShareScope = { tenantId: string | null; organizationId: string | null }
 
 async function loadOwnerShareRows(em: EntityManager, ownerUserId: string, presetId: string, scope: ShareScope) {
-  return await em.find(DashboardViewShare, {
+  return await findWithDecryption(em, DashboardViewShare, {
     ownerUserId,
     presetId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     hiddenAt: null,
     deletedAt: null,
-  })
+  }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
 }
 
 async function ownerHasPreset(em: EntityManager, ownerUserId: string, presetId: string, scope: ShareScope): Promise<boolean> {
-  const layout = await em.findOne(DashboardLayout, {
+  const layout = await findOneWithDecryption(em, DashboardLayout, {
     userId: ownerUserId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     deletedAt: null,
-  })
+  }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
   if (!layout) return false
   const state = normalizeLayoutState(layout.layoutJson)
   return (state.presets ?? []).some((preset) => preset.id === presetId)
@@ -69,13 +70,13 @@ export async function GET(req: Request) {
 
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   if (!presetId) {
-    const ownRows = await em.find(DashboardViewShare, {
+    const ownRows = await findWithDecryption(em, DashboardViewShare, {
       ownerUserId: String(auth.sub),
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       hiddenAt: null,
       deletedAt: null,
-    })
+    }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
     return NextResponse.json({
       views: summarizeViewShares(ownRows),
       canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),

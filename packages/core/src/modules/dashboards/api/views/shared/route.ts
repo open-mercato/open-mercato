@@ -43,7 +43,7 @@ export async function GET(req: Request) {
   )
   const roleIds = viewerRoles.map((userRole) => String((userRole.role as { id?: string })?.id ?? userRole.role))
 
-  const rows = await em.find(DashboardViewShare, {
+  const rows = await findWithDecryption(em, DashboardViewShare, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     deletedAt: null,
@@ -52,7 +52,7 @@ export async function GET(req: Request) {
       ...(roleIds.length > 0 ? [{ recipientRoleId: { $in: roleIds } }] : []),
       { recipientUserId: null, recipientRoleId: null },
     ],
-  })
+  }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
   const relevant = rows.filter((row) => row.ownerUserId !== viewerId)
   if (relevant.length === 0) return NextResponse.json({ views: [] })
 
@@ -74,12 +74,12 @@ export async function GET(req: Request) {
 
   const ownerIds = [...new Set([...byView.values()].map((entry) => entry.ownerUserId))]
   const [ownerLayouts, owners] = await Promise.all([
-    em.find(DashboardLayout, {
+    findWithDecryption(em, DashboardLayout, {
       userId: { $in: ownerIds },
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       deletedAt: null,
-    }),
+    }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId }),
     findWithDecryption(
       em,
       User,
@@ -159,14 +159,14 @@ export async function POST(req: Request) {
     return NextResponse.json(guardResult.body, { status: guardResult.status })
   }
 
-  const directRows = await em.find(DashboardViewShare, {
+  const directRows = await findWithDecryption(em, DashboardViewShare, {
     ownerUserId: parsed.data.ownerUserId,
     presetId: parsed.data.presetId,
     recipientUserId: viewerId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     deletedAt: null,
-  })
+  }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
   if (directRows.length > 0) {
     for (const row of directRows) row.hiddenAt = new Date()
   } else {
