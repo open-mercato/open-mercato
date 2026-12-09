@@ -19,6 +19,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['audit_logs', 'example', 'example_customers_sync'] }
+
 const TEST_APP_ROOT = process.env.OM_TEST_APP_ROOT?.trim();
 const IS_STANDALONE_APP = Boolean(TEST_APP_ROOT);
 const APP_ROOT = TEST_APP_ROOT

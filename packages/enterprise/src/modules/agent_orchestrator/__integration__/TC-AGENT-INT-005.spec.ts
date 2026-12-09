@@ -62,7 +62,12 @@ const englishMessages = JSON.parse(
   readFileSync(path.join(integrationDirectory, '../i18n/en.json'), 'utf8'),
 ) as Record<string, string>
 
-const POLICY_CHECK_RULE_IDS = ['quotes', 'policy-ids', 'policies-read']
+const POLICY_CHECK_RULES = [
+  { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop' },
+  { id: 'policy-ids', kind: 'reference_exists', onViolation: 'drop' },
+  { id: 'policies-read', kind: 'tool_consulted', onViolation: 'flag' },
+  { id: 'confidence', kind: 'custom', onViolation: 'flag' },
+]
 const INTEGRITY_OUTCOMES = ['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review']
 
 type IntegritySummaryBody = {
@@ -176,8 +181,8 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     })
     expect(policyAgent.status(), await policyAgent.text()).toBe(200)
     const policyBody = await readJsonSafe<AgentDetailBody>(policyAgent)
-    expect((policyBody?.integrityRules ?? []).map((rule) => rule.id)).toEqual(POLICY_CHECK_RULE_IDS)
-    expect((policyBody?.integrityRules ?? []).map((rule) => rule.onViolation)).toEqual(['drop', 'drop', 'flag'])
+    expect((policyBody?.integrityRules ?? []).map(({ id, kind, onViolation }) => ({ id, kind, onViolation })))
+      .toEqual(POLICY_CHECK_RULES)
     for (const rule of policyBody?.integrityRules ?? []) expect(rule.reviewRoute).toBeNull()
     expect(typeof policyBody?.integritySetVersion).toBe('string')
 
@@ -267,7 +272,7 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
       expect(body?.integrity, 'an agent with integrity rules returns a summary').toBeTruthy()
       expect(INTEGRITY_OUTCOMES).toContain(body?.integrity?.outcome)
       expect((body?.integrity?.checks ?? []).map((check) => check.ruleId).sort()).toEqual(
-        [...POLICY_CHECK_RULE_IDS].sort(),
+        POLICY_CHECK_RULES.map((rule) => rule.id).sort(),
       )
       expect(runBody.integrity, 'the run response carries the same summary').toEqual(body?.integrity)
       const rawOutputKey = body?.rawOutputKey ?? null

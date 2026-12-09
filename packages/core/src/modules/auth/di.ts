@@ -1,8 +1,14 @@
-import { asClass, asFunction } from 'awilix'
+import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { asClass, asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  databaseUsageRetentionProviderKey,
+  type ModuleRetentionPolicyProvider,
+} from '@open-mercato/shared/lib/db/retentionProvider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
@@ -11,6 +17,7 @@ import {
   resetRbacFallbackCache,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
 import { DefaultAuthPrincipalService } from './services/principalService'
+import { createAuthPrivacyHandler } from './lib/privacy'
 
 export { resetRbacFallbackCache }
 
@@ -36,29 +43,63 @@ function resolveOptionalOrganizationHierarchyService(
   }
 }
 
+export function createAuthRetentionProvider(): ModuleRetentionPolicyProvider {
+  return {
+    moduleId: 'auth',
+    resolvePolicy({ canonicalEntityId }) {
+      if (canonicalEntityId !== 'auth.Session') return null
+      return {
+        status: 'unsupported',
+        moduleId: 'auth',
+        canonicalEntityId,
+        triggerKind: 'manual_only',
+        policySourceKey: 'database_usage.retention.staffSession.source',
+        summaryKey: 'database_usage.retention.staffSession.summary',
+        guidanceKeys: [
+          'database_usage.retention.staffSession.guidanceManual',
+          'database_usage.retention.guidance.spaceReuse',
+        ],
+      }
+    },
+  }
+}
+
 export function register(container: AppContainer) {
   // Register or override core auth service
-  container.register({ authService: asClass(AuthService).scoped() })
   container.register({
-    authPrincipalService: asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
+    authService: asClass(AuthService).scoped(),
+    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
+    [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
+  })
+  // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every
+  // resolution so a hasher swapped in with `setPasswordHasher()` is always the one returned.
+  container.register({
+    passwordHasher: asFunction(function passwordHasherFactory() {
+      return getPasswordHasher()
+    }),
+  })
+  container.register({
+    authPrincipalService: asScopedService((container) => (asFunction(function authPrincipalServiceFactory(cradle: { em: EntityManager }) {
       return new DefaultAuthPrincipalService(
         cradle.em,
         resolveOptionalOrganizationHierarchyService(container),
       )
-    }).scoped().proxy(),
+    }).scoped().proxy()).resolve(container)),
   })
   // Resolve optional infrastructure lazily so Auth still works when Directory
   // is disabled and in lean CLI/test containers without a CacheStrategy.
   // Setting `OM_RBAC_DEFAULT_CACHE=on` opts into the in-process fallback;
   // an explicitly registered cache always wins.
   container.register({
-    rbacService: asFunction(function rbacServiceFactory(cradle: { em: EntityManager }) {
+    rbacService: asScopedService((container) => (asFunction(function rbacServiceFactory(cradle: { em: EntityManager }) {
       const configuredCache = resolveOptionalCache(container)
       return new RbacService(
         cradle.em,
         configuredCache ?? (isRbacDefaultCacheEnabled() ? createRbacFallbackCache() : undefined),
         resolveOptionalOrganizationHierarchyService(container),
       )
-    }).scoped().proxy(),
+    }).scoped().proxy()).resolve(container)),
   })
 }
+
+defineProcessDiRegistrar(register)

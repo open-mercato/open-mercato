@@ -29,6 +29,10 @@ export const searchResultSchema = z.object({
   url: z.string().optional(),
   links: z.array(searchResultLinkSchema).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+  partialMatch: z
+    .boolean()
+    .optional()
+    .describe('True when no record held every query word and this one matched only some of them'),
 })
 
 export const errorResponseSchema = z.object({
@@ -121,6 +125,8 @@ export const settingsResponseSchema = z.object({
 
 export const globalSearchSettingsResponseSchema = z.object({
   enabledStrategies: z.array(searchStrategyIdSchema),
+  source: z.enum(['tenant', 'instance', 'env']).optional(),
+  updatedAt: z.string().nullable().optional().describe('Version of the stored setting; send it back in the x-om-ext-optimistic-lock-expected-updated-at header when saving'),
 })
 
 export const globalSearchSettingsUpdateSchema = z.object({
@@ -130,6 +136,14 @@ export const globalSearchSettingsUpdateSchema = z.object({
 export const globalSearchSettingsUpdateResponseSchema = z.object({
   ok: z.boolean(),
   enabledStrategies: z.array(searchStrategyIdSchema),
+  updatedAt: z.string().nullable().optional(),
+})
+
+export const optimisticLockConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.string(),
+  currentUpdatedAt: z.string(),
+  expectedUpdatedAt: z.string(),
 })
 
 // ============================================================================
@@ -165,6 +179,10 @@ export const reindexResponseSchema = z.object({
 export const reindexConflictResponseSchema = z.object({
   error: z.string(),
   lock: reindexLockSchema,
+})
+
+const fulltextReindexConflictResponseSchema = reindexConflictResponseSchema.extend({
+  lock: reindexLockSchema.optional().describe('Present when the caller can see the running job scope'),
 })
 
 // ============================================================================
@@ -408,13 +426,14 @@ export const globalSearchSettingsOpenApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Update global search strategies',
-      description: 'Sets which strategies are enabled for Cmd+K global search.',
+      description: 'Sets which strategies are enabled for Cmd+K global search. Send the `updatedAt` from GET in the x-om-ext-optimistic-lock-expected-updated-at header to reject a save based on stale data.',
       tags: ['Search'],
       requestBody: { schema: globalSearchSettingsUpdateSchema },
       responses: [
         { status: 200, description: 'Updated settings', schema: globalSearchSettingsUpdateResponseSchema },
         { status: 400, description: 'Invalid request', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 409, description: 'The setting changed since the client read it', schema: optimisticLockConflictResponseSchema },
         { status: 500, description: 'Internal error', schema: errorResponseSchema },
       ],
     },
@@ -434,7 +453,8 @@ export const reindexOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Reindex result', schema: reindexResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 409, description: 'Reindex already in progress', schema: reindexConflictResponseSchema },
+        { status: 403, description: 'Insufficient organization scope', schema: errorResponseSchema },
+        { status: 409, description: 'Reindex already in progress', schema: fulltextReindexConflictResponseSchema },
         { status: 500, description: 'Reindex failed', schema: errorResponseSchema },
         { status: 503, description: 'Search service unavailable', schema: errorResponseSchema },
       ],
@@ -454,6 +474,8 @@ export const reindexCancelOpenApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Cancel result', schema: reindexCancelResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
+        { status: 403, description: 'Forbidden', schema: errorResponseSchema },
+        { status: 503, description: 'Search service or scoped cancellation unavailable', schema: errorResponseSchema },
       ],
     },
   },
@@ -466,14 +488,14 @@ export const indexOpenApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List vector index entries',
-      description: 'Returns paginated list of entries in the vector search index.',
+      description: 'Returns a page of vector index entries for entities the caller may view.',
       tags: ['Search'],
       query: indexListQueryParamsSchema,
       responses: [
         { status: 200, description: 'Index entries', schema: indexListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 500, description: 'Failed to fetch index', schema: errorResponseSchema },
-        { status: 503, description: 'Vector strategy unavailable', schema: errorResponseSchema },
+        { status: 503, description: 'Search service or vector strategy unavailable', schema: errorResponseSchema },
       ],
     },
     DELETE: {

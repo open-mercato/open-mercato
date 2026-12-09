@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from 'node:crypto'
-import { hash } from 'bcryptjs'
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -19,7 +19,7 @@ export class OnboardingService {
     const tokenHash = hashToken(token)
     const expiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000)
     const now = new Date()
-    const passwordHash = await hash(input.password, 10)
+    const passwordHash = await getPasswordHasher().hash(input.password)
     const emailHash = hashForLookup(input.email)
 
     const existing = await findOneWithDecryption(this.em, OnboardingRequest, {
@@ -97,7 +97,7 @@ export class OnboardingService {
   }
 
   async findById(id: string) {
-    return findOneWithDecryption(this.em, OnboardingRequest, { id })
+    return findOneWithDecryption(this.em, OnboardingRequest, { id }, { refresh: true })
   }
 
   async findLatestByTenantId(tenantId: string) {
@@ -122,10 +122,22 @@ export class OnboardingService {
     return true
   }
 
-  async resetProcessing(request: OnboardingRequest): Promise<boolean> {
+  async renewProcessing(requestId: string, heldSince: Date, renewedAt: Date): Promise<boolean> {
+    const renewedRows = await this.em.nativeUpdate(
+      OnboardingRequest,
+      { id: requestId, status: 'processing', processingStartedAt: heldSince },
+      { processingStartedAt: renewedAt, updatedAt: new Date() },
+    )
+    return renewedRows > 0
+  }
+
+  async resetProcessing(
+    request: OnboardingRequest,
+    heldSince: Date | null = request.processingStartedAt ?? null,
+  ): Promise<boolean> {
     const revertedRows = await this.em.nativeUpdate(
       OnboardingRequest,
-      { id: request.id, status: 'processing' },
+      { id: request.id, status: 'processing', processingStartedAt: heldSince },
       { status: 'pending', processingStartedAt: null, updatedAt: new Date() },
     )
     if (revertedRows === 0) return false
@@ -134,22 +146,51 @@ export class OnboardingService {
     return true
   }
 
-  async updateProvisioningIds(request: OnboardingRequest, data: { tenantId: string; organizationId: string; userId: string }) {
+  async updateProvisioningIds(
+    request: OnboardingRequest,
+    data: { tenantId: string; organizationId: string; userId: string },
+  ): Promise<Date | null> {
+    const renewedAt = new Date()
+    const updatedRows = await this.em.nativeUpdate(
+      OnboardingRequest,
+      { id: request.id, status: 'processing', processingStartedAt: request.processingStartedAt ?? null },
+      { ...data, processingStartedAt: renewedAt, updatedAt: new Date() },
+    )
+    if (updatedRows === 0) return null
     request.tenantId = data.tenantId
     request.organizationId = data.organizationId
     request.userId = data.userId
-    await this.em.flush()
+    request.processingStartedAt = renewedAt
+    return renewedAt
   }
 
-  async markCompleted(request: OnboardingRequest, data: { tenantId: string; organizationId: string; userId: string }) {
+  async markCompleted(
+    request: OnboardingRequest,
+    data: { tenantId: string; organizationId: string; userId: string },
+    heldSince: Date | null = request.processingStartedAt ?? null,
+  ): Promise<boolean> {
+    const completedAt = new Date()
+    const completedRows = await this.em.nativeUpdate(
+      OnboardingRequest,
+      { id: request.id, status: 'processing', processingStartedAt: heldSince },
+      {
+        ...data,
+        status: 'completed',
+        completedAt,
+        processingStartedAt: null,
+        passwordHash: null,
+        updatedAt: new Date(),
+      },
+    )
+    if (completedRows === 0) return false
     request.status = 'completed'
-    request.completedAt = new Date()
+    request.completedAt = completedAt
     request.tenantId = data.tenantId
     request.organizationId = data.organizationId
     request.userId = data.userId
     request.processingStartedAt = null
     request.passwordHash = null
-    await this.em.flush()
+    return true
   }
 
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {
@@ -157,11 +198,12 @@ export class OnboardingService {
     await this.em.flush()
   }
 
-  async claimPreparation(requestId: string, claimedAt: Date, staleBefore: Date): Promise<boolean> {
+  async claimPreparation(requestId: string, claimedAt: Date, staleBefore: Date, binding?: { tenantId: string; organizationId: string; tokenHash: string }): Promise<boolean> {
     const claimedRows = await this.em.nativeUpdate(
       OnboardingRequest,
       {
         id: requestId,
+        ...binding,
         status: 'completed',
         preparationCompletedAt: null,
         $or: [
@@ -174,11 +216,12 @@ export class OnboardingService {
     return claimedRows > 0
   }
 
-  async renewPreparation(requestId: string, renewedAt: Date): Promise<boolean> {
+  async renewPreparation(requestId: string, renewedAt: Date, binding?: { tenantId: string; organizationId: string; tokenHash: string }): Promise<boolean> {
     const renewedRows = await this.em.nativeUpdate(
       OnboardingRequest,
       {
         id: requestId,
+        ...binding,
         status: 'completed',
         preparationCompletedAt: null,
         preparationStartedAt: { $ne: null },
@@ -189,9 +232,18 @@ export class OnboardingService {
   }
 
   async markPreparationCompleted(request: OnboardingRequest, completedAt: Date) {
+    const updated = await this.em.nativeUpdate(OnboardingRequest, {
+      id: request.id,
+      tokenHash: request.tokenHash,
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      status: 'completed',
+      preparationCompletedAt: null,
+      deletedAt: null,
+    }, { preparationCompletedAt: completedAt, preparationStartedAt: null, updatedAt: new Date() })
+    if (updated === 0) return
     request.preparationCompletedAt = completedAt
     request.preparationStartedAt = null
-    await this.em.flush()
   }
 }
 

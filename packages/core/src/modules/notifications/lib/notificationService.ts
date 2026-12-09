@@ -23,7 +23,7 @@ import {
   type NotificationTenantContext,
 } from './notificationFactory'
 import { toNotificationDto } from './notificationMapper'
-import { buildNotificationReadScopeWhere } from './notificationScope'
+import { buildNotificationReadScopeSql, buildNotificationReadScopeWhere } from './notificationScope'
 import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
@@ -266,6 +266,12 @@ export interface NotificationServiceContext {
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
   restrictRecipientsToOrganization?: boolean
+  /**
+   * Features a recipient must hold besides `requiredFeature` (wildcard-aware RBAC).
+   * Checked by the organization-restricted fan-out, so it requires
+   * `restrictRecipientsToOrganization: true`; without it the fan-out is skipped.
+   */
+  additionalRequiredFeatures?: string[]
 }
 
 export type CreateBatchNotificationOptions = {
@@ -521,6 +527,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return []
       }
 
+      const additionalRequiredFeatures = input.additionalRequiredFeatures ?? []
+      if (additionalRequiredFeatures.length > 0 && !input.restrictRecipientsToOrganization) {
+        logger.warn('Feature fan-out with additional required features skipped because it is not organization-restricted', {
+          tenantId: ctx.tenantId,
+          requiredFeature: input.requiredFeature,
+        })
+        return []
+      }
+
       let authorizedRecipientUserIds = recipientUserIds
       if (input.restrictRecipientsToOrganization) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
@@ -567,7 +582,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
               recipientUserId,
               allowed: await rbacService.userHasAllFeatures(
                 recipientUserId,
-                [input.requiredFeature],
+                [input.requiredFeature, ...additionalRequiredFeatures],
                 { tenantId: ctx.tenantId, organizationId: ctx.organizationId ?? null },
               ),
             })))
@@ -597,6 +612,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const {
         requiredFeature: _requiredFeature,
         restrictRecipientsToOrganization: _restrictRecipientsToOrganization,
+        additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
       const notifications: Notification[] = []
@@ -641,50 +657,31 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
     async markAllAsRead(ctx) {
       const em = rootEm.fork()
-      const db = getDb(em)
-      const applyScope = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
-        let chain = q
-          .where('recipient_user_id' as any, '=', ctx.userId as any)
-          .where('tenant_id' as any, '=', ctx.tenantId)
-          .where('status' as any, '=', 'unread')
-          // Only in-app-visible rows count toward the badge (see getUnreadCount),
-          // so "mark all as read" must scope to the SAME set — otherwise it flips
-          // push/email-only rows the user never saw and SSE-broadcasts a read for
-          // notifications that were never in the bell, inflating the returned
-          // count past what the badge showed.
-          .where(inAppVisibleSql() as any)
-        if (ctx.organizationId) {
-          chain = chain.where('organization_id' as any, '=', ctx.organizationId)
-        }
-        return chain
+      let update = getDb(em)
+        .updateTable('notifications')
+        .set({ status: 'read', read_at: sql`now()` })
+        .where('recipient_user_id', '=', ctx.userId)
+        .where('tenant_id', '=', ctx.tenantId)
+        .where('status', '=', 'unread')
+        .where(inAppVisibleSql())
+
+      const organizationScope = buildNotificationReadScopeSql(ctx)
+      if (organizationScope) {
+        update = update.where(organizationScope)
+      } else if (ctx.organizationId) {
+        update = update.where('organization_id', '=', ctx.organizationId)
       }
 
-      const targetRows = await applyScope(
-        db
-          .selectFrom('notifications' as any)
-          .select([
-            'id' as any,
-            'organization_id' as any,
-            'recipient_user_id' as any,
-          ]),
-      ).execute() as Array<{ id: string }>
-
-      if (!targetRows.length) {
-        return 0
-      }
-
-      const updateResult = await applyScope(
-        db.updateTable('notifications' as any).set({
-          status: 'read',
-          read_at: sql`now()`,
-        } as any) as any,
-      ).executeTakeFirst() as { numUpdatedRows?: bigint | number } | undefined
-      const result = Number(updateResult?.numUpdatedRows ?? targetRows.length)
+      // Use the rows this statement changed so concurrent requests do not emit duplicate events.
+      const updatedRows = await update.returning('id').execute() as Array<{ id: string }>
+      if (!updatedRows.length) return 0
 
       await invalidateNotificationCache(container, ctx, 'updated')
 
       const notifications = await findWithDecryption(em, Notification, {
-        id: { $in: targetRows.map((row) => row.id) },
+        id: { $in: updatedRows.map((row) => row.id) },
+        tenantId: ctx.tenantId,
+        recipientUserId: ctx.userId,
       }, undefined, {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId ?? null,
@@ -705,7 +702,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         })
       }
 
-      return result
+      return updatedRows.length
     },
 
     async dismiss(notificationId, ctx) {
@@ -804,6 +801,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('tenant_id' as any, '=', ctx.tenantId)
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
+        .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
         .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
@@ -926,7 +924,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       if (since) {
-        filters.createdAt = { $gt: new Date(since) }
+        // Inclusive bound: a strict `$gt` can miss a notification that shares the last-seen
+        // `createdAt` (millisecond precision, not unique). Callers that re-poll with the
+        // newest `createdAt` they have seen as `since` must de-duplicate by `id` on their side.
+        filters.createdAt = { $gte: new Date(since) }
       }
 
       const [notifications, unreadCount] = await Promise.all([
@@ -946,7 +947,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       ])
 
       const recent = notifications.map(toNotificationDto)
-      const hasNew = since ? recent.length > 0 : false
+      // The inclusive bound above re-returns the exact last-seen notification on every poll
+      // that has nothing newer, so `hasNew` must require a `createdAt` strictly after `since`
+      // rather than just a non-empty result.
+      const sinceMs = since ? new Date(since).getTime() : null
+      const hasNew = sinceMs != null
+        ? notifications.some((notification) => notification.createdAt.getTime() > sinceMs)
+        : false
 
       return {
         unreadCount,
