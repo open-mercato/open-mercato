@@ -8,6 +8,7 @@ import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ChannelCredentialsService } from '../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'disconnect-channel' })
 
@@ -187,11 +188,26 @@ const disconnectChannelCommand: CommandHandler<
     )
     if (!channel) return
 
-    channel.status = snapshot.previousStatus as CommunicationChannel['status']
-    channel.isActive = snapshot.previousIsActive
-    channel.isPrimary = snapshot.previousIsPrimary
-    channel.credentialsRef = snapshot.previousCredentialsRef
-    channel.lastError = snapshot.previousLastError
+    const credentialsRef = snapshot.previousCredentialsRef
+    const credentialsService = ctx.container.resolve<Pick<ChannelCredentialsService, 'hasInstance'> | undefined>(
+      'integrationCredentialsService',
+      { allowUnregistered: true },
+    )
+    const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
+      credentialsRef,
+      `channel_${channel.providerKey}`,
+      channel.id,
+      {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? channel.tenantId,
+        userId: channel.userId,
+      },
+    ))
+    channel.status = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
+    channel.isActive = !requiresReconnect && snapshot.previousIsActive
+    channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
+    channel.credentialsRef = requiresReconnect ? null : credentialsRef
+    channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
     await em.flush()
   },
 }

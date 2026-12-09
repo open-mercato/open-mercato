@@ -414,6 +414,23 @@ async function loadShippedTotals(
   }, new Map())
 }
 
+async function assertShipmentItemsStillShippable(em: EntityManager, snapshot: ShipmentSnapshot): Promise<void> {
+  const lineIds = Array.from(new Set((snapshot.items ?? []).map((item) => item.orderLineId).filter(Boolean)))
+  if (!lineIds.length) return
+  const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+  const lines = await findWithDecryption(em, SalesOrderLine, { id: { $in: lineIds }, ...scope }, {}, scope)
+  const serviceLine = lines.find((line) => Boolean(line.serviceId))
+  if (!serviceLine) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'sales.shipments.undo_service_line',
+      'This shipment cannot be restored because line {{line}} is now a service.',
+      { line: String(serviceLine.lineNumber) },
+    ),
+  })
+}
+
 async function validateShipmentItems(params: {
   em: EntityManager
   order: SalesOrder
@@ -451,6 +468,15 @@ async function validateShipmentItems(params: {
     const line = lineMap.get(lineId)
     if (!line) {
       throw notFound(translate('sales.shipments.line_missing', 'Order line not found.'))
+    }
+    if (line.serviceId) {
+      throw new CrudHttpError(400, {
+        error: translate(
+          'sales.shipments.service_line_not_shippable',
+          'Line {{line}} is a service and cannot be shipped.',
+          { line: String(line.lineNumber) },
+        ),
+      })
     }
     const lineTotal = toNumber(line.quantity)
     const alreadyShipped = shippedTotals.get(lineId) ?? 0
@@ -511,7 +537,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       // before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
-        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId })
+        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
           await assertOrderCanBeCancelled(tx, order, {
             shipment: {
@@ -583,7 +609,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         })
       }
       if (input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
@@ -592,7 +618,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
@@ -681,6 +707,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      await assertShipmentItemsStillShippable(tx, after)
       await restoreShipmentSnapshot(tx, after)
       const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId }, {}, { tenantId: after.tenantId, organizationId: after.organizationId })
       await tx.flush()
@@ -806,7 +833,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
       }
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
-        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: shipmentEntity.tenantId })
+        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
           await assertOrderCanBeCancelled(tx, order, {
             shipment: {
@@ -882,7 +909,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         })
       }
       if (input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: shipmentEntity.tenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
@@ -891,7 +918,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         order.updatedAt = new Date()
       }
       if (input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: shipmentEntity.tenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
         }
@@ -983,6 +1010,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      await assertShipmentItemsStillShippable(tx, before)
       await restoreShipmentSnapshot(tx, before)
       const order = await findOneWithDecryption(tx, SalesOrder, { id: before.orderId }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })
       await tx.flush()
@@ -1136,6 +1164,7 @@ const deleteShipmentCommand: CommandHandler<
     if (!snapshot) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      await assertShipmentItemsStillShippable(tx, snapshot)
       await restoreShipmentSnapshot(tx, snapshot)
       const order = await findOneWithDecryption(tx, SalesOrder, { id: snapshot.orderId }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
       await tx.flush()

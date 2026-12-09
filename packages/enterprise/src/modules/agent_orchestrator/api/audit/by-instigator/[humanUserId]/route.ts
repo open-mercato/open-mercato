@@ -6,6 +6,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { canViewTenantAuditLogs } from '@open-mercato/core/modules/audit_logs/api/audit-logs/readScope'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
 import {
   RUN_CORRELATION_KEY,
@@ -21,7 +24,9 @@ import {
  * agent principal). Both arms are read from the SAME `action_logs` table written
  * through the audited Command path — there is no parallel audit store. Org-scoped:
  * every row is filtered by the caller's `organization_id`, so org B can never read
- * org A's chain. RBAC-gated by `agent_orchestrator.identity.read`.
+ * org A's chain. RBAC-gated by `agent_orchestrator.identity.read`; reading another
+ * user's chain additionally requires `audit_logs.view_tenant` in every organization the
+ * read covers (the same rule the audit_logs module applies to other actors' rows).
  *
  * The filter runs through Kysely, but `command_id` / `action_label` are encrypted
  * columns, so their values are re-read via `findWithDecryption` before responding.
@@ -59,6 +64,28 @@ const entrySchema = z.object({
   agentVersion: z.string().nullable(),
 })
 
+const VIEW_TENANT_FEATURE = 'audit_logs.view_tenant'
+
+type ResolvedAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+
+async function canReadOtherUsersTrail(
+  rbac: Pick<RbacService, 'userHasAllFeatures' | 'resolveFeatureOrganizationAccess'>,
+  auth: ResolvedAuth,
+  scopedOrganizationIds: string[] | null | undefined,
+): Promise<boolean> {
+  if (!Array.isArray(scopedOrganizationIds)) {
+    return canViewTenantAuditLogs({ rbac, auth, organizationId: null })
+  }
+  for (const organizationId of scopedOrganizationIds) {
+    const granted = await rbac.userHasAllFeatures(auth.sub, [VIEW_TENANT_FEATURE], {
+      tenantId: auth.tenantId ?? null,
+      organizationId,
+    })
+    if (!granted) return false
+  }
+  return true
+}
+
 export const responseSchema = z.object({
   humanUserId: z.string(),
   items: z.array(entrySchema),
@@ -77,8 +104,19 @@ export async function GET(req: Request, ctx: RouteContext) {
   const parsedQuery = querySchema.safeParse({ limit: url.searchParams.get('limit') ?? undefined })
   if (!parsedQuery.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
 
-  const organizationId = auth.orgId ?? null
   const container = await createRequestContainer()
+  const { scope } = await resolveFeatureCheckContext({ container, auth, request: req })
+  const scopedOrganizationIds = scope.selectedId ? [scope.selectedId] : scope.filterIds
+  const organizationId = scopedOrganizationIds?.length === 1 ? scopedOrganizationIds[0] : null
+  if (Array.isArray(scopedOrganizationIds) && scopedOrganizationIds.length === 0) {
+    return NextResponse.json({ humanUserId: parsedId.data, items: [], total: 0 })
+  }
+  if (parsedId.data !== auth.sub) {
+    const rbac = container.resolve('rbacService') as RbacService
+    if (!(await canReadOtherUsersTrail(rbac, auth, scopedOrganizationIds))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
   const em = (container.resolve('em') as EntityManager).fork()
 
   let query = (em.getKysely<Record<string, never>>() as any)
@@ -105,8 +143,9 @@ export async function GET(req: Request, ctx: RouteContext) {
       ]),
     )
 
-  // Org-scope: pin the caller's organization so a human's chain never crosses orgs.
-  if (organizationId) query = query.where('action_logs.organization_id', '=', organizationId)
+  if (Array.isArray(scopedOrganizationIds)) {
+    query = query.where('action_logs.organization_id', 'in', scopedOrganizationIds)
+  }
 
   const rows = await query
     .orderBy('action_logs.created_at', 'desc')
@@ -132,7 +171,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     Array.isArray(row.correlationKeys) ? (row.correlationKeys as string[]) : null
   const attributions = await resolveActionAgentAttribution(
     em,
-    { tenantId: auth.tenantId, organizationId },
+    { tenantId: auth.tenantId, organizationId, organizationIds: scopedOrganizationIds ?? undefined },
     typedRows.map((row) => parseCorrelationKeys(readKeys(row))),
   )
 
@@ -176,12 +215,12 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List actions a human caused directly and via agents',
       description:
-        'Returns ActionLog entries where the human is either the direct actor or the on-behalf-of principal of an agent action, joined on action_logs.on_behalf_of_user_id. `agentRunId` carries the run correlation recorded on the entry, or null. `proposalId` carries the proposal correlation only when a server record verifies it (the proposal belongs to the run or to the workflow instance named on the entry); an unverified id is returned as null. `agentId` / `agentVersion` name the agent and version behind the entry: stamped on it, else read from its run, else from a proposal that belongs to the same workflow instance as the entry; null when none can be verified. `via` keeps its on-behalf-of meaning. Org-scoped; gated by agent_orchestrator.identity.read.',
+        'Returns ActionLog entries where the human is either the direct actor or the on-behalf-of principal of an agent action, joined on action_logs.on_behalf_of_user_id. `agentRunId` carries the run correlation recorded on the entry, or null. `proposalId` carries the proposal correlation only when a server record verifies it (the proposal belongs to the run or to the workflow instance named on the entry); an unverified id is returned as null. `agentId` / `agentVersion` name the agent and version behind the entry: stamped on it, else read from its run, else from a proposal that belongs to the same workflow instance as the entry; null when none can be verified. `via` keeps its on-behalf-of meaning. Org-scoped; gated by agent_orchestrator.identity.read. Reading another user\'s chain additionally requires audit_logs.view_tenant in every organization the read covers.',
       responses: [{ status: 200, description: 'Instigator audit chain', schema: responseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.identity.read', schema: errorSchema },
+        { status: 403, description: 'Missing agent_orchestrator.identity.read, or audit_logs.view_tenant for another user\'s chain', schema: errorSchema },
         { status: 404, description: 'Invalid user id', schema: errorSchema },
       ],
     },
