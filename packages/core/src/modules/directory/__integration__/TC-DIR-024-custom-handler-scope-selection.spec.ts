@@ -9,7 +9,7 @@ import {
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import polishTranslations from '../i18n/pl.json'
+import polishTranslations from '../i18n/pl.json' with { type: 'json' }
 
 export const integrationMeta = {
   dependsOnModules: ['auth', 'directory', 'attachments', 'payment_gateways', 'data_sync', 'integrations', 'inbox_ops'],
