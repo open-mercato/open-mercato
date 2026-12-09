@@ -12,9 +12,10 @@ Today, `LocalStorageDriver` is hardcoded inside `packages/core/src/modules/attac
 1. A primitive-only OSS **Storage Driver contract & shared provider host** (`@open-mercato/shared/lib/storage/{storage-driver,storage-host,storage-service,testing}`),
 2. An app-owned `src/providers/storage.ts` registry + `yarn generate` manifest (`.mercato/generated/storage-providers.generated.ts`),
 3. Extraction of the built-in local driver into an enabled-by-default MIT OSS package (`@open-mercato/storage-provider-local`) and alignment of MIT OSS `@open-mercato/storage-s3` (preserving 100% of `OM_ENABLE_STORAGE_S3`, Integration Marketplace credentials, `storageService`, and `/api/storage-providers/s3/*`),
-4. A **cross-module Storage API** — both programmatic DI (`storageProviderService` / `ScopedStorageClient`) and provider-agnostic HTTP (`/api/storage-providers/*`) — so any module can consume any registered storage provider or Integration Marketplace storage integration without coupling to `attachments` internals or cloud SDKs,
-5. Dynamic per-partition provider discovery and UI configuration for Attachments as a first-class consumer, and
-6. Private commercial Enterprise cloud storage packages (`@open-mercato/enterprise-storage-{kit,cloudflare-r2,gcs,azure-blob}`) gated fail-closed behind `OM_ENABLE_ENTERPRISE_MODULES=true`.
+4. A **cross-module Storage API** — both programmatic DI (`storageProviderService` / `ScopedStorageClient`) and provider-agnostic HTTP (`/api/storage-providers/*` + unauthenticated verified public serving `/api/storage-providers/public/[token]/[slug]`) — so any module can upload files, get shareable **public links** (`visibility: 'public'` → `publicUrl`), private download/signed URLs, or streams across any registered storage provider or Integration Marketplace storage integration without coupling to `attachments` internals or cloud SDKs,
+5. Dynamic per-partition provider discovery and UI configuration for Attachments as a first-class consumer,
+6. Private commercial Enterprise cloud storage packages (`@open-mercato/enterprise-storage-{kit,cloudflare-r2,gcs,azure-blob}`) gated fail-closed behind `OM_ENABLE_ENTERPRISE_MODULES=true`, and
+7. **Module Facts & Agent Harness updates** (`module-facts.ts`, `AGENTS.md`, `packages/create-app/agentic/guides/*`, `AGENTS.md.template`, and standalone eval harness coverage via `om-refresh-standalone-harness`) so coding agents automatically discover and use `storageProviderService`, public/private links, and `src/providers/storage.ts`.
 
 ## Resolved assumptions (autonomous defaults)
 
@@ -26,7 +27,8 @@ Today, `LocalStorageDriver` is hardcoded inside `packages/core/src/modules/attac
 | Q4 | How should storage providers receive credentials (deployment env/workload identity vs. Integration Marketplace) without introducing cross-tenant credential hijacking? | **Deployment environment & native cloud identity first** (Cloudflare R2 env keys, GCP ADC / Workload Identity / `0600` key file, Azure Managed Identity / Entra / SAS / connection string / account key via `settings(env)`), PLUS a generic **Integration Marketplace `CredentialEnhancer` hook** (`registerStorageCredentialEnhancer(driverKey, enhancer)` on `storage-host`) that preserves 100% of `@open-mercato/storage-s3`'s encrypted Integration Marketplace credentials AND lets future storage integrations plug in identically for both `storageProviderService` and `StorageDriverFactory`. Raw secrets are never stored in `attachment_partitions.config_json` or accepted in caller `config` overrides. Per-partition / caller `credentialsEnvPrefix` on Enterprise providers is **restricted to superadmins or an operator-declared `allowedCredentialPrefixes` allowlist** (default: disabled for tenant admins). | `config_json` is unencrypted JSONB returned by `GET /api/attachments/partitions`, and allowing arbitrary env prefixes from tenant-scoped admins would enable cross-tenant credential binding in shared deployments. | reversible |
 | Q5 | Should Enterprise drivers fail closed on `OM_ENABLE_ENTERPRISE_MODULES !== true` even when `OM_ATTACHMENT_STORAGE_POLICY=legacy`? | **Yes — always fail closed with `edition_unavailable` (HTTP 503, redacted)** before evaluating `load()`, `settings()`, or `create()`, across both `storageProviderService` and `StorageDriverFactory`, never silently falling back to `local`. | Enterprise gating is a licensing and data-sovereignty invariant; silently writing tenant files to local disk when Enterprise is disabled would violate customer storage expectations and hide configuration errors. Retired manifest keys also fail closed under either policy; the documented legacy unknown-key fallback applies only to pre-upgrade Attachment partition/record resolution during its deprecation window. | reversible |
 | Q6 | How should reads/deletes behave after an administrator switches an Attachment partition's `storageDriver`, and how should UI edits behave when a partition's configured provider is disabled or Enterprise-gated? | **Per-attachment driver resolution + guarded UI edit**: uploads always use the partition's current driver and stamp `attachment.storageDriver = driver.key`; reads/downloads/OCR/structure/staging/deletes use `resolveForAttachmentRecord(attachment, scope)` so historical `'local'` / `'legacyPublic'` attachments remain readable after switching a partition to cloud storage (failing closed with `driver_mismatch` if a historical remote driver's config is no longer present). In the partition dialog, an unavailable or Enterprise-gated driver displays a warning `Alert` and disables save until the operator activates the provider or explicitly selects an available driver. | Prevents stranding existing local files on partition cutover without adding DB columns, preserves existing `s3SelectedWhileUnavailable` UX semantics, and surfaces clear remediation guidance. | reversible |
-| Q7 | How should non-attachment modules consume registered storage providers and Integration Marketplace storage integrations without coupling to `attachments`? | **Two complementary provider-agnostic APIs**: (1) **DI service `storageProviderService`** (typed in `@open-mercato/shared/lib/storage/storage-service`, resolving `forDefault`, `forProvider`, `forPartition`, `forObject` into a tenant-scoped `ScopedStorageClient` with `putObject`/`putStream`/`getObject`/`getStream`/`toLocalPath`/`deleteObject`/`deletePendingUpload`/`listObjects`/`getSignedUrl`/`probe`), and (2) **HTTP REST API `/api/storage-providers/*`** (`GET /api/storage-providers`, `POST/GET/DELETE /api/storage-providers/[provider]/objects`, `GET .../objects/download`, `POST .../objects/signed-url`, `PUT .../objects/signed-upload/[token]`, `POST .../probe`) gated by `storage_providers.manage` / `storage_providers.view`. | Lets any built-in or third-party module use Local, S3 (including Marketplace credentials), R2, GCS, Azure Blob, or custom providers with zero imports from `attachments` internals or cloud SDKs, while preserving `/api/storage-providers/s3/*` and `storageService` 100% backward-compatibly. | confirmed |
+| Q7 | How should non-attachment modules upload files, get public links, and consume registered storage providers / Integration Marketplace storage integrations without coupling to `attachments`? | **Two complementary provider-agnostic APIs with explicit `visibility: 'private' \| 'public'`**: (1) **DI service `storageProviderService`** (`@open-mercato/shared/lib/storage/storage-service`) returning a tenant-scoped `ScopedStorageClient` whose `putObject`/`putStream` return `{ key, downloadUrl, publicUrl? }` and expose `getPublicUrl()` / `getSignedUrl()`, and (2) **HTTP REST API `/api/storage-providers/*`** including verified public serving `GET /api/storage-providers/public/[token]/[slug]` (stateless HMAC-SHA256 capability URL restricted to the `public/` prefix, working identically across Local, S3, R2, GCS, and Azure Blob, with optional deployment-env CDN override `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL`). Modules that additionally need Attachment Library UI, dynamic image resizing (`/api/attachments/image/[id]`), or OCR continue using `attachmentService.createScoped`. | Lets any built-in or custom module upload files and immediately get safe public or private links on any configured provider with zero DB migration, zero `attachments` coupling, and zero cloud SDK imports, while preserving `/api/storage-providers/s3/*` and `storageService` 100% backward-compatibly. | confirmed |
+| Q8 | How should coding agents in both the monorepo and generated standalone apps discover and correctly use these new Storage Provider capabilities? | **Update generated Module Facts + monorepo `AGENTS.md` + Standalone Agent Harness (`om-refresh-standalone-harness`)**: emit `storageProviderService`, `storage_providers.{view,manage}`, `/api/storage-providers/*`, and static registered storage provider summaries in `module-facts.ts`, add Storage Providers routing to root/package `AGENTS.md`, update `packages/create-app/agentic/guides/{infrastructure-providers,integrations}.md` + `AGENTS.md.template`, and add failure-first eval harness cases validated with `yarn harness:validate --all` and `harness:validate-knowledge-change`. | Without module-facts and standalone harness coverage, agents fall back to raw `fs`, hardcode cloud SDKs, or couple custom modules to `attachments` internals. | confirmed |
 
 ## 📝 Overview
 
@@ -171,9 +173,17 @@ The system SHALL allow applications to declare storage providers in `src/provide
 #### ADDED Requirement: Cross-Module Storage Provider Service (`storageProviderService`) & Provider-Agnostic HTTP API (`/api/storage-providers/*`)
 The system SHALL expose a provider-agnostic DI service `storageProviderService` (typed in `@open-mercato/shared/lib/storage/storage-service`) and HTTP REST API (`/api/storage-providers`, `/api/storage-providers/[provider]/objects`, `/objects/download`, `/objects/signed-url`, `/objects/signed-upload/[token]`, `/probe`) so any module or authorized API client can discover active providers, leverage registered Integration Marketplace credential enhancers (such as `storage_s3`), and execute tenant+organization+namespace-scoped object operations (`putObject`, `putStream`, `getObject`, `getStream`, `toLocalPath`, `deleteObject`, `deletePendingUpload`, `listObjects`, `getSignedUrl`, `probe`) across any registered storage provider without coupling to `attachments` internals.
 
-##### Scenario: Non-attachment module stores and reads objects via `storageProviderService`
-- WHEN another module (e.g., `documents`, `sales`, `catalog`, `data_exit`, or a custom app module) resolves `storageProviderService` from DI and calls `forDefault({ scope })` or `forProvider('cloudflare-r2', { scope })` with `namespace: 'invoices'`
-- THEN `putObject`/`putStream` write to `{pathPrefix}invoices/org_<orgId>/tenant_<tenantId>/<ts>_<uuid>_<safeName>` with conditional create-only safety, `getObject`/`getStream`/`listObjects`/`deleteObject` enforce tenant+org scope before I/O, and the calling module requires zero imports from `attachments` or any cloud SDK
+##### Scenario: Non-attachment module uploads a public file and serves it via `publicUrl` across any provider
+- WHEN another module (e.g., `catalog`, `marketing_automation`, `content`, or a custom app module) calls `storageProviderService.forDefault({ scope }).putObject({ namespace: 'banners', fileName: 'hero.webp', buffer, contentType: 'image/webp', visibility: 'public' })` (or `POST /api/storage-providers/[provider]/objects` with `visibility=public`)
+- THEN the object is stored under `{pathPrefix}public/banners/org_<orgId>/tenant_<tenantId>/<ts>_<uuid>_hero.webp`, the call returns `publicUrl` (`/api/storage-providers/public/[token]/hero.webp`, or configured `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL` when `mode: 'cdn'` is enabled) with zero raw `tenantId`/`orgId` in the URL, and an unauthenticated `GET` to `publicUrl` streams the file with `200`, `X-Content-Type-Options: nosniff`, safe `Cache-Control`, and safe `Content-Disposition` identically on Local, S3, Cloudflare R2, GCS, and Azure Blob
+
+##### Scenario: Private objects and tampered tokens cannot be served via the public route
+- WHEN an unauthenticated caller sends a forged/tampered token to `GET /api/storage-providers/public/[token]/[slug]`, or a module requests `getPublicUrl()` on an object uploaded with `visibility: 'private'` (outside the `public/` prefix)
+- THEN `getPublicUrl()` rejects with `StorageDriverError('scope_violation')` and the public HTTP route fails closed with `403`/`404` before issuing any driver I/O
+
+##### Scenario: Non-attachment module stores and reads private objects via `storageProviderService`
+- WHEN another module (e.g., `documents`, `sales`, `catalog`, `data_exit`, or a custom app module) resolves `storageProviderService` from DI and calls `forDefault({ scope })` or `forProvider('cloudflare-r2', { scope })` with `namespace: 'invoices'` (default `visibility: 'private'`)
+- THEN `putObject`/`putStream` write to `{pathPrefix}invoices/org_<orgId>/tenant_<tenantId>/<ts>_<uuid>_<safeName>` with conditional create-only safety and omit `publicUrl`, `getObject`/`getStream`/`listObjects`/`deleteObject` enforce tenant+org scope before I/O, and the calling module requires zero imports from `attachments` or any cloud SDK
 
 ##### Scenario: Non-attachment module transparently uses Integration Marketplace S3 credentials
 - WHEN `OM_ENABLE_STORAGE_S3=true` and a tenant has configured `storage_s3` credentials in Integration Marketplace
@@ -194,6 +204,13 @@ The system SHALL expose a provider-agnostic DI service `storageProviderService` 
 ##### Scenario: Existing standalone S3 HTTP endpoints and `storageService` remain backward-compatible
 - WHEN an existing client calls `/api/storage-providers/s3/{upload,download,delete,list,signed-url,signed-upload/[token]}` or resolves `storageService` from DI with `OM_ENABLE_STORAGE_S3=true`
 - THEN behavior, paths, payloads, and `storage_providers.manage` authorization remain unchanged
+
+#### ADDED Requirement: Module Facts & Agent Harness Discoverability
+The system SHALL expose `storageProviderService`, `storage_providers.{view,manage}`, `/api/storage-providers/*`, and static registered storage provider metadata (`id`, `driverKey`, `mode`, `edition`, `capabilities`, `credentialModes` — zero secrets) in `yarn generate` module facts (`packages/cli/src/lib/generators/module-facts.ts`), document the contract and provider registration workflow in monorepo `AGENTS.md` and standalone harness guides (`packages/create-app/agentic/guides/{infrastructure-providers,integrations}.md`, `AGENTS.md.template`), and validate agent usage through refreshed failure-first standalone harness evaluations (`om-refresh-standalone-harness`).
+
+##### Scenario: Coding agent inspects generated module facts and harness guides to implement file uploads in a custom module
+- WHEN a monorepo or standalone-app agent builds a custom module that needs file uploads and public/private links
+- THEN generated module facts surface `storageProviderService` (`@open-mercato/shared/lib/storage/storage-service`), `/api/storage-providers/*`, `storage_providers.{view,manage}`, and active registered storage providers, and the standalone harness eval suite passes confirming the agent uses `storageProviderService` (and `src/providers/storage.ts` when adding a provider) instead of raw `fs` or `attachments` internals
 
 #### ADDED Requirement: Three First-Party Enterprise Cloud Storage Drivers
 The system SHALL provide three independently installable commercial Enterprise driver packages (`private: true`, `edition: 'enterprise'`, `LICENSE.md`, gated by `OM_ENABLE_ENTERPRISE_MODULES=true`) implementing `StorageDriverDefinition` and passing the shared conformance suite (`describeStorageDriverContract`):
@@ -355,11 +372,13 @@ flowchart TD
 | `packages/enterprise-storage-azure-blob/` | Azure Blob Storage driver (`open-mercato/azure-blob`, `driverKey: 'azure-blob'`, `edition: 'enterprise'`) | Commercial Enterprise (`private: true`, `LICENSE.md`) |
 | `packages/enterprise/README.md` | Documents `@open-mercato/enterprise-storage-{cloudflare-r2,gcs,azure-blob}` under Enterprise Scalability Toolkit and links licensing/setup terms | Commercial Enterprise docs |
 | `packages/core/src/modules/attachments/di.ts` + `acl.ts` + `setup.ts` | Registers `storageProviderService` in DI (wired with `storage-host`, `attachmentQuotaService`, `attachmentQuotaRecoveryScheduler`, and `storageDriverFactory.resolveForPartition`) and promotes `storage_providers.manage` + additive `storage_providers.view` into always-enabled core | MIT OSS (`@open-mercato/core`) |
-| `packages/core/src/modules/attachments/api/{get,post,put,delete}/storage-providers/*` | Provider-agnostic HTTP Storage API (`GET /api/storage-providers`, `POST/GET/DELETE /api/storage-providers/[provider]/objects`, `GET .../objects/download`, `POST .../objects/signed-url`, `PUT .../objects/signed-upload/[token]`, `POST .../probe`) | MIT OSS (`@open-mercato/core`) |
+| `packages/core/src/modules/attachments/api/{get,post,put,delete}/storage-providers/*` | Provider-agnostic HTTP Storage API (`GET /api/storage-providers`, `POST/GET/DELETE /api/storage-providers/[provider]/objects`, `GET .../objects/download`, `POST .../objects/public-url`, `POST .../objects/signed-url`, `PUT .../objects/signed-upload/[token]`, `POST .../probe`, and unauthenticated verified `GET /api/storage-providers/public/[token]/[slug]`) | MIT OSS (`@open-mercato/core`) |
 | `packages/core/src/modules/attachments/lib/drivers/{driverFactory,storageValidation,localDriver,types,index}.ts` | Attachment partition adapter delegating to `@open-mercato/shared/lib/storage/storage-host`, `resolveForAttachmentRecord`, deprecated `LocalStorageDriver` re-export bridge | MIT OSS (`@open-mercato/core`) |
 | `packages/core/src/modules/attachments/api/partitions/route.ts` + `data/validators.ts` + `api/openapi.ts` | Widened driver key validation, secret-key rejection on `configJson`, atomic remote binding guard, optimistic locking verification on `PUT`/`DELETE` | MIT OSS (`@open-mercato/core`) |
 | `packages/core/src/modules/attachments/backend/config/attachments/page.tsx` + `components/{AttachmentPartitionSettings,PartitionStorageDriverSection}.tsx` | Dynamic storage provider selector, per-provider config fields, Enterprise/unavailable disclosures | MIT OSS (`@open-mercato/core`) |
 | `packages/cli/src/lib/generators/storage-providers.ts` (+ `generators/index.ts`, `mercato.ts`, `generate-watch-{plan,runner,structure}.ts`) | `yarn generate` manifest emitter for `src/providers/storage.{ts,js}` → `.mercato/generated/storage-providers.generated.ts` | MIT OSS (`@open-mercato/cli`) |
+| `packages/cli/src/lib/generators/module-facts.ts` (+ `module-facts*.test.ts`) | Emits `storageProviderService` DI fact, `storage_providers.{view,manage}` ACL facts, `/api/storage-providers/*` route facts, and sanitized static `storageProviders` manifest summary in generated facts for agent discovery | MIT OSS (`@open-mercato/cli`) |
+| `AGENTS.md` + `packages/{shared,core,cli}/AGENTS.md` + `packages/create-app/agentic/{guides/{infrastructure-providers,integrations}.md,shared/AGENTS.md.template,shared/ai/harness/*}` | Monorepo & standalone agent routing, guides, surface inventory, and failure-first eval harness cases for `storageProviderService`, public/private links, and `src/providers/storage.ts` | Agent harness & docs |
 | `packages/shared/src/lib/bootstrap/dynamicLoader.ts` | `loadStorageProviderManifestFromAppRoot()` mirroring `loadBackupStorageProviderManifestFromAppRoot()` | MIT OSS (`@open-mercato/shared`) |
 | `apps/mercato/src/providers/storage.ts` + `packages/create-app/template/src/providers/storage.ts` | App-owned static provider registrations with `@open-mercato/storage-provider-local` enabled by default; synced via `yarn template:sync:fix` (`SYNC_FOLDERS` already includes `'providers'`) | App & starter template |
 | `apps/mercato/src/bootstrap-common.ts` + `packages/create-app/template/src/bootstrap-common.ts` | Wires `setStorageProviderManifestLoader(...)` alongside cache/queue/KMS/backup-storage loaders (manually mirrored in both files) | App & starter template |
@@ -766,6 +785,8 @@ export interface StorageProviderCatalogEntry {
   readonly missingEnv: readonly StorageEnvHint[]
 }
 
+export type StorageObjectVisibility = 'private' | 'public'
+
 export interface StoredObjectResult {
   readonly providerKey: string
   readonly providerId: string
@@ -774,7 +795,18 @@ export interface StoredObjectResult {
   readonly fileName: string
   readonly size: number
   readonly contentType?: string
+  readonly visibility: StorageObjectVisibility
+  /** Authenticated app download URL (`/api/storage-providers/<provider>/objects/download?key=...`) */
+  readonly downloadUrl: string
+  /** Populated ONLY when `visibility === 'public'` (`/api/storage-providers/public/<token>/<slug>` or configured CDN URL) */
+  readonly publicUrl?: string
   readonly driverMeta?: Record<string, unknown> | null
+}
+
+export interface StoragePublicUrlResult {
+  readonly url: string
+  readonly mode: 'app' | 'cdn'
+  readonly expiresAt?: Date
 }
 
 export interface StorageListResult {
@@ -792,6 +824,8 @@ export interface ScopedStorageClient {
     fileName: string
     buffer: Buffer
     contentType?: string
+    /** Default `'private'`. Set `'public'` to store under the `public/` prefix and return a shareable `publicUrl`. */
+    visibility?: StorageObjectVisibility
     key?: string
     /** Default true for tenant-scoped writes when quotaService is wired; set false only for system/exempt jobs */
     enforceQuota?: boolean
@@ -802,6 +836,8 @@ export interface ScopedStorageClient {
     stream: Readable
     contentType?: string
     sizeHintBytes?: number
+    /** Default `'private'`. Set `'public'` to store under the `public/` prefix and return a shareable `publicUrl`. */
+    visibility?: StorageObjectVisibility
     key?: string
     enforceQuota?: boolean
   }): Promise<StoredObjectResult>
@@ -816,6 +852,19 @@ export interface ScopedStorageClient {
     maxKeys?: number
     continuationToken?: string
   }): Promise<StorageListResult>
+  /**
+   * Build a public URL for an object uploaded with `visibility: 'public'`.
+   * Rejects objects outside the `public/` prefix (`scope_violation`) so private
+   * files can never accidentally be exposed as public links.
+   * Works across ALL providers (including Local disk) via HMAC capability URLs,
+   * or optional operator-configured `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL` when `mode: 'cdn'`.
+   */
+  getPublicUrl(input: {
+    key: string
+    fileName?: string
+    expiresInSeconds?: number
+    mode?: 'app' | 'cdn'
+  }): StoragePublicUrlResult
   getSignedUrl(input: {
     namespace?: string
     key: string
@@ -869,22 +918,37 @@ import type { StorageProviderService } from '@open-mercato/shared/lib/storage/st
 
 const storage = container.resolve<StorageProviderService>('storageProviderService')
 
-// Option A: Use whatever default storage provider the deployment configured (Local, S3, R2, GCS, Azure Blob)
+// Option A: Upload a PUBLIC asset on the deployment's default provider and get a public link immediately
+// (works identically on Local disk, S3, Cloudflare R2, GCS, and Azure Blob — zero Attachment rows required!)
 const client = await storage.forDefault({ scope: { tenantId, organizationId } })
-const stored = await client.putObject({
-  namespace: 'sales_invoices',
-  fileName: `invoice-${invoiceNumber}.pdf`,
-  buffer: pdfBytes,
-  contentType: 'application/pdf',
+const banner = await client.putObject({
+  namespace: 'marketing_banners',
+  fileName: 'hero-banner.webp',
+  buffer: imageBytes,
+  contentType: 'image/webp',
+  visibility: 'public',
 })
+// banner.publicUrl  -> '/api/storage-providers/public/<hmac-token>/hero-banner.webp' (or configured CDN URL)
+// banner.downloadUrl -> '/api/storage-providers/local/objects/download?key=...'
 
-// Option B: Explicitly target a registered provider / Integration Marketplace integration (e.g., 's3' or 'cloudflare-r2')
+// Option B: Upload a PRIVATE document and explicitly target a registered cloud provider / Marketplace integration
 const cloud = await storage.forProvider('cloudflare-r2', {
   scope: { tenantId, organizationId },
   config: { pathPrefix: 'exports' },
 })
-const stream = await cloud.getStream({ namespace: 'catalog_feeds', key: stored.key })
+const invoice = await cloud.putObject({
+  namespace: 'sales_invoices',
+  fileName: `invoice-${invoiceNumber}.pdf`,
+  buffer: pdfBytes,
+  contentType: 'application/pdf',
+  // visibility defaults to 'private' -> invoice.publicUrl is undefined
+})
+const signed = await cloud.getSignedUrl({ key: invoice.key, operation: 'download', expiresInSeconds: 300 })
 ```
+
+> **When to use `storageProviderService` vs. `attachmentService.createScoped`**:
+> - Use **`storageProviderService`** when a module needs direct file upload, streaming, listing, deletion, signed URLs, or shareable `publicUrl` links on any registered storage provider without Attachment DB rows or partitions.
+> - Use **`attachmentService.createScoped`** when a module additionally wants Attachment Library UI tracking, dynamic image resizing/thumbnails (`/api/attachments/image/[id]`), OCR, or document structure extraction (which automatically uses all registered storage providers via `StorageDriverFactory`).
 
 **Security & Isolation Invariants on `storageProviderService`:**
 - **Mandatory full scope**: Partial scope (`tenantId` without `organizationId`, or vice versa) is rejected fail-closed with `StorageDriverError('scope_violation')`.
@@ -982,9 +1046,9 @@ All routes live under `/api/storage-providers/*` (mounted without colliding with
 
 2. **`POST /api/storage-providers/[provider]/objects`** (Scoped Upload)
    - **Auth / ACL**: `requireAuth: true, requireFeatures: ['storage_providers.manage']` (tenant + org scope resolved from auth session/API key).
-   - **Input**: `multipart/form-data` (`file`, `namespace` matching `/^[a-z0-9][a-z0-9._-]{0,63}$/`, optional `fileName`).
-   - **Security**: Reuses attachment upload limits (`resolveAttachmentMaxBytes`, `parseMultipartFormDataWithinUploadLimit`), executable/active-content safety (`hasDangerousExecutableExtension`, `isActiveContentAttachment`, `detectAttachmentMimeType`), tenant quota reservation + recovery scheduling, and `StorageDriverError` secret-scrubbed error mapping.
-   - **Response `201`**: `{ providerKey, providerId, key, namespace, fileName, size, contentType }`.
+   - **Input**: `multipart/form-data` (`file`, `namespace` matching `/^[a-z0-9][a-z0-9._-]{0,63}$/`, optional `fileName`, optional `visibility`: `'private' | 'public'`, default `'private'`).
+   - **Security**: Reuses attachment upload limits (`resolveAttachmentMaxBytes`, `parseMultipartFormDataWithinUploadLimit`), executable/active-content safety (`hasDangerousExecutableExtension`, `isActiveContentAttachment`, `detectAttachmentMimeType`), tenant quota reservation + recovery scheduling, and `StorageDriverError` secret-scrubbed error mapping. Public uploads store under `{pathPrefix}public/{namespace}/org_<orgId>/tenant_<tenantId>/...`.
+   - **Response `201`**: `{ providerKey, providerId, key, namespace, fileName, size, contentType, visibility, downloadUrl, publicUrl? }`.
 
 3. **`GET /api/storage-providers/[provider]/objects`** (Scoped List)
    - **Auth / ACL**: `requireAuth: true, requireFeatures: ['storage_providers.manage']`.
@@ -996,20 +1060,34 @@ All routes live under `/api/storage-providers/*` (mounted without colliding with
    - **Query**: `key` (required), `namespace?`, `download?` (`boolean`, default `true`).
    - **Security**: Verifies `key` is strictly within caller's `org_<orgId>/tenant_<tenantId>/` scope (`403` on mismatch), sets `X-Content-Type-Options: nosniff` + `buildAttachmentContentDisposition`, streams via `getStream()` when supported, and maps `object_not_found` to `404 STORAGE_FILE_MISSING`.
 
-5. **`DELETE /api/storage-providers/[provider]/objects`** (Scoped Delete)
+5. **`POST /api/storage-providers/[provider]/objects/public-url`** (Mint Public Link for Existing Public Object)
+   - **Auth / ACL**: `requireAuth: true, requireFeatures: ['storage_providers.manage']`.
+   - **Body**: `{ key: string, fileName?: string, expiresInSeconds?: number, mode?: 'app' | 'cdn' }`.
+   - **Security**: Verifies `key` belongs to caller's tenant+org scope AND resides strictly inside the `public/` prefix (`403` if private or out of scope).
+   - **Response `200`**: `{ url, mode, expiresAt? }`.
+
+6. **`GET /api/storage-providers/public/[token]/[slug]`** (Unauthenticated Verified Public Object Serving)
+   - **Auth / ACL**: `requireAuth: false` (public capability endpoint mirroring `/api/attachments/file/[id]` for public assets, without exposing `tenantId`/`orgId` or requiring Attachment rows).
+   - **Security**:
+     - Verifies the URL-safe base64url payload + HMAC-SHA256 signature (`STORAGE_PUBLIC_URL_SECRET`, falling back to a domain-separated HKDF derivation from the app's session/auth secret — failing closed with `503` if neither is configured) in constant time (`timingSafeEqual`).
+     - Rejects expired (`exp`) tokens (`410`/`404`) and rejects any decoded key that is NOT strictly inside the `public/` prefix (`403`/`404`) before resolving any provider.
+     - Enforces the provider's normal fail-closed Enterprise gate (`503` if Enterprise was disabled after upload).
+     - Streams bytes via `readStream()`/`read()`, sets `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable` (or `public, max-age=86400` when `exp` is present), allows inline rendering ONLY for safe non-active MIME types (`canRenderInlineAttachment`, forcing `Content-Disposition: attachment` otherwise — never rendering HTML/SVG/JS inline), and maps missing objects to `404 STORAGE_FILE_MISSING`.
+
+7. **`DELETE /api/storage-providers/[provider]/objects`** (Scoped Delete)
    - **Auth / ACL**: `requireAuth: true, requireFeatures: ['storage_providers.manage']`.
    - **Body**: `{ key: string, namespace?: string }`.
    - **Security**: Verifies tenant+org key scope before I/O; idempotent delete via `deleteObject()`.
    - **Response `200`**: `{ ok: true }`.
 
-6. **`POST /api/storage-providers/[provider]/objects/signed-url`** & **`PUT /api/storage-providers/[provider]/objects/signed-upload/[token]`**
+8. **`POST /api/storage-providers/[provider]/objects/signed-url`** & **`PUT /api/storage-providers/[provider]/objects/signed-upload/[token]`**
    - **Auth / ACL**: `POST` requires `requireAuth: true, requireFeatures: ['storage_providers.manage']`; `PUT` uses single-use HMAC/DB-backed upload token (`requireAuth: false`, matching `/api/storage-providers/s3/signed-upload/[token]`).
    - **Behavior**:
      - Returns `501 { error, code: 'STORAGE_CAPABILITY_UNSUPPORTED' }` when `capabilities.signedUrls === false` (e.g., `local`).
      - `operation: 'download'`: verifies key belongs to caller's tenant+org scope and returns a time-limited provider-signed download URL (`expiresIn` clamped `60..604800`, default `3600`).
      - `operation: 'upload'`: validates `namespace`, `fileName`, `size`, reserves tenant quota, and returns a server-fenced signed upload URL pointing to `PUT /api/storage-providers/[provider]/objects/signed-upload/[token]` so client uploads cannot bypass MIME/executable checks, size bounds, or quota reservations.
 
-7. **`POST /api/storage-providers/[provider]/probe`** (Admin Health Check)
+9. **`POST /api/storage-providers/[provider]/probe`** (Admin Health Check)
    - **Auth / ACL**: `requireAuth: true, requireFeatures: ['storage_providers.manage']`.
    - **Response `200` / `503`**: `{ providerKey, ok, code?, detail? }` — runs `driver.probe(signal)` without writing user data, scrubbing all secrets from error detail.
 
@@ -1042,6 +1120,25 @@ All routes live under `/api/storage-providers/*` (mounted without colliding with
 | Conditional create collision (`EEXIST`, `PreconditionFailed`, GCS 412, Azure `BlobAlreadyExists`) | `object_already_exists` | — | `409` (`quota_target_exists`) |
 | Unsafe endpoint (SSRF) or `0600`/symlink custody failure | `unsafe_endpoint` / `custody_permissions_unsafe` | `validator_rejected` | `503` redacted configuration error (never echoing endpoint or key path) |
 | Cross-tenant or cross-namespace storage key attempt | `scope_violation` / `path_traversal` | — | `403` on HTTP API / rejected before I/O, telemetry `reportError` with redacted context |
+
+### 9. Module Facts & Agent Harness Integration
+
+To ensure coding agents in both the monorepo and generated standalone apps automatically discover and correctly use Storage Providers (instead of writing raw `fs`, hardcoding cloud SDKs, or coupling modules to `attachments` internals):
+
+1. **Module Facts (`packages/cli/src/lib/generators/module-facts.ts`)**:
+   - `yarn generate` emits `storageProviderService` in DI registration facts (with `providerSymbol`, `lifetime: 'scoped'`, and exact `sourceRef`), `storage_providers.manage` + `storage_providers.view` in ACL feature facts, and `/api/storage-providers/*` (including `/api/storage-providers/public/[token]/[slug]`) in API route facts — verified by `packages/cli/src/lib/generators/__tests__/module-facts*.test.ts` and `module-facts.bc-guard.test.ts` with zero duplicate-ID violations when `storage_s3` is also enabled.
+   - Extend generated facts output with a sanitized static `storageProviders` manifest summary (listing each registered provider's `id`, `driverKey`, `mode`, `edition`, `capabilities`, `credentialModes` from static `package.json` metadata — zero env values or secrets) so agents inspecting `.mercato/generated/module-facts/` know immediately which storage providers are installed and active in the app.
+2. **Monorepo Agent Guidance (`AGENTS.md` + package `AGENTS.md`)**:
+   - Add a **Storage Providers** row to root `AGENTS.md` Task Router pointing to `@open-mercato/shared/lib/storage/{storage-driver,storage-host,storage-service}`, `apps/mercato/src/providers/storage.ts`, `packages/shared/AGENTS.md`, and `packages/core/AGENTS.md` (verified with `yarn agents:check-budget`).
+   - Document `storageProviderService` (`forDefault`, `forProvider`, `visibility: 'public'`, `publicUrl`, `getSignedUrl`), `defineStorageDriver`, `defineStorageProviderRegistration`, and `yarn generate` wiring in `packages/shared/AGENTS.md`, `packages/core/AGENTS.md`, and `packages/cli/AGENTS.md`.
+3. **Standalone App Agent Harness (`packages/create-app/agentic/` + `om-refresh-standalone-harness`)**:
+   - Update the single smallest primary knowledge owners in `packages/create-app/agentic/`:
+     - `packages/create-app/agentic/guides/infrastructure-providers.md`: add the **Storage** family row (`src/providers/storage.ts` → `storageProviders`, `OM_DEFAULT_STORAGE_PROVIDER`, default `@open-mercato/storage-provider-local`, opt-in S3 & Enterprise R2/GCS/Azure Blob, `openMercato.storageDriver`, and `describeStorageDriverContract` conformance authoring).
+     - `packages/create-app/agentic/guides/integrations.md`: update the `Storage/media` guidance so standalone agents resolve `storageProviderService` (`@open-mercato/shared/lib/storage/storage-service`) for cross-module uploads, public/private links, and signed URLs (and `attachmentService.createScoped` only when Attachment Library / image resizing / OCR is needed).
+     - `packages/create-app/agentic/shared/AGENTS.md.template`: include storage in the `src/providers/` bullet ("cache, queue, KMS, and storage") while staying within instruction budget.
+   - Execute the **`om-refresh-standalone-harness`** / **`om-evolve-harness`** workflow on the implementation release range (failure-first evaluation before editing knowledge owners, synchronized `packages/create-app/agentic/shared/ai/harness/cases.json`, `cases.schema.json`, `validators.json`, `release-matrix.json`, `references/surface-inventory.json`, `src/lib/agent-surface-coverage.test.ts`, `src/lib/agent-harness-evaluator.test.ts`, and harness docs, validated via `yarn harness:validate --all` and `yarn workspace create-mercato-app harness:validate-knowledge-change`), adding/expanding evaluations proving standalone agents can:
+     1. Upload a public/private file from a custom module via `storageProviderService` and return its `publicUrl` / `downloadUrl` / `getSignedUrl` with tenant+org isolation; and
+     2. Register or author a storage provider in `src/providers/storage.ts` with `openMercato.storageDriver` + `yarn generate`.
 
 ## 📝 First-Party Driver Specifications
 
@@ -1270,6 +1367,13 @@ Reviewed against every category in `BACKWARD_COMPATIBILITY.md`:
 - **Mitigation**: HTTP upload signed URLs issue single-use server-fenced relay tokens bound to the tenant scope, namespace, target key, and quota reservation (mirroring `storage-s3`), validating MIME/executable rules and byte ceilings before forwarding to the provider.
 - **Residual risk**: Low — direct provider `getSignedUrl({ operation: 'upload' })` remains available only to trusted in-process server modules via `storageProviderService`.
 
+#### Public Link Forgery, Private Object Exposure, or Active-Content XSS
+- **Scenario**: An attacker tampers with a public URL token to read a `'private'` object or another tenant's file, or uploads an HTML/SVG payload with `visibility: 'public'` to execute script on the app origin.
+- **Severity**: Critical
+- **Affected area**: `GET /api/storage-providers/public/[token]/[slug]`, `ScopedStorageClient.getPublicUrl`, `POST /api/storage-providers/[provider]/objects`.
+- **Mitigation**: Public URLs use constant-time HMAC-SHA256 verification (`STORAGE_PUBLIC_URL_SECRET` / derived app secret) with zero raw `tenantId`/`orgId` in the URL path; `getPublicUrl()` and the public serving route both enforce that the object key sits strictly inside the `public/` prefix (never serving `'private'` keys); uploads reject executable/active content; the public route always sends `X-Content-Type-Options: nosniff` and permits inline rendering only for `canRenderInlineAttachment`-approved safe media types (forcing `Content-Disposition: attachment` otherwise).
+- **Residual risk**: Low — optional operator-configured CDN base URLs (`OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL`) remain deployment-env-only and must serve from a separate static/CDN origin if enabled.
+
 #### Multi-Tenant Arbitrary `credentialsEnvPrefix` Binding
 - **Scenario**: In a multi-tenant deployment, a tenant admin with `attachments.manage` or `storage_providers.manage` submits an arbitrary `credentialsEnvPrefix` in `configJson` (e.g., pointing at another tenant's or deployment-wide R2/GCS/Azure env variables or key-file path).
 - **Severity**: High
@@ -1313,14 +1417,14 @@ Delivered across **5 independently mergeable, testable PRs**:
 - **Phase 2 (OSS Local Extraction, S3 Alignment, DI Service Wiring & Downstream Hardening)**: Extract MIT OSS `@open-mercato/storage-provider-local` enabled by default in `apps/mercato/src/providers/storage.ts` + `create-app/template` (plus Docker 3-stage & dev dist-volume wiring), align MIT OSS `@open-mercato/storage-s3` (with Marketplace `CredentialEnhancer` bridged to `storage-host`), register `storageProviderService` in DI, add `resolveForAttachmentRecord` + `object_not_found`/`object_already_exists` error semantics, and harden downstream callers (`warranty_claims`, `staff`, `quota-recovery`, `ocr`, `document-structure`, `data_exit`, `agent_orchestrator`).
 - **Phase 3 (OSS Provider-Agnostic HTTP API, Dynamic Partition API/UI & Integration Tests)**: Promote `storage_providers.manage` + `storage_providers.view`, add provider-agnostic `/api/storage-providers` and `/api/storage-providers/[provider]/{objects,objects/download,objects/signed-url,objects/signed-upload/[token],probe}`, widen `/api/attachments/partitions` with secret-key rejection, atomic binding guard, and optimistic locking, refactor `PartitionStorageDriverSection.tsx` + `AttachmentPartitionSettings.tsx` with 5-locale i18n, and add `TC-ATT-034`, `TC-ATT-035`, and `TC-STG-001` integration tests.
 - **Phase 4 (Enterprise Kit + Guard + Cloudflare R2 + GCS)**: Private Enterprise `@open-mercato/enterprise-storage-kit`, `@open-mercato/enterprise-storage-cloudflare-r2`, and `@open-mercato/enterprise-storage-gcs` with `LICENSE.md`, 3-stage `Dockerfile` copies, `enterprise-contribution-guard.ts` `packages/enterprise-*/` extension, conformance suites, container/emulator tests, and `TC-ATT-036` / `TC-ATT-037` integration tests (covering both Attachment partitions and cross-module `storageProviderService` / `/api/storage-providers/*`).
-- **Phase 5 (Enterprise Azure Blob + Docs + Capability Archive)**: Private Enterprise `@open-mercato/enterprise-storage-azure-blob` (with Azurite container tests), `packages/enterprise/README.md` + `apps/docs/docs/architecture/infrastructure-providers.mdx` + `apps/docs/docs/user-guide/storage-hub.mdx` + `UPGRADE_NOTES.md` updates, `TC-ATT-038`, and archiving the Delta into `.ai/specs/capabilities/storage-providers.md`.
+- **Phase 5 (Enterprise Azure Blob + Docs + Agent Harness & Module Facts + Capability Archive)**: Private Enterprise `@open-mercato/enterprise-storage-azure-blob` (with Azurite container tests), `packages/enterprise/README.md` + `apps/docs/docs/architecture/infrastructure-providers.mdx` + `apps/docs/docs/user-guide/storage-hub.mdx` + `UPGRADE_NOTES.md` updates, monorepo `AGENTS.md` + standalone agent harness refresh (`om-refresh-standalone-harness` / `om-evolve-harness` + `module-facts` verification), `TC-ATT-038`, and archiving the Delta into `.ai/specs/capabilities/storage-providers.md`.
 
 ## 📋 Implementation Plan
 
 ### Phase 1 — OSS Contract, Generator, Shared Host & Cross-Module Service Foundation
 1. **Characterize existing storage resolution, validation, and read/delete contracts.** Run and extend baseline characterization tests (`driverFactory.test.ts`, `localDriver.test.ts`, `storageValidation.test.ts`, `api/file/[id]/__tests__/route.test.ts`, `api/partitions/__tests__/route.test.ts`, `storage-s3/__tests__/s3-driver.test.ts`, `storage-s3/__tests__/storage-validation.test.ts`, plus a new baseline `AttachmentPartitionSettings.test.tsx`) on the unchanged branch and commit them before altering runtime behavior.
-2. **Add primitive-only OSS contract, shared host, cross-module service factory & conformance suite.** Create `packages/shared/src/lib/storage/{storage-driver.ts,storage-host.ts,storage-service.ts,testing/conformance.ts}` and export all four subpaths in `packages/shared/package.json`. Unit-test metadata validation (`openMercato.storageDriver`), reserved `open-mercato/*` enforcement, duplicate detection, secret scrubbing, `Symbol.for` manifest registry caching, `OM_DEFAULT_STORAGE_PROVIDER` fail-closed resolution, `edition_unavailable` gating before `load()`/`settings()`/`create()`, `retiredStorageProviderKeys`, and `ScopedStorageClient` tenant+org+namespace isolation.
-3. **Add CLI generator and bootstrap/watch wiring.** Implement `packages/cli/src/lib/generators/storage-providers.ts` (scanning `src/providers/storage.{ts,js}` → `.mercato/generated/storage-providers.generated.ts`), register in `generators/index.ts`, `mercato.ts`, `generate-watch-{plan,runner,structure}.ts`, `packages/shared/src/lib/bootstrap/dynamicLoader.ts`, `apps/mercato/src/bootstrap-common.ts`, and `packages/create-app/template/src/bootstrap-common.ts`. Add generator and watch-plan unit tests.
+2. **Add primitive-only OSS contract, shared host, cross-module service factory & conformance suite.** Create `packages/shared/src/lib/storage/{storage-driver.ts,storage-host.ts,storage-service.ts,testing/conformance.ts}` (including `visibility: 'private' | 'public'`, HMAC capability public-token signing/verification, `publicUrl` / `downloadUrl` builders, and optional `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL` CDN mode) and export all four subpaths in `packages/shared/package.json`. Unit-test metadata validation (`openMercato.storageDriver`), reserved `open-mercato/*` enforcement, duplicate detection, secret scrubbing, `Symbol.for` manifest registry caching, `OM_DEFAULT_STORAGE_PROVIDER` fail-closed resolution, `edition_unavailable` gating before `load()`/`settings()`/`create()`, `retiredStorageProviderKeys`, `ScopedStorageClient` tenant+org+namespace isolation, and public-token verification / private-key rejection.
+3. **Add CLI generator, module-facts wiring, and bootstrap/watch wiring.** Implement `packages/cli/src/lib/generators/storage-providers.ts` (scanning `src/providers/storage.{ts,js}` → `.mercato/generated/storage-providers.generated.ts`), extend `packages/cli/src/lib/generators/module-facts.ts` to emit sanitized static `storageProviders` manifest summaries alongside DI/ACL/route facts, and register in `generators/index.ts`, `mercato.ts`, `generate-watch-{plan,runner,structure}.ts`, `packages/shared/src/lib/bootstrap/dynamicLoader.ts`, `apps/mercato/src/bootstrap-common.ts`, and `packages/create-app/template/src/bootstrap-common.ts`. Add generator, module-facts, and watch-plan unit tests.
 4. **Wire `StorageDriverFactory` to `storage-host` and ship the legacy bridge.** Preserve the characterized attachment fallback during the bridge. Add retired-key manifest loading and tests for both policies across all three attachment resolvers (`resolveForAttachment`, `resolveForPartition`, `resolveForAttachmentRecord`), with zero calls to the local driver for retired keys. Verify the unchanged two-argument synchronous call still falls back for an unreserved legacy key, warns, and can migrate to explicit local in strict mode. Ship the JSDoc deprecation and upgrade notes with this phase, and add `AttachmentStorageConfigurationReason` additive extensions (`edition_unavailable`, `driver_mismatch`).
 
 ### Phase 2 — Extract OSS Local Package, Align OSS S3, Wire `storageProviderService` & Harden Consumers
@@ -1330,10 +1434,10 @@ Delivered across **5 independently mergeable, testable PRs**:
 8. **Update attachment routes, workers, and downstream consumers.** Update `api/file/[id]/route.ts`, `api/image/[id]/[[...slug]]/route.ts`, `api/route.ts`, `api/library/[id]/route.ts`, `cli.ts`, `workers/{quota-recovery,ocr,document-structure}.ts`, `warranty_claims/api/portal/attachments/route.ts` (resolve storage before DB deletion + 503 mapping), `staff/api/portal/support-tickets/[id]/attachments/route.ts`, `messages/lib/email-sender.ts`, `ai_assistant/lib/attachment-parts.ts`, `enterprise/data_exit`, and `enterprise/agent_orchestrator/lib/runtime/attachmentStager.ts` to use `resolveForAttachmentRecord` and recognize `object_not_found` / `object_already_exists`. Verify unit tests across all touched modules.
 
 ### Phase 3 — Provider-Agnostic HTTP API, Dynamic Partition API/UI & OSS Integration Tests
-9. **Add provider-agnostic `/api/storage-providers/*` HTTP API & promote ACL features.** Promote `storage_providers.manage` and additive `storage_providers.view` into always-enabled core (`packages/core/src/modules/attachments/{acl.ts,setup.ts}` + 5-locale `auth/i18n` for `.view`, deduplicating cleanly with `storage_s3`). Implement `GET /api/storage-providers`, `POST/GET/DELETE /api/storage-providers/[provider]/objects`, `GET /api/storage-providers/[provider]/objects/download`, `POST /api/storage-providers/[provider]/objects/signed-url`, `PUT /api/storage-providers/[provider]/objects/signed-upload/[token]`, and `POST /api/storage-providers/[provider]/probe` with `metadata`, `openApi`, Zod validation, MIME/size/quota fencing, and zero route collision with `/api/storage-providers/s3/*`.
+9. **Add provider-agnostic `/api/storage-providers/*` HTTP API (including public link serving) & promote ACL features.** Promote `storage_providers.manage` and additive `storage_providers.view` into always-enabled core (`packages/core/src/modules/attachments/{acl.ts,setup.ts}` + 5-locale `auth/i18n` for `.view`, deduplicating cleanly with `storage_s3`). Implement `GET /api/storage-providers`, `POST/GET/DELETE /api/storage-providers/[provider]/objects` (with `visibility: 'private' | 'public'`), `GET /api/storage-providers/[provider]/objects/download`, `POST /api/storage-providers/[provider]/objects/public-url`, `GET /api/storage-providers/public/[token]/[slug]` (unauthenticated verified HMAC public serving with `public/` prefix check, `nosniff`, and safe `Content-Disposition`), `POST /api/storage-providers/[provider]/objects/signed-url`, `PUT /api/storage-providers/[provider]/objects/signed-upload/[token]`, and `POST /api/storage-providers/[provider]/probe` with `metadata`, `openApi`, Zod validation, MIME/size/quota fencing, and zero route collision with `/api/storage-providers/s3/*`. Verify `module-facts` generation (`packages/cli/src/lib/generators/__tests__/module-facts*.test.ts` + `module-facts.bc-guard.test.ts`) emits `storageProviderService`, `storage_providers.{view,manage}`, and `/api/storage-providers/*` cleanly.
 10. **Widen `/api/attachments/partitions` and refactor Partition Settings UI.** Update `data/validators.ts`, `api/partitions/route.ts`, and `api/openapi.ts` to validate against registered active providers from `storage-host`, reject forbidden secret keys in `configJson`, enforce optimistic locking on `PUT`/`DELETE`, include `hasAttachments` in `GET`, and enforce the atomic remote binding guard + reservation serialization. Update `backend/config/attachments/page.tsx` to pass sanitized `storageProviders` from `storage-host`, extract `PartitionStorageDriverSection.tsx` (<220 LOC) using DS primitives (`Select`, `Alert`, `StatusBadge`, `Input`, `SwitchField`, `lucide-react`), keep `s3Enabled` prop optional/BC, and update all 5 locale files (`en`, `de`, `es`, `ko`, `pl`). Run `yarn check:client-boundaries`, `yarn i18n:check-sync`, `yarn i18n:check-values --baseline`, and `yarn i18n:check-usage`.
 11. **Add self-contained OSS integration tests (`TC-STG-001`, `TC-ATT-034`, `TC-ATT-035`).**
-    - `TC-STG-001-storage-providers-cross-module-api.spec.ts`: Exercises `GET /api/storage-providers`, scoped upload/list/download/delete/probe via `/api/storage-providers/local/objects*`, `501 STORAGE_CAPABILITY_UNSUPPORTED` on `local` signed-url, cross-tenant `403` key isolation, forbidden executable/MIME rejection, and `storageProviderService` DI usage from a non-attachment namespace with teardown in `finally`.
+    - `TC-STG-001-storage-providers-cross-module-api.spec.ts`: Exercises `GET /api/storage-providers`, private & public uploads via `/api/storage-providers/local/objects` (`visibility=public` → anonymous `GET publicUrl` returns `200` with `nosniff` and zero raw `tenantId`/`orgId`; tampered token and private key on public route fail closed with `403`/`404`), `POST .../objects/public-url`, scoped list/download/delete/probe, `501 STORAGE_CAPABILITY_UNSUPPORTED` on `local` signed-url, cross-tenant `403` key isolation, forbidden executable/MIME rejection, and `storageProviderService` DI usage from a non-attachment namespace with teardown in `finally`.
     - `TC-ATT-034-storage-providers-catalog-and-ui.spec.ts`: Exercises `/backend/config/attachments` hydration + dialog open/create/edit/delete for default local provider, secret-key rejection (`400`) on `POST /api/attachments/partitions`, optimistic-lock `409` handling, atomic remote binding guard (rejected same-driver endpoint/prefix/credential-selector changes on populated remote partition, allowed metadata edit, intact read/delete), pre-upgrade legacy fallback + strict rejection + reconciliation, and API fixture cleanup in `finally`.
     - `TC-ATT-035-partition-driver-switch-and-read-semantics.spec.ts`: Exercises upload/read/resize/delete on default extracted local provider, missing-object `404 STORAGE_FILE_MISSING` semantics, and Enterprise-gated `edition_unavailable` (`503`) refusal when Enterprise is off (zero local fallback).
 
@@ -1344,8 +1448,9 @@ Delivered across **5 independently mergeable, testable PRs**:
 
 ### Phase 5 — Private Enterprise Azure Blob, Documentation & Delta Archive
 15. **Create `@open-mercato/enterprise-storage-azure-blob` (private Enterprise).** Scaffold `packages/enterprise-storage-azure-blob/` with full Enterprise manifest fields (`private: true`, `SEE LICENSE IN LICENSE.md`, `access: restricted`, `repository.directory`, `LICENSE.md`) and 3-stage `Dockerfile` manifest copies; implement Azure Blob driver (`DefaultAzureCredential` / Managed Identity / SAS / connection string / account key, 8 MiB staged block streaming with `ifNoneMatch: '*'`, User Delegation / Account SAS signed URLs, `BlobNotFound`/412 mapping), pass full conformance suite + Azurite container tests, and add `TC-ATT-038-enterprise-storage-azure-blob.spec.ts` with same-driver container-change rejection and `/api/storage-providers/azure-blob/objects*` coverage.
-16. **Update documentation, env templates, and upgrade notes.** Update `apps/mercato/.env.example` + `packages/create-app/template/.env.example` (including `OM_DEFAULT_STORAGE_PROVIDER` and `STORAGE_LOCAL_ROOT`), `apps/docs/docs/architecture/infrastructure-providers.mdx` (adding the `Storage` family row for `src/providers/storage.ts`), `apps/docs/docs/user-guide/storage-hub.mdx` (documenting cross-module `storageProviderService`, `/api/storage-providers/*`, and multi-cloud providers), `packages/enterprise/README.md` (adding `@open-mercato/enterprise-storage-{cloudflare-r2,gcs,azure-blob}` under **Enterprise Scalability Toolkit**), `BACKWARD_COMPATIBILITY.md` (additive change record for contract v1 + deprecated `LocalStorageDriver` bridge), and `UPGRADE_NOTES.md`. Run full configured validation gate (`yarn build:packages`, `yarn generate`, `yarn i18n:*`, `yarn typecheck`, `yarn test`, `yarn build:app`, plus `node --test scripts/__tests__/dockerfile-runtime-copy.test.mjs scripts/__tests__/enterprise-contribution-guard.test.ts`).
-17. **Archive the Delta.** On the final implementation PR, write `.ai/specs/capabilities/storage-providers.md` from the `## 📝 Delta` section with `Source: .ai/specs/2026-12-08-pluggable-storage-providers.md`.
+16. **Update documentation, env templates, and upgrade notes.** Update `apps/mercato/.env.example` + `packages/create-app/template/.env.example` (including `OM_DEFAULT_STORAGE_PROVIDER`, `STORAGE_LOCAL_ROOT`, `STORAGE_PUBLIC_URL_SECRET`, and optional `OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL`), `apps/docs/docs/architecture/infrastructure-providers.mdx` (adding the `Storage` family row for `src/providers/storage.ts`), `apps/docs/docs/user-guide/storage-hub.mdx` (documenting cross-module `storageProviderService`, public/private links, `/api/storage-providers/*`, and multi-cloud providers), `packages/enterprise/README.md` (adding `@open-mercato/enterprise-storage-{cloudflare-r2,gcs,azure-blob}` under **Enterprise Scalability Toolkit**), `BACKWARD_COMPATIBILITY.md` (additive change record for contract v1 + deprecated `LocalStorageDriver` bridge), and `UPGRADE_NOTES.md`. Run full configured validation gate (`yarn build:packages`, `yarn generate`, `yarn i18n:*`, `yarn typecheck`, `yarn test`, `yarn build:app`, plus `node --test scripts/__tests__/dockerfile-runtime-copy.test.mjs scripts/__tests__/enterprise-contribution-guard.test.ts`).
+17. **Refresh Module Facts, monorepo `AGENTS.md`, and Standalone Agent Harness (`om-refresh-standalone-harness`).** Update root `AGENTS.md` Task Router (verify `yarn agents:check-budget`), `packages/{shared,core,cli}/AGENTS.md`, `packages/create-app/agentic/guides/{infrastructure-providers,integrations}.md`, and `packages/create-app/agentic/shared/AGENTS.md.template`. Run the `om-refresh-standalone-harness` / `om-evolve-harness` failure-first workflow to add/expand standalone harness evaluation cases for cross-module `storageProviderService` (including public/private links) and `src/providers/storage.ts` provider registration, synchronizing `cases.json`, `cases.schema.json`, `validators.json`, `release-matrix.json`, `references/surface-inventory.json`, harness tests/docs, and passing `yarn harness:validate --all` + `yarn workspace create-mercato-app harness:validate-knowledge-change`.
+18. **Archive the Delta.** On the final implementation PR, write `.ai/specs/capabilities/storage-providers.md` from the `## 📝 Delta` section with `Source: .ai/specs/2026-12-08-pluggable-storage-providers.md`.
 
 ## Final Compliance Report — 2026-12-09
 
@@ -1375,6 +1480,7 @@ Delivered across **5 independently mergeable, testable PRs**:
 | Frontend Architecture Contract | Server/Client boundary map, `"use client"` ledger, <300 LOC leaf guardrail, budgets, verification plan | Compliant | `PartitionStorageDriverSection.tsx` (<220 LOC) keeps `AttachmentPartitionSettings.tsx` from growing; zero cloud SDKs in client bundle. |
 | `Dockerfile` + `scripts/__tests__/dockerfile-runtime-copy.test.mjs` | Register all new workspace manifests in `builder`, `dev-build`, `runner` and seed default OSS provider dist volume in dev compose/entrypoint | Compliant | Phases 2, 4, and 5 register `storage-provider-local` and `enterprise-storage-{kit,cloudflare-r2,gcs,azure-blob}` in all 3 Docker stages and wire `pkg_storage_provider_local_dist` in dev compose + `dev-entrypoint.sh`. |
 | `scripts/ci/enterprise-contribution-guard.ts` + `CONTRIBUTING.md` | Restrict commercial Enterprise package modifications to allowlisted contributors | Compliant | Phase 4 extends `enterprise-contribution-guard.ts` from `packages/enterprise/` to `packages/enterprise-*/` alongside `enterprise-storage-*` scaffolding. |
+| `module-facts` + `om-refresh-standalone-harness` + `AGENTS.md` | Keep generated facts, Task Router, and standalone agent harness in sync with new platform contracts and generators | Compliant | Phases 1, 3, and 5 update `module-facts.ts`, `AGENTS.md` (`yarn agents:check-budget`), `packages/create-app/agentic/guides/*`, `AGENTS.md.template`, and standalone eval cases via `om-refresh-standalone-harness`. |
 
 ### Internal Consistency Check
 
@@ -1393,6 +1499,10 @@ None.
 The specification is ready for re-review. Phase 1 must ship the documented legacy attachment fallback bridge before any later removal of the fallback.
 
 ## Changelog
+
+### 2026-12-09 (Public Links, Module Facts & Agent Harness Coverage)
+- Added first-class `visibility: 'private' | 'public'` support (default `'private'`) to `storageProviderService` (`putObject`, `putStream`, `getPublicUrl`) and `/api/storage-providers/[provider]/objects`, returning `downloadUrl` and (for public uploads) a verified stateless HMAC capability `publicUrl` served by `GET /api/storage-providers/public/[token]/[slug]` across all providers (Local, S3, R2, GCS, Azure Blob) plus optional deployment-env CDN override (`OM_STORAGE_<PROVIDER>_PUBLIC_BASE_URL`).
+- Added explicit Module Facts (`packages/cli/src/lib/generators/module-facts.ts`), monorepo `AGENTS.md` Task Router, and standalone Agent Harness refresh requirements (`packages/create-app/agentic/guides/{infrastructure-providers,integrations}.md`, `AGENTS.md.template`, and `om-refresh-standalone-harness` / `om-evolve-harness` failure-first eval cases) so agents automatically discover and use `storageProviderService`, public/private links, and `src/providers/storage.ts`.
 
 ### 2026-12-09 (Cross-Module Storage Providers Generalization)
 - Renamed the specification, assets, capability, app manifest (`src/providers/storage.ts` → `.mercato/generated/storage-providers.generated.ts`), metadata key (`openMercato.storageDriver`), and `@open-mercato/shared/lib/storage/*` contracts coherently for platform-wide **Storage Providers** rather than attachment-only storage.
