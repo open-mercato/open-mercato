@@ -31,7 +31,9 @@ test.describe('TC-UMES-014: Cookie notice pill and settings panel', () => {
     await settingsButton.focus()
     await page.keyboard.press('Enter')
 
-    const essential = page.getByRole('switch', { name: 'Essential' })
+    const panel = page.getByRole('dialog', { name: 'Cookie settings' })
+    await expect(panel).toBeVisible()
+    const essential = panel.getByRole('switch', { name: 'Essential' })
     await expect(essential).toBeVisible()
     await expect(essential).toBeChecked()
     await expect(essential).toBeDisabled()
@@ -47,7 +49,7 @@ test.describe('TC-UMES-014: Cookie notice pill and settings panel', () => {
     await openLogin(page)
 
     await page.getByRole('region', { name: 'Cookie settings' }).getByRole('button', { name: 'Cookie settings' }).click()
-    await page.getByRole('dialog').getByRole('link', { name: 'Privacy' }).click()
+    await page.getByRole('dialog', { name: 'Cookie settings' }).getByRole('link', { name: 'Privacy' }).click()
 
     await expect(page).toHaveURL(/\/privacy$/)
   })

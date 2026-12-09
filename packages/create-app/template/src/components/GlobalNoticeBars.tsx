@@ -125,8 +125,8 @@ export function GlobalNoticeBars({ demoModeEnabled }: { demoModeEnabled: boolean
                 </TooltipTrigger>
                 <TooltipContent className="z-banner!">{t('notices.cookies.settings', 'Cookie settings')}</TooltipContent>
               </Tooltip>
-              <PopoverContent side="top" align="center" sideOffset={12} collisionPadding={16} className="z-banner! w-80">
-                <p className="px-4 pt-4 text-base text-foreground">{t('notices.cookies.settings', 'Cookie settings')}</p>
+              <PopoverContent side="top" align="center" sideOffset={12} collisionPadding={16} aria-labelledby="cookie-notice-settings-title" className="z-banner! w-80">
+                <p id="cookie-notice-settings-title" className="px-4 pt-4 text-base text-foreground">{t('notices.cookies.settings', 'Cookie settings')}</p>
                 <div className="flex items-center justify-between gap-4 px-4 pb-4 pt-3">
                   <div className="space-y-0.5">
                     <p id="cookie-notice-essential" className="text-sm text-foreground">{t('notices.cookies.essential', 'Essential')}</p>

@@ -69,6 +69,7 @@ describe('GlobalNoticeBars cookie notice', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cookie settings' }))
 
+    expect(screen.getByRole('dialog', { name: 'Cookie settings' })).toBeInTheDocument()
     const essential = screen.getByRole('switch', { name: 'Essential' })
     expect(essential).toBeChecked()
     expect(essential).toBeDisabled()
