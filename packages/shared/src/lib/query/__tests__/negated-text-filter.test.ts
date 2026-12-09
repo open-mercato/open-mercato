@@ -2,9 +2,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql, type RawBuilder } from 'kysely'
 import { BasicQueryEngine } from '../engine'
 import { normalizeFilters } from '../join-utils'
-import { buildNotIlikePredicate, prepareNotIlikeFilters } from '../not-ilike'
+import { buildNotIlikePredicate, prepareNotIlikeFilters, type NegatedTextContext } from '../not-ilike'
 import { resolveSearchConfig } from '../../search/config'
 import { hashToken, tokenizeStrictQuery } from '../../search/tokenize'
+import { hashSearchTokenCandidates, type SearchTokenKeyMaterial } from '../../search/tokenKey'
 
 const database = new Kysely<Record<string, Record<string, unknown>>>({ dialect: {
   createAdapter: () => new PostgresAdapter(), createDriver: () => new DummyDriver(),
@@ -190,4 +191,159 @@ test('single-org encrypted negation uses uncorrelated entity_id IN subquery with
   expect(compiled.sql).toContain('select entity_id from search_tokens')
   expect(compiled.sql).toContain('group by entity_id')
   expect(compiled.sql).not.toContain("|| '|'")
+})
+
+describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
+  const keyV1: SearchTokenKeyMaterial = {
+    key: Buffer.alloc(32, 0x11),
+    keyVersion: 1,
+    scope: 'tenant',
+  }
+  const keyV2: SearchTokenKeyMaterial = {
+    key: Buffer.alloc(32, 0x22),
+    keyVersion: 2,
+    scope: 'tenant',
+  }
+  const entityTypeIds = new Map([['customers:customer_entity', 7]])
+  const fieldIds = new Map([['display_name', 12], ['cf:notes', 19]])
+
+  async function compileCompact(
+    pattern: string,
+    overrides: Partial<NegatedTextContext> = {},
+    fieldName = 'display_name',
+  ) {
+    const filters = normalizeFilters({ [fieldName]: { $not: { $ilike: pattern } } })
+    await prepareNotIlikeFilters(filters, async (field) => ({
+      field,
+      entity: 'customers:customer_entity',
+      recordIdColumn: 'base.id',
+      recordIdIsUuid: true,
+      organizationIdColumn: 'base.organization_id',
+      tenantId: 'tenant-1',
+      organizationScope: { ids: ['org-1'], includeNull: false },
+      searchEnabled: true,
+      searchConfig: config,
+      encryptedFields: ['displayName'],
+      storageMode: 'compact_v2',
+      entityTypeIds,
+      fieldIds,
+      readKeys: [keyV1],
+      ...overrides,
+    }))
+    return engine.applyColumnOp(base(), `base.${fieldName.replace(/^cf:/, '')}`, 'not_ilike', filters[0].value).compile()
+  }
+
+  test('single-org UUID fast path omits ::text cast, composite key, and GROUP BY for single word', async () => {
+    const compiled = await compileCompact('%Daniel%')
+    expect(compiled.sql).toContain('"base"."id" is not null')
+    expect(compiled.sql).toMatch(/and not \("base"\."id" in \(\s*select entity_id from search_tokens/)
+    expect(compiled.sql).toContain('entity_id is not null')
+    expect(compiled.sql).toContain('token_hash = any(')
+    expect(compiled.sql).toContain('::bigint[]')
+    expect(compiled.sql).not.toContain('"base"."id"::text')
+    expect(compiled.sql).not.toContain("|| '|'")
+    expect(compiled.sql).not.toContain('group by')
+    expect(compiled.parameters).toEqual(expect.arrayContaining([7, 12, 'tenant-1', 'org-1']))
+  })
+
+  test('single-org non-UUID path uses regex-guarded UUID cast in EXISTS and casts recordId/entity_id to text in NOT IN', async () => {
+    const compiled = await compileCompact('%Daniel%', { recordIdIsUuid: false })
+    expect(compiled.sql).toMatch(
+      /entity_id = \(case when "base"\."id"::text ~ \$\d+ then "base"\."id"::text::uuid else null::uuid end\)/,
+    )
+    expect(compiled.sql).not.toContain('entity_id::text = "base"."id"::text')
+    expect(compiled.parameters).toContain('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+    expect(compiled.sql).toMatch(/and not \(lower\("base"\."id"::text\) in \(\s*select entity_id::text from search_tokens/)
+    expect(compiled.sql).not.toContain("|| '|'")
+  })
+
+  test('multi-org and null-org scope uses composite key and GROUP BY entity_id, organization_id', async () => {
+    const compiled = await compileCompact('%Daniel Harris%', {
+      organizationScope: { ids: ['org-1', 'org-2'], includeNull: true },
+    })
+    expect(compiled.sql).toMatch(/and not \(\(lower\("base"\."id"::text\) \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(\s*select entity_id::text \|\| '\|' \|\| coalesce\(organization_id::text, ''\) from search_tokens/)
+    expect(compiled.sql).toContain('group by entity_id, organization_id')
+    expect(compiled.sql).toContain('having count(distinct token_hash) >=')
+    expect(compiled.parameters).toEqual(expect.arrayContaining([2, 'org-1', 'org-2']))
+  })
+
+  test('organizationIdColumn: null restricts to organization_id is null without composite key', async () => {
+    const compiled = await compileCompact('%Daniel%', {
+      organizationIdColumn: null,
+      organizationScope: null,
+    })
+    expect(compiled.sql).toContain('and organization_id is null')
+    expect(compiled.sql).toMatch(/and not \("base"\."id" in \(\s*select entity_id from search_tokens/)
+    expect(compiled.sql).not.toContain("|| '|'")
+  })
+
+  test('multi-word multi-key rotation emits CASE word-slot HAVING predicate', async () => {
+    const compiled = await compileCompact('%Daniel Harris%', {
+      readKeys: [keyV1, keyV2],
+    })
+    expect(compiled.sql).toContain('group by entity_id')
+    expect(compiled.sql).toContain('count(distinct (case when token_hash = any(')
+    expect(compiled.sql).toContain('then $')
+    const { allHashes, hashesByWord } = hashSearchTokenCandidates(['daniel', 'harris'], [keyV1, keyV2])
+    expect(allHashes).toHaveLength(4)
+    expect(hashesByWord).toHaveLength(2)
+    expect(compiled.parameters).toContainEqual(allHashes)
+  })
+
+  test('aggregate search_text field omits field = predicate in compact_v2', async () => {
+    const compiled = await compileCompact('%Daniel%', { field: 'search_text', encryptedFields: ['search_text'] }, 'search_text')
+    expect(compiled.sql).toContain('entity_type = $')
+    expect(compiled.sql).not.toContain('and field =')
+  })
+
+  test.each([
+    ['missing entityTypeId', { entityTypeIds: new Map<string, number>() }],
+    ['missing fieldId', { fieldIds: new Map<string, number>() }],
+    ['missing readKeys', { readKeys: [] }],
+  ])('fails closed to false when %s', async (_label, overrides) => {
+    const compiled = await compileCompact('%Daniel%', overrides)
+    expect(compiled.sql).toMatch(/where false\b/)
+  })
+
+  test('isLongTextField preserves whole-word tokens without prefix pruning', async () => {
+    const partialCfg = { ...resolveSearchConfig(), minTokenLength: 3, enablePartials: true }
+    const longCompiled = await compileCompact('%anna annabelle%', {
+      searchConfig: partialCfg,
+      isLongTextField: true,
+    }, 'cf:notes')
+    const shortCompiled = await compileCompact('%anna annabelle%', {
+      searchConfig: partialCfg,
+      isLongTextField: false,
+    }, 'cf:notes')
+    const bothHashes = hashSearchTokenCandidates(['anna', 'annabelle'], [keyV1]).allHashes
+    const prunedHashes = hashSearchTokenCandidates(['annabelle'], [keyV1]).allHashes
+    expect(longCompiled.parameters).toContainEqual(bothHashes)
+    expect(longCompiled.sql).toContain('having count(distinct token_hash) >=')
+    expect(shortCompiled.parameters).toContainEqual(prunedHashes)
+    expect(shortCompiled.sql).not.toContain('having count(distinct token_hash) >=')
+  })
+
+  test('#11995: 2-domain dual-read keys emit CASE word-slot HAVING predicate for multi-word not_ilike', async () => {
+    const plainKey: SearchTokenKeyMaterial = {
+      key: Buffer.alloc(32, 0x31),
+      keyVersion: 7,
+      scope: 'tenant',
+      domain: 'plaintext',
+    }
+    const encKey: SearchTokenKeyMaterial = {
+      key: Buffer.alloc(32, 0x32),
+      keyVersion: 7,
+      scope: 'tenant',
+      domain: 'encrypted',
+    }
+    const compiled = await compileCompact('%Daniel Harris%', {
+      readKeys: [plainKey, encKey],
+    })
+    expect(compiled.sql).toContain('group by entity_id')
+    expect(compiled.sql).toContain('count(distinct (case when token_hash = any(')
+    const { allHashes, hashesByWord } = hashSearchTokenCandidates(['daniel', 'harris'], [plainKey, encKey])
+    expect(allHashes).toHaveLength(4)
+    expect(hashesByWord).toHaveLength(2)
+    expect(compiled.parameters).toContainEqual(allHashes)
+  })
 })
