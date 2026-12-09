@@ -443,6 +443,18 @@ describe('isAuthContextValid', () => {
     })).resolves.toBeNull()
   })
 
+  it('uses the canonical email once a normalized sign-in address is readable again', async () => {
+    const email = 'Current@example.test'
+    mockFindOneByEntity({
+      session: validSession,
+      user: { id: userId, tenantId, organizationId, email },
+    })
+
+    await expect(resolveCanonicalStaffAuthContext(em, {
+      sub: userId, sid: sessionId, tenantId, orgId: organizationId, email: email.toLowerCase(), roles: [],
+    })).resolves.toMatchObject({ sub: userId, email })
+  })
+
   describe('a credential minted while the tenant key was unavailable', () => {
     const email = 'current@example.test'
     const storedEmail = encryptWithAesGcm(email, generateDek()).value
@@ -458,14 +470,14 @@ describe('isAuthContextValid', () => {
       }
     }
 
-    it('stays valid while the key is still missing', async () => {
+    it('stays valid while withholding the unreadable email', async () => {
       mockFindOneByEntity({
         session: validSession,
         user: { id: userId, tenantId, organizationId, email: storedEmail, emailHash: computeEmailHash(email) },
       })
       const { em: probeEm, selectFrom } = emWithStoredEmail(storedEmail)
 
-      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email: storedEmail })
+      await expect(resolveCanonicalStaffAuthContext(probeEm, auth)).resolves.toMatchObject({ sub: userId, email: undefined })
       expect(selectFrom).not.toHaveBeenCalled()
     })
 
