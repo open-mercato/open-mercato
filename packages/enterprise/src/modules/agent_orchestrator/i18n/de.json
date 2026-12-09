@@ -1621,6 +1621,7 @@
   "agent_orchestrator.settings.webSearch.saving": "Wird gespeichert…",
   "agent_orchestrator.settings.webSearch.secretSaved": "Gespeichert - zum Ersetzen eingeben",
   "agent_orchestrator.settings.webSearch.secretsPlaintext": "Mandantendatenverschlüsselung ist in diesem Deployment nicht verfügbar, daher werden Adapter-API-Schlüssel unverschlüsselt gespeichert. Aktiviere sie, bevor du einen Produktionsschlüssel speicherst.",
+  "agent_orchestrator.settings.webSearch.secretsRefusedWithoutKey": "Derzeit ist kein Mandanten-Verschlüsselungsschlüssel verfügbar. Ein Adapter-API-Schlüssel wird beim Speichern verschlüsselt, wenn ein Schlüssel erstellt werden kann, andernfalls wird das Speichern abgelehnt; er wird nie unverschlüsselt gespeichert. Einstellungen ohne API-Schlüssel können weiterhin gespeichert werden.",
   "agent_orchestrator.settings.webSearch.settleMode": "Abschlussmodus",
   "agent_orchestrator.settings.webSearch.showConfig": "Konfigurieren",
   "agent_orchestrator.settings.webSearch.softDeadlineHint": "Nicht mehr auf Nachzügler warten, sobald Ergebnisse vorliegen.",

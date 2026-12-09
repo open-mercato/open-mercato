@@ -151,6 +151,7 @@ function mockDevServerEnvironment() {
     generateCacheProviders: jest.fn().mockResolvedValue(undefined),
     generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
     generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1030,11 +1031,13 @@ function initDatabaseQuery(rows: Array<Record<string, string>>) {
 
 describe('init command failure output', () => {
   const originalDatabaseUrl = process.env.DATABASE_URL
+  const originalFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
 
   beforeEach(() => {
     jest.restoreAllMocks()
     jest.resetModules()
     process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'init-test-fallback-key'
   })
 
   afterEach(() => {
@@ -1049,6 +1052,8 @@ describe('init command failure output', () => {
 
   afterAll(() => {
     process.env.DATABASE_URL = originalDatabaseUrl
+    if (originalFallbackKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = originalFallbackKey
   })
 
   it('shows a targeted message when init cannot reach postgres', async () => {
@@ -1078,6 +1083,7 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1128,6 +1134,7 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1186,6 +1193,7 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1295,6 +1303,7 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1378,6 +1387,7 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1889,6 +1899,7 @@ describe('init on an already initialized database', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2034,6 +2045,7 @@ describe('init on a database that does not exist yet (#8974)', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2265,6 +2277,7 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders,
       generateKmsDrivers,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2311,6 +2324,7 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateKmsDrivers: jest.fn().mockResolvedValue(unchangedResult),
       generateQueueProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateBackupStorageProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2366,6 +2380,7 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders,
       generateKmsDrivers,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2407,6 +2422,7 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders: generate,
       generateKmsDrivers: generate,
       generateQueueProviders: generate,
+      generateBackupStorageProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2516,6 +2532,7 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2566,6 +2583,7 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2940,6 +2958,7 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3098,6 +3117,7 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3256,6 +3276,37 @@ describe('server start managed process exits', () => {
     else process.env.OM_EVENTS_EXTERNAL_WORKER = originalExternalWorker
   })
 
+  it('preserves a database adapter installed by app bootstrap for CLI dispatch and scheduler probes', async () => {
+    const { registerDatabaseRuntimeAdapter } = await import('@open-mercato/shared/lib/db/runtime')
+    const mercato = await import('../mercato')
+    const runtimeKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const previous = Object.getOwnPropertyDescriptor(globalThis, runtimeKey)
+    Reflect.deleteProperty(globalThis, runtimeKey)
+    try {
+      mercato.registerCliModules([eventsWorkerFixture as Module])
+      registerDatabaseRuntimeAdapter({
+        id: 'custom', version: '1', configurationKey: 'test',
+        configurePool: () => ({ ready: async () => undefined, dispose: () => undefined }),
+        run: (_context, callback) => callback(),
+      })
+      expect(mercato.getServerStartDiscovery()).toBe('full')
+    } finally {
+      if (previous) Object.defineProperty(globalThis, runtimeKey, previous)
+      else Reflect.deleteProperty(globalThis, runtimeKey)
+    }
+  })
+
+  it('projects only supervisor metadata after CLI registration and respects custom server modules', async () => {
+    const mercato = await import('../mercato')
+    mercato.registerCliModules([eventsWorkerFixture as Module, schedulerCliFixture as Module])
+    expect(mercato.getServerStartDiscovery()).toEqual({
+      workers: [{ id: 'events.test-worker', moduleId: 'events', queue: 'events', concurrency: 1 }],
+      schedulerStartStatus: 'ok',
+    })
+    mercato.registerCliModules([{ id: 'server' } as Module])
+    expect(mercato.getServerStartDiscovery()).toBe('full')
+  })
+
   it('skips scheduler auto-start when the module is not enabled', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -3299,6 +3350,7 @@ describe('server start managed process exits', () => {
       pathIncludes(call[1]?.[0] ?? '', 'next/dist/bin/next') && call[1]?.includes('start'),
     )
     expect(nextSpawn?.[2]?.env.NODE_ENV).toBe('production')
+    expect(nextSpawn?.[1]?.slice(1)).toEqual(['start', '--keepAliveTimeout', '65000'])
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
@@ -3389,6 +3441,7 @@ describe('server start managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3511,12 +3564,13 @@ describe('server start managed process exits', () => {
     )
 
     const mercato = await import('../mercato')
-    mercato.registerCliModules([eventsWorkerFixture as Module])
-
-    const exitCode = await mercato.run(['node', 'mercato', 'server', 'start'])
+    const workers = [{ id: 'events.test-worker', moduleId: 'events', queue: 'events', concurrency: 1 }]
+    const exitCode = await mercato.run(['node', 'mercato', 'server', 'start'], {
+      workers, schedulerStartStatus: 'missing-module',
+    })
 
     expect(exitCode).toBe(0)
-    expect(startLazyWorkerSupervisor).toHaveBeenCalledTimes(1)
+    expect(startLazyWorkerSupervisor).toHaveBeenCalledWith(expect.objectContaining({ workers }))
     expect(supervisorClose).toHaveBeenCalled()
 
     const { spawn } = await import('child_process')

@@ -1,6 +1,7 @@
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionErrorCode } from '../aes'
 import { decryptCustomEntityDocument, encryptCustomEntityDocument, type CustomEntityDocumentField } from '../customEntityDoc'
 import type { TenantDataEncryptionService } from '../tenantDataEncryptionService'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 const tenantId = 'tenant-document-test'
 const key = Buffer.alloc(32, 17).toString('base64')
@@ -25,7 +26,7 @@ function buildService(options: { enabled?: boolean; missingKey?: boolean; cannot
       return current
     }),
   }
-  return { service: mock as unknown as TenantDataEncryptionService, mock }
+  return { service: withRequireWriteDek(mock) as unknown as TenantDataEncryptionService, mock }
 }
 
 describe('custom entity document encryption', () => {
@@ -83,13 +84,48 @@ describe('custom entity document encryption', () => {
     await expect(encryptCustomEntityDocument({ code: ciphertext }, fields, tenantId, service)).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.WRONG_KEY })
   })
 
-  test.each([
-    ['missing tenant', null, {}],
-    ['disabled service', tenantId, { enabled: false }],
-    ['unavailable key', tenantId, { missingKey: true, cannotCreate: true }],
-  ] as const)('fails closed for protected values with %s', async (_label, scope, options) => {
-    const { service } = buildService(options)
-    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, scope, service)).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.KMS_UNAVAILABLE })
+  test('fails closed for protected values without a tenant', async () => {
+    const { service } = buildService()
+    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, null, service)).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.KMS_UNAVAILABLE })
+  })
+
+  test('rejects with 503 when no key is available and the service is unhealthy', async () => {
+    const { service } = buildService({ enabled: false, missingKey: true })
+    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, service)).rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  test('rejects with 503 when no key can be read or created', async () => {
+    const { service } = buildService({ missingKey: true, cannotCreate: true })
+    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, service)).rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
+  })
+
+  test('seals with a cached key while the service is unhealthy', async () => {
+    const { service } = buildService({ enabled: false })
+    const sealed = await encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, service)
+    expect(decryptWithAesGcm(String(sealed.code), key)).toBe('private')
+  })
+
+  test('stores the document as is under the plaintext policy when no key is available', async () => {
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      const { service } = buildService({ enabled: false, missingKey: true })
+      await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, service)).resolves.toEqual({ code: 'private' })
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
+  })
+
+  test('answers 503 ENCRYPTION_UNAVAILABLE without an encryption service, and stores plaintext under the plaintext policy', async () => {
+    await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, null)).rejects.toMatchObject({
+      status: 503,
+      body: { code: 'ENCRYPTION_UNAVAILABLE' },
+    })
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    try {
+      await expect(encryptCustomEntityDocument({ code: 'private' }, fields, tenantId, null)).resolves.toEqual({ code: 'private' })
+    } finally {
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    }
   })
 
   test('does not require a key for unprotected fields or encryption-off mode', async () => {

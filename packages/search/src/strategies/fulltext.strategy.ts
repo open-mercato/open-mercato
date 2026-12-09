@@ -132,6 +132,17 @@ export class FullTextSearchStrategy implements SearchStrategy {
     return this.driver.clearIndex(tenantId)
   }
 
+  canClearOrganization(): boolean {
+    return typeof this.driver.clearOrganization === 'function'
+  }
+
+  async clearOrganization(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void> {
+    if (!this.driver.clearOrganization) {
+      throw new Error('[internal] Fulltext driver does not support organization-scoped clearing')
+    }
+    await this.driver.clearOrganization(tenantId, organizationId, entityId)
+  }
+
   async recreateIndex(tenantId: string): Promise<void> {
     if (!this.driver.recreateIndex) {
       return
