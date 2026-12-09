@@ -1,8 +1,26 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { PostgresQueryCompiler, type CompiledQuery } from 'kysely'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '../engine'
+import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
+import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import { invalidateEncryptionPolicyMemos } from '../../encryption/policyMemo'
 
-function makeFakeKyselyDb(opts: { isTransaction: boolean; rows: Record<string, unknown>[] }) {
+jest.mock('../../logger', () => {
+  const warn = jest.fn()
+  const debug = jest.fn()
+  const error = jest.fn()
+  const child = jest.fn(() => ({ warn, debug, error }))
+  return { createLogger: jest.fn(() => ({ child })), __warn: warn, __debug: debug, __error: error }
+})
+
+const loggerModule = jest.requireMock('../../logger') as { __warn: jest.Mock; __debug: jest.Mock; __error: jest.Mock }
+
+function makeFakeKyselyDb(opts: {
+  isTransaction: boolean
+  rows: Record<string, unknown>[]
+  onExecuteQuery?: (compiled: CompiledQuery) => { rows: unknown[] }
+}) {
   const makeSelectChain = (table: string): any => {
     const chain: any = {
       select: () => chain,
@@ -25,9 +43,20 @@ function makeFakeKyselyDb(opts: { isTransaction: boolean; rows: Record<string, u
     }
     return chain
   }
+  const compiler = new PostgresQueryCompiler()
+  const queryExecutor = {
+    transformQuery: (node: unknown) => node,
+    compileQuery: (node: any) => compiler.compileQuery(node),
+    executeQuery: async (compiled: CompiledQuery) => (opts.onExecuteQuery ? opts.onExecuteQuery(compiled) : { rows: [] }),
+    withPlugins: function () { return this },
+    withoutPlugins: function () { return this },
+    withPlugin: function () { return this },
+    withConnectionProvider: function () { return this },
+  }
   const db: any = {
     isTransaction: opts.isTransaction,
     selectFrom: (table: any) => makeSelectChain(table),
+    getExecutor: () => queryExecutor,
   }
   return db
 }
@@ -40,6 +69,11 @@ describe('BasicQueryEngine transactional executor forwarding & cache isolation (
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
     process.env.OM_SEARCH_ENABLED = 'false'
     clearEncryptedLikeFieldsCache()
+    resetCiphertextLikeWarnCache()
+    invalidateEncryptionPolicyMemos()
+    loggerModule.__warn.mockClear()
+    loggerModule.__debug.mockClear()
+    loggerModule.__error.mockClear()
   })
 
   afterEach(() => {
@@ -48,6 +82,8 @@ describe('BasicQueryEngine transactional executor forwarding & cache isolation (
     if (originalSearchToggle === undefined) delete process.env.OM_SEARCH_ENABLED
     else process.env.OM_SEARCH_ENABLED = originalSearchToggle
     clearEncryptedLikeFieldsCache()
+    resetCiphertextLikeWarnCache()
+    invalidateEncryptionPolicyMemos()
   })
 
   it('forwards { em, trx } to EncryptionResolver calls and never calls em.getKysely when trx is bound', async () => {
@@ -168,5 +204,100 @@ describe('BasicQueryEngine transactional executor forwarding & cache isolation (
     expect(afterSet?.has('committed_field')).toBe(true)
     expect(afterSet?.has('trx_only_field')).toBe(false)
     expect(nonTrxRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves equality ciphertext diagnostics with a real TenantDataEncryptionService inside a Kysely transaction', async () => {
+    const tenantId = '55555555-5555-4555-8555-555555555555'
+    const organizationId = '66666666-6666-4666-8666-666666666666'
+    const executedSql: string[] = []
+    const trx = makeFakeKyselyDb({
+      isTransaction: true,
+      rows: [],
+      onExecuteQuery: (compiled) => {
+        executedSql.push(compiled.sql)
+        return {
+          rows: [
+            {
+              entity_id: 'example:todo',
+              tenant_id: tenantId,
+              organization_id: null,
+              fields_json: [{ field: 'secret_code' }],
+            },
+          ],
+        }
+      },
+    })
+    const emExecute = jest.fn(async () => {
+      throw new Error('em.execute must not be called when BasicQueryEngine runs on trx')
+    })
+    const getKysely = jest.fn(() => {
+      throw new Error('em.getKysely must not be called when getDbFn returns trx')
+    })
+    const em = {
+      execute: emExecute,
+      getKysely,
+      getMetadata: () => ({ getAll: () => ({}) }),
+    } as unknown as EntityManager
+
+    const realService = new TenantDataEncryptionService(em, {
+      kms: { isHealthy: () => false, getTenantDek: jest.fn(), createTenantDek: jest.fn() },
+    })
+    const batchSpy = jest.spyOn(realService, 'getEncryptedFieldNamesBatch')
+
+    const engine = new BasicQueryEngine(em, () => trx, () => realService)
+    await engine.query('example:todo', {
+      tenantId,
+      organizationId,
+      filters: { secret_code: { $eq: 'plain-secret' } },
+      fields: ['id', 'secret_code'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    expect(batchSpy).toHaveBeenCalledWith(
+      ['example:todo'],
+      tenantId,
+      null,
+      expect.objectContaining({ ignoreRuntimeHealth: true, em, trx }),
+    )
+    expect(executedSql.some((sqlText) => sqlText.includes('encryption_maps'))).toBe(true)
+    expect(emExecute).not.toHaveBeenCalled()
+    expect(getKysely).not.toHaveBeenCalled()
+    expect(loggerModule.__warn).toHaveBeenCalledWith(
+      'Equality filter compares against an encrypted column',
+      expect.objectContaining({
+        entity: 'example:todo',
+        field: 'secret_code',
+        reason: 'equality-on-ciphertext',
+      }),
+    )
+  })
+
+  it('handles no-executor EntityManager cleanly while surfacing errors from a failing configured executor resolver', () => {
+    const stubService = { isEnabled: () => true }
+
+    // Supported no-executor case: neither getDbFn nor em.getKysely is present.
+    const noExecutorEm = { getMetadata: () => ({ getAll: () => ({}) }) } as unknown as EntityManager
+    const noExecutorEngine = new BasicQueryEngine(noExecutorEm, undefined, () => stubService)
+    expect((noExecutorEngine as any).getEncryptionService()).toBe(stubService)
+
+    // Failing configured getDbFn must surface its error rather than silently returning non-transactional.
+    const failingGetDbFn = new BasicQueryEngine(
+      noExecutorEm,
+      () => {
+        throw new Error('configured getDbFn exploded')
+      },
+      () => stubService,
+    )
+    expect(() => (failingGetDbFn as any).getEncryptionService()).toThrow('configured getDbFn exploded')
+
+    // Failing em.getKysely must also surface its error.
+    const failingEm = {
+      getKysely: () => {
+        throw new Error('em.getKysely exploded')
+      },
+      getMetadata: () => ({ getAll: () => ({}) }),
+    } as unknown as EntityManager
+    const failingEmEngine = new BasicQueryEngine(failingEm, undefined, () => stubService)
+    expect(() => (failingEmEngine as any).getEncryptionService()).toThrow('em.getKysely exploded')
   })
 })

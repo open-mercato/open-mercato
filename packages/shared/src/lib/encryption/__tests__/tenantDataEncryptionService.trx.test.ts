@@ -106,7 +106,7 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
     expect(fields).toEqual(['secret'])
     expect(emExecute).not.toHaveBeenCalled()
     expect(executed).toHaveLength(1)
-    expect(executed[0].sql).toContain('"encryption_maps"')
+    expect(executed[0].sql).toContain('from encryption_maps')
 
     const encrypted = await service.encryptEntityPayload(
       entityId,
@@ -150,8 +150,9 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
     expect(emExecute).not.toHaveBeenCalled()
   })
 
-  it('skips getEncryptedFieldNamesBatch inside a Kysely transaction and routes non-transactional Kysely executor without em.execute', async () => {
-    const entityId = 'test:trx_batch'
+  it('resolves getEncryptedFieldNamesBatch through trx inside a Kysely transaction (and non-transactional Kysely) without em.execute, while preserving ORM-trx skip when trx is omitted', async () => {
+    const entityA = 'test:trx_batch_a'
+    const entityB = 'test:trx_batch_b'
     const emExecute = jest.fn(async () => {
       throw new Error('em.execute must not be called when trx is supplied')
     })
@@ -160,22 +161,40 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
     const { db: trx, executed: trxExecuted } = makeMockKyselyExecutor({
       isTransaction: true,
       getRows: () => [
-        { entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+        { entity_id: entityA, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret_a' }] },
+        { entity_id: entityB, tenant_id: tenantId, organization_id: organizationId, fields_json: [{ field: 'secret_b' }] },
       ],
     })
-    const inTrxResult = await service.getEncryptedFieldNamesBatch([entityId], tenantId, null, { trx })
-    expect(inTrxResult.size).toBe(0)
-    expect(trxExecuted).toHaveLength(0)
+    const inTrxResult = await service.getEncryptedFieldNamesBatch([entityA, entityB], tenantId, null, { trx })
+    expect(inTrxResult.get(entityA)).toEqual(['secret_a'])
+    expect(inTrxResult.get(entityB)).toEqual(['secret_b'])
+    expect(trxExecuted).toHaveLength(1)
     expect(emExecute).not.toHaveBeenCalled()
 
+    // Reusing the same trx hits its transaction-keyed WeakMap memo with no extra query.
+    const repeatResult = await service.getEncryptedFieldNamesBatch([entityA, entityB], tenantId, null, { trx })
+    expect(repeatResult.get(entityA)).toEqual(['secret_a'])
+    expect(repeatResult.get(entityB)).toEqual(['secret_b'])
+    expect(trxExecuted).toHaveLength(1)
+
+    // Without trx, an active ORM EntityManager transaction still skips diagnostic batch reads.
+    const ormTrxEm = {
+      execute: emExecute,
+      isInTransaction: () => true,
+    } as unknown as EntityManager
+    const ormTrxResult = await service.getEncryptedFieldNamesBatch([entityA], tenantId, null, { em: ormTrxEm })
+    expect(ormTrxResult.size).toBe(0)
+    expect(emExecute).not.toHaveBeenCalled()
+
+    // Non-transactional Kysely executor also routes through Kysely without calling em.execute.
     const { db: plainDb, executed: plainExecuted } = makeMockKyselyExecutor({
       isTransaction: false,
       getRows: () => [
-        { entity_id: entityId, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret' }] },
+        { entity_id: entityA, tenant_id: tenantId, organization_id: null, fields_json: [{ field: 'secret_a' }] },
       ],
     })
-    const plainResult = await service.getEncryptedFieldNamesBatch([entityId], tenantId, null, { trx: plainDb })
-    expect(plainResult.get(entityId)).toEqual(['secret'])
+    const plainResult = await service.getEncryptedFieldNamesBatch([entityA], tenantId, null, { trx: plainDb })
+    expect(plainResult.get(entityA)).toEqual(['secret_a'])
     expect(plainExecuted).toHaveLength(1)
     expect(emExecute).not.toHaveBeenCalled()
   })

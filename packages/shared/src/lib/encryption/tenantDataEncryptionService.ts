@@ -1,7 +1,7 @@
 import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql } from 'kysely'
+import { sql } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   TenantDataEncryptionError,
@@ -29,7 +29,6 @@ import { tryGetModules } from '../modules/registry'
 import { reportTelemetryError } from '../telemetry/runtime'
 import {
   invalidateEncryptionPolicyMemos,
-  isKyselyTransaction,
   resolveMemoizedEncryptionPolicy,
   resolveMemoizedEncryptionScopeRows,
   type EncryptionMapRows,
@@ -69,21 +68,6 @@ type SqlConnection = {
   execute(sql: string, params?: readonly unknown[]): Promise<unknown>
 }
 
-interface EncryptionMapsTable {
-  id: string
-  entity_id: string
-  tenant_id: string | null
-  organization_id: string | null
-  fields_json: unknown
-  is_active: boolean
-  deleted_at: Date | null
-  created_at: Date
-}
-
-interface EncryptionMapsDatabase {
-  encryption_maps: EncryptionMapsTable
-}
-
 async function queryEncryptionMapsWithKysely(
   trx: KyselyPolicyExecutor,
   params: {
@@ -94,30 +78,27 @@ async function queryEncryptionMapsWithKysely(
     limit?: number
   },
 ): Promise<EncryptionMapRows> {
-  const db = trx as unknown as Kysely<EncryptionMapsDatabase>
-  let query = db
-    .selectFrom('encryption_maps')
-    .select(['entity_id', 'tenant_id', 'organization_id', 'fields_json'])
-    .where('is_active', '=', true)
-    .where('deleted_at', 'is', null)
-  if (params.entityId !== undefined) {
-    query = query.where('entity_id', '=', params.entityId)
-  } else if (params.entityIds !== undefined) {
-    query = query.where('entity_id', 'in', [...params.entityIds])
-  }
-  if (params.organizationId == null) {
-    query = query.where(sql<boolean>`(tenant_id is not distinct from ${params.tenantId} or (tenant_id is null and organization_id is null))`)
-  } else {
-    query = query.where(sql<boolean>`((tenant_id is not distinct from ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`)
-  }
-  query = query
-    .orderBy('organization_id', 'asc')
-    .orderBy('created_at', 'asc')
-    .orderBy('id', 'asc')
-  if (params.limit !== undefined) {
-    query = query.limit(params.limit)
-  }
-  return toMapRows(await query.execute())
+  if (params.entityIds !== undefined && params.entityIds.length === 0) return []
+  const entityClause = params.entityId !== undefined
+    ? sql`and entity_id = ${params.entityId}`
+    : params.entityIds !== undefined
+      ? sql`and entity_id in (${sql.join(params.entityIds.map((id) => sql`${id}`))})`
+      : sql``
+  const scopeClause = params.organizationId == null
+    ? sql`(tenant_id is not distinct from ${params.tenantId} or (tenant_id is null and organization_id is null))`
+    : sql`((tenant_id is not distinct from ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`
+  const limitClause = params.limit !== undefined ? sql`limit ${params.limit}` : sql``
+  const result = await sql<Record<string, unknown>>`
+    select entity_id, tenant_id, organization_id, fields_json
+    from encryption_maps
+    where is_active = true
+      and deleted_at is null
+      ${entityClause}
+      and ${scopeClause}
+    order by organization_id asc, created_at asc, id asc
+    ${limitClause}
+  `.execute(trx)
+  return toMapRows(result.rows)
 }
 
 // Mirror the Vault KMS default DEK TTL so a rotated/revoked tenant key is picked
@@ -1527,7 +1508,7 @@ export class TenantDataEncryptionService {
     if (options?.ignoreRuntimeHealth ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) return new Map()
     const lookupEm = options?.em ?? this.em
     const trx = options?.trx
-    if (isKyselyTransaction(trx) || lookupEm.isInTransaction?.()) return new Map()
+    if (!trx && lookupEm.isInTransaction?.()) return new Map()
     const distinctIds = [...new Set(entityIds)]
     if (!distinctIds.length) return new Map()
     const connection = trx ? null : getSqlExecutor(lookupEm)

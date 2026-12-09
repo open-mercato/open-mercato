@@ -1,16 +1,23 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely, Transaction } from 'kysely'
+import type { QueryExecutorProvider } from 'kysely'
 import { getRequestScopeSlot } from '../di/request-scope'
 import { parseNumberWithDefault } from '../number'
 import type { EncryptedFieldRule, EncryptionMapRecord } from './tenantDataEncryptionService'
 
-export type KyselyPolicyExecutor = Kysely<any> | Transaction<any>
+export type KyselyPolicyExecutor = QueryExecutorProvider & {
+  readonly isTransaction?: boolean
+}
 
-export function isKyselyTransaction(executor: unknown): executor is Transaction<any> {
+export type KyselyPolicyTransaction = KyselyPolicyExecutor & {
+  readonly isTransaction: true
+}
+
+export function isKyselyTransaction(executor: unknown): executor is KyselyPolicyTransaction {
   return Boolean(
     executor
     && typeof executor === 'object'
-    && (executor as { isTransaction?: boolean }).isTransaction === true,
+    && typeof (executor as Partial<QueryExecutorProvider>).getExecutor === 'function'
+    && (executor as { isTransaction?: unknown }).isTransaction === true,
   )
 }
 

@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type Transaction, sql } from 'kysely'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import type { KyselyPolicyExecutor } from '@open-mercato/shared/lib/encryption/policyMemo'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -82,10 +83,14 @@ export function resolveSearchTokenIndexGates(entityType: string): SearchTokenInd
 
 const SEARCH_TOKEN_GATE_SAVEPOINT = 'om_search_token_gate'
 
+type DecryptEntityPayloadOptions = Parameters<TenantDataEncryptionService['decryptEntityPayload']>[4]
+type GetEncryptedFieldNamesOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNames']>[3]
+type GetEncryptedFieldNamesBatchOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNamesBatch']>[3]
+
 function wrapEncryptionServiceWithEm(
   service: TenantDataEncryptionService,
   em: EntityManager,
-  executor?: Kysely<any> | Transaction<any>,
+  executor?: KyselyPolicyExecutor,
 ): TenantDataEncryptionService {
   return new Proxy(service, {
     get(target, prop, receiver) {
@@ -95,17 +100,17 @@ function wrapEncryptionServiceWithEm(
           payload: Record<string, unknown>,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { em?: EntityManager; trx?: Kysely<any> | Transaction<any>; status?: unknown },
+          options?: DecryptEntityPayloadOptions,
         ) => target.decryptEntityPayload(
           entityId,
           payload,
           tenantId,
           organizationId,
           {
-            ...(options as Record<string, unknown> | undefined),
+            ...options,
             em: options?.em ?? em,
             ...(executor ? { trx: options?.trx ?? executor } : {}),
-          } as any,
+          },
         )
       }
       if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
@@ -113,7 +118,7 @@ function wrapEncryptionServiceWithEm(
           entityId: string,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+          options?: GetEncryptedFieldNamesOptions,
         ) => target.getEncryptedFieldNames(
           entityId,
           tenantId,
@@ -130,7 +135,7 @@ function wrapEncryptionServiceWithEm(
           entityIds: ReadonlyArray<string>,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+          options?: GetEncryptedFieldNamesBatchOptions,
         ) => target.getEncryptedFieldNamesBatch(
           entityIds,
           tenantId,

@@ -2,7 +2,7 @@ import { bindNotIlikeValueSource, buildNotIlikeJsonPredicate, buildNotIlikePredi
 import type { QueryEngine, QueryOptions, QueryResult, QueryResultMeta, EncryptedSortRowCapWarning, ListCountCapWarning, QueryCustomFieldSource, QueryExtensionsConfig, Sort } from './types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type ExpressionBuilder, type Kysely, type Transaction, sql, type RawBuilder } from 'kysely'
+import { type ExpressionBuilder, type Kysely, sql, type RawBuilder } from 'kysely'
 import {
   applyJoinFilters,
   normalizeFilters,
@@ -47,6 +47,11 @@ import { fieldNameCandidates } from './encrypted-sort'
 import { buildArrayBoundListPredicate } from './array-bound-list'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { isEncryptionUnavailableError } from '../encryption/encryptionUnavailableError'
+import {
+  isKyselyTransaction,
+  type KyselyPolicyExecutor,
+  type KyselyPolicyTransaction,
+} from '../encryption/policyMemo'
 import type { WriteKeyService } from '../encryption/serviceKeys'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
@@ -104,19 +109,19 @@ type EncryptionServiceLike = {
     payload: Record<string, unknown>,
     tenantId?: string | null,
     organizationId?: string | null,
-    options?: { em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+    options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<Record<string, unknown>>
   getEncryptedFieldNames?: (
     entityId: EntityId,
     tenantId?: string | null,
     organizationId?: string | null,
-    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<readonly string[]>
   getEncryptedFieldNamesBatch?: (
     entityIds: readonly EntityId[],
     tenantId?: string | null,
     organizationId?: string | null,
-    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+    options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
   ) => Promise<ReadonlyMap<string, readonly string[]>>
   isEnabled?: () => boolean
 }
@@ -441,15 +446,16 @@ export class BasicQueryEngine implements QueryEngine {
     private resolveEncryptionService?: EncryptionResolver,
   ) {}
 
-  private getActiveTransaction(): Transaction<any> | undefined {
-    try {
-      const db = this.getDb()
-      return (db as { isTransaction?: boolean }).isTransaction === true
-        ? (db as unknown as Transaction<any>)
-        : undefined
-    } catch {
-      return undefined
-    }
+  private tryGetDb(): AnyDb | undefined {
+    if (this.getDbFn) return this.getDbFn()
+    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
+    return undefined
+  }
+
+  private getActiveTransaction(): KyselyPolicyTransaction | undefined {
+    const db = this.tryGetDb()
+    return isKyselyTransaction(db) ? db : undefined
   }
 
   private getEncryptionService(): EncryptionServiceLike | null {
@@ -472,7 +478,7 @@ export class BasicQueryEngine implements QueryEngine {
             payload: Record<string, unknown>,
             tenantId?: string | null,
             organizationId?: string | null,
-            options?: { em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+            options?: { em?: EntityManager; trx?: KyselyPolicyExecutor },
           ) => decrypt(
             entityId,
             payload,
@@ -487,7 +493,7 @@ export class BasicQueryEngine implements QueryEngine {
             entityId: EntityId,
             tenantId?: string | null,
             organizationId?: string | null,
-            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
           ) => getFieldNames(
             entityId,
             tenantId,
@@ -501,7 +507,7 @@ export class BasicQueryEngine implements QueryEngine {
             entityIds: readonly EntityId[],
             tenantId?: string | null,
             organizationId?: string | null,
-            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
+            options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: KyselyPolicyExecutor },
           ) => getFieldNamesBatch(
             entityIds,
             tenantId,
@@ -517,8 +523,8 @@ export class BasicQueryEngine implements QueryEngine {
 
   private getDb(): AnyDb {
     if (this.getDbFn) return this.getDbFn()
-    const emAny = this.em as any
-    if (typeof emAny?.getKysely === 'function') return emAny.getKysely() as AnyDb
+    const emWithKysely = this.em as { getKysely?: () => AnyDb } | null | undefined
+    if (typeof emWithKysely?.getKysely === 'function') return emWithKysely.getKysely()
     throw new Error('BasicQueryEngine requires an EntityManager exposing getKysely() (MikroORM v7)')
   }
 
@@ -1887,16 +1893,7 @@ export class BasicQueryEngine implements QueryEngine {
 
     const svc = encryptionService
     const activeDecryptTrx = this.getActiveTransaction()
-    const decryptPayload =
-      svc?.decryptEntityPayload?.bind(svc) as
-        | ((
-            entityId: EntityId,
-            payload: Record<string, unknown>,
-            tenantId: string | null,
-            organizationId: string | null,
-            options?: { em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
-          ) => Promise<Record<string, unknown>>)
-        | null
+    const decryptPayload = svc?.decryptEntityPayload?.bind(svc) ?? null
 
     const refusalTally = new DecryptRefusalTally()
 

@@ -521,6 +521,17 @@ describePostgres('PostgreSQL pool.max = 1 transactional liveness (#11996)', () =
         expect(prepared).toHaveLength(1)
         expect(prepared[0]?.doc.text).toBe('Quarterly treasury liveness memo')
         expect(prepared[0]?.encryptedFields?.has('text')).toBe(true)
+
+        // Also verify getEncryptedFieldNamesBatch resolves policies on the active Kysely trx on pool.max = 1.
+        invalidateEncryptionPolicyMemos()
+        const batchFields = await encryption.getEncryptedFieldNamesBatch(
+          [CUSTOMER_ENTITY, DOCUMENT_SECTION_SEARCH_ENTITY_ID],
+          tenantId,
+          organizationId,
+          { ignoreRuntimeHealth: true, em, trx },
+        )
+        expect(batchFields.get(CUSTOMER_ENTITY)).toEqual(['display_name'])
+        expect(batchFields.get(DOCUMENT_SECTION_SEARCH_ENTITY_ID)).toEqual(['text'])
       })
 
       const backfilledCustomerTokens = await db
