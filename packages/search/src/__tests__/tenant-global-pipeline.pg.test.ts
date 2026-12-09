@@ -63,7 +63,10 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
     schemaName = `om_test_tgp_${randomUUID().replace(/-/g, '')}`
     adminPool = new Pool({ connectionString: PG_URL })
     await adminPool.query(`create schema "${schemaName}"`)
-    pool = new Pool({ connectionString: PG_URL, options: `-c search_path=${schemaName},public` })
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName},public`].filter(Boolean).join(' '))
+    pool = new Pool({ connectionString: scopedUrl.toString() })
     db = new Kysely<PipelineDatabase>({ dialect: new PostgresDialect({ pool }) })
     await sql`create table entity_indexes (
       entity_type text, entity_id text, tenant_id uuid, organization_id uuid,
@@ -114,7 +117,13 @@ describePostgres('catalogue worker and hybrid search against PostgreSQL', () => 
   beforeEach(async () => {
     resetTenantGlobalEntityTypes()
     registerEntityIds(fixtureEntityIds)
-    await sql`truncate search_tokens, entity_indexes, entity_index_coverage, vector_search, custom_entities_storage`.execute(db)
+    await sql`truncate
+      ${sql.id(schemaName!, 'search_tokens')},
+      ${sql.id(schemaName!, 'entity_indexes')},
+      ${sql.id(schemaName!, 'entity_index_coverage')},
+      ${sql.id(schemaName!, 'vector_search')},
+      ${sql.id(schemaName!, 'custom_entities_storage')}
+    `.execute(db)
   })
 
   async function projection(entityType: string, tenantId: string | null, organizationId: string | null) {

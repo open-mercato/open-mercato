@@ -66,9 +66,12 @@ maybe('search token presence probe against PostgreSQL', () => {
     schemaName = `om_test_probe_${randomUUID().replace(/-/g, '')}`
     adminPool = new Pool({ connectionString: PG_URL })
     await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
     db = new Kysely({
       dialect: new PostgresDialect({
-        pool: new Pool({ connectionString: PG_URL, max: 1, options: `-c search_path=${schemaName}` }),
+        pool: new Pool({ connectionString: scopedUrl.toString(), max: 1 }),
       }),
     })
     await sql`create table search_tokens (

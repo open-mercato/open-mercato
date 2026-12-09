@@ -32,14 +32,32 @@ const PROTECTED_TABLES = [
   'vector_search_migrations',
 ]
 
-const DROP_TABLE_PATTERN = new RegExp(
-  String.raw`\bdrop\s+table\b[^;\n` + '`' + String.raw`]*\b(` + PROTECTED_TABLES.join('|') + String.raw`)\b`,
-  'i',
-)
-
+const DROP_TABLE_PATTERN = /\bdrop\s+table\b[^;`]+/gi
+const PROTECTED_TABLE_PATTERN = new RegExp(`\\b(?:${PROTECTED_TABLES.join('|')})\\b`, 'i')
 const EPHEMERAL_SCHEMA_PATTERN = /\bcreate\s+schema\b/i
+const SCHEMA_QUALIFIED_IDENTIFIER = /\$\{sql\.id\(\s*[a-zA-Z0-9_]+!?,\s*['"][a-zA-Z0-9_]+['"]\s*\)\}/g
+
+function findUnsafeDrops(content: string): RegExpMatchArray[] {
+  const hasSchemaIsolation = EPHEMERAL_SCHEMA_PATTERN.test(content)
+  return Array.from(content.matchAll(DROP_TABLE_PATTERN)).filter(([statement]) => {
+    const tableList = hasSchemaIsolation ? statement.replace(SCHEMA_QUALIFIED_IDENTIFIER, '') : statement
+    return PROTECTED_TABLE_PATTERN.test(tableList)
+  })
+}
 
 describe('PostgreSQL integration test schema isolation (#12038)', () => {
+  it('detects unqualified protected tables across lines and in mixed table lists', () => {
+    const content = [
+      'create schema temporary_test;',
+      'drop table if exists',
+      "  ${sql.id(schemaName, 'entity_indexes')},",
+      '  search_tokens;',
+      "drop table ${sql.id(schemaName, 'search_tokens')};",
+    ].join('\n')
+
+    expect(findUnsafeDrops(content)).toHaveLength(1)
+  })
+
   it('never drops production-named tables without isolating the suite in an ephemeral schema', () => {
     const files = collectPgTestFiles(PACKAGES_DIR)
     expect(files.length).toBeGreaterThan(0)
@@ -47,17 +65,10 @@ describe('PostgreSQL integration test schema isolation (#12038)', () => {
     const violations: string[] = []
     for (const file of files) {
       const content = fs.readFileSync(file, 'utf8')
-      const hasSchemaIsolation = EPHEMERAL_SCHEMA_PATTERN.test(content)
-      const lines = content.split('\n')
-      lines.forEach((line, index) => {
-        if (!DROP_TABLE_PATTERN.test(line)) return
-        // Even inside a schema-isolated suite, never drop a production table by unqualified name
-        // unless it is explicitly qualified with an ephemeral schema identifier (e.g. sql.id(schemaName, ...)).
-        const isSchemaQualified = /sql\.id\(\s*[a-zA-Z0-9_]+!?,\s*['"]/.test(line)
-        if (!hasSchemaIsolation || !isSchemaQualified) {
-          violations.push(`${path.relative(REPO_ROOT, file)}:${index + 1}: ${line.trim()}`)
-        }
-      })
+      for (const match of findUnsafeDrops(content)) {
+        const lineNumber = content.slice(0, match.index).split('\n').length
+        violations.push(`${path.relative(REPO_ROOT, file)}:${lineNumber}: ${match[0].trim()}`)
+      }
     }
 
     expect(violations).toEqual([])

@@ -39,9 +39,12 @@ maybe('HybridQueryEngine empty $in/$nin filter against PostgreSQL', () => {
     schemaName = `om_test_emptyin_${randomUUID().replace(/-/g, '')}`
     adminPool = new Pool({ connectionString: PG_URL })
     await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(PG_URL!)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
     db = new Kysely<any>({
       dialect: new PostgresDialect({
-        pool: new Pool({ connectionString: PG_URL, options: `-c search_path=${schemaName}` }),
+        pool: new Pool({ connectionString: scopedUrl.toString() }),
       }),
     })
     // HybridQueryEngine.isCustomEntity() unconditionally probes `custom_entities`

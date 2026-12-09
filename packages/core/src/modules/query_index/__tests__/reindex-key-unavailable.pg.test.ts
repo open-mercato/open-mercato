@@ -106,9 +106,12 @@ maybe('query_index reindex CLI during a key outage (real PostgreSQL)', () => {
     schemaName = `om_test_reindex_${randomUUID().replace(/-/g, '')}`
     adminPool = new Pool({ connectionString })
     await adminPool!.query(`create schema "${schemaName}"`)
+    const scopedUrl = new URL(connectionString)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schemaName}`].filter(Boolean).join(' '))
     db = new Kysely<any>({
       dialect: new PostgresDialect({
-        pool: new Pool({ connectionString, options: `-c search_path=${schemaName}` }),
+        pool: new Pool({ connectionString: scopedUrl.toString() }),
       }),
     })
     await sql`create table todos (
