@@ -1,0 +1,20 @@
+{
+  "channel_smtp.credentials.fromAddress.helpText": "Adres nadawcy, w imieniu którego przekaźnik może wysyłać pocztę.",
+  "channel_smtp.credentials.fromAddress.label": "Adres nadawcy",
+  "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_smtp.credentials.host.helpText": "Nazwa hosta przekaźnika SMTP. Adresy prywatne i adresy pętli zwrotnej są odrzucane.",
+  "channel_smtp.credentials.host.label": "Host SMTP",
+  "channel_smtp.credentials.host.placeholder": "smtp.example.com",
+  "channel_smtp.credentials.password.helpText": "Hasło SMTP AUTH lub hasło aplikacji.",
+  "channel_smtp.credentials.password.label": "Hasło",
+  "channel_smtp.credentials.port.helpText": "Zwykle 587 dla STARTTLS lub 465 dla niejawnego TLS.",
+  "channel_smtp.credentials.port.label": "Port SMTP",
+  "channel_smtp.credentials.port.placeholder": "587",
+  "channel_smtp.credentials.tls.helpText": "Połączenie bez szyfrowania wymaga ustawienia OM_CHANNEL_SMTP_ALLOW_INSECURE_TRANSPORT.",
+  "channel_smtp.credentials.tls.label": "Zabezpieczenia transportu",
+  "channel_smtp.credentials.tls.options.none": "Bez szyfrowania (wymaga zgody operatora)",
+  "channel_smtp.credentials.tls.options.starttls": "STARTTLS (zwykle port 587)",
+  "channel_smtp.credentials.tls.options.tls": "Niejawny TLS (zwykle port 465)",
+  "channel_smtp.credentials.user.helpText": "Nazwa użytkownika SMTP AUTH nadana przez przekaźnik.",
+  "channel_smtp.credentials.user.label": "Nazwa użytkownika"
+}
