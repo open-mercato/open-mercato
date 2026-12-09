@@ -1,4 +1,5 @@
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -30,6 +31,7 @@ import {
   CustomerAddress,
   CustomerComment,
   CustomerCompanyProfile,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerDealCompanyLink,
   CustomerDealPersonLink,
@@ -134,13 +136,15 @@ export function createCustomersPrivacyHandler(
   attachmentService?: AttachmentService | null,
   cache?: CacheStrategy | null,
 ): PrivacyHandler {
-  const findScopedPerson = async (scope: PrivacyScope, personId: string, targetEm: EntityManager = em): Promise<CustomerEntity | null> => {
+  const findScopedPerson = async (
+    scope: PrivacyScope, personId: string, targetEm: EntityManager = em, lockForErase = false,
+  ): Promise<CustomerEntity | null> => {
     if (!UUID_RE.test(personId)) return null
     return findOneWithDecryption(
       targetEm,
       CustomerEntity,
       { id: personId, kind: 'person', ...scopeWhere(scope) },
-      undefined,
+      lockForErase ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
       { tenantId: scope.tenantId, organizationId: scope.organizationId },
     )
   }
@@ -382,6 +386,7 @@ export function createCustomersPrivacyHandler(
       const [
         profiles,
         addresses,
+        contactPoints,
         comments,
         activities,
         interactions,
@@ -396,6 +401,7 @@ export function createCustomersPrivacyHandler(
       ] = await Promise.all([
         em.count(CustomerPersonProfile, { entity: person.id, ...base }),
         em.count(CustomerAddress, { entity: person.id, ...base }),
+        em.count(CustomerContactPoint, { entity: person.id, ...base }),
         em.count(CustomerComment, { entity: person.id, ...base }),
         em.count(CustomerActivity, { entity: person.id, ...base }),
         em.count(CustomerInteraction, { entity: person.id, ...base }),
@@ -413,6 +419,7 @@ export function createCustomersPrivacyHandler(
         { key: 'person', records: 1 },
         ...(profiles > 0 ? [{ key: 'profile', records: profiles }] : []),
         ...(addresses > 0 ? [{ key: 'addresses', records: addresses }] : []),
+        ...(contactPoints > 0 ? [{ key: 'contact_points', records: contactPoints }] : []),
         ...(comments > 0 ? [{ key: 'comments', records: comments }] : []),
         ...(activities > 0 ? [{ key: 'activities', records: activities }] : []),
         ...(interactions > 0 ? [{ key: 'interactions', records: interactions }] : []),
@@ -463,6 +470,7 @@ export function createCustomersPrivacyHandler(
       const [
         profiles,
         addresses,
+        contactPoints,
         comments,
         activities,
         interactions,
@@ -477,6 +485,7 @@ export function createCustomersPrivacyHandler(
       ] = await Promise.all([
         findWithDecryption(em, CustomerPersonProfile, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerAddress, { entity: person.id, ...base }, undefined, decryptScope),
+        findWithDecryption(em, CustomerContactPoint, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerComment, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerActivity, { entity: person.id, ...base }, undefined, decryptScope),
         findWithDecryption(em, CustomerInteraction, { entity: person.id, ...base }, undefined, decryptScope),
@@ -558,6 +567,25 @@ export function createCustomersPrivacyHandler(
             isPrimary: a.isPrimary,
             createdAt: toIso(a.createdAt),
             updatedAt: toIso(a.updatedAt),
+          })),
+        })
+      }
+
+      if (contactPoints.length > 0) {
+        sections.push({
+          key: 'contact_points',
+          records: contactPoints.map((point) => ({
+            id: point.id,
+            kind: point.kind,
+            type: point.type ?? null,
+            value: point.value,
+            isPrimary: point.isPrimary,
+            deliveryStatus: point.deliveryStatus,
+            deliveryStatusAt: toIso(point.deliveryStatusAt),
+            deliverySource: point.deliverySource ?? null,
+            createdAt: toIso(point.createdAt),
+            updatedAt: toIso(point.updatedAt),
+            deletedAt: toIso(point.deletedAt),
           })),
         })
       }
@@ -750,8 +778,7 @@ export function createCustomersPrivacyHandler(
     },
 
     async eraseSubject(request: PrivacyRequest, opts: PrivacyEraseOptions): Promise<PrivacyEraseResult> {
-      const erase = async (ownerTx?: EntityManager): Promise<PrivacyEraseResult> => {
-        const ownerEm = ownerTx ?? em
+      const erase = async (ownerEm: EntityManager): Promise<PrivacyEraseResult> => {
         const emptyResult: PrivacyEraseResult = {
           deleted: 0,
           anonymized: 0,
@@ -767,16 +794,18 @@ export function createCustomersPrivacyHandler(
         if (!request.subject || request.subject.kind !== 'customers:person') {
           return emptyResult
         }
-        const person = await findScopedPerson(request.scope, request.subject.id, ownerEm)
+        const person = await findScopedPerson(request.scope, request.subject.id, ownerEm, !opts.dryRun)
         if (!person) return emptyResult
 
         const mode = resolveEffectiveEraseMode(opts, 'delete')
         const fallbackToAnonymize = opts.fallbackToAnonymize === true
         const base = scopeWhere(request.scope)
-        const orgId = person.organizationId ?? null
+        const orgId = person.organizationId
+        const contactScope = { entity: person.id, tenantId: request.scope.tenantId, organizationId: orgId }
 
         const [
           profiles,
+          contactPoints,
           addresses,
           comments,
           activities,
@@ -791,6 +820,7 @@ export function createCustomersPrivacyHandler(
           dealLinks,
         ] = await Promise.all([
           ownerEm.find(CustomerPersonProfile, { entity: person.id, ...base }),
+          ownerEm.find(CustomerContactPoint, contactScope, { fields: ['id'], orderBy: { id: 'asc' } }),
           ownerEm.find(CustomerAddress, { entity: person.id, ...base }, { fields: ['id'] }),
           ownerEm.find(CustomerComment, { entity: person.id, ...base }, { fields: ['id'] }),
           ownerEm.find(CustomerActivity, { entity: person.id, ...base }, { fields: ['id'] }),
@@ -866,6 +896,7 @@ export function createCustomersPrivacyHandler(
             : mode
 
         const childCounts: Array<[string, number]> = [
+          ['customer_contact_points', contactPoints.length],
           ['customer_addresses', addresses.length],
           ['customer_comments', comments.length],
           ['customer_activities', activities.length],
@@ -930,6 +961,7 @@ export function createCustomersPrivacyHandler(
           organizationId: orgId,
         }))
         const childDeletedRefs: PrivacyRecordRef[] = [
+          ...contactPoints.map((row) => ({ entityType: 'customers:customer_contact_point', recordId: row.id, organizationId: orgId })),
           ...addresses.map((row) => ({ entityType: 'customers:customer_address', recordId: row.id, organizationId: orgId })),
           ...comments.map((row) => ({ entityType: 'customers:customer_comment', recordId: row.id, organizationId: orgId })),
           ...activities.map((row) => ({ entityType: 'customers:customer_activity', recordId: row.id, organizationId: orgId })),
@@ -993,6 +1025,7 @@ export function createCustomersPrivacyHandler(
 
         const now = new Date()
         const mutate = async (tx: EntityManager) => {
+          await tx.nativeDelete(CustomerContactPoint, contactScope)
           await tx.nativeDelete(CustomerAddress, { entity: person.id, ...base })
           await tx.nativeDelete(CustomerComment, { entity: person.id, ...base })
           await tx.nativeDelete(CustomerActivity, { entity: person.id, ...base })
@@ -1053,8 +1086,7 @@ export function createCustomersPrivacyHandler(
             await tx.flush()
           }
         }
-        if (ownerTx) await mutate(ownerTx)
-        else await em.fork().transactional(mutate)
+        await mutate(ownerEm)
 
         return {
           deleted: deletedTotal,
@@ -1069,7 +1101,11 @@ export function createCustomersPrivacyHandler(
         }
       }
       const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
-      const result = withReceipt ? await withReceipt('erase', erase) : await erase()
+      const result = opts.dryRun
+        ? await erase(em)
+        : withReceipt
+          ? await withReceipt('erase', erase)
+          : await em.fork().transactional(erase)
       const rootRef = opts.dryRun || request.subject?.kind !== 'customers:person'
         ? undefined
         : result.touched.find((ref) => ref.entityType === 'customers:customer_entity' && ref.recordId === request.subject?.id)

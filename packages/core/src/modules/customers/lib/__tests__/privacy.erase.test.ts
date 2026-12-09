@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerAddress,
+  CustomerContactPoint,
   CustomerDeal,
   CustomerDealCompanyLink,
   CustomerDealPersonLink,
@@ -51,6 +52,7 @@ function makeCustomersEm(options: {
 
   const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
     if (entity === CustomerPersonProfile) return [profile]
+    if (entity === CustomerContactPoint) return [{ id: 'point-1' }, { id: 'point-2' }]
     if (entity === CustomerAddress) return [{ id: 'addr-1' }]
     if (entity === CustomerDealCompanyLink && options.hasSharedDeal) return [{ deal: DEAL_SHARED_ID }]
     if (entity === CustomerDealPersonLink) {
@@ -97,7 +99,8 @@ describe('customersPrivacyHandler.eraseSubject', () => {
       { dryRun: true, mode: 'anonymize' },
     )
     expect(dryRun.blockers).toEqual([])
-    expect(dryRun.deleted).toBe(1) // address
+    expect(dryRun.deleted).toBe(3)
+    expect(dryRun.tableBreakdown).toContainEqual({ table: 'customer_contact_points', action: 'delete', count: 2 })
     expect(dryRun.anonymized).toBe(3) // person + profile + sole deal
     expect(nativeDelete).not.toHaveBeenCalled()
 
@@ -107,7 +110,12 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     )
     expect(applied.blockers).toEqual([])
     expect(applied.anonymized).toBe(3)
-    expect(applied.deleted).toBe(1)
+    expect(applied.deleted).toBe(3)
+    expect(applied.deletedRefs).toEqual(dryRun.deletedRefs)
+    expect(applied.touched).toEqual(expect.arrayContaining(['point-1', 'point-2'].map((recordId) => ({
+      entityType: 'customers:customer_contact_point', recordId, organizationId: ORG_ID,
+    }))))
+    expect(nativeDelete).toHaveBeenCalledWith(CustomerContactPoint, { entity: PERSON_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(applied.anonymizedRefs).toEqual(
       expect.arrayContaining([
         { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID },

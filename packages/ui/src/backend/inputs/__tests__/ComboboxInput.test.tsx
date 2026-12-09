@@ -528,6 +528,40 @@ describe('ComboboxInput — eager label resolution', () => {
     }
   })
 
+  it('reopens cached suggestions after Escape without another focus event or duplicate load', async () => {
+    jest.useFakeTimers()
+    try {
+      const loadSuggestions = jest.fn(async () => [{ value: 'work', label: 'Work' }, { value: 'private', label: 'Private' }])
+      const { container } = render(
+        <ComboboxInput value="" onChange={() => {}} autoFocus allowCustomValues={false} loadSuggestions={loadSuggestions} />,
+      )
+      const input = getInput(container)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+      expect(document.activeElement).toBe(input)
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+      expect(loadSuggestions).not.toHaveBeenCalled()
+
+      fireEvent.click(input)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+      expect(input).toHaveAttribute('aria-expanded', 'true')
+      expect(loadSuggestions).toHaveBeenCalledWith('')
+      expect(screen.getByRole('option', { name: 'Private' })).toBeInTheDocument()
+
+      fireEvent.click(input)
+      expect(input).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(input).toHaveAttribute('aria-expanded', 'false')
+      expect(document.activeElement).toBe(input)
+
+      fireEvent.click(input)
+      await act(async () => { await jest.advanceTimersByTimeAsync(250) })
+      expect(screen.getByRole('option', { name: 'Private' })).toBeInTheDocument()
+      expect(loadSuggestions).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('reverts an invalid query to the saved self-labeled currency on blur', async () => {
     const onChange = jest.fn()
     const { container } = render(

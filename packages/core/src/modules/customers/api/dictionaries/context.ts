@@ -12,6 +12,12 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
+  COMPANY_CONTACT_TYPES_ROUTE_KIND,
+  PERSON_CONTACT_TYPE_DICTIONARY_KIND,
+  PERSON_CONTACT_TYPES_ROUTE_KIND,
+} from '../../lib/contactPoints/constants'
 import { COMPANY_RELATIONSHIP_TYPE_KIND, COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND } from '../../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
@@ -101,6 +107,8 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'person-company-roles',
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
   'interaction-statuses',
+  PERSON_CONTACT_TYPES_ROUTE_KIND,
+  COMPANY_CONTACT_TYPES_ROUTE_KIND,
 ] as const
 
 type BuiltinDictionaryRouteKind = (typeof BUILTIN_DICTIONARY_ROUTE_KINDS)[number]
@@ -134,6 +142,8 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   'person-company-roles': 'person_company_role',
   [COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND]: COMPANY_RELATIONSHIP_TYPE_KIND,
   'interaction-statuses': 'interaction_status',
+  [PERSON_CONTACT_TYPES_ROUTE_KIND]: PERSON_CONTACT_TYPE_DICTIONARY_KIND,
+  [COMPANY_CONTACT_TYPES_ROUTE_KIND]: COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
 }
 
 export const paramsSchema = z.object({

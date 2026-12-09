@@ -1,3 +1,4 @@
+import { COMPANY_CONTACT_TYPE_DEFAULTS, PERSON_CONTACT_TYPE_DEFAULTS } from './contactPoints/constants'
 import { COMPANY_RELATIONSHIP_TYPE_DEFAULTS, COMPANY_RELATIONSHIP_TYPE_KIND } from './companyRelationshipTypeConstants'
 import { DEAL_TYPE_DEFAULTS, DEAL_TYPE_KIND } from './dealTypeConstants'
 
@@ -130,6 +131,14 @@ export const PERSON_COMPANY_ROLE_DEFAULTS = [
   { value: 'primary_contact', label: 'Primary contact', color: '#0ea5e9', icon: 'lucide:star' },
   { value: 'end_user', label: 'End user', color: '#64748b', icon: 'lucide:user' },
 ]
+
+export const PERSON_CONTACT_TYPE_DICTIONARY_DEFAULTS = PERSON_CONTACT_TYPE_DEFAULTS.map((value) => ({
+  value, label: value.charAt(0).toUpperCase() + value.slice(1),
+}))
+
+export const COMPANY_CONTACT_TYPE_DICTIONARY_DEFAULTS = COMPANY_CONTACT_TYPE_DEFAULTS.map((value) => ({
+  value, label: value.charAt(0).toUpperCase() + value.slice(1),
+}))
 
 export const CUSTOMER_DICTIONARY_DEFAULTS: Record<string, readonly DictionaryDefault[]> = {
   status: ENTITY_STATUS_DEFAULTS,

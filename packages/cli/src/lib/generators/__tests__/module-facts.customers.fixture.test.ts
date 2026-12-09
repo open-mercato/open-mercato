@@ -18,7 +18,10 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities).toHaveLength(29)
+    expect(facts.entities.map((entity) => entity.class)).toEqual(expect.arrayContaining([
+      'CustomerCompanyRelationshipType', 'CustomerContactPoint',
+    ]))
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_company_identifier',
       class: 'CustomerCompanyIdentifier',
@@ -33,7 +36,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(54)
+    expect(facts.events).toHaveLength(57)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
