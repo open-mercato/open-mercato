@@ -1,11 +1,13 @@
-import { sql, type QueryExecutorProvider } from 'kysely'
+import { sql, type Kysely, type QueryExecutorProvider } from 'kysely'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
+import { lookupSearchTokenEntityTypeId, type SearchTokenDictionaryDatabase } from './dictionary'
+import { withSearchTokenStorageModeRetry, type SearchTokenStorageModeExecutor } from './storageMode'
 
 export type OrganizationScope = { ids: string[]; includeNull: boolean }
 
 export type SearchTokenSourceRef = { entity: string; recordIdColumn?: string }
 
-type ProbeExpression = object | string | readonly string[] | null
+type ProbeExpression = object | string | number | readonly string[] | null
 
 export type SearchTokenProbeQueryBuilder = {
   select: (selection: ProbeExpression) => SearchTokenProbeQueryBuilder
@@ -90,23 +92,38 @@ function orgScopeKey(scope: OrganizationScope | null | undefined): string {
 
 const PRESENCE_CACHE_DEFAULT_TTL_MS = 30_000
 const PRESENCE_CACHE_MAX_ENTRIES = 10_000
+const SEARCH_TOKEN_PRESENCE_CACHE_KEY = Symbol.for('@open-mercato/shared/search-token-presence-cache')
 
-// Process-level TTL cache for the token-presence answer. Module-level (process-global) on
-// purpose: `createRequestContainer` builds fresh engines — and with them fresh resolver
-// instances — per request, so an instance-scoped memo alone re-pays the probe on every
-// request. On a large `search_tokens` one probe can be pathologically expensive (#4723),
-// so the answer is amortized across requests here and only re-checked once per TTL.
+type GlobalSearchTokenPresenceState = {
+  presenceCache: Map<string, { value: boolean; expiresAt: number }>
+  presentTables: Set<string>
+}
+
+// Process-level TTL cache for the token-presence answer stored on `globalThis` so
+// standalone Next.js bundles, workers, and CLI commands share a single cache instance.
 // Staleness contract: a stale `false` keeps like/ilike on the plain-column fallback for up
 // to the TTL after an entity's first tokens are written; a stale `true` routes search
 // through an emptied token set for up to the TTL after a purge. Both converge within the
 // TTL; set OM_SEARCH_TOKEN_PRESENCE_CACHE_MS=0 to disable and probe per request again.
-const presenceCache = new Map<string, { value: boolean; expiresAt: number }>()
+function getGlobalPresenceState(): GlobalSearchTokenPresenceState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_TOKEN_PRESENCE_CACHE_KEY] as GlobalSearchTokenPresenceState | undefined
+  if (!state) {
+    state = {
+      presenceCache: new Map<string, { value: boolean; expiresAt: number }>(),
+      presentTables: new Set<string>(),
+    }
+    g[SEARCH_TOKEN_PRESENCE_CACHE_KEY] = state
+  }
+  return state
+}
 
 function resolvePresenceCacheTtlMs(): number {
   return parseNumberWithDefault(process.env.OM_SEARCH_TOKEN_PRESENCE_CACHE_MS, PRESENCE_CACHE_DEFAULT_TTL_MS, { integer: true, min: 0 })
 }
 
 function storePresence(key: string, value: boolean, ttlMs: number): void {
+  const { presenceCache } = getGlobalPresenceState()
   if (presenceCache.size >= PRESENCE_CACHE_MAX_ENTRIES) {
     const now = Date.now()
     for (const [entryKey, entry] of presenceCache) {
@@ -117,13 +134,8 @@ function storePresence(key: string, value: boolean, ttlMs: number): void {
   presenceCache.set(key, { value, expiresAt: Date.now() + ttlMs })
 }
 
-// Tables proven to exist, shared by every request of the process: engines (and with them this
-// resolver) are built per request, so a per-instance memo alone sent one `information_schema`
-// probe per searched request (#8991). Only presence is kept. A missing table is probed again on
-// the next request, so a migration that creates it takes effect without a restart.
-const presentTables = new Set<string>()
-
 export function clearSearchTokenPresenceCache(): void {
+  const { presenceCache, presentTables } = getGlobalPresenceState()
   presenceCache.clear()
   presentTables.clear()
 }
@@ -206,6 +218,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
   const tokenPresence = new Map<string, Promise<boolean>>()
 
   const tableExists = (table: string): Promise<boolean> => {
+    const { presentTables } = getGlobalPresenceState()
     if (presentTables.has(table)) return Promise.resolve(true)
     const cached = tablePresence.get(table)
     if (cached) return cached
@@ -216,7 +229,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
         .where('table_name', '=', table)
         .limit(1)
         .executeTakeFirst()
-      if (row) presentTables.add(table)
+      if (row) getGlobalPresenceState().presentTables.add(table)
       return !!row
     })()
     tablePresence.set(table, probe)
@@ -228,25 +241,38 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     entity: string,
     tenantId: string | null,
     orgScope?: OrganizationScope | null,
-  ): Promise<boolean> => withSequentialScansDisabled(deps.getDb(), async (db) => {
-    let query = db
-      .selectFrom('search_tokens')
-      .select(sql<number>`1`.as('one'))
-      .where('entity_type', '=', entity)
-    // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
-    // for a string|null tenant): the latter cannot serve as an index condition, which is
-    // part of why the planner degraded this probe to a seq scan on large tables (#4723).
-    // With plain predicates the probe is a pure prefix seek on
-    // `search_tokens_presence_idx (entity_type, tenant_id, organization_id)`, making the
-    // miss as cheap as the hit.
-    query = tenantId == null
-      ? query.where('tenant_id', 'is', null)
-      : query.where('tenant_id', '=', tenantId)
-    if (orgScope) {
-      query = deps.applyOrganizationScope(query, 'search_tokens.organization_id', orgScope)
+  ): Promise<boolean> => withSearchTokenStorageModeRetry(deps.getDb() as SearchTokenStorageModeExecutor, async (mode) => {
+    let entityTypeValue: string | number = entity
+    if (mode === 'compact_v2') {
+      const entityTypeId = await lookupSearchTokenEntityTypeId(
+        deps.getDb() as unknown as Kysely<SearchTokenDictionaryDatabase>,
+        entity,
+      )
+      if (entityTypeId === null) return false
+      entityTypeValue = entityTypeId
     }
-    const row = await query.limit(1).executeTakeFirst()
-    return !!row
+    return withSequentialScansDisabled(deps.getDb(), async (db) => {
+      let query = db
+        .selectFrom('search_tokens')
+        .select(sql<number>`1`.as('one'))
+      query = mode === 'compact_v2'
+        ? query.where(sql<boolean>`entity_type = ${entityTypeValue}::smallint`)
+        : query.where('entity_type', '=', entityTypeValue)
+      // Deliberately `= / IS NULL` instead of `IS NOT DISTINCT FROM` (identical semantics
+      // for a string|null tenant): the latter cannot serve as an index condition, which is
+      // part of why the planner degraded this probe to a seq scan on large tables (#4723).
+      // With plain predicates the probe is a pure prefix seek on
+      // `search_tokens_presence_idx (entity_type, tenant_id, organization_id)`, making the
+      // miss as cheap as the hit.
+      query = tenantId == null
+        ? query.where('tenant_id', 'is', null)
+        : query.where('tenant_id', '=', tenantId)
+      if (orgScope) {
+        query = deps.applyOrganizationScope(query, 'search_tokens.organization_id', orgScope)
+      }
+      const row = await query.limit(1).executeTakeFirst()
+      return !!row
+    })
   })
 
   const hasTokens = (
@@ -257,7 +283,7 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
     const key = `${entity}|${tenantId ?? '__null__'}|${orgScopeKey(orgScope)}`
     const ttlMs = resolvePresenceCacheTtlMs()
     if (ttlMs > 0) {
-      const entry = presenceCache.get(key)
+      const entry = getGlobalPresenceState().presenceCache.get(key)
       if (entry && entry.expiresAt > Date.now()) return Promise.resolve(entry.value)
     }
     const cached = tokenPresence.get(key)
@@ -277,10 +303,14 @@ export function createSearchTokenAvailability(deps: SearchTokenAvailabilityDeps)
           organizationScope: orgScope,
           error: err instanceof Error ? err.message : String(err),
         })
+        if ((deps.getDb() as { isTransaction?: boolean }).isTransaction === true) {
+          throw err
+        }
         return false
       }
     })()
     tokenPresence.set(key, probe)
+    probe.catch(() => tokenPresence.delete(key))
     return probe
   }
 

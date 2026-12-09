@@ -1,4 +1,5 @@
 import { TokenSearchStrategy } from '../strategies/token.strategy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 
 /**
  * Coverage for `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` on the read path (#5046).
@@ -40,7 +41,12 @@ const entityTypePredicates = (wheres: RecordedWhere[]) => wheres.filter(([column
 
 const originalFlag = process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
 
+beforeEach(() => {
+  setSearchTokenStorageModeForTests('legacy_v1')
+})
+
 afterEach(() => {
+  setSearchTokenStorageModeForTests(null)
   if (originalFlag === undefined) delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
   else process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY = originalFlag
 })
