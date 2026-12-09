@@ -146,6 +146,20 @@ describe('advanced filter', () => {
     })
   })
 
+  it('keeps complete legacy conditions after incomplete or empty slots', () => {
+    expect(deserializeAdvancedFilter({
+      'filter[conditions][0][field]': 'display_name',
+      'filter[conditions][1][field]': 'lifecycle_stage',
+      'filter[conditions][1][op]': 'is',
+      'filter[conditions][1][value]': 'customer',
+      'filter[conditions][3][field]': 'primary_email',
+      'filter[conditions][3][op]': 'is_not_empty',
+    })?.conditions.map(({ id, field }) => ({ id, field }))).toEqual([
+      { id: '1', field: 'lifecycle_stage' },
+      { id: '3', field: 'primary_email' },
+    ])
+  })
+
   it('drops conditions whose field names a Where combinator instead of a column', () => {
     // `$and`/`$or`/`$not` live in the same key namespace as column names, so a condition naming one
     // would compile to a combinator key and collide with whatever the route put there — including a
