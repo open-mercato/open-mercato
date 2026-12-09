@@ -183,7 +183,7 @@ export function AddWidgetDrawer({ open, widgets, titleFor, descriptionFor, onOpe
                     <span className="flex aspect-video overflow-hidden rounded-lg bg-muted/40">
                       <VisualizationIllustration kind={kind} />
                     </span>
-                    <span className="truncate px-1 pb-0.5 text-sm text-foreground">{t(`dashboard.v2.catalog.visualization.${kind}`)}</span>
+                    <span className="line-clamp-2 px-1 pb-0.5 text-sm text-foreground">{t(`dashboard.v2.catalog.visualization.${kind}`)}</span>
                   </Button>
                 ))}
               </div>

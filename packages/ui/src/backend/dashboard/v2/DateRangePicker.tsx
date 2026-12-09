@@ -133,11 +133,11 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className="flex w-auto max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden p-0"
+        className="flex w-auto max-h-[var(--radix-popover-content-available-height)] max-w-[var(--radix-popover-content-available-width)] flex-col overflow-hidden p-0"
         onKeyDown={handleKeyDown}
       >
-        <div className="flex min-h-0 flex-1 overflow-auto">
-          <div className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-2">
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto sm:flex-row">
+          <div className="flex shrink-0 flex-wrap gap-0.5 border-b border-border p-2 sm:w-44 sm:flex-col sm:flex-nowrap sm:overflow-y-auto sm:border-b-0 sm:border-r">
             {listPresets.map((option) => {
               const active = preset === option
               return (

@@ -253,7 +253,7 @@ function FilterPill({ fieldKey, label, kind, filter, options, startOpen, onOpen,
 
   return (
     <ButtonGroup size={32} className="max-w-full shrink-0" aria-label={`${label} ${conditionLabel} ${picked.join(', ')}`} data-slot="filter-pill" data-filter-key={fieldKey}>
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+      <span className="inline-flex min-w-0 shrink! items-center gap-1.5 text-muted-foreground" title={label}>
         <Icon className="size-4 shrink-0" aria-hidden="true" />
         <span className="truncate">{label}</span>
       </span>
