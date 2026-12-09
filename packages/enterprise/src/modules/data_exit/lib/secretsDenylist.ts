@@ -31,6 +31,7 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
 }
 
 export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
+  'archive_password',
   'password_hash',
   'secret',
   'secret_hash',
