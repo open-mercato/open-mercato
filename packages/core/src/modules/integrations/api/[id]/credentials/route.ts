@@ -236,12 +236,6 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -251,6 +245,12 @@ export async function GET(req: Request, ctx: { params?: Promise<{ id?: string }>
   const integration = resolveCredentialsIntegration(parsedParams.data.id)
   if (!integration) {
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
+  }
+
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
   }
 
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
@@ -304,12 +304,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const container = await createRequestContainer()
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
-
   const rawParams = await resolveParams(ctx)
   const parsedParams = idParamsSchema.safeParse(rawParams)
   if (!parsedParams.success) {
@@ -319,6 +313,12 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   const integration = resolveCredentialsIntegration(parsedParams.data.id)
   if (!integration) {
     return NextResponse.json({ error: 'Integration not found' }, { status: 404 })
+  }
+
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
   }
 
   const payload = await req.json().catch(() => null)

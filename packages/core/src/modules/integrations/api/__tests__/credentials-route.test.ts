@@ -977,4 +977,20 @@ describe('integrations credentials route — organization the route acts in (#12
     expect(runIntegrationMutationGuards).not.toHaveBeenCalled()
     expect(saveMock).not.toHaveBeenCalled()
   })
+
+  it('answers 404 for a reserved __oauth_grant id before resolving the organization', async () => {
+    useScopedContainer([ORG_B_ID])
+    const reservedId = 'sync_akeneo__oauth_grant'
+
+    const getResponse = await GET(
+      new Request(`http://localhost/api/integrations/${reservedId}/credentials`, { headers: { cookie: `om_selected_org=${HOME_ORG_ID}` } }),
+      { params: { id: reservedId } },
+    )
+    const putResponse = await PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: reservedId } })
+
+    expect(getResponse.status).toBe(404)
+    expect(putResponse.status).toBe(404)
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
+  })
 })
