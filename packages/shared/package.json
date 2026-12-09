@@ -129,6 +129,10 @@
       "types": "./src/lib/search/tokenLookup.ts",
       "default": "./dist/lib/search/tokenLookup.js"
     },
+    "./lib/search/tokenProvider": {
+      "types": "./src/lib/search/tokenProvider.ts",
+      "default": "./dist/lib/search/tokenProvider.js"
+    },
     "./modules/search": {
       "types": "./src/modules/search.ts",
       "default": "./dist/modules/search.js"
@@ -189,6 +193,7 @@
     "dotenv": "^17.4.2",
     "gpt-tokenizer": "^3.4.0",
     "html-to-text": "^10.0.0",
+    "kysely": "0.29.5",
     "pino": "^10.3.1",
     "rate-limiter-flexible": "^11.2.0",
     "re2js": "2.8.7",
