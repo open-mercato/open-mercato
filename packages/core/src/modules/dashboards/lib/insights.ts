@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
@@ -69,6 +70,7 @@ export type ComputeInsightsDeps = {
   widgetDataService: {
     fetchWidgetData(request: WidgetDataRequest): Promise<WidgetDataResponse>
   }
+  authorizeWidgetRequest?(request: WidgetDataRequest): Promise<WidgetDataRequest>
   analyticsRegistry: Pick<AnalyticsRegistry, 'getRequiredFeatures'>
   checkFeatures(features: string[]): Promise<boolean>
   cache?: CacheStrategy | null
@@ -80,6 +82,12 @@ export type ComputeInsightsDeps = {
   timeoutMs?: number
   locale?: string
   translate?: (key: string, fallback?: string) => string
+}
+
+type InsightWidgetRequests = {
+  key: KpiKey
+  valueRequest: WidgetDataRequest
+  seriesRequest: WidgetDataRequest
 }
 
 type DigestPromptOptions = {
@@ -139,7 +147,12 @@ function resolveEffectiveOrgScope(scope: InsightsScope): string[] | 'all' {
   return [...new Set(source)].sort((a, b) => a.localeCompare(b))
 }
 
-function buildInsightsCacheKey(scope: InsightsScope, range: KpiRangeInput, locale: string | undefined): string {
+function buildInsightsCacheKey(
+  scope: InsightsScope,
+  range: KpiRangeInput,
+  locale: string | undefined,
+  effectiveRequests?: InsightWidgetRequests[],
+): string {
   const hash = createHash('sha256')
   hash.update(JSON.stringify({
     tenantId: scope.tenantId,
@@ -148,6 +161,7 @@ function buildInsightsCacheKey(scope: InsightsScope, range: KpiRangeInput, local
     to: range.to,
     compare: range.compare,
     locale: resolveDigestLanguage(locale).code,
+    effectiveRequests,
   }))
   return `dashboards:insights:${hash.digest('hex').slice(0, 24)}`
 }
@@ -279,16 +293,15 @@ function buildDigestLabels(deps: ComputeInsightsDeps): Record<KpiKey, string> {
 
 async function fetchDigestTrends(
   deps: ComputeInsightsDeps,
-  metrics: InsightMetric[],
-  range: KpiRangeInput,
+  requests: InsightWidgetRequests[],
 ): Promise<Partial<Record<KpiKey, number[]>>> {
   const trends: Partial<Record<KpiKey, number[]>> = {}
   await Promise.all(
-    metrics.map(async (metric) => {
+    requests.map(async ({ key, seriesRequest }) => {
       try {
-        const series = await deps.widgetDataService.fetchWidgetData(buildKpiSeriesRequest(metric.key, range))
+        const series = await deps.widgetDataService.fetchWidgetData(seriesRequest)
         const trend = mapKpiSeriesToTrend(series)
-        if (trend.length > 0) trends[metric.key] = trend
+        if (trend.length > 0) trends[key] = trend
       } catch {
       }
     }),
@@ -334,6 +347,7 @@ async function generateDigest(
   deps: ComputeInsightsDeps,
   metrics: InsightMetric[],
   range: KpiRangeInput,
+  requests: InsightWidgetRequests[],
 ): Promise<CachedDigestState> {
   if (metrics.length === 0) return { digest: null, aiAvailable: false }
 
@@ -342,7 +356,7 @@ async function generateDigest(
 
   try {
     const runGenerateObject = deps.generateObject ?? generateObject
-    const trends = await fetchDigestTrends(deps, metrics, range)
+    const trends = await fetchDigestTrends(deps, requests)
     const labels = buildDigestLabels(deps)
     const result = await withTimeout(
       runGenerateObject({
@@ -371,18 +385,11 @@ async function generateDigest(
 async function buildAuthorizedMetrics(
   deps: ComputeInsightsDeps,
   range: KpiRangeInput,
+  requests: InsightWidgetRequests[],
 ): Promise<InsightMetric[]> {
-  const requests = KPI_KEYS.map((key) => ({ key, request: buildKpiRequest(key, range) }))
-  const access = await resolveEntityFeatureAccess(
-    requests.map(({ request }) => request.entityType),
-    (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),
-    deps.checkFeatures,
-  )
-
-  const authorized = requests.filter(({ request }) => access.get(request.entityType) !== false)
   const metrics = await Promise.all(
-    authorized.map(async ({ key, request }): Promise<InsightMetric> => {
-      const response = await deps.widgetDataService.fetchWidgetData(request)
+    requests.map(async ({ key, valueRequest }): Promise<InsightMetric> => {
+      const response = await deps.widgetDataService.fetchWidgetData(valueRequest)
       const value = normalizeMetricValue(response.value)
       const previousValue = range.compare === 'none'
         ? null
@@ -405,17 +412,32 @@ export async function computeInsights(
   scope: InsightsScope,
   range: KpiRangeInput,
 ): Promise<InsightsResult> {
-  const requests = KPI_KEYS.map((key) => ({ key, request: buildKpiRequest(key, range) }))
+  const requests = KPI_KEYS.map((key) => ({
+    key,
+    valueRequest: buildKpiRequest(key, range),
+    seriesRequest: buildKpiSeriesRequest(key, range),
+  }))
   const access = await resolveEntityFeatureAccess(
-    requests.map(({ request }) => request.entityType),
+    requests.map(({ valueRequest }) => valueRequest.entityType),
     (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),
     deps.checkFeatures,
   )
-  const authorizedKeys = requests
-    .filter(({ request }) => access.get(request.entityType) !== false)
-    .map(({ key }) => key)
-
-  const cacheKey = buildInsightsCacheKey(scope, range, deps.locale)
+  const allowedRequests = requests.filter(({ valueRequest }) => access.get(valueRequest.entityType) !== false)
+  const authorize = deps.authorizeWidgetRequest
+  const effectiveRequests = authorize
+    ? await Promise.all(allowedRequests.map(async ({ key, valueRequest, seriesRequest }) => ({
+        key,
+        valueRequest: await authorize(valueRequest),
+        seriesRequest: await authorize(seriesRequest),
+      })))
+    : allowedRequests
+  const authorizedKeys = effectiveRequests.map(({ key }) => key)
+  const cacheKey = buildInsightsCacheKey(
+    scope,
+    range,
+    deps.locale,
+    isDeepStrictEqual(allowedRequests, effectiveRequests) ? undefined : effectiveRequests,
+  )
   const cachedEntry = await readCachedInsights(deps.cache, cacheKey)
   const cachedMetrics = cachedEntry ? selectMetricsForKeys(cachedEntry.metrics, authorizedKeys) : null
 
@@ -431,7 +453,7 @@ export async function computeInsights(
       }
     }
 
-    const digestState = await generateDigest(deps, cachedMetrics, range)
+    const digestState = await generateDigest(deps, cachedMetrics, range, effectiveRequests)
     await writeCachedInsights(deps.cache, cacheKey, scope, {
       metrics: cachedEntry.metrics,
       digests: { ...cachedEntry.digests, [signature]: digestState },
@@ -444,9 +466,9 @@ export async function computeInsights(
     }
   }
 
-  const freshMetrics = await buildAuthorizedMetrics(deps, range)
+  const freshMetrics = await buildAuthorizedMetrics(deps, range, effectiveRequests)
   const signature = getMetricSignature(freshMetrics)
-  const digestState = await generateDigest(deps, freshMetrics, range)
+  const digestState = await generateDigest(deps, freshMetrics, range, effectiveRequests)
   await writeCachedInsights(deps.cache, cacheKey, scope, {
     metrics: mergeMetrics(cachedEntry?.metrics ?? [], freshMetrics),
     digests: { ...(cachedEntry?.digests ?? {}), [signature]: digestState },

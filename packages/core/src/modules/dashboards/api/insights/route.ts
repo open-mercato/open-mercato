@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -11,6 +13,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { computeInsights, type InsightsScope } from '../../lib/insights'
+import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService, WidgetDataValidationError } from '../../services/widgetDataService'
 
@@ -67,14 +70,6 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['dashboards.insights.view'] },
 }
 
-type RbacFeatureService = {
-  userHasAllFeatures: (
-    userId: string,
-    features: string[],
-    scope: { tenantId: string; organizationId?: string | null },
-  ) => Promise<boolean>
-}
-
 function isoDateToUtcMs(value: string): number | null {
   if (!ISO_DATE_PATTERN.test(value)) return null
   const [yearPart, monthPart, dayPart] = value.split('-')
@@ -121,7 +116,7 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const analyticsRegistry = container.resolve<AnalyticsRegistry>('analyticsRegistry')
-  const rbacService = container.resolve<RbacFeatureService>('rbacService')
+  const rbacService = container.resolve<RbacService>('rbacService')
   const em = (container.resolve('em') as EntityManager).fork({
     clear: true,
     freshEventManager: true,
@@ -135,17 +130,30 @@ export async function GET(req: Request) {
   const { locale, translate } = await resolveTranslations()
 
   try {
+    const rbacScope = { tenantId, organizationId: rbacOrganizationId }
+    const userFeatures = await rbacService.getGrantedFeatures(auth.sub, rbacScope)
     const result = await computeInsights(
       {
         widgetDataService,
+        authorizeWidgetRequest: async (request) => {
+          const intercepted = await runWidgetDataBeforeInterceptors(req, structuredClone(request), {
+            em,
+            container,
+            userId: auth.sub,
+            tenantId,
+            organizationId: rbacOrganizationId ?? '',
+            organizationIds: organizationIds ?? null,
+            auth,
+            userFeatures,
+          })
+          if (!intercepted.ok) throw new CrudHttpError(intercepted.statusCode, intercepted.body)
+          return intercepted.request
+        },
         analyticsRegistry,
         container,
         checkFeatures: (features) => {
           if (features.length === 0) return Promise.resolve(true)
-          return rbacService.userHasAllFeatures(String(auth.sub ?? ''), features, {
-            tenantId,
-            organizationId: rbacOrganizationId,
-          })
+          return rbacService.userHasAllFeatures(auth.sub, features, rbacScope)
         },
         cache,
         locale,
@@ -156,6 +164,7 @@ export async function GET(req: Request) {
     )
     return NextResponse.json(result)
   } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     logger.error('Dashboard insights request failed', { err })
     if (err instanceof WidgetDataValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
@@ -183,8 +192,9 @@ const insightsGetDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid query parameters', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
-    { status: 403, description: 'Missing dashboards.insights.view feature', schema: dashboardsErrorSchema },
+    { status: 403, description: 'Access to insights or widget data denied', schema: dashboardsErrorSchema },
     { status: 500, description: 'Internal server error', schema: dashboardsErrorSchema },
+    { status: 503, description: 'Widget data authorization unavailable', schema: dashboardsErrorSchema },
   ],
 }
 

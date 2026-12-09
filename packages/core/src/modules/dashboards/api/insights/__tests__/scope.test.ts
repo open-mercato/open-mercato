@@ -1,7 +1,7 @@
 const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-a' }
 const selectedScope = { selectedId: 'org-b', filterIds: ['org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 'tenant-1' }
 const em = { fork: jest.fn() }
-const rbac = { userHasAllFeatures: jest.fn() }
+const rbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(async () => []) }
 const registry = {
   getAllEntityConfigs: () => [{
     entityId: 'sales:orders',
