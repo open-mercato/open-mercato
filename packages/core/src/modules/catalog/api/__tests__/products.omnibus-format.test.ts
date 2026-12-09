@@ -37,7 +37,7 @@ it('serializes all four existing products API reference fields as fixed4 without
     previousRow: { ...row, unitPriceNet: '99.9999999999999999999', unitPriceGross: '150.00004' },
     insufficientHistory: false, promotionAnchorAt: null, coverageStartAt: null,
     windowStart: null, windowEnd: null, lookbackDays: 30, minimizationAxis: 'gross',
-  }, { tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN' }, null, true)
+  }, { tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN' }, null, true, true)
   const service = {
     getConfig: async () => omnibusConfigSchema.parse({ enabled: true }),
     resolvePresentedPriceKindId: () => priceKindId,
@@ -58,8 +58,8 @@ it('serializes all four existing products API reference fields as fixed4 without
   const payload: { items: Array<{ id: string; omnibus?: OmnibusBlock }> } = { items: [{ id: 'product-1' }] }
   await afterList(payload, ctx)
   expect(payload.items[0].omnibus).toEqual({
-    ...exact, lowestPriceNet: '100000000000000.1235', lowestPriceGross: '123.1235',
-    previousPriceNet: '100.0000', previousPriceGross: '150.0000',
+    ...exact, lowestPriceNet: '100000000000000.1234', lowestPriceGross: '123.1234',
+    previousPriceNet: '99.9999', previousPriceGross: '150.0000',
   })
   expect(exact.lowestPriceNet).toBe(row.unitPriceNet)
   expect(exact.lowestPriceGross).toBe(row.unitPriceGross)

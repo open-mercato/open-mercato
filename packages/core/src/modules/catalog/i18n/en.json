@@ -203,6 +203,7 @@
   "catalog.omnibus.errors.required": "This field is required.",
   "catalog.omnibus.errors.save": "Failed to save Omnibus settings.",
   "catalog.omnibus.messages.saved": "Omnibus settings saved.",
+  "catalog.omnibus.priceEditor.currentCampaignPrice": "Current campaign price: {{price}}",
   "catalog.omnibus.priceEditor.insufficientHistory": "Price history does not cover the full window; the reference may be incomplete.",
   "catalog.omnibus.priceEditor.insufficientHistorySince": "Price history is only available since {{date}}; the reference may be incomplete.",
   "catalog.omnibus.priceEditor.loadError": "Could not load the Omnibus reference price.",

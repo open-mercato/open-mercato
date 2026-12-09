@@ -612,7 +612,7 @@ export default function CreateCatalogProductPage() {
               unitPriceBaseQuantity: unitPriceEnabled
                 ? unitPriceBaseQuantity
                 : undefined,
-              ...buildComplianceProductPayload(formValues),
+              ...buildComplianceProductPayload(formValues, initialValuesRef.current?.firstListedAt),
             };
             if (optionSchemaDefinition) {
               productPayload.optionSchema = optionSchemaDefinition;

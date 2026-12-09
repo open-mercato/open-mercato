@@ -20,6 +20,7 @@ const setValueMock = jest.fn(async (_moduleId: string, _name: string, value: unk
 const deleteByTagsMock = jest.fn(async () => 0)
 const cache = { deleteByTags: deleteByTagsMock }
 let grantedFeatures: string[] = ['catalog.settings.manage']
+const getGrantedFeaturesMock = jest.fn(async () => grantedFeatures)
 const userHasAllFeaturesMock = jest.fn(async (_userId: string, required: string[]) =>
   required.every((feature) => grantedFeatures.includes(feature)),
 )
@@ -31,7 +32,7 @@ const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'moduleConfigService' && configsEnabled) return { getValue: getValueMock, setValue: setValueMock }
     if (name === 'cache') return cache
-    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+    if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock, getGrantedFeatures: getGrantedFeaturesMock }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -289,6 +290,18 @@ describe('catalog omnibus config route', () => {
   it('enables with a default presented kind and no in-scope channels', async () => {
     const response = await PATCH(patchRequest({ enabled: true, defaultPresentedPriceKindId: priceKindId }))
     expect(response.status).toBe(200)
+  })
+
+  it('enforces feature-gated guards for derogation writes using the current RBAC grants', async () => {
+    authValue = { sub: userId, tenantId, orgId: organizationId }
+    grantedFeatures = ['catalog.*']
+    const validate = jest.fn(async () => ({ ok: false, status: 409, body: { error: 'blocked' } }))
+    guards = [{ id: 'test.policy', targetEntity: 'catalog.settings', operations: ['update'], features: ['catalog.settings.manage'], validate }]
+    const response = await PATCH(patchRequest({ channels: plChannel({ perishableGoodsRule: 'exempt' }) }))
+    expect(response.status).toBe(409)
+    expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId })
+    expect(validate).toHaveBeenCalledTimes(1)
+    expect(setValueMock).not.toHaveBeenCalled()
   })
 
   it('returns the guard error and skips persistence when a mutation guard blocks', async () => {

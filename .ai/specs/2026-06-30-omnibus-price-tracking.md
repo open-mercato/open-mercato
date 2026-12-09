@@ -229,7 +229,7 @@ CREATE OR REPLACE TRIGGER history_immutable
 
 ### SalesOrderLine and SalesQuoteLine (snapshot — both entities)
 
-Six **immutable** columns captured at line creation, never recomputed on edit (the `numeric(18,4)` precision matches the sales line-amount columns, intentionally wider than the history table's `numeric(16,4)`): `omnibus_reference_net` / `omnibus_reference_gross` (numeric(18,4)?), `omnibus_promotion_anchor_at` (timestamptz?), `omnibus_applicability_reason` (string?), `is_personalized` (boolean?), `personalization_reason` (string?).
+Order and quote lines capture six immutable values at creation. Each reference price is a nullable `MoneyColumns` embedding under `omnibus_reference_net_` or `omnibus_reference_gross_`. The database stores an unconstrained numeric amount, currency code and currency decimal places for each reference. The line API returns `omnibus_reference_net` and `omnibus_reference_gross` as `{ amount: string, currencyCode: string }` or `null`. The remaining fields are `omnibus_promotion_anchor_at` (timestamp), `omnibus_applicability_reason` (text), `is_personalized` (boolean) and `personalization_reason` (text). All four are nullable.
 
 ### OmnibusConfig (`module-config-service`, key `catalog.omnibus`, tenant-scoped)
 
@@ -418,7 +418,7 @@ function computeLowestPrice(em, ctx, config, presentedEntry):
   cache.set(...); return result
 ```
 
-`resolveProgressive`: fetch the offer's entries ASC by `recorded_at`; the sequence qualifies when it is monotonically non-increasing on `axis` **and** every gap **between consecutive entries** is `<= channel.progressiveMaxGapDays` (default 7). On qualify → `lowestRow = pre-campaign baseline` (the last entry strictly before the offer's first entry — the price before the first reduction), `previousRow = deepest campaign price` (the last/lowest offer entry), reason `progressive_reduction_frozen`; **if no pre-campaign baseline exists → return null (fall through to standard)**. The offer sequence is bounded by the same 1,000-observation cap as the window query; a campaign that reaches the cap is never certified as progressive — the resolver reads the cap-plus-one row to detect overflow and falls through to the standard calculation, because a truncated sequence can hide a later price increase or gap. `resolvePerishable`: `exempt` → `perishable_exempt`; `last_price` → reference = the **immediately-preceding entry** = the newest history entry strictly before the current/presented price (deterministic; ties broken by `id`), reason `perishable_last_price`. `resolveNewArrival`: product age (`windowEnd − first_listed_at`, i.e. measured at the reduction's anchor, or at `now` for a sliding window) `< lookbackDays` and `newArrivalRule = 'shorter_window'` → `effLookback = newArrivalsLookbackDays` (or, when `null`, the product's actual age; clamped to `[1, lookbackDays]`), reason `new_arrival_reduced_window`.
+`resolveProgressive`: fetch the offer's entries ASC by `recorded_at`; the sequence qualifies when it is monotonically non-increasing on `axis` **and** every gap **between consecutive entries** is `<= channel.progressiveMaxGapDays` (default 7). On qualify → `lowestRow = pre-campaign baseline` (the last entry strictly before the offer's first entry — the price before the first reduction), `previousRow = deepest campaign price` (the last/lowest offer entry), reason `progressive_reduction_frozen`; **if no pre-campaign baseline exists → return null (fall through to standard)**. The offer sequence is bounded by the same 1,000-observation cap as the window query; a campaign that exceeds the cap is never certified as progressive — the resolver reads the cap-plus-one row to detect overflow and falls through to the standard calculation, because a truncated sequence can hide a later price increase or gap. `resolvePerishable`: `exempt` → `perishable_exempt`; `last_price` → reference = the **immediately-preceding entry** = the newest history entry strictly before the current/presented price (deterministic; ties broken by `id`), reason `perishable_last_price`. `resolveNewArrival`: product age (`windowEnd − first_listed_at`, i.e. measured at the reduction's anchor, or at `now` for a sliding window) `< lookbackDays` and `newArrivalRule = 'shorter_window'` → `effLookback = newArrivalsLookbackDays` (or, when `null`, the product's actual age; clamped to `[1, lookbackDays]`), reason `new_arrival_reduced_window`.
 
 As built (Phase 4, PR #5192) the derogations run inside the batched `computeLowestPrices` pipeline:
 - **Flags** — `omnibus_exempt` (variant value, else product value) and `first_listed_at` are loaded by the service in one scoped query per entity type, and only when the channel's rule needs them. `OmnibusResolutionContext.omnibusExempt` / `firstListedAt` are optional overrides; callers do not have to pass them.
@@ -473,7 +473,6 @@ All examples: tenant `T`, org `O`, product `PRD`, price kind `PK` (`isPromotion=
 | EC-16 | Perishable `omnibus_exempt=true`, rule `exempt` | `perishable_exempt` |
 | EC-17 | Variant `omnibus_exempt=null` | inherit product-level exemption |
 | EC-18 | New product (`first_listed_at` 5 days ago), `shorter_window` 7d | reduced window; `new_arrival_reduced_window`; `lookbackDays` in response = reduced |
-| EC-20 | Progressive campaign exceeds the 1,000-observation cap | overflow detected (cap + 1 read) → standard window, never `progressive_reduction_frozen` for a truncated sequence |
 | EC-19 | `first_listed_at` null (legacy) | treat as not-new (new-arrival rule does not fire) — the Phase 4 migration backfills `first_listed_at = created_at` and new rows default to `created_at`, so only an explicitly cleared value is null |
 | EC-20 | Enabling Omnibus with EU channel lacking backfill | PATCH → 422 `backfill_required_before_enable` |
 | EC-21 | Backfill re-run | idempotent (existing-id skip); baseline `recorded_at = windowStart − 1ms` |
@@ -483,10 +482,11 @@ All examples: tenant `T`, org `O`, product `PRD`, price kind `PK` (`isPromotion=
 | EC-25 | catalog/omnibus module absent (sales side) | `catalogOmnibusService` resolves to `null`; order/quote creation proceeds without snapshot |
 | EC-26 | Clock skew between app and DB | `recorded_at` is app-set UTC → window math consistent |
 | EC-27 | `lookbackDays` increased after backfill | admin UI warns (coverage `lookbackDays` < configured); resolution may report `insufficient_history` until re-backfill |
+| EC-28 | Progressive campaign exceeds the 1,000-observation cap | overflow detected (cap + 1 read) → standard window, never `progressive_reduction_frozen` for a truncated sequence |
 
 ## Internationalization (i18n)
 
-Keys under `catalog.omnibus.*` (settings panel, price-editor row, applicability reasons) in **en / pl / de / es** (full parity, `yarn i18n:check-sync`). All user-facing strings via `useT()` (client) / `resolveTranslations()` (server); no hard-coded labels. The storefront disclosure key `catalog.pricing.personalizedDisclosure` is deferred with the storefront phase. Example keys: `catalog.omnibus.settings.enabled`, `catalog.omnibus.settings.lookbackDays`, `catalog.omnibus.priceEditor.lowestInDays`, `catalog.omnibus.priceEditor.progressiveRef`, `catalog.omnibus.reason.notInEuMarket`.
+Keys under `catalog.omnibus.*` (settings panel, price-editor row, applicability reasons) in **en / pl / de / es / ko** (full parity, `yarn i18n:check-sync`). All user-facing strings via `useT()` (client) / `resolveTranslations()` (server); no hard-coded labels. The storefront disclosure key `catalog.pricing.personalizedDisclosure` is deferred with the storefront phase. Example keys: `catalog.omnibus.settings.enabled`, `catalog.omnibus.settings.lookbackDays`, `catalog.omnibus.priceEditor.lowestInDays`, `catalog.omnibus.priceEditor.progressiveRef`, `catalog.omnibus.reason.notInEuMarket`.
 
 ## UI/UX
 
@@ -502,7 +502,7 @@ Keys under `catalog.omnibus.*` (settings panel, price-editor row, applicability 
 
 ## Migration & Compatibility
 
-- New table + columns + indexes + manual immutability trigger (catalog migrations); six sales line columns (sales migration); snapshots updated. All additive → backward compatible.
+- New table + columns + indexes + manual immutability trigger (catalog migrations); ten nullable snapshot columns per sales line table; snapshots updated. All additive → backward compatible.
 - **Backfill** — `mercato catalog omnibus:backfill --org <id> --tenant <id> [--channel-id <id>] [--batch-size N]`: per existing price row, insert one baseline entry with `recorded_at = windowStart − 1ms`, `change_type='create'`, `source='system'`, `idempotency_key=null`; batched, idempotent re-run.
   - Single channel: uses the channel's `lookbackDays`; writes `backfillCoverage[channelId]`.
   - All channels: iterate EU channels in `enabledCountryCodes` (each own `lookbackDays`), then unscoped prices with `max(lookbackDays)` → `backfillCoverage['']`.
@@ -513,7 +513,7 @@ All changes are **additive-only** → no deprecation protocol required (per `BAC
 
 | Contract surface (BC category) | New / changed | Classification |
 |--------------------------------|---------------|----------------|
-| **DB schema** (§8) | New table `catalog_price_history_entries`; new columns `catalog_product.omnibus_exempt`/`first_listed_at`, `catalog_product_variant.omnibus_exempt`, 6 nullable columns on `sales_order_lines` + `sales_quote_lines` | Additive (defaults/nullable; new indexes + immutability trigger) |
+| **DB schema** (§8) | New table `catalog_price_history_entries`; new columns `catalog_product.omnibus_exempt`/`first_listed_at`, `catalog_product_variant.omnibus_exempt`, 10 nullable snapshot columns on each of `sales_order_lines` and `sales_quote_lines` | Additive (defaults/nullable; new indexes + immutability trigger) |
 | **API routes** (§7) | New `GET /api/catalog/prices/history`, `GET /api/catalog/prices/omnibus-preview`, `GET|PATCH /api/catalog/config/omnibus`; extended `GET /api/catalog/products` response (optional `omnibus` block; `isPersonalized`/`personalizationReason` deferred — see Known Gaps) | Additive (new routes; only optional response fields added to an existing route) |
 | **DI keys** (§9) | New `catalogOmnibusService` | Additive |
 | **ACL features** (§10) | New `catalog.price_history.view`, `catalog.settings.view`; **reuse** existing `catalog.settings.manage` | Additive (no rename/removal) |
@@ -546,14 +546,14 @@ All changes are **additive-only** → no deprecation protocol required (per `BAC
 2. `omnibus:backfill` CLI (single + all-channel + unscoped).
 3. `acl.ts`: add **`catalog.price_history.view`** and **`catalog.settings.view`**, and **reuse the existing `catalog.settings.manage`** for the config PATCH (do not add `catalog.settings.edit` — it breaks the `view`/`manage` convention and overlaps `manage`). Sync into `setup.ts` `defaultRoleFeatures` (admin gets `catalog.*`; employee gets the two `view` features) and run `yarn mercato auth sync-role-acls`.
 
-**Status:** Phases 1–3 shipped in PR #7142 (2026-10-13). Phases 4–5 are implemented on top of them in PR #5192 (2026-10-15).
+**Status:** Phases 1–3 shipped in PR #7142 (2026-10-13). PR #9372 carries forward the Phase 4–5 implementation from PR #5192 (2026-10-15).
 
 ### Phase 4 — Member-state derogations
 1. Product/variant `omnibus_exempt`; product `first_listed_at` (defaults to `created_at`; the migration backfills existing products from `created_at`).
 2. Progressive (6a(5)), perishable (`exempt`/`last_price`, 6a(3)), new-arrival reduced window (6a(4)); per-channel rule fields + validation (the PATCH now accepts the five rule fields instead of rejecting them), settings-panel controls per channel, product/variant form fields.
 
 ### Phase 5 — Sales snapshot + personalization
-1. Six immutable omnibus snapshot columns on `SalesOrderLine` **and** `SalesQuoteLine`; capture on line creation (forked EM, optional `catalogOmnibusService`, never recomputed on edit; gate `if (!existing && service && sourceLine.productId)`). The applied price row comes from the line's `priceId` (or `metadata.priceId`); the channel is the document's, falling back to the price row's.
+1. Capture six immutable Omnibus snapshot values when creating an order or quote line with a catalog product or variant. A forked entity manager and the optional `catalogOmnibusService` resolve the line's `priceId` (or `metadata.priceId`) within the document scope. A variant-only line uses its owning product. The document channel takes precedence over the price channel. Editing the line preserves the captured values.
 2. `isPersonalized` / `personalizationReason` (6(1)(ea)) on the snapshot, derived from the applied price row: `customer_specific_price`, `customer_group_price`, `user_specific_price`, `user_group_price`. The products-list response fields remain deferred (see Known Gaps).
 
 ### File Manifest (indicative)
@@ -771,5 +771,6 @@ None blocking. Open **as-built verification** items (spec is compliant; implemen
 - **2026-10-08** — Known Gap added: window candidates ignore `starts_at`/`ends_at` (scheduled prices in effect inside the window can be missed). `GET /api/catalog/config/omnibus` accepts `catalog.settings.view` **or** `catalog.settings.manage`, so a settings manager can always read what they edit.
 - **2026-10-09** — Review fixes: `GET /api/catalog/prices/history` now requires `productId` or `variantId` (unscoped listing → 400) so reads and `includeTotal` counts always hit a scoped index; omnibus config `channels` keys must be UUIDs; product-delete undo records `undo` history entries for restored prices. `isPersonalized`/`personalizationReason` recorded as a deferred Known Gap (not implemented on the products-list response).
 - **2026-10-13** — Review fixes (PR #7142): a product-level lookup (`product_id` scope) now matches only product-level rows (`variant_id IS NULL`) — variant rows share `product_id` and leaked a variant's lower price into the product's reference. The baseline skips a price whose history already ended at or before `windowStart` (a `delete` row, or an undo of its create). An update or undo that turns a tracked price customer-, group-, user- or tier-specific writes a closing `delete` row from the last tracked state (`metadata: { closedBy, reason: 'untracked' }`), so the public price it replaced stops being a baseline.
-- **2026-10-15** — Phases 4–5 implemented on top of the PR #7142 MVP (PR #5192): product/variant `omnibus_exempt`, product `first_listed_at` (migration backfills `created_at`), per-channel progressive / perishable / new-arrival rules resolved inside the batched pipeline (flags loaded by the service, new-arrival age measured at the window end, preceding entry limited to prices still live), settings and product/variant UI, and the six-column order/quote line snapshot with `isPersonalized` from the applied price row. Integration coverage: `TC-CAT-OMNI-005`, `TC-SALES-045`.
+- **2026-10-15** — Phases 4–5 implemented on top of the PR #7142 MVP (PR #5192): product/variant `omnibus_exempt`, product `first_listed_at` (migration backfills `created_at`), per-channel progressive / perishable / new-arrival rules resolved inside the batched pipeline (flags loaded by the service, new-arrival age measured at the window end, preceding entry limited to prices still live), settings and product/variant UI, and the six-value order/quote line snapshot with `isPersonalized` from the applied price row. Integration coverage: `TC-CAT-OMNI-005`, `TC-SALES-045`.
 - **2026-11-24** — #6416 documents the optional `announce` flag on price updates. Routine variant editor updates send `announce: false` and use a rolling window, while dates, promotional price kinds, and callers omitting the flag retain their campaign behavior. Ordinary offer entries stay in their existing history scope. Previously recorded entries retain their original interpretation until a new ordinary update is recorded.
+- **2026-12-09** — PR #9372 stores sales line references with their scoped currency precision and returns exact amounts with currency codes from the line API.

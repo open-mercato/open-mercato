@@ -1340,7 +1340,7 @@ export default function EditCatalogProductPage({
         unitPriceBaseQuantity: unitPriceEnabled
           ? unitPriceBaseQuantity
           : undefined,
-        ...buildComplianceProductPayload(values),
+        ...buildComplianceProductPayload(values, initialValues?.firstListedAt),
         customFieldsetCode: values.customFieldsetCode?.trim().length
           ? values.customFieldsetCode
           : undefined,
@@ -1541,7 +1541,7 @@ export default function EditCatalogProductPage({
         );
       }
     },
-    [locale, productId, t, taxRates, variants],
+    [initialValues?.firstListedAt, locale, productId, t, taxRates, variants],
   );
 
   if (!productId) {

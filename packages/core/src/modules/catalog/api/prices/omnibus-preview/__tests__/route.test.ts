@@ -163,13 +163,13 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
       insufficientHistory: false, promotionAnchorAt: block.promotionAnchorAt,
       coverageStartAt: null, windowStart: block.windowStart, windowEnd: block.windowEnd,
       lookbackDays: 30, minimizationAxis: 'gross',
-    }, { tenantId, organizationId, currencyCode: 'PLN' }, presentedEntry, true)
+    }, { tenantId, organizationId, currencyCode: 'PLN' }, presentedEntry, true, true)
     resolveOmnibusBlockMock.mockResolvedValue(exact)
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
-      ...exact, lowestPriceNet: '100000000000000.1235', lowestPriceGross: '123.1235',
-      previousPriceNet: '100.0000', previousPriceGross: null,
+      ...exact, lowestPriceNet: '100000000000000.1234', lowestPriceGross: '123.1234',
+      previousPriceNet: '99.9999', previousPriceGross: null,
     })
     expect(exact.lowestPriceNet).toBe(row.unitPriceNet)
     expect(exact.lowestPriceGross).toBe(row.unitPriceGross)
@@ -238,6 +238,16 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
 
   it('passes a null presented entry when no active price of the kind exists', async () => {
     findWithDecryptionMock.mockResolvedValue([])
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(response.status).toBe(200)
+    expect(presentedEntriesMock).not.toHaveBeenCalled()
+    expect(resolveOmnibusBlockMock.mock.calls[0][2]).toBeNull()
+  })
+
+  it('excludes variant-only prices when previewing a product-level promotion', async () => {
+    findWithDecryptionMock.mockResolvedValue([{
+      id: priceId, product: productId, variant: variantId, currencyCode: 'PLN', priceKind: priceKindId,
+    }])
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
     expect(response.status).toBe(200)
     expect(presentedEntriesMock).not.toHaveBeenCalled()

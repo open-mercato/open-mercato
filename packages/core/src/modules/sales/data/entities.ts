@@ -1,6 +1,7 @@
 import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT, type SalesDocumentNumberKind } from '../lib/documentNumberTokens'
 import type { ShipmentItemSnapshot } from '../lib/shipments/types'
@@ -687,11 +688,11 @@ export class SalesOrderLine {
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
 
-  @Property({ name: 'omnibus_reference_net', type: ExactDecimalType, columnType: 'numeric', nullable: true })
-  omnibusReferenceNet?: string | null
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
 
-  @Property({ name: 'omnibus_reference_gross', type: ExactDecimalType, columnType: 'numeric', nullable: true })
-  omnibusReferenceGross?: string | null
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
 
   @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
   omnibusPromotionAnchorAt?: Date | null
@@ -1158,11 +1159,11 @@ export class SalesQuoteLine {
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
 
-  @Property({ name: 'omnibus_reference_net', type: ExactDecimalType, columnType: 'numeric', nullable: true })
-  omnibusReferenceNet?: string | null
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
 
-  @Property({ name: 'omnibus_reference_gross', type: ExactDecimalType, columnType: 'numeric', nullable: true })
-  omnibusReferenceGross?: string | null
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
 
   @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
   omnibusPromotionAnchorAt?: Date | null

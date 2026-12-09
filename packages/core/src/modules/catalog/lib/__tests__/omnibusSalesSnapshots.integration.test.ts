@@ -1,3 +1,6 @@
+import { asValue, createContainer } from 'awilix'
+import { Currency } from '../../../currencies/data/entities'
+import { CurrencyPrecisionService } from '../../../currencies/services/currencyPrecisionService'
 import { randomUUID } from 'node:crypto'
 import { MikroORM } from '@mikro-orm/postgresql'
 import { Kysely, PostgresDialect } from 'kysely'
@@ -38,7 +41,7 @@ describeWithPostgres('sales snapshot SQL statement count', () => {
     })
     await database.schema.createSchema(schema).execute()
     orm = await MikroORM.init({
-      entities: Object.values(catalogEntities),
+      entities: [...Object.values(catalogEntities), Currency],
       dbName: postgresUrl ? new URL(postgresUrl).pathname.slice(1) : 'snapshots',
       user: 'snapshots', password: 'snapshots',
       schema,
@@ -117,6 +120,7 @@ describeWithPostgres('sales snapshot SQL statement count', () => {
     const connection = em.getConnection()
     await connection.execute('insert into catalog_products (id, tenant_id, organization_id, title, created_at, updated_at) values (?, ?, ?, ?, now(), now())', [productId, tenantId, organizationId, 'Snapshot count'])
     await connection.execute('insert into catalog_price_kinds (id, tenant_id, organization_id, code, title, created_at, updated_at) values (?, ?, ?, ?, ?, now(), now())', [priceKindId, tenantId, organizationId, 'snapshot_count', 'Snapshot count'])
+    await connection.execute('insert into currencies (id, tenant_id, organization_id, code, name, decimal_places, created_at, updated_at) values (?, ?, ?, ?, ?, ?, now(), now())', [randomUUID(), tenantId, organizationId, 'EUR', 'Fixture euro', 3])
     const priceIds = Array.from({ length: 100 }, () => randomUUID())
     for (const priceId of priceIds) {
       await connection.execute('insert into catalog_product_variant_prices (id, tenant_id, organization_id, product_id, price_kind_id, currency_code, unit_price_gross, starts_at, created_at, updated_at) values (?, ?, ?, ?, ?, ?, 80, ?, now(), now())', [priceId, tenantId, organizationId, productId, priceKindId, 'EUR', promotionAt])
@@ -129,7 +133,12 @@ describeWithPostgres('sales snapshot SQL statement count', () => {
       queries.length = 0
       configRead.mockClear()
       const lines = priceIds.slice(0, count).map((priceId) => ({ line: {} as OmnibusSnapshotTarget, sourceLine: { productId, priceId } }))
-      await applyOmnibusSnapshotsToLines({ em: em.fork(), service, lines, document: { tenantId, organizationId, currencyCode: 'EUR' }, documentKind: 'order' })
+      const readEm = em.fork()
+      const container = createContainer().register({
+        catalogOmnibusService: asValue(service),
+        currencyPrecisionService: asValue(new CurrencyPrecisionService(readEm)),
+      })
+      await applyOmnibusSnapshotsToLines({ em: readEm, ctx: { container }, lines, document: { tenantId, organizationId, currencyCode: 'EUR' }, documentKind: 'order' })
       expect(configRead).toHaveBeenCalledTimes(1)
       return { reads: queries.filter((query) => /\b(select|with)\b/i.test(query)).length, lines }
     }
@@ -137,7 +146,7 @@ describeWithPostgres('sales snapshot SQL statement count', () => {
     const batch = await measure(100)
     expect(single.reads).toBeGreaterThan(0)
     expect(batch.reads).toBe(single.reads)
-    expect(batch.lines.every(({ line }) => line.omnibusReferenceGross === referenceGross)).toBe(true)
+    for (const { line } of batch.lines) expect(line.omnibusReferenceGross).toEqual({ amount: referenceGross, currencyCode: 'EUR', currencyDecimalPlaces: 3 })
     configRead.mockResolvedValue({ enabled: false })
     const disabled = await measure(100)
     expect(disabled.reads).toBe(0)

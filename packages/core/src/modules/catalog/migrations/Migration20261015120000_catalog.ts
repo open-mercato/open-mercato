@@ -1,4 +1,7 @@
 import { Migration } from '@mikro-orm/migrations';
+import { declareQueryIndexReindex } from '@open-mercato/shared/lib/query/migration-reindex';
+
+export const queryIndexReindexEntityTypes = declareQueryIndexReindex(['catalog:catalog_product']);
 
 export class Migration20261015120000_catalog extends Migration {
 

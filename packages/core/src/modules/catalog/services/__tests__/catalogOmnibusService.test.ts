@@ -170,6 +170,7 @@ jest.mock('../../lib/omnibusHistoryQueries', () => ({
             row.tenantId === lookup.tenantId &&
             row.organizationId === lookup.organizationId &&
             mockScopeValue(row, lookup.scopeColumn) === lookup.scopeId &&
+            (lookup.scopeColumn !== 'offer_id' || row.variantId === (lookup.variantId ?? null)) &&
             (lookup.channelId === null || row.channelId === lookup.channelId) &&
             row.priceKindId === lookup.priceKindId &&
             row.currencyCode === lookup.currencyCode &&
@@ -335,12 +336,20 @@ beforeEach(() => {
 
 describe('catalogOmnibusService worked examples', () => {
 
-  it('preserves exact net and gross references in the resolved block', async () => {
+  it('retains the legacy fixed-4 contract and exposes exact net and gross references to opted-in callers', async () => {
     const net = '81.1234567890123456789'
     const gross = '100.1234567890123456789'
     addRow({ gross, net, recordedAt: '2026-05-01T09:00:00.456Z', changeType: 'create' })
     const promo = addRow({ gross: '80', net: '65', recordedAt: '2026-06-01T08:30:00.123Z', startsAt: '2026-06-01T00:00:00.000Z' })
-    const block = await buildService().resolveOmnibusBlock(em, ctx(), presentedFrom(promo))
+    const service = buildService()
+    const legacy = await service.resolveOmnibusBlock(em, ctx(), presentedFrom(promo))
+    expect(legacy).toMatchObject({
+      lowestPriceNet: '81.1234', lowestPriceGross: '100.1234', previousPriceNet: '81.1234', previousPriceGross: '100.1234',
+    })
+    const scope = { tenantId: TENANT, organizationId: ORG }
+    const [block] = await service.resolveOmnibusBlocks(em, [{ context: ctx(), presentedEntry: presentedFrom(promo) }], {
+      scope, value: await service.getConfig(scope), exactAmounts: true,
+    })
     expect(block).toMatchObject({ lowestPriceNet: net, lowestPriceGross: gross, previousPriceNet: net, previousPriceGross: gross })
   })
 
@@ -881,6 +890,19 @@ describe('catalogOmnibusService member-state derogations', () => {
     expect(windowIdsMock).not.toHaveBeenCalled()
   })
 
+  it('resolves a progressive offer-only lookup against its owning product baseline', async () => {
+    mockCatalogRecords.CatalogOffer.push({ id: OFFER, tenantId: TENANT, organizationId: ORG, product: { id: PRODUCT } })
+    const current = addProgressiveCampaign([
+      ['90.00', '2026-05-01T00:00:00.000Z'],
+      ['80.00', '2026-05-05T00:00:00.000Z'],
+    ])
+    const block = await buildService(derogationConfig({ progressiveReductionRule: true })).resolveOmnibusBlock(
+      em, ctx({ productId: null, offerId: OFFER }), presentedFrom(current),
+    )
+    expect(block).toMatchObject({ applicabilityReason: 'progressive_reduction_frozen', lowestPriceGross: '100.0000' })
+    expect(campaignIdsMock).toHaveBeenCalledWith(em, [expect.objectContaining({ baselineScopeId: PRODUCT })])
+  })
+
   it('keeps an ordinary offer edit on a rolling window when progressive reductions are enabled', async () => {
     const current = addProgressiveCampaign([
       ['90.00', '2026-05-01T00:00:00.000Z'],
@@ -937,6 +959,25 @@ describe('catalogOmnibusService member-state derogations', () => {
     expect(windowIdsMock).toHaveBeenCalledWith(em, [expect.objectContaining({
       scopeColumn: scope === 'offer' ? 'offer_id' : 'product_id', scopeId: scope === 'offer' ? OFFER : PRODUCT,
     })])
+  })
+
+  it('keeps large campaign batches below the PostgreSQL parameter limit and skips overflow rows', async () => {
+    const lookups = Array.from({ length: 68 }, (_, index) => {
+      const offerId = `offer-${index}`
+      return { context: ctx({ offerId }), presentedEntry: {
+        priceId: PRICE_ROW, changeType: 'update' as const, recordedAt: TODAY, startsAt: TODAY, offerId,
+      } }
+    })
+    campaignIdsMock.mockResolvedValueOnce(lookups.map((_, index) => ({
+      campaignIds: Array.from({ length: 1000 }, (_, row) => `row-${index}-${row}`),
+      baselineId: null,
+      campaignTruncated: index === 0,
+    })))
+    await buildService(derogationConfig({ progressiveReductionRule: true })).resolveOmnibusBlocks(em, lookups)
+    const reads = findMock.mock.calls.map((call) => (call[2] as { id: { $in: string[] } }).id.$in)
+    expect(reads.every((ids) => ids.length + 2 <= 65_535)).toBe(true)
+    expect(reads.flat()).toHaveLength(67_000)
+    expect(reads.flat()).not.toContain('row-0-0')
   })
 
   it('ignores future observations instead of calling an in-cap campaign overflowed', async () => {
@@ -1004,6 +1045,16 @@ describe('catalogOmnibusService member-state derogations', () => {
     })
     const standard = await service.resolveOmnibusBlock(em, ctx({ omnibusExempt: false }), presentedFrom(promo))
     expect(standard).toMatchObject({ applicabilityReason: 'announced_promotion', lowestPriceGross: '100.0000' })
+  })
+
+  it.each([null, VARIANT])('uses the preceding price for the selected offer and variant (%s)', async (variantId) => {
+    addRow({ gross: '100.00', offerId: OFFER, variantId, recordedAt: '2026-05-01' })
+    addRow({ gross: '190.00', offerId: OFFER, variantId: variantId ? null : VARIANT, recordedAt: '2026-05-02' })
+    const current = addRow({ gross: '75.00', offerId: OFFER, variantId, recordedAt: '2026-05-03' })
+    const block = await buildService(derogationConfig({ perishableGoodsRule: 'last_price' })).resolveOmnibusBlock(
+      em, ctx({ offerId: OFFER, variantId, omnibusExempt: true }), presentedFrom(current),
+    )
+    expect(block).toMatchObject({ applicabilityReason: 'perishable_last_price', lowestPriceGross: '100.0000' })
   })
 
   it('new arrivals use the configured shorter window (Art. 6a(4))', async () => {
@@ -1179,6 +1230,7 @@ describe('omnibus derogation helpers', () => {
     ).toBe(30)
     expect(resolveNewArrivalLookbackDays({ channelConfig: shorter, firstListedAt: new Date('2026-06-10T00:00:00.000Z'), lookbackDays: 30, at })).toBe(1)
     expect(resolveNewArrivalLookbackDays({ channelConfig: shorter, firstListedAt: new Date('2026-04-01T00:00:00.000Z'), lookbackDays: 30, at })).toBeNull()
+    expect(resolveNewArrivalLookbackDays({ channelConfig: shorter, firstListedAt: new Date('2026-06-11T00:00:00Z'), lookbackDays: 30, at })).toBeNull()
     expect(resolveNewArrivalLookbackDays({ channelConfig: shorter, firstListedAt: null, lookbackDays: 30, at })).toBeNull()
     expect(
       resolveNewArrivalLookbackDays({

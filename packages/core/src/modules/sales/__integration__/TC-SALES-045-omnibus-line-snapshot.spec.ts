@@ -1,3 +1,5 @@
+import type { MoneyInput } from '@open-mercato/shared/lib/money';
+import { createCurrencyFixture } from '@open-mercato/core/helpers/integration/currenciesFixtures';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
@@ -26,7 +28,7 @@ import {
 /**
  * TC-SALES-045: order lines freeze the Omnibus reference price they were sold with.
  * Source: `.ai/specs/2026-06-30-omnibus-price-tracking.md` — Phase 5 (six immutable snapshot
- * columns on `sales_order_lines` / `sales_quote_lines`, captured on line creation through the
+ * values on `sales_order_lines` / `sales_quote_lines`, captured on line creation through the
  * optional `catalogOmnibusService`, never recomputed on edit; `is_personalized` disclosure).
  *
  * Scenario (lookback 30 days, channel mapped to PL): history 110.00 (40 days ago), 95.00 (20 days
@@ -35,16 +37,17 @@ import {
  * carry reference 95.00 and `announced_promotion`. After Omnibus is disabled, editing a line keeps
  * its snapshot, while a line added afterwards has none.
  */
-const ACTOR_FEATURES = ['catalog.*', 'sales.*', 'audit_logs.undo_self', 'audit_logs.redo_self'];
+const ACTOR_FEATURES = ['catalog.*', 'sales.*', 'currencies.*', 'audit_logs.undo_self', 'audit_logs.redo_self'];
 const DAY_MS = 24 * 60 * 60 * 1000;
+const currencyCode = 'XTS';
 const ORDER_LINES_PATH = '/api/sales/order-lines';
 const QUOTE_LINES_PATH = '/api/sales/quote-lines';
 
 type OrderLineRow = {
   id: string;
   name?: string | null;
-  omnibus_reference_net?: number | string | null;
-  omnibus_reference_gross?: number | string | null;
+  omnibus_reference_net?: MoneyInput | null;
+  omnibus_reference_gross?: MoneyInput | null;
   omnibus_promotion_anchor_at?: string | null;
   omnibus_applicability_reason?: string | null;
   is_personalized?: boolean | null;
@@ -70,7 +73,7 @@ async function readOrderLines(
 
 function referenceGross(line: OrderLineRow | undefined): number | null {
   const value = line?.omnibus_reference_gross;
-  return value === null || value === undefined ? null : Number(value);
+  return value === null || value === undefined ? null : Number(value.amount);
 }
 
 function frozenSnapshot(line: OrderLineRow | undefined) {
@@ -95,6 +98,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         const superadminToken = await getAuthToken(request, 'superadmin');
         const stamp = uniqueStamp();
         let actor: OmnibusTenantActor | null = null;
+        let currencyId: string | null = null;
         let channelId: string | null = null;
         let productId: string | null = null;
         let priceKindId: string | null = null;
@@ -105,14 +109,15 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         try {
           actor = await createOmnibusTenantActor(request, superadminToken, stamp, ACTOR_FEATURES);
           const token = actor.token;
+          currencyId = await createCurrencyFixture(request, token, { code: currencyCode, name: 'Omnibus test currency' });
           channelId = await createSalesChannelFixture(request, token, stamp);
           priceKindId = await createPriceKindFixture(request, token, { stamp, suffix: `create-${kind}` });
           productId = await createOmnibusProductFixture(request, token, stamp);
-          priceId = await createPriceFixture(request, token, { productId, priceKindId, channelId, unitPriceNet: 120, unitPriceGross: 120 });
+          priceId = await createPriceFixture(request, token, { currencyCode, productId, priceKindId, channelId, unitPriceNet: 120, unitPriceGross: 120 });
           const now = Date.now();
           const baseRow = {
             tenantId: actor.tenantId, organizationId: actor.organizationId, priceId, productId,
-            channelId, priceKindId, priceKindCode: await readPriceKindCode(priceKindId), currencyCode: 'EUR', taxRate: '0',
+            channelId, priceKindId, priceKindCode: await readPriceKindCode(priceKindId), currencyCode, taxRate: '0',
           };
           const referenceNet = '77.2358491234567891234';
           const referenceGross = '95.1234567890123456789';
@@ -123,7 +128,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
           ]);
           const startsAt = new Date(now - 5 * 60 * 1000).toISOString();
           const promotion = await apiRequest(request, 'PUT', PRICES_PATH, {
-            token, data: { id: priceId, productId, priceKindId, channelId, currencyCode: 'EUR', unitPriceNet: 80, unitPriceGross: 80, startsAt },
+            token, data: { id: priceId, productId, priceKindId, channelId, currencyCode, unitPriceNet: 80, unitPriceGross: 80, startsAt },
           });
           expect(promotion.status()).toBe(200);
           expect(runOmnibusBackfillCli({ tenantId: actor.tenantId, channelId })).toContain('[omnibus:backfill] Complete');
@@ -132,10 +137,10 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
             channels: { [channelId]: { presentedPriceKindId: priceKindId, countryCode: 'PL' } },
           })).status).toBe(200);
           const created = await apiRequest(request, 'POST', path, { token, data: {
-            currencyCode: 'EUR', channelId,
+            currencyCode, channelId,
             lines: [
-              { name: `priced ${stamp}`, lineNumber: 9, productId, priceId, quantity: 1, currencyCode: 'EUR', unitPriceNet: 80, unitPriceGross: 80 },
-              { name: `manual ${stamp}`, lineNumber: 2, quantity: 1, currencyCode: 'EUR', unitPriceNet: 40, unitPriceGross: 40 },
+              { name: `priced ${stamp}`, lineNumber: 9, productId, priceId, quantity: 1, currencyCode, unitPriceNet: 80, unitPriceGross: 80 },
+              { name: `manual ${stamp}`, lineNumber: 2, quantity: 1, currencyCode, unitPriceNet: 40, unitPriceGross: 40 },
             ],
           } });
           expect(created.status(), await created.text()).toBe(201);
@@ -143,8 +148,8 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
           const operation = expectOperation(created, `whole ${kind} creation`);
           const original = await readOrderLines(request, token, documentId, linesPath);
           const priced = original.find((line) => line.name === `priced ${stamp}`);
-          expect(priced?.omnibus_reference_net).toBe(referenceNet);
-          expect(priced?.omnibus_reference_gross).toBe(referenceGross);
+          expect(priced?.omnibus_reference_net).toEqual({ amount: referenceNet, currencyCode });
+          expect(priced?.omnibus_reference_gross).toEqual({ amount: referenceGross, currencyCode });
           expect(typeof priced?.omnibus_promotion_anchor_at).toBe('string');
           expect(Date.parse(priced?.omnibus_promotion_anchor_at ?? '')).toBe(Date.parse(startsAt));
           expect(priced?.omnibus_applicability_reason).toBe('announced_promotion');
@@ -156,7 +161,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
           if (change === 'history changed') {
             await insertPriceHistoryRows([{ ...baseRow, unitPriceNet: '1', unitPriceGross: '2', recordedAt: new Date(now - DAY_MS), changeType: 'update' }]);
             expect((await patchOmnibusConfig(request, token, { enabled: true })).status).toBe(200);
-            const preview = await fetchOmnibusPreview(request, token, { productId, priceKindId, channelId, currencyCode: 'EUR' });
+            const preview = await fetchOmnibusPreview(request, token, { productId, priceKindId, channelId, currencyCode });
             expect(preview.status, preview.text).toBe(200);
             expect(preview.body?.lowestPriceGross).toBe('2.0000');
           }
@@ -174,6 +179,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
             await deleteEntityIfExists(request, actor.token, PRODUCTS_PATH, productId);
             await deleteEntityIfExists(request, actor.token, '/api/catalog/price-kinds', priceKindId);
             await deleteSalesChannelIfExists(request, actor.token, channelId);
+            await deleteEntityIfExists(request, actor.token, '/api/currencies/currencies', currencyId);
           }
           await cleanupOmnibusTenantActor(request, superadminToken, actor);
         }
@@ -185,6 +191,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
     const superadminToken = await getAuthToken(request, 'superadmin');
     const stamp = uniqueStamp();
     let actor: OmnibusTenantActor | null = null;
+    let currencyId: string | null = null;
     let channelId: string | null = null;
     let productId: string | null = null;
     let priceKindId: string | null = null;
@@ -193,10 +200,11 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
     try {
       actor = await createOmnibusTenantActor(request, superadminToken, stamp, ACTOR_FEATURES);
       const token = actor.token;
+      currencyId = await createCurrencyFixture(request, token, { code: currencyCode, name: 'Omnibus test currency' });
       channelId = await createSalesChannelFixture(request, token, stamp);
       priceKindId = await createPriceKindFixture(request, token, { stamp, suffix: 'line' });
       productId = await createOmnibusProductFixture(request, token, stamp);
-      priceId = await createPriceFixture(request, token, {
+      priceId = await createPriceFixture(request, token, { currencyCode,
         productId,
         priceKindId,
         channelId,
@@ -213,7 +221,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         channelId,
         priceKindId,
         priceKindCode,
-        currencyCode: 'EUR',
+        currencyCode,
         taxRate: '23.0000',
       };
       await insertPriceHistoryRows([
@@ -228,7 +236,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
           id: priceId,
           productId,
           priceKindId,
-          currencyCode: 'EUR',
+          currencyCode,
           channelId,
           unitPriceNet: 65.0407,
           unitPriceGross: 80,
@@ -248,7 +256,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
       expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
 
       const pricedLine = (name: string) => ({
-        currencyCode: 'EUR',
+        currencyCode,
         quantity: 1,
         name,
         productId,
@@ -258,7 +266,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
       });
       const orderResponse = await apiRequest(request, 'POST', '/api/sales/orders', {
         token,
-        data: { currencyCode: 'EUR', lines: [pricedLine(`QA OMNI created ${stamp}`)] },
+        data: { currencyCode, lines: [pricedLine(`QA OMNI created ${stamp}`)] },
       });
       expect(orderResponse.status(), `order create should be 201 (${await orderResponse.text()})`).toBe(201);
       orderId = expectId((await readJsonSafe<{ id?: string }>(orderResponse))?.id, 'order id');
@@ -351,6 +359,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         await deleteEntityIfExists(request, actor.token, PRODUCTS_PATH, productId);
         await deleteEntityIfExists(request, actor.token, '/api/catalog/price-kinds', priceKindId);
         await deleteSalesChannelIfExists(request, actor.token, channelId);
+        await deleteEntityIfExists(request, actor.token, '/api/currencies/currencies', currencyId);
       }
       await cleanupOmnibusTenantActor(request, superadminToken, actor);
     }
@@ -360,6 +369,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
     const superadminToken = await getAuthToken(request, 'superadmin');
     const stamp = uniqueStamp();
     let actor: OmnibusTenantActor | null = null;
+    let currencyId: string | null = null;
     let channelId: string | null = null;
     let productId: string | null = null;
     let priceKindId: string | null = null;
@@ -369,10 +379,11 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
     try {
       actor = await createOmnibusTenantActor(request, superadminToken, stamp, ACTOR_FEATURES);
       const token = actor.token;
+      currencyId = await createCurrencyFixture(request, token, { code: currencyCode, name: 'Omnibus test currency' });
       channelId = await createSalesChannelFixture(request, token, stamp);
       priceKindId = await createPriceKindFixture(request, token, { stamp, suffix: 'quote' });
       productId = await createOmnibusProductFixture(request, token, stamp);
-      priceId = await createPriceFixture(request, token, {
+      priceId = await createPriceFixture(request, token, { currencyCode,
         productId,
         priceKindId,
         channelId,
@@ -389,7 +400,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         channelId,
         priceKindId,
         priceKindCode,
-        currencyCode: 'EUR',
+        currencyCode,
         taxRate: '23.0000',
       };
       await insertPriceHistoryRows([
@@ -404,7 +415,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
           id: priceId,
           productId,
           priceKindId,
-          currencyCode: 'EUR',
+          currencyCode,
           channelId,
           unitPriceNet: 65.0407,
           unitPriceGross: 80,
@@ -424,7 +435,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
       expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
 
       const pricedLine = (name: string, quantity = 1) => ({
-        currencyCode: 'EUR',
+        currencyCode,
         quantity,
         name,
         productId,
@@ -434,7 +445,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
       });
       const quoteResponse = await apiRequest(request, 'POST', '/api/sales/quotes', {
         token,
-        data: { currencyCode: 'EUR', lines: [pricedLine(`QA OMNI quote ${stamp}`)] },
+        data: { currencyCode, lines: [pricedLine(`QA OMNI quote ${stamp}`)] },
       });
       expect(quoteResponse.status(), `quote create should be 201 (${await quoteResponse.text()})`).toBe(201);
       quoteId = expectId((await readJsonSafe<{ id?: string }>(quoteResponse))?.id, 'quote id');
@@ -501,8 +512,8 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
       for (const quoteLine of afterRedo) {
         const orderLine = orderLines.find((line) => line.name === quoteLine.name);
         expect(orderLine, `converted order should mirror quote line ${quoteLine.name}`).toBeTruthy();
-        expect(orderLine?.omnibus_reference_net).toBe(quoteLine.omnibus_reference_net);
-        expect(orderLine?.omnibus_reference_gross).toBe(quoteLine.omnibus_reference_gross);
+        expect(orderLine?.omnibus_reference_net).toEqual(quoteLine.omnibus_reference_net);
+        expect(orderLine?.omnibus_reference_gross).toEqual(quoteLine.omnibus_reference_gross);
         expect(orderLine?.omnibus_promotion_anchor_at).toBe(quoteLine.omnibus_promotion_anchor_at);
         expect(orderLine?.omnibus_applicability_reason).toBe(quoteLine.omnibus_applicability_reason);
         expect(orderLine?.is_personalized).toBe(quoteLine.is_personalized);
@@ -516,6 +527,7 @@ test.describe('TC-SALES-045: Omnibus snapshot on order lines', () => {
         await deleteEntityIfExists(request, actor.token, PRODUCTS_PATH, productId);
         await deleteEntityIfExists(request, actor.token, '/api/catalog/price-kinds', priceKindId);
         await deleteSalesChannelIfExists(request, actor.token, channelId);
+        await deleteEntityIfExists(request, actor.token, '/api/currencies/currencies', currencyId);
       }
       await cleanupOmnibusTenantActor(request, superadminToken, actor);
     }

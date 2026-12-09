@@ -4781,17 +4781,22 @@ catalog tables.
 
 ### Omnibus member-state derogations and the order/quote line snapshot
 
-Two more additive migrations complete the Omnibus feature:
+The catalog and sales migrations complete the Omnibus feature.
 
 - `catalog` (`Migration20261015120000_catalog`) adds `catalog_products.omnibus_exempt` (default
   `false`), `catalog_products.first_listed_at` and `catalog_product_variants.omnibus_exempt` (null =
   inherit the product). It **backfills `first_listed_at` from `created_at`** for existing products, so
   the new-arrival rule can apply to them; adjust the date on products that were on the market earlier.
-- `sales` (`Migration20261015120000_sales_line_omnibus_snapshot`) adds six nullable columns to
-  `sales_order_lines` and `sales_quote_lines` (`omnibus_reference_net`, `omnibus_reference_gross`,
-  `omnibus_promotion_anchor_at`, `omnibus_applicability_reason`, `is_personalized`,
-  `personalization_reason`). They are filled once, when a line is created while Omnibus is enabled, and
-  never recomputed; existing lines stay empty.
+- `sales` adds nullable references and disclosures to order and quote lines. The sales line API
+  returns `omnibus_reference_net` and `omnibus_reference_gross` as `{ amount: string, currencyCode: string }`
+  or `null`. The promotion anchor, applicability reason and personalization fields record what the
+  buyer was shown. Existing lines from a main-branch deployment have no snapshot.
+- For installations that used the earlier PR schema, `Migration20261120010000_sales_omnibus_exact_decimal`
+  widens the original numeric columns. `Migration20261209120000_sales_omnibus_reference_money`
+  retains those exact amounts and pairs them with each line's currency code and the precision
+  configured in its tenant and organization at migration time. Verify historical line currencies
+  and precision before upgrading a preview installation. A populated reference without a matching
+  currency stops the migration. Restore the scoped currency and rerun the migration.
 
 `PATCH /api/catalog/config/omnibus` now **accepts** the per-channel rules `progressiveReductionRule`,
 `progressiveMaxGapDays`, `perishableGoodsRule` (`standard` | `exempt` | `last_price`), `newArrivalRule`

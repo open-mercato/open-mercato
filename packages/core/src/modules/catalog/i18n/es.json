@@ -203,6 +203,7 @@
   "catalog.omnibus.errors.required": "Este campo es obligatorio.",
   "catalog.omnibus.errors.save": "No se pudieron guardar los ajustes de Omnibus.",
   "catalog.omnibus.messages.saved": "Ajustes de Omnibus guardados.",
+  "catalog.omnibus.priceEditor.currentCampaignPrice": "Precio actual de la promoción: {{price}}",
   "catalog.omnibus.priceEditor.insufficientHistory": "El historial de precios no cubre todo el periodo; el precio de referencia puede estar incompleto.",
   "catalog.omnibus.priceEditor.insufficientHistorySince": "El historial de precios solo está disponible desde {{date}}; el precio de referencia puede estar incompleto.",
   "catalog.omnibus.priceEditor.loadError": "No se pudo cargar el precio de referencia de Omnibus.",

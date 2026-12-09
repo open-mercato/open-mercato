@@ -203,6 +203,7 @@
   "catalog.omnibus.errors.required": "필수 입력 항목입니다.",
   "catalog.omnibus.errors.save": "Omnibus 설정을 저장하지 못했습니다.",
   "catalog.omnibus.messages.saved": "Omnibus 설정이 저장되었습니다.",
+  "catalog.omnibus.priceEditor.currentCampaignPrice": "현재 행사 가격: {{price}}",
   "catalog.omnibus.priceEditor.insufficientHistory": "가격 이력이 전체 기간을 포함하지 않아 기준 가격이 불완전할 수 있습니다.",
   "catalog.omnibus.priceEditor.insufficientHistorySince": "가격 이력은 {{date}}부터만 제공되어 기준 가격이 불완전할 수 있습니다.",
   "catalog.omnibus.priceEditor.loadError": "Omnibus 기준 가격을 불러오지 못했습니다.",

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { withMigrationSchema } from '@open-mercato/core/helpers/integration/migrationFixture'
-import { Migration20261015120000_catalog as CatalogDerogationsMigration } from '../migrations/Migration20261015120000_catalog'
+import { Migration20261015120000_catalog as CatalogDerogationsMigration, queryIndexReindexEntityTypes } from '../migrations/Migration20261015120000_catalog'
 
 const CATALOG_COLUMNS = ['omnibus_exempt', 'first_listed_at']
 
@@ -22,6 +22,7 @@ test('TC-CAT-OMNI-006: catalog derogations apply, revert and reapply', async () 
     await client.query('insert into catalog_product_variants (id) values ($1)', [variantId])
 
     await execute(catalogMigration(), 'up')
+    expect(queryIndexReindexEntityTypes).toContain('catalog:catalog_product')
     expect(await readColumns('catalog_products')).toEqual(expect.arrayContaining(CATALOG_COLUMNS))
     expect(await readColumns('catalog_product_variants')).toContain('omnibus_exempt')
     const backfilled = await client.query<{ first_listed_at: Date; omnibus_exempt: boolean }>(

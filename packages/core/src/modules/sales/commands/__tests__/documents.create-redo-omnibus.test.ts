@@ -1,3 +1,4 @@
+import { readOmnibusPresentedPrices } from '../../../catalog/lib/omnibusPresentedPrices'
 import { randomUUID } from 'crypto'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
@@ -57,9 +58,12 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const productId = '33333333-3333-4333-8333-333333333333'
 const priceId = '44444444-4444-4444-8444-444444444444'
+function reference(amount: string) {
+  return { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+}
 const frozen = {
-  omnibusReferenceNet: '100000000000000.1234567890123456789',
-  omnibusReferenceGross: '123000000000000.1234567890123456789',
+  omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+  omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
   omnibusPromotionAnchorAt: new Date('2026-05-01T00:00:00.000Z'),
   omnibusApplicabilityReason: 'announced_promotion',
   isPersonalized: true,
@@ -129,7 +133,7 @@ function makeEm(lineIds: string[] = []): TestEm {
       rows.set(name, stored)
     },
     find: async (entity: unknown, where: Row = {}) => {
-      if (entity === CatalogProductPrice) return [{ id: priceId, product: productId, currencyCode: 'EUR', customerId: 'buyer-1', priceKind: { id: priceId, isPromotion: true } }]
+      if (entity === CatalogProductPrice) return [{ id: priceId, product: { id: productId }, currencyCode: 'EUR', customerId: 'buyer-1', priceKind: { id: priceId, isPromotion: true } }]
       return (rows.get(entityName(entity)) ?? []).filter((row) => matches(row, where)).sort((left, right) => Number(left.lineNumber ?? 0) - Number(right.lineNumber ?? 0))
     },
     findOne: async (entity: unknown, where: Row): Promise<Row | null> => (rows.get(entityName(entity)) ?? []).find((row) => matches(row, where)) ?? null,
@@ -177,11 +181,12 @@ function harness(lineIds?: string[]) {
     claimForRedo: jest.fn(async () => true), releaseRedoClaim: jest.fn(async () => true),
   }
   const service = {
+    readPresentedPrices: readOmnibusPresentedPrices,
     getConfig: jest.fn(async () => omnibusConfigSchema.parse({ enabled: true })),
     resolveOmnibusBlocks: jest.fn(async (): Promise<OmnibusBlock[]> => [{
       presentedPriceKindId: priceId, lookbackDays: 30, minimizationAxis: 'gross',
       promotionAnchorAt: frozen.omnibusPromotionAnchorAt.toISOString(), windowStart: null, windowEnd: null,
-      coverageStartAt: null, lowestPriceNet: frozen.omnibusReferenceNet, lowestPriceGross: frozen.omnibusReferenceGross,
+      coverageStartAt: null, lowestPriceNet: frozen.omnibusReferenceNet.amount, lowestPriceGross: frozen.omnibusReferenceGross.amount,
       previousPriceNet: null, previousPriceGross: null, currencyCode: 'EUR', applicable: true,
       applicabilityReason: 'announced_promotion',
     }]),
@@ -193,6 +198,7 @@ function harness(lineIds?: string[]) {
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue({ generate: async () => ({ number: 'DOC-1' }) }),
     catalogOmnibusService: asValue(service),
+    currencyPrecisionService: asValue({ getDecimalPlaces: async () => 2 }),
     catalogReferenceReader: asValue(catalogReferenceReader),
   })
   const ctx: CommandRuntimeContext = {
@@ -257,6 +263,27 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
       action: 'created', identifiers: { id: original.id, organizationId, tenantId },
       entity: expect.objectContaining({ omnibusReferenceGross: frozen.omnibusReferenceGross }),
     }))
+  })
+
+  it('replays exact amounts from preview logs and empty references from pre-feature logs', async () => {
+    const { bus, ctx, em, logs, service } = harness()
+    await bus.execute(commandId, { input, ctx })
+    await bus.undo(logs[0].undoToken, ctx)
+    const snapshot = legacyPayload(logs[0])
+    const [priced, manual] = [...snapshot.after.lines].sort((a, b) => Number(b.lineNumber) - Number(a.lineNumber))
+    priced.omnibusReferenceNet = frozen.omnibusReferenceNet.amount
+    priced.omnibusReferenceGross = frozen.omnibusReferenceGross.amount
+    for (const key of Object.keys(frozen)) delete manual[key]
+    jest.clearAllMocks()
+
+    await bus.execute(commandId, { input, ctx, redoLogEntry: logs[0] })
+    const restored = em.rows.get(lineEntity) ?? []
+    expect(restored.find((line) => line.id === priced.id)).toMatchObject(frozen)
+    expect(restored.find((line) => line.id === manual.id)).toMatchObject({
+      omnibusReferenceNet: null, omnibusReferenceGross: null, omnibusPromotionAnchorAt: null,
+      omnibusApplicabilityReason: null, isPersonalized: null, personalizationReason: null,
+    })
+    expect(service.getConfig).not.toHaveBeenCalled()
   })
 
   it('restores a generated number without allocating another or allowing manual edits', async () => {
@@ -342,7 +369,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
   it('ignores public IDs and snapshot fields on initial create', async () => {
     const { bus, ctx, em } = harness()
     await bus.execute(commandId, { input: {
-      ...input, id: priceId, lines: [{ ...input.lines[0], id: priceId, ...frozen, omnibusReferenceGross: '1' }],
+      ...input, id: priceId, lines: [{ ...input.lines[0], id: priceId, ...frozen, omnibusReferenceGross: reference('1') }],
     }, ctx })
     expect(em.rows.get(lineEntity)?.[0]).toMatchObject(frozen)
     expect(em.rows.get(lineEntity)?.[0].id).not.toBe(priceId)
@@ -486,7 +513,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     const legacy = legacyPayload(logs[0])
     for (const line of legacy.after.lines) Object.assign(line, frozen, { omnibusPromotionAnchorAt: frozen.omnibusPromotionAnchorAt.toISOString() })
     if (change === 'different unit') legacy.after.lines[0].quantityUnit = 'l'
-    else legacy.after.lines[0].omnibusReferenceGross = '124'
+    else legacy.after.lines[0].omnibusReferenceGross = reference('124')
     await expectReplayRefused(test, replayInput, change === 'different unit'
       ? '[internal] sales document redo line unavailable'
       : '[internal] sales document redo line correspondence is ambiguous')
@@ -575,8 +602,8 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     const legacy = legacyPayload(logs[0])
     for (const [index, line] of legacy.after.lines.entries()) Object.assign(line, {
       ...frozen,
-      omnibusReferenceNet: `80.00000000000000000${index + 1}`,
-      omnibusReferenceGross: `90.00000000000000000${index + 1}`,
+      omnibusReferenceNet: reference(`80.00000000000000000${index + 1}`),
+      omnibusReferenceGross: reference(`90.00000000000000000${index + 1}`),
       omnibusPromotionAnchorAt: new Date(frozen.omnibusPromotionAnchorAt.getTime() + index).toISOString(),
       omnibusApplicabilityReason: `reason-${index}`,
       isPersonalized: index % 2 === 0,
@@ -733,8 +760,8 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
       await bus.undo(logs[1].undoToken, ctx)
     } else {
       legacy.after.lines[2][field] = {
-        omnibusReferenceNet: '100000000000000.1234567890123456788',
-        omnibusReferenceGross: '123000000000000.1234567890123456788',
+        omnibusReferenceNet: reference('100000000000000.1234567890123456788'),
+        omnibusReferenceGross: reference('123000000000000.1234567890123456788'),
         omnibusPromotionAnchorAt: '2026-05-01T00:00:00.001Z',
         omnibusApplicabilityReason: '', isPersonalized: false, personalizationReason: '',
       }[field]
@@ -765,7 +792,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     const payload = logs[0].commandPayload as { undo: { lineIds?: string[]; after: { lines: Row[] } } }
     delete payload.undo.lineIds
     payload.undo.after.lines[0][field] = {
-      omnibusReferenceNet: '1', omnibusReferenceGross: '2', omnibusPromotionAnchorAt: '2026-06-01T00:00:00.000Z',
+      omnibusReferenceNet: reference('1'), omnibusReferenceGross: reference('2'), omnibusPromotionAnchorAt: '2026-06-01T00:00:00.000Z',
       omnibusApplicabilityReason: 'different', isPersonalized: false, personalizationReason: 'different',
     }[field]
     payload.undo.after.lines.reverse()

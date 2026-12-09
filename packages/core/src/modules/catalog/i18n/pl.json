@@ -203,6 +203,7 @@
   "catalog.omnibus.errors.required": "To pole jest wymagane.",
   "catalog.omnibus.errors.save": "Nie udało się zapisać ustawień Omnibus.",
   "catalog.omnibus.messages.saved": "Ustawienia Omnibus zostały zapisane.",
+  "catalog.omnibus.priceEditor.currentCampaignPrice": "Aktualna cena promocyjna: {{price}}",
   "catalog.omnibus.priceEditor.insufficientHistory": "Historia cen nie obejmuje całego okresu; cena referencyjna może być niepełna.",
   "catalog.omnibus.priceEditor.insufficientHistorySince": "Historia cen jest dostępna dopiero od {{date}}; cena referencyjna może być niepełna.",
   "catalog.omnibus.priceEditor.loadError": "Nie udało się wczytać ceny referencyjnej Omnibus.",

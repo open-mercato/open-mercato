@@ -158,8 +158,8 @@ type ProductSnapshot = {
   orderQtyIncrement: number | null;
   requiresShipping: boolean;
   isQuoteOnly: boolean;
-  omnibusExempt: boolean;
-  firstListedAt: string | null;
+  omnibusExempt?: boolean;
+  firstListedAt?: string | null;
   seoTitle: string | null;
   seoDescription: string | null;
   canonicalUrl: string | null;
@@ -1520,9 +1520,7 @@ function productSeedFromSnapshot(
     requiresShipping: snapshot.requiresShipping ?? true,
     isQuoteOnly: snapshot.isQuoteOnly ?? false,
     omnibusExempt: snapshot.omnibusExempt ?? false,
-    firstListedAt: snapshot.firstListedAt
-      ? new Date(snapshot.firstListedAt)
-      : null,
+    firstListedAt: snapshot.firstListedAt === null ? null : new Date(snapshot.firstListedAt ?? snapshot.createdAt),
     seoTitle: snapshot.seoTitle ?? null,
     seoDescription: snapshot.seoDescription ?? null,
     canonicalUrl: snapshot.canonicalUrl ?? null,
@@ -1596,10 +1594,10 @@ function applyProductSnapshot(
   record.orderQtyIncrement = snapshot.orderQtyIncrement ?? null;
   record.requiresShipping = snapshot.requiresShipping ?? true;
   record.isQuoteOnly = snapshot.isQuoteOnly ?? false;
-  record.omnibusExempt = snapshot.omnibusExempt ?? false;
-  record.firstListedAt = snapshot.firstListedAt
-    ? new Date(snapshot.firstListedAt)
-    : null;
+  if (snapshot.omnibusExempt !== undefined) record.omnibusExempt = snapshot.omnibusExempt;
+  if (snapshot.firstListedAt !== undefined) {
+    record.firstListedAt = snapshot.firstListedAt ? new Date(snapshot.firstListedAt) : null;
+  }
   record.seoTitle = snapshot.seoTitle ?? null;
   record.seoDescription = snapshot.seoDescription ?? null;
   record.canonicalUrl = snapshot.canonicalUrl ?? null;
@@ -2434,6 +2432,7 @@ const updateProductCommand = {
         productType: before.productType ?? "simple",
         isConfigurable: before.isConfigurable,
         isActive: before.isActive,
+        firstListedAt: new Date(before.createdAt),
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       });
@@ -2701,6 +2700,7 @@ const deleteProductCommand: CommandHandler<
         productType: before.productType ?? "simple",
         isConfigurable: before.isConfigurable,
         isActive: before.isActive,
+        firstListedAt: new Date(before.createdAt),
         createdAt: new Date(before.createdAt),
         updatedAt: new Date(before.updatedAt),
       });

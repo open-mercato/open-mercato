@@ -279,7 +279,7 @@ const productBaseSchema = scoped.extend({
   requiresShipping: z.boolean().optional(),
   isQuoteOnly: z.boolean().optional(),
   omnibusExempt: z.boolean().optional(),
-  firstListedAt: z.coerce.date().nullable().optional(),
+  firstListedAt: z.union([z.iso.date(), z.iso.datetime({ offset: true }), z.date()]).pipe(z.coerce.date()).nullable().optional(),
   seoTitle: z.string().trim().min(1).max(255).nullable().optional(),
   seoDescription: z.string().trim().min(1).max(1000).nullable().optional(),
   canonicalUrl: z

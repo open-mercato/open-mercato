@@ -1,3 +1,6 @@
+import { asValue, createContainer } from 'awilix'
+import { readOmnibusPresentedPrices } from '../../../catalog/lib/omnibusPresentedPrices'
+import type { CatalogOmnibusService } from '../../../catalog/services/catalogOmnibusService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -93,6 +96,7 @@ jest.mock('../../../catalog/lib/omnibusHistoryQueries', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(async (em: unknown, entity: { name?: string }, where: { id?: { $in?: string[] } }, options: unknown, scope: unknown) => {
+    if (entity.name === 'CatalogProductVariant') return [{ id: variantId, product: { id: productId } }]
     if (entity.name === 'CatalogProductPrice') {
       const found = await findOneWithDecryption(em as never, entity as never, where as never, options as never, scope as never)
       return found ? [found] : []
@@ -135,6 +139,8 @@ const block: OmnibusBlock = {
 }
 
 type PriceFixture = {
+  product: { id: string }
+  variant?: { id: string }
   id: string
   tenantId: string
   organizationId: string
@@ -156,6 +162,7 @@ function makePrice(overrides: Partial<PriceFixture> = {}): PriceFixture {
     tenantId,
     organizationId,
     currencyCode: 'PLN',
+    product: { id: productId },
     startsAt: null,
     updatedAt: new Date('2026-06-01T00:00:00.000Z'),
     createdAt: new Date('2026-05-01T00:00:00.000Z'),
@@ -167,11 +174,23 @@ function makePrice(overrides: Partial<PriceFixture> = {}): PriceFixture {
 
 function makeService(resolveOmnibusBlock: jest.Mock = jest.fn(async () => block)) {
   const service = {
+    readPresentedPrices: readOmnibusPresentedPrices,
     getConfig: jest.fn(async () => ({ enabled: true })),
     resolveOmnibusBlocks: jest.fn(async (em: EntityManager, requests: Array<{context: unknown; presentedEntry: unknown; priceKindIsPromotion: boolean}>) =>
       Promise.all(requests.map((request) => resolveOmnibusBlock(em, request.context, request.presentedEntry, request.priceKindIsPromotion)))),
-  } as unknown as Parameters<typeof applyOmnibusSnapshotToLine>[0]['service']
+  } as unknown as CatalogOmnibusService
   return { service, resolveOmnibusBlock }
+}
+
+function contextForService(service: CatalogOmnibusService, getDecimalPlaces = jest.fn(async () => 2)) {
+  return { container: createContainer().register({
+    catalogOmnibusService: asValue(service),
+    currencyPrecisionService: asValue({ getDecimalPlaces }),
+  }) }
+}
+
+function reference(amount: string) {
+  return { amount, currencyCode: 'PLN', currencyDecimalPlaces: 2 }
 }
 
 function historyRow(overrides: Partial<MockHistoryRow> & Pick<MockHistoryRow, 'id' | 'recordedAt'>): MockHistoryRow {
@@ -231,13 +250,14 @@ describe('resolveOmnibusService', () => {
 
   it('returns null when the catalog module is absent', () => {
     const ctx = makeCtx({
-      container: {
-        resolve: () => {
-          throw new Error('not registered')
-        },
-      },
+      container: createContainer(),
     })
     expect(resolveOmnibusService(ctx)).toBeNull()
+  })
+
+  it('surfaces a registered service construction error', () => {
+    const error = new Error('broken catalog service')
+    expect(() => resolveOmnibusService(makeCtx({ container: { resolve: () => { throw error } } }))).toThrow(error)
   })
 
   it('returns null when the container yields undefined', () => {
@@ -278,7 +298,7 @@ describe('applyOmnibusSnapshotToLine', () => {
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line,
       sourceLine: { productId, priceId, currencyCode: 'PLN' },
       document,
@@ -286,8 +306,8 @@ describe('applyOmnibusSnapshotToLine', () => {
     })
 
     expect(line).toEqual({
-      omnibusReferenceNet: '81.3008',
-      omnibusReferenceGross: '100.0000',
+      omnibusReferenceNet: reference('81.3008'),
+      omnibusReferenceGross: reference('100'),
       omnibusPromotionAnchorAt: new Date('2026-06-01T00:00:00.000Z'),
       omnibusApplicabilityReason: 'announced_promotion',
       isPersonalized: true,
@@ -303,7 +323,7 @@ describe('applyOmnibusSnapshotToLine', () => {
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line: {},
       sourceLine: { productId, productVariantId: variantId, priceId },
       document,
@@ -326,13 +346,24 @@ describe('applyOmnibusSnapshotToLine', () => {
     })
   })
 
+  it('derives the product of a variant-only line before capturing its product-level price', async () => {
+    mockFindOne.mockResolvedValue(makePrice() as never)
+    const { service, resolveOmnibusBlock } = makeService()
+    const line: OmnibusSnapshotTarget = {}
+    await applyOmnibusSnapshotToLine({
+      em, ctx: contextForService(service), line, sourceLine: { productVariantId: variantId, priceId }, document, documentKind: 'quote',
+    })
+    expect(resolveOmnibusBlock.mock.calls[0][1]).toMatchObject({ productId, variantId })
+    expect(line.omnibusReferenceNet).toEqual(reference('81.3008'))
+  })
+
   it('falls back to the price channel when the document has none', async () => {
     mockFindOne.mockResolvedValue(makePrice({ channelId }) as never)
     const { service, resolveOmnibusBlock } = makeService()
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line: {},
       sourceLine: { productId, priceId },
       document: { ...document, channelId: null },
@@ -348,7 +379,7 @@ describe('applyOmnibusSnapshotToLine', () => {
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line: {},
       sourceLine: { productId, priceId },
       document,
@@ -359,9 +390,42 @@ describe('applyOmnibusSnapshotToLine', () => {
       em,
       expect.anything(),
       { id: { $in: [priceId] }, tenantId, organizationId },
-      { populate: ['priceKind'] },
+      { populate: ['priceKind', 'offer'] },
       { tenantId, organizationId },
     )
+  })
+
+  it.each([
+    { product: { id: otherPriceId } },
+    { variant: { id: variantId } },
+    { currencyCode: 'EUR' },
+    { channelId: otherPriceId },
+  ])('skips a reference that is incompatible with the sold line (%j)', async (override) => {
+    mockFindOne.mockResolvedValue(makePrice(override) as never)
+    const { service, resolveOmnibusBlock } = makeService()
+    const line: OmnibusSnapshotTarget = {}
+    await applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
+    expect(line).toEqual({})
+    expect(resolveOmnibusBlock).not.toHaveBeenCalled()
+  })
+
+  it('captures valid lines even if a sibling line has a malformed price id in metadata', async () => {
+    mockFindOne.mockResolvedValue(makePrice() as never)
+    const { service } = makeService()
+    const valid: OmnibusSnapshotTarget = {}
+    const malformed: OmnibusSnapshotTarget = {}
+    const getDecimalPlaces = jest.fn(async () => 2)
+    await applyOmnibusSnapshotsToLines({
+      em, ctx: contextForService(service, getDecimalPlaces), document, documentKind: 'quote',
+      lines: [
+        { line: malformed, sourceLine: { productId, metadata: { priceId: 'stale-import-key' } } },
+        { line: valid, sourceLine: { productId, priceId } },
+      ],
+    })
+    expect(mockFindOne.mock.calls[0][2]).toEqual({ tenantId, organizationId, id: { $in: [priceId] } })
+    expect(valid.omnibusReferenceGross).toEqual(reference('100'))
+    expect(malformed).toEqual({})
+    expect(getDecimalPlaces).toHaveBeenCalledWith({ code: 'PLN', tenantId, organizationId })
   })
 
   it('leaves the line untouched when the source line has no price reference', async () => {
@@ -370,7 +434,7 @@ describe('applyOmnibusSnapshotToLine', () => {
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line,
       sourceLine: { productId },
       document,
@@ -382,12 +446,29 @@ describe('applyOmnibusSnapshotToLine', () => {
     expect(resolveOmnibusBlock).not.toHaveBeenCalled()
   })
 
+  it.each(['invalid amount', 'unavailable currency'])('isolates a line with an %s from a later disclosure', async (failure) => {
+    mockFindOne.mockResolvedValue(makePrice({ customerId: 'customer' }) as never)
+    const resolveBlock = jest.fn()
+      .mockResolvedValueOnce({ ...block, lowestPriceGross: failure === 'invalid amount' ? 'invalid' : block.lowestPriceGross })
+      .mockResolvedValueOnce({ ...block, lowestPriceNet: null, lowestPriceGross: null, applicabilityReason: 'insufficient_history' })
+    const { service } = makeService(resolveBlock)
+    const getDecimalPlaces = jest.fn(async () => 2)
+    if (failure === 'unavailable currency') getDecimalPlaces.mockRejectedValueOnce(new Error('unavailable'))
+    const lines = Array.from({ length: 2 }, () => ({ line: {}, sourceLine: { productId, priceId } }))
+    await applyOmnibusSnapshotsToLines({ em, ctx: contextForService(service, getDecimalPlaces), document, lines, documentKind: 'quote' })
+    expect(lines[0].line).toEqual({})
+    expect(lines[1].line).toMatchObject({
+      omnibusReferenceNet: null, omnibusReferenceGross: null, omnibusApplicabilityReason: 'insufficient_history', isPersonalized: true,
+    })
+    expect(getDecimalPlaces).toHaveBeenCalledTimes(1)
+  })
+
   it('leaves the line untouched when the price is not visible in this scope', async () => {
     mockFindOne.mockResolvedValue(null as never)
     const { service, resolveOmnibusBlock } = makeService()
     const line: OmnibusSnapshotTarget = {}
 
-    await applyOmnibusSnapshotToLine({ em, service, line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
+    await applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
 
     expect(line).toEqual({})
     expect(resolveOmnibusBlock).not.toHaveBeenCalled()
@@ -398,7 +479,7 @@ describe('applyOmnibusSnapshotToLine', () => {
     const { service } = makeService(jest.fn(async () => null))
     const line: OmnibusSnapshotTarget = {}
 
-    await applyOmnibusSnapshotToLine({ em, service, line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
+    await applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
 
     expect(line).toEqual({})
   })
@@ -408,12 +489,12 @@ describe('applyOmnibusSnapshotToLine', () => {
     const { service } = makeService(jest.fn(async () => ({ ...block, promotionAnchorAt: null })))
     const line: OmnibusSnapshotTarget = {}
 
-    await applyOmnibusSnapshotToLine({ em, service, line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
+    await applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line, sourceLine: { productId, priceId }, document, documentKind: 'order' })
 
     expect(line.isPersonalized).toBe(false)
     expect(line.personalizationReason).toBeNull()
     expect(line.omnibusPromotionAnchorAt).toBeNull()
-    expect(line.omnibusReferenceGross).toBe('100.0000')
+    expect(line.omnibusReferenceGross).toEqual(reference('100'))
   })
 
   it('swallows a resolver failure instead of aborting the document write', async () => {
@@ -426,7 +507,7 @@ describe('applyOmnibusSnapshotToLine', () => {
     const line: OmnibusSnapshotTarget = {}
 
     await expect(
-      applyOmnibusSnapshotToLine({ em, service, line, sourceLine: { productId, priceId }, document, documentKind: 'order' }),
+      applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line, sourceLine: { productId, priceId }, document, documentKind: 'order' }),
     ).resolves.toBeUndefined()
     expect(line).toEqual({})
   })
@@ -436,7 +517,7 @@ describe('applyOmnibusSnapshotToLine', () => {
     const { service } = makeService()
 
     await expect(
-      applyOmnibusSnapshotToLine({ em, service, line: {}, sourceLine: { productId, priceId }, document, documentKind: 'quote' }),
+      applyOmnibusSnapshotToLine({ em, ctx: contextForService(service), line: {}, sourceLine: { productId, priceId }, document, documentKind: 'quote' }),
     ).resolves.toBeUndefined()
   })
 
@@ -446,20 +527,20 @@ describe('applyOmnibusSnapshotToLine', () => {
       jest.fn(async () => ({ ...block, lowestPriceGross: '55.0000', applicabilityReason: 'insufficient_history' as const })),
     )
     const alreadyCaptured: OmnibusSnapshotTarget = {
-      omnibusReferenceGross: '100.0000',
+      omnibusReferenceGross: reference('100'),
       omnibusApplicabilityReason: 'announced_promotion',
     }
 
     await applyOmnibusSnapshotToLine({
       em,
-      service,
+      ctx: contextForService(service),
       line: alreadyCaptured,
       sourceLine: { productId, priceId },
       document,
       documentKind: 'order',
     })
 
-    expect(alreadyCaptured.omnibusReferenceGross).toBe('55.0000')
+    expect(alreadyCaptured.omnibusReferenceGross).toEqual(reference('55'))
     expect(alreadyCaptured.omnibusApplicabilityReason).toBe('insufficient_history')
   })
 })
@@ -515,15 +596,15 @@ describe('applyOmnibusSnapshotToLine driven by the real CatalogOmnibusService', 
 
     await applyOmnibusSnapshotToLine({
       em,
-      service: makeRealService(enabledConfig),
+      ctx: contextForService(makeRealService(enabledConfig)),
       line,
       sourceLine: { productId, priceId, currencyCode: 'PLN' },
       document,
       documentKind: 'order',
     })
 
-    expect(line.omnibusReferenceGross).toBe('100.0000')
-    expect(line.omnibusReferenceNet).toBe('81.3008')
+    expect(line.omnibusReferenceGross).toEqual(reference('100'))
+    expect(line.omnibusReferenceNet).toEqual(reference('81.3008'))
     expect(line.omnibusApplicabilityReason).toBe('announced_promotion')
     expect(line.omnibusPromotionAnchorAt).toEqual(promoAt)
     expect(line.isPersonalized).toBe(true)
@@ -536,7 +617,7 @@ describe('applyOmnibusSnapshotToLine driven by the real CatalogOmnibusService', 
 
     await applyOmnibusSnapshotToLine({
       em,
-      service: makeRealService({ enabled: false }),
+      ctx: contextForService(makeRealService({ enabled: false })),
       line,
       sourceLine: { productId, priceId },
       document,
@@ -555,13 +636,13 @@ describe('applyOmnibusSnapshotToLine driven by the real CatalogOmnibusService', 
     jest.mocked(fetchOmnibusLatestPriceEntryIds).mockClear()
     jest.mocked(fetchOmnibusWindowIds).mockClear()
     const lines = Array.from({ length: count }, () => ({ line: {} as OmnibusSnapshotTarget, sourceLine: { productId, priceId } }))
-    await applyOmnibusSnapshotsToLines({ em, service, lines, document, documentKind: 'order' })
+    await applyOmnibusSnapshotsToLines({ em, ctx: contextForService(service), lines, document, documentKind: 'order' })
     expect(configRead).toHaveBeenCalledTimes(1)
     expect(mockFindOne).toHaveBeenCalledTimes(1)
     expect(findWithDecryption).toHaveBeenCalledTimes(3)
     expect(fetchOmnibusLatestPriceEntryIds).toHaveBeenCalledTimes(1)
     expect(fetchOmnibusWindowIds).toHaveBeenCalledTimes(1)
-    expect(lines.every(({ line }) => line.omnibusReferenceGross === '100.0000')).toBe(true)
+    expect(lines.every(({ line }) => line.omnibusReferenceGross?.amount === '100')).toBe(true)
   })
 
   it('does no price/history reads for a disabled 100-line batch', async () => {
@@ -571,7 +652,7 @@ describe('applyOmnibusSnapshotToLine driven by the real CatalogOmnibusService', 
     jest.mocked(fetchOmnibusLatestPriceEntryIds).mockClear()
     jest.mocked(fetchOmnibusWindowIds).mockClear()
     const lines = Array.from({ length: 100 }, () => ({ line: {}, sourceLine: { productId, priceId } }))
-    await applyOmnibusSnapshotsToLines({ em, service, lines, document, documentKind: 'quote' })
+    await applyOmnibusSnapshotsToLines({ em, ctx: contextForService(service), lines, document, documentKind: 'quote' })
     expect(configRead).toHaveBeenCalledTimes(1)
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(fetchOmnibusLatestPriceEntryIds).not.toHaveBeenCalled()

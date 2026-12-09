@@ -81,7 +81,7 @@ type VariantSnapshot = {
   statusEntryId: string | null
   isDefault: boolean
   isActive: boolean
-  omnibusExempt: boolean | null
+  omnibusExempt?: boolean | null
   weightValue: string | null
   weightUnit: string | null
   taxRateId: string | null
@@ -214,7 +214,7 @@ function applyVariantSnapshot(record: CatalogProductVariant, snapshot: VariantSn
   record.statusEntryId = snapshot.statusEntryId ?? null
   record.isDefault = snapshot.isDefault
   record.isActive = snapshot.isActive
-  record.omnibusExempt = snapshot.omnibusExempt ?? null
+  if (snapshot.omnibusExempt !== undefined) record.omnibusExempt = snapshot.omnibusExempt
   record.weightValue = snapshot.weightValue ?? null
   record.weightUnit = snapshot.weightUnit ?? null
   record.taxRateId = snapshot.taxRateId ?? null

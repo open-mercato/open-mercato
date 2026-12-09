@@ -68,12 +68,12 @@ import type {
   CatalogReferenceReader,
   CatalogUnitConversion,
 } from "@open-mercato/core/modules/catalog/services/catalogReferenceReader";
-import type { CatalogOmnibusService } from "../../catalog/services/catalogOmnibusService";
+import { moneyFromColumns, moneyToColumns } from "@open-mercato/shared/lib/db/moneyColumns";
+import { createMoney, resolveCurrency, restoreMoney, snapshotMoney, type Currency, type MoneySnapshot } from "@open-mercato/shared/lib/money";
 import {
   applyOmnibusSnapshotsToLines,
   type OmnibusSnapshotTarget,
   type OmnibusSourceLine,
-  resolveOmnibusService,
 } from "../lib/omnibusSnapshot";
 import { Dictionary, DictionaryEntry } from "../../dictionaries/data/entities";
 import { CustomFieldValue } from "@open-mercato/core/modules/entities/data/entities";
@@ -262,18 +262,26 @@ function buildDocumentCreateReplay(
   if (lines.length !== inputLines.length || (lineIds !== undefined && (!Array.isArray(lineIds) || lineIds.length !== lines.length))) {
     throw badRequest("[internal] sales document redo line count mismatch");
   }
-  const validIds = (ids: string[]) => ids.every((id) => z.string().uuid().safeParse(id).success)
+  const uuid = z.string().uuid();
+  const validIds = (ids: string[]) => ids.every((id) => uuid.safeParse(id).success)
     && new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
   if (!validIds(lines.map((line) => line.id)) || (lineIds && !validIds(lineIds))) {
     throw badRequest("[internal] sales document redo line unavailable");
   }
+  if (lineIds) {
+    const byId = new Map(lines.map((line) => [line.id.toLowerCase(), line]));
+    const replayLines = lineIds.map((id) => {
+      const line = byId.get(id.toLowerCase());
+      if (!line) throw badRequest("[internal] sales document redo line unavailable");
+      return { id: line.id, snapshot: snapshotForReplay(line) };
+    });
+    return { id: document.id, documentNumber, tenantId: document.tenantId, organizationId: document.organizationId, lines: replayLines };
+  }
   const orderedLines = [...lines].sort((left, right) => left.id.localeCompare(right.id));
   const snapshots = orderedLines.map(snapshotForReplay);
   const candidates = inputLines.map((inputLine, index) => {
-    const positions = orderedLines.flatMap((line, rowIndex) => (lineIds
-      ? line.id === lineIds[index]
-      : line.lineNumber === (inputLine.lineNumber ?? index + 1)) ? [rowIndex] : []);
-    if (lineIds || positions.length <= 1) return positions;
+    const positions = orderedLines.flatMap((line, rowIndex) => line.lineNumber === (inputLine.lineNumber ?? index + 1) ? [rowIndex] : []);
+    if (positions.length <= 1) return positions;
     const fields = ['kind', 'statusEntryId', 'productId', 'productVariantId', 'name', 'description', 'comment', 'quantityUnit', 'currencyCode', 'promotionCode', 'customFieldSetId', 'configuration', 'promotionSnapshot', 'metadata', 'customFields'] as const;
     const amounts = ['quantity', 'unitPriceNet', 'unitPriceGross', 'discountPercent', 'taxRate'] as const;
     const exactInput = inputLine as Partial<OrderLineCreateInput> & Record<string, unknown>;
@@ -384,10 +392,42 @@ function replayLineInput<TInput extends { body?: Record<string, unknown> }>(inpu
   return replayInput;
 }
 
+async function normalizeLoggedOmnibusLines<T extends { currencyCode: string; omnibusReferenceNet?: MoneySnapshot | null; omnibusReferenceGross?: MoneySnapshot | null }>(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string; currencyCode: string },
+  lines: T[],
+): Promise<T[]> {
+  const { tenantId, organizationId } = scope;
+  const currencies = new Map<string, Currency>();
+  const normalized: T[] = [];
+  for (const line of lines) {
+    const net: unknown = line.omnibusReferenceNet;
+    const gross: unknown = line.omnibusReferenceGross;
+    if (typeof net !== "string" && typeof gross !== "string") {
+      normalized.push(line);
+      continue;
+    }
+    ensureTenantScope(ctx, tenantId);
+    ensureOrganizationScope(ctx, organizationId);
+    const code = line.currencyCode || scope.currencyCode;
+    let currency = currencies.get(code);
+    if (!currency) {
+      currency = await resolveCurrency(ctx.container, { tenantId, organizationId, code });
+      currencies.set(code, currency);
+    }
+    normalized.push({
+      ...line,
+      omnibusReferenceNet: typeof net === "string" ? snapshotMoney(createMoney(net, currency)) : line.omnibusReferenceNet,
+      omnibusReferenceGross: typeof gross === "string" ? snapshotMoney(createMoney(gross, currency)) : line.omnibusReferenceGross,
+    });
+  }
+  return normalized;
+}
+
 function snapshotForReplay(line: OrderGraphSnapshot['lines'][number]): OmnibusSnapshotTarget {
   return {
-    omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-    omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+    omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+    omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
     omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt ? new Date(line.omnibusPromotionAnchorAt) : null,
     omnibusApplicabilityReason: line.omnibusApplicabilityReason ?? null,
     isPersonalized: line.isPersonalized ?? null,
@@ -549,8 +589,8 @@ type QuoteLineSnapshot = {
   metadata: Record<string, unknown> | null;
   customFieldSetId: string | null;
   customFields: Record<string, unknown> | null;
-  omnibusReferenceNet: string | null;
-  omnibusReferenceGross: string | null;
+  omnibusReferenceNet?: MoneySnapshot | null;
+  omnibusReferenceGross?: MoneySnapshot | null;
   omnibusPromotionAnchorAt: string | null;
   omnibusApplicabilityReason: string | null;
   isPersonalized: boolean | null;
@@ -681,8 +721,8 @@ type OrderLineSnapshot = {
   metadata: Record<string, unknown> | null;
   customFieldSetId: string | null;
   customFields: Record<string, unknown> | null;
-  omnibusReferenceNet: string | null;
-  omnibusReferenceGross: string | null;
+  omnibusReferenceNet?: MoneySnapshot | null;
+  omnibusReferenceGross?: MoneySnapshot | null;
   omnibusPromotionAnchorAt: string | null;
   omnibusApplicabilityReason: string | null;
   isPersonalized: boolean | null;
@@ -2023,8 +2063,8 @@ async function loadQuoteSnapshot(
       customFields: lineCustomFields[line.id]
         ? cloneJson(lineCustomFields[line.id])
         : null,
-      omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-      omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? snapshotMoney(moneyFromColumns(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? snapshotMoney(moneyFromColumns(line.omnibusReferenceGross)) : null,
       omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
         ? line.omnibusPromotionAnchorAt.toISOString()
         : null,
@@ -2341,8 +2381,8 @@ async function loadOrderSnapshot(
       customFields: lineCustomFields[line.id]
         ? cloneJson(lineCustomFields[line.id])
         : null,
-      omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-      omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? snapshotMoney(moneyFromColumns(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? snapshotMoney(moneyFromColumns(line.omnibusReferenceGross)) : null,
       omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
         ? line.omnibusPromotionAnchorAt.toISOString()
         : null,
@@ -3629,7 +3669,7 @@ async function applyOrderLineResults(params: {
   calculation: SalesDocumentCalculationResult;
   sourceLines: Array<DocumentLineCreateInput & { id?: string }>;
   existingLines: SalesOrderLine[];
-  omnibusService?: CatalogOmnibusService | null;
+  omnibusContext?: CommandRuntimeContext;
   replaySnapshots?: Map<string, OmnibusSnapshotTarget>;
 }): Promise<void> {
   const {
@@ -3638,7 +3678,7 @@ async function applyOrderLineResults(params: {
     calculation,
     sourceLines,
     existingLines,
-    omnibusService = null,
+    omnibusContext,
     replaySnapshots,
   } = params;
   const existingMap = new Map(existingLines.map((line) => [line.id, line]));
@@ -3690,7 +3730,7 @@ async function applyOrderLineResults(params: {
     if (!existing) {
       const replaySnapshot = replaySnapshots?.get(lineEntity.id);
       if (replaySnapshot) Object.assign(lineEntity, replaySnapshot);
-      else if (omnibusService && sourceLine.productId) snapshotLines.push({ line: lineEntity, sourceLine });
+      else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
     }
     em.persist(lineEntity);
     const rawCustomFields = (sourceLine as any).customFields;
@@ -3709,9 +3749,9 @@ async function applyOrderLineResults(params: {
     }
     persisted.add(lineEntity.id);
   }
-  if (omnibusService && snapshotLines.length) {
+  if (omnibusContext && snapshotLines.length) {
     await applyOmnibusSnapshotsToLines({
-      em: em.fork(), service: omnibusService, lines: snapshotLines, document: order, documentKind: "order",
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: order, documentKind: "order",
     });
   }
   for (const [id, line] of existingMap.entries()) {
@@ -3727,7 +3767,7 @@ async function applyQuoteLineResults(params: {
   calculation: SalesDocumentCalculationResult;
   sourceLines: Array<DocumentLineCreateInput & { id?: string }>;
   existingLines: SalesQuoteLine[];
-  omnibusService?: CatalogOmnibusService | null;
+  omnibusContext?: CommandRuntimeContext;
   replaySnapshots?: Map<string, OmnibusSnapshotTarget>;
 }): Promise<void> {
   const {
@@ -3736,7 +3776,7 @@ async function applyQuoteLineResults(params: {
     calculation,
     sourceLines,
     existingLines,
-    omnibusService = null,
+    omnibusContext,
     replaySnapshots,
   } = params;
   const existingMap = new Map(existingLines.map((line) => [line.id, line]));
@@ -3784,7 +3824,7 @@ async function applyQuoteLineResults(params: {
     if (!existing) {
       const replaySnapshot = replaySnapshots?.get(lineEntity.id);
       if (replaySnapshot) Object.assign(lineEntity, replaySnapshot);
-      else if (omnibusService && sourceLine.productId) snapshotLines.push({ line: lineEntity, sourceLine });
+      else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
     }
     em.persist(lineEntity);
     const rawCustomFields = (sourceLine as any).customFields;
@@ -3803,9 +3843,9 @@ async function applyQuoteLineResults(params: {
     }
     persisted.add(lineEntity.id);
   }
-  if (omnibusService && snapshotLines.length) {
+  if (omnibusContext && snapshotLines.length) {
     await applyOmnibusSnapshotsToLines({
-      em: em.fork(), service: omnibusService, lines: snapshotLines, document: quote, documentKind: "quote",
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: quote, documentKind: "quote",
     });
   }
   for (const [id, line] of existingMap.entries()) {
@@ -3836,7 +3876,7 @@ async function replaceQuoteLines(
   quote: SalesQuote,
   calculation: SalesDocumentCalculationResult,
   lineInputs: QuoteLineCreateInput[],
-  omnibusService: CatalogOmnibusService | null = null,
+  omnibusContext: CommandRuntimeContext,
   replay?: DocumentCreateReplay,
 ): Promise<{ createdLines: SalesQuoteLine[]; linesWithCustomFields: SalesQuoteLine[] }> {
   const linesWithCustomFields: SalesQuoteLine[] = [];
@@ -3873,7 +3913,7 @@ async function replaceQuoteLines(
       updatedAt: new Date(),
     });
     if (replay) Object.assign(lineEntity, replay.lines[index].snapshot);
-    else if (omnibusService && sourceLine.productId) snapshotLines.push({ line: lineEntity, sourceLine });
+    else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
     createdLines.push(lineEntity);
     em.persist(lineEntity);
     const { customFields } = sourceLine;
@@ -3888,9 +3928,9 @@ async function replaceQuoteLines(
       linesWithCustomFields.push(lineEntity);
     }
   }
-  if (omnibusService && snapshotLines.length) {
+  if (omnibusContext && snapshotLines.length) {
     await applyOmnibusSnapshotsToLines({
-      em: em.fork(), service: omnibusService, lines: snapshotLines, document: quote, documentKind: "quote",
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: quote, documentKind: "quote",
     });
   }
   return { createdLines, linesWithCustomFields };
@@ -3979,7 +4019,7 @@ async function replaceOrderLines(
   order: SalesOrder,
   calculation: SalesDocumentCalculationResult,
   lineInputs: OrderLineCreateInput[],
-  omnibusService: CatalogOmnibusService | null = null,
+  omnibusContext: CommandRuntimeContext,
   replay?: DocumentCreateReplay,
 ): Promise<{ createdLines: SalesOrderLine[]; linesWithCustomFields: SalesOrderLine[] }> {
   const linesWithCustomFields: SalesOrderLine[] = [];
@@ -4020,7 +4060,7 @@ async function replaceOrderLines(
       updatedAt: new Date(),
     });
     if (replay) Object.assign(lineEntity, replay.lines[index].snapshot);
-    else if (omnibusService && sourceLine.productId) snapshotLines.push({ line: lineEntity, sourceLine });
+    else if (omnibusContext && (sourceLine.productId || sourceLine.productVariantId)) snapshotLines.push({ line: lineEntity, sourceLine });
     createdLines.push(lineEntity);
     em.persist(lineEntity);
     const { customFields } = sourceLine;
@@ -4035,9 +4075,9 @@ async function replaceOrderLines(
       linesWithCustomFields.push(lineEntity);
     }
   }
-  if (omnibusService && snapshotLines.length) {
+  if (omnibusContext && snapshotLines.length) {
     await applyOmnibusSnapshotsToLines({
-      em: em.fork(), service: omnibusService, lines: snapshotLines, document: order, documentKind: "order",
+      em: em.fork(), ctx: omnibusContext, lines: snapshotLines, document: order, documentKind: "order",
     });
   }
   return { createdLines, linesWithCustomFields };
@@ -4640,7 +4680,7 @@ async function undoQuoteGraph(
       await assertQuoteGraphUndoCurrent(tx, quote.id, after);
       tx.clear();
     }
-    restored = await restoreQuoteGraph(tx, before, quote && after ? after : null);
+    restored = await restoreQuoteGraph(tx, { ...before, lines: await normalizeLoggedOmnibusLines(ctx, before.quote, before.lines) }, quote && after ? after : null);
     await tx.flush();
   });
   if (!restored) return;
@@ -4837,8 +4877,8 @@ async function restoreQuoteGraph(
         : null,
       metadata: line.metadata ? cloneJson(line.metadata) : null,
       customFieldSetId: line.customFieldSetId ?? null,
-      omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-      omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
       omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
         ? new Date(line.omnibusPromotionAnchorAt)
         : null,
@@ -5197,7 +5237,7 @@ async function undoOrderGraph(
     },
     async (tx, exists) => {
       if (!exists && after) await throwDocumentUndoStale("order");
-      restored = await restoreOrderGraph(tx, before, exists ? after : null);
+      restored = await restoreOrderGraph(tx, { ...before, lines: await normalizeLoggedOmnibusLines(ctx, before.order, before.lines) }, exists ? after : null);
       await tx.flush();
     },
   );
@@ -5447,8 +5487,8 @@ async function restoreOrderGraph(
         : null,
       metadata: line.metadata ? cloneJson(line.metadata) : null,
       customFieldSetId: line.customFieldSetId ?? null,
-      omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-      omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+      omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+      omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
       omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
         ? new Date(line.omnibusPromotionAnchorAt)
         : null,
@@ -5852,7 +5892,7 @@ const createQuoteCommand = {
             quote,
             calculation,
             normalizedLineInputs,
-            resolveOmnibusService(ctx),
+            ctx,
             replay,
           ));
           await replaceQuoteAdjustments(
@@ -6013,7 +6053,7 @@ const createQuoteCommand = {
       await tx.flush();
     });
   },
-  redo({ input, ctx, logEntry }): Promise<{ quoteId: string }> {
+  async redo({ input, ctx, logEntry }): Promise<{ quoteId: string }> {
     const payload = extractUndoPayload<QuoteCreateUndoPayload>(logEntry);
     const after = payload?.after;
     if (!after) return createQuoteCommand.execute(input, ctx, true);
@@ -6022,7 +6062,7 @@ const createQuoteCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, after.lines, replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: buildDocumentCreateReplay(after.quote, after.quote.quoteNumber, await normalizeLoggedOmnibusLines(ctx, after.quote, after.lines), replayInputs ?? [], payload.lineIds),
     };
     return createQuoteCommand.execute(input, replayCtx, true);
   },
@@ -7333,7 +7373,7 @@ const createOrderCommand = {
             order,
             calculation,
             modedLineInputs,
-            resolveOmnibusService(ctx),
+            ctx,
             replay,
           ));
           await replaceOrderAdjustments(
@@ -7519,7 +7559,7 @@ const createOrderCommand = {
       },
     );
   },
-  redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
+  async redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
     const payload = extractUndoPayload<OrderCreateUndoPayload>(logEntry);
     const after = payload?.after;
     if (!after) return createOrderCommand.execute(input, ctx, true);
@@ -7528,7 +7568,7 @@ const createOrderCommand = {
     const replayInputs = withExactListAmounts(parsed.lines, input, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsed.lines;
     const replayCtx: DocumentCreateReplayContext = {
       ...ctx,
-      [documentCreateReplay]: buildDocumentCreateReplay(after.order, after.order.orderNumber, after.lines, replayInputs ?? [], payload.lineIds),
+      [documentCreateReplay]: buildDocumentCreateReplay(after.order, after.order.orderNumber, await normalizeLoggedOmnibusLines(ctx, after.order, after.lines), replayInputs ?? [], payload.lineIds),
     };
     return createOrderCommand.execute(input, replayCtx, true);
   },
@@ -7980,8 +8020,8 @@ const convertQuoteToOrderCommand: CommandHandler<
             : null,
           metadata: line.metadata ? cloneJson(line.metadata) : null,
           customFieldSetId: line.customFieldSetId ?? null,
-          omnibusReferenceNet: line.omnibusReferenceNet ?? null,
-          omnibusReferenceGross: line.omnibusReferenceGross ?? null,
+          omnibusReferenceNet: line.omnibusReferenceNet ? moneyToColumns(restoreMoney(line.omnibusReferenceNet)) : null,
+          omnibusReferenceGross: line.omnibusReferenceGross ? moneyToColumns(restoreMoney(line.omnibusReferenceGross)) : null,
           omnibusPromotionAnchorAt: line.omnibusPromotionAnchorAt
             ? new Date(line.omnibusPromotionAnchorAt)
             : null,
@@ -8216,7 +8256,7 @@ const convertQuoteToOrderCommand: CommandHandler<
       if (noteIds.length) {
         await em.nativeDelete(SalesNote, { id: { $in: noteIds } });
       }
-      await restoreQuoteGraph(em, quoteSnapshot);
+      await restoreQuoteGraph(em, { ...quoteSnapshot, lines: await normalizeLoggedOmnibusLines(ctx, quoteSnapshot.quote, quoteSnapshot.lines) });
       await em.flush();
     };
     if (orderSnapshot) {
@@ -9093,7 +9133,7 @@ const orderLineUpsertCommand: CommandHandler<
           ? updatedSnapshot.currencyCode.trim().toUpperCase()
           : null;
       if (
-        !parsed.id &&
+        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
         lineSnapshots.length === 0 &&
         firstLineCurrency &&
         firstLineCurrency !== order.currencyCode
@@ -9143,7 +9183,7 @@ const orderLineUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
-        omnibusService: resolveOmnibusService(ctx),
+        omnibusContext: ctx,
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
@@ -9185,7 +9225,7 @@ const orderLineUpsertCommand: CommandHandler<
       throw badRequest("[internal] sales line redo snapshot unavailable");
     }
     const previousIds = new Set(payload.before.lines.map((line) => line.id));
-    const created = payload.after.lines.filter((line) => !previousIds.has(line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.order, payload.after.lines.filter((line) => !previousIds.has(line.id)));
     const replayCtx: OmnibusReplayContext = {
       ...ctx,
       [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),
@@ -9572,7 +9612,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
-        omnibusService: resolveOmnibusService(ctx),
+        omnibusContext: ctx,
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyOrderTotals(order, calculation.totals, calculation.lines.length);
@@ -9619,7 +9659,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       throw badRequest("[internal] sales line redo snapshot unavailable");
     }
     const previousIds = new Set(payload.before.lines.map((line) => line.id));
-    const created = payload.after.lines.filter((line) => !previousIds.has(line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.order, payload.after.lines.filter((line) => !previousIds.has(line.id)));
     const replayCtx: OmnibusReplayContext = {
       ...ctx,
       [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),
@@ -9643,8 +9683,13 @@ const orderLineBulkUpsertCommand: CommandHandler<
       });
       const finalLines = [...payload.after.lines].sort((left, right) => left.lineNumber - right.lineNumber);
       const finalIds = new Map(projectedLines.map((line, index) => [line.id, finalLines[index]?.id]));
-      lineIds = provisionalIds.map((id) => previousIds.has(id) ? id : finalIds.get(id));
+      lineIds = provisionalIds.map((id) => {
+        const originalId = previousIds.has(id) ? id : finalIds.get(id);
+        if (!originalId) throw badRequest("[internal] sales line redo id unavailable");
+        return originalId;
+      });
     }
+    if (lineIds.length !== originalLines.length) throw badRequest("[internal] sales line redo line count mismatch");
     const lines = originalLines.map((line, index) => ({ ...line, id: lineIds[index] }));
     return orderLineBulkUpsertCommand.execute(replayLineInput(input, { ...body, lines }), replayCtx);
   },
@@ -9929,7 +9974,7 @@ const quoteLineUpsertCommand: CommandHandler<
           ? updatedSnapshot.currencyCode.trim().toUpperCase()
           : null;
       if (
-        !parsed.id &&
+        (!parsed.id || readOmnibusReplaySnapshots(ctx)?.has(parsed.id)) &&
         lineSnapshots.length === 0 &&
         firstLineCurrency &&
         firstLineCurrency !== quote.currencyCode
@@ -9976,7 +10021,7 @@ const quoteLineUpsertCommand: CommandHandler<
         calculation,
         sourceLines: sourceInputs,
         existingLines,
-        omnibusService: resolveOmnibusService(ctx),
+        omnibusContext: ctx,
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
@@ -10018,7 +10063,7 @@ const quoteLineUpsertCommand: CommandHandler<
       throw badRequest("[internal] sales line redo snapshot unavailable");
     }
     const previousIds = new Set(payload.before.lines.map((line) => line.id));
-    const created = payload.after.lines.filter((line) => !previousIds.has(line.id));
+    const created = await normalizeLoggedOmnibusLines(ctx, payload.after.quote, payload.after.lines.filter((line) => !previousIds.has(line.id)));
     const replayCtx: OmnibusReplayContext = {
       ...ctx,
       [omnibusReplaySnapshots]: new Map(created.map((line) => [line.id, snapshotForReplay(line)])),

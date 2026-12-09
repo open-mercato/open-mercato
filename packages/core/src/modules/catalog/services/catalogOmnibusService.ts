@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { readOmnibusPresentedPrices } from '../lib/omnibusPresentedPrices'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -6,6 +7,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { padDecimalPlaces, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { CatalogOffer, CatalogPriceHistoryEntry, CatalogProduct, CatalogProductVariant } from '../data/entities'
+import { formatFixedDecimal4 } from '../lib/priceHistoryQuery'
 import {
   OMNIBUS_CONFIG_MODULE_ID,
   OMNIBUS_CONFIG_NAME,
@@ -46,15 +48,21 @@ import {
 const logger = createLogger('catalog')
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const HISTORY_READ_BATCH_SIZE = 10_000
 
 export type OmnibusConfigScope = {
   tenantId: string
   organizationId?: string | null
 }
 
-export type OmnibusScopedConfig = { scope: Pick<OmnibusResolutionContext, 'tenantId' | 'organizationId'>; value: OmnibusConfig | null }
+export type OmnibusScopedConfig = {
+  scope: Pick<OmnibusResolutionContext, 'tenantId' | 'organizationId'>
+  value: OmnibusConfig | null
+  exactAmounts?: boolean
+}
 
 export interface CatalogOmnibusService {
+  readPresentedPrices?: typeof readOmnibusPresentedPrices
   getConfig(scope: OmnibusConfigScope): Promise<OmnibusConfig | null>
   resolvePresentedPriceKindId(
     config: OmnibusConfig,
@@ -129,13 +137,12 @@ function formatReferenceAmount(value: string | null | undefined): string | null 
 
 export function serializeCatalogOmnibusBlock(block: OmnibusBlock | null): OmnibusBlock | null {
   if (!block) return null
-  const fixedAmount = (value: string | null) => parseDecimal(value)?.toFixed(4) ?? value
   return {
     ...block,
-    lowestPriceNet: fixedAmount(block.lowestPriceNet),
-    lowestPriceGross: fixedAmount(block.lowestPriceGross),
-    previousPriceNet: fixedAmount(block.previousPriceNet),
-    previousPriceGross: fixedAmount(block.previousPriceGross),
+    lowestPriceNet: formatFixedDecimal4(block.lowestPriceNet),
+    lowestPriceGross: formatFixedDecimal4(block.lowestPriceGross),
+    previousPriceNet: formatFixedDecimal4(block.previousPriceNet),
+    previousPriceGross: formatFixedDecimal4(block.previousPriceGross),
   }
 }
 
@@ -258,7 +265,7 @@ export function resolveNewArrivalLookbackDays(input: {
 }): number | null {
   if (input.channelConfig?.newArrivalRule !== 'shorter_window' || !input.firstListedAt) return null
   const ageDays = Math.floor((input.at.getTime() - input.firstListedAt.getTime()) / DAY_MS)
-  if (ageDays >= input.lookbackDays) return null
+  if (ageDays < 0 || ageDays >= input.lookbackDays) return null
   const reduced = input.channelConfig.newArrivalsLookbackDays ?? ageDays
   return Math.min(input.lookbackDays, Math.max(1, reduced))
 }
@@ -384,6 +391,7 @@ export function buildOmnibusBlock(
   context: OmnibusResolutionContext,
   presentedEntry: OmnibusPresentedEntry | null,
   priceKindIsPromotion: boolean,
+  exactAmounts = false,
 ): OmnibusBlock {
   if (result.reason === 'not_in_eu_market' || result.reason === 'missing_channel_context') {
     return emptyBlock(result, context.currencyCode, result.reason)
@@ -396,6 +404,7 @@ export function buildOmnibusBlock(
     priceKindIsPromotion
   const reason: OmnibusApplicabilityReason =
     result.reason ?? (result.insufficientHistory ? 'insufficient_history' : applicable ? 'announced_promotion' : 'not_announced')
+  const formatAmount = exactAmounts ? formatReferenceAmount : formatFixedDecimal4
   return {
     presentedPriceKindId: result.presentedPriceKindId,
     lookbackDays: result.lookbackDays,
@@ -404,10 +413,10 @@ export function buildOmnibusBlock(
     windowStart: result.windowStart,
     windowEnd: result.windowEnd,
     coverageStartAt: result.coverageStartAt,
-    lowestPriceNet: formatReferenceAmount(result.lowestRow.unitPriceNet),
-    lowestPriceGross: formatReferenceAmount(result.lowestRow.unitPriceGross),
-    previousPriceNet: formatReferenceAmount(result.previousRow?.unitPriceNet ?? null),
-    previousPriceGross: formatReferenceAmount(result.previousRow?.unitPriceGross ?? null),
+    lowestPriceNet: formatAmount(result.lowestRow.unitPriceNet),
+    lowestPriceGross: formatAmount(result.lowestRow.unitPriceGross),
+    previousPriceNet: formatAmount(result.previousRow?.unitPriceNet ?? null),
+    previousPriceGross: formatAmount(result.previousRow?.unitPriceGross ?? null),
     currencyCode: context.currencyCode,
     applicable,
     applicabilityReason: reason,
@@ -425,6 +434,8 @@ function scopeTargets(context: OmnibusResolutionContext) {
 }
 
 export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
+  readonly readPresentedPrices = readOmnibusPresentedPrices
+
   constructor(
     private readonly moduleConfigService: ModuleConfigService | null,
     private readonly cache: CacheStrategy | null,
@@ -546,6 +557,7 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
           request.context,
           request.presentedEntry ?? null,
           request.priceKindIsPromotion === true,
+          config?.exactAmounts === true,
         )
       })
     } catch (err) {
@@ -630,7 +642,11 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
   }
 
   private async loadDerogationAttributes(em: EntityManager, prepared: PreparedLookup[]): Promise<void> {
-    const needing = prepared.filter((lookup) => needsExemptFlag(lookup) || needsFirstListedAt(lookup))
+    const needsProductAttributes = (lookup: PreparedLookup) => needsExemptFlag(lookup) || needsFirstListedAt(lookup)
+    const needing = prepared.filter((lookup) => needsProductAttributes(lookup) || (
+      lookup.channelConfig?.progressiveReductionRule && lookup.offerId && !isOrdinaryOfferEdit(lookup) &&
+      !lookup.context.variantId && !lookup.context.productId
+    ))
     if (!needing.length) return
     const groups = new Map<string, PreparedLookup[]>()
     for (const lookup of needing) {
@@ -659,13 +675,14 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
         lookup.context.productId ??
         referenceId(lookup.context.variantId ? variantById.get(lookup.context.variantId)?.product : null) ??
         referenceId(lookup.context.offerId ? offerById.get(lookup.context.offerId)?.product : null)
-      const productIds = uniqueIds(group.map(productIdOf))
+      const productIds = uniqueIds(group.filter(needsProductAttributes).map(productIdOf))
       const products = productIds.length
         ? await findWithDecryption(em, CatalogProduct, { id: { $in: productIds }, ...scope }, undefined, scope)
         : []
       const productById = new Map(products.map((product) => [product.id, product]))
       for (const lookup of group) {
         const productId = productIdOf(lookup)
+        if (!lookup.context.productId && productId) lookup.context = { ...lookup.context, productId }
         const product = productId ? productById.get(productId) : undefined
         const variant = lookup.context.variantId ? variantById.get(lookup.context.variantId) : undefined
         if (lookup.context.omnibusExempt === undefined) {
@@ -735,6 +752,7 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
     const sets = await fetchOmnibusCampaignIds(em, campaignLookups)
     const ids = new Set<string>()
     for (const set of sets) {
+      if (set.campaignTruncated) continue
       if (set.baselineId) ids.add(set.baselineId)
       for (const id of set.campaignIds) ids.add(id)
     }
@@ -767,6 +785,7 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
       currencyCode: lookup.context.currencyCode,
       channelId: lookup.channelId,
       before: bounds[position],
+      variantId: lookup.context.variantId ?? null,
     }))
     const idSets = await fetchOmnibusPrecedingIds(em, precedingLookups)
     const rows = await this.hydrate(
@@ -912,14 +931,16 @@ export class DefaultCatalogOmnibusService implements CatalogOmnibusService {
       scopes.set(configKey(context), { tenantId: context.tenantId, organizationId: context.organizationId })
     }
     for (const scope of scopes.values()) {
-      const entries = await findWithDecryption(
-        em,
-        CatalogPriceHistoryEntry,
-        { id: { $in: ids }, tenantId: scope.tenantId, organizationId: scope.organizationId },
-        undefined,
-        scope,
-      )
-      for (const entry of entries) rows.set(entry.id, toHistoryRow(entry))
+      for (let offset = 0; offset < ids.length; offset += HISTORY_READ_BATCH_SIZE) {
+        const entries = await findWithDecryption(
+          em,
+          CatalogPriceHistoryEntry,
+          { id: { $in: ids.slice(offset, offset + HISTORY_READ_BATCH_SIZE) }, ...scope },
+          undefined,
+          scope,
+        )
+        for (const entry of entries) rows.set(entry.id, toHistoryRow(entry))
+      }
     }
     return rows
   }

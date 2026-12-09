@@ -142,6 +142,16 @@ describe('fetchOmnibusLatestPriceEntryIds SQL', () => {
 })
 
 describe('fetchOmnibusPrecedingIds SQL', () => {
+  it('restricts an offer lookup to its requested variant or its product-level prices', async () => {
+    const { em, queries } = recordingEm()
+    const lookup = { ...windowLookup(null), scopeColumn: 'offer_id' as const, before: new Date('2026-06-05') }
+    const variantId = '90000000-0000-4000-8000-000000000001'
+    await fetchOmnibusPrecedingIds(em, [lookup, { ...lookup, variantId }])
+    expect(queries).toHaveLength(1)
+    expect(queries[0].sql).toContain('h.variant_id IS NOT DISTINCT FROM w.variant_id')
+    expect(queries[0].parameters).toContainEqual([null, variantId])
+  })
+
   it('reads the newest observations strictly before the bound, grouped by scope and channel', async () => {
     const { em, queries } = recordingEm()
     const lookup = {

@@ -19,7 +19,7 @@ import { omnibusPreviewQuerySchema } from '../../../data/validators'
 import { omnibusBlockSchema } from '../../../lib/omnibusTypes'
 import { resolveOmnibusPresentedEntries } from '../../../lib/omnibusPresentedEntry'
 import { resolvePriceHistoryOrganizationIds } from '../../../lib/priceHistoryQuery'
-import { resolvePriceVariantId, selectBestPrice, type PriceRow } from '../../../lib/pricing'
+import { filterRowsForVariant, selectBestPrice, type PriceRow } from '../../../lib/pricing'
 import { serializeCatalogOmnibusBlock, type CatalogOmnibusService } from '../../../services/catalogOmnibusService'
 
 const logger = createLogger('catalog')
@@ -129,10 +129,7 @@ export async function GET(req: Request) {
       { populate: ['offer', 'variant', 'product', 'priceKind'] },
       productScope,
     )
-    const scopedRows = (priceRows as PriceRow[]).filter((row) => {
-      const rowVariantId = resolvePriceVariantId(row)
-      return !query.variantId || !rowVariantId || rowVariantId === query.variantId
-    })
+    const scopedRows = filterRowsForVariant(priceRows as PriceRow[], query.variantId ?? null)
     const presentedPrice = selectBestPrice(scopedRows, {
       channelId: query.channelId ?? null,
       offerId: query.offerId ?? null,

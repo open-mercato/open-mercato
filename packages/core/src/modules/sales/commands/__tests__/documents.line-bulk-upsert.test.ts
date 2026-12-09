@@ -498,6 +498,10 @@ const orderedLines = (world: World) =>
 
 const lineNames = (world: World) => orderedLines(world).map((line) => line.name)
 
+function reference(amount: string) {
+  return { amount, currencyCode: 'USD', currencyDecimalPlaces: 2 }
+}
+
 const conflictMessage = (caught: unknown): string =>
   isCrudHttpError(caught) ? String((caught as CrudHttpError).body?.error ?? '') : ''
 
@@ -523,8 +527,8 @@ describe('sales.orders.lines.upsert_many', () => {
       : [(await handler.execute({ body: { ...body, ...newLineBody(1) } }, makeHarness(world).ctx as never) as { lineId: string }).lineId]
     expect(created).toBeDefined()
     const frozen = {
-      omnibusReferenceNet: '100000000000000.123456789',
-      omnibusReferenceGross: '123000000000000.123456789',
+      omnibusReferenceNet: reference('100000000000000.123456789'),
+      omnibusReferenceGross: reference('123000000000000.123456789'),
       omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
       omnibusApplicabilityReason: 'announced_promotion',
       isPersonalized: true,
@@ -542,6 +546,25 @@ describe('sales.orders.lines.upsert_many', () => {
       expect(world.lines.find((line) => line.id === id)).toMatchObject({ ...frozen, omnibusPromotionAnchorAt: new Date(frozen.omnibusPromotionAnchorAt) })
     }
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['order', 'quote'] as const)('restores first-line currency on %s creation redo', async (kind) => {
+    const world = makeWorld(0)
+    const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [kind === 'order' ? 'orderId' : 'quoteId']: ORDER_ID,
+      ...newLineBody(1, { currencyCode: 'EUR' }) }
+    const input = { body }
+    const handler = commandRegistry.get(`sales.${kind}s.lines.upsert`)!
+    const before = { [kind]: { ...world.order }, lines: [] }
+    const { ctx } = makeHarness(world)
+    const result = await handler.execute(input, ctx as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    const after = { [kind]: { ...world.order }, lines: world.lines.map((line) => ({ ...line })) }
+    const log = await handler.buildLog!({ input, ctx, result, snapshots: { before, after } } as never)
+    Object.assign(world.order, before[kind])
+    world.lines = []
+    await handler.redo!({ input, ctx, logEntry: { commandPayload: log?.payload } } as never)
+    expect(world.order.currencyCode).toBe('EUR')
+    expect(world.lines.map((line) => line.id)).toEqual(after.lines.map((line) => line.id))
   })
 
   describe.each([true, false])('bulk replay with logged result IDs: %s', (hasResultIds) => {
@@ -574,8 +597,8 @@ describe('sales.orders.lines.upsert_many', () => {
       })
       for (const line of world.lines.filter((line) => !before.lines.some((previous) => previous.id === line.id))) {
         Object.assign(line, line.name === 'New A' ? {
-          omnibusReferenceNet: '100000000000000.1234567890123456789',
-          omnibusReferenceGross: '123000000000000.1234567890123456789',
+          omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+          omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
           omnibusPromotionAnchorAt: new Date('2026-05-01T00:00:00.000Z'),
           omnibusApplicabilityReason: 'announced_promotion',
           isPersonalized: true,
@@ -624,8 +647,8 @@ describe('sales.orders.lines.upsert_many', () => {
   it('does not accept frozen replay snapshots from a request body', async () => {
     const world = makeWorld(1)
     const supplied = {
-      omnibusReferenceNet: '100000000000000.1234567890123456789',
-      omnibusReferenceGross: '123000000000000.1234567890123456789',
+      omnibusReferenceNet: reference('100000000000000.1234567890123456789'),
+      omnibusReferenceGross: reference('123000000000000.1234567890123456789'),
       omnibusPromotionAnchorAt: '2026-05-01T00:00:00.000Z',
       omnibusApplicabilityReason: 'announced_promotion',
       isPersonalized: true,

@@ -76,13 +76,14 @@ describeWithPostgres('Omnibus create-undo history against PostgreSQL', () => {
     tenantId?: string
     organizationId?: string
     offerId?: string
+    variantId?: string
   }): Promise<string> {
     const id = randomUUID()
     await pool.query(
       `INSERT INTO catalog_price_history_entries
         (id, tenant_id, organization_id, product_id, price_id, price_kind_id,
-         currency_code, change_type, recorded_at, metadata, unit_price_gross, offer_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+         currency_code, change_type, recorded_at, metadata, unit_price_gross, offer_id, variant_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         id,
         input.tenantId ?? lookup.tenantId,
@@ -98,6 +99,7 @@ describeWithPostgres('Omnibus create-undo history against PostgreSQL', () => {
           : input.redoneCommand ? { redoneCommand: input.redoneCommand } : null,
         input.gross ?? 5,
         input.offerId ?? null,
+        input.variantId ?? null,
       ],
     )
     return id
@@ -119,6 +121,16 @@ describeWithPostgres('Omnibus create-undo history against PostgreSQL', () => {
     }])
     return result
   }
+
+  it('keeps preceding prices separate for products and sibling variants sharing an offer', async () => {
+    const offerId = randomUUID()
+    const variantId = randomUUID()
+    const productPrice = await insertHistory({ priceId: randomUUID(), offerId, recordedAt: '2026-05-01' })
+    const variantPrice = await insertHistory({ priceId: randomUUID(), offerId, variantId, recordedAt: '2026-05-02' })
+    await insertHistory({ priceId: randomUUID(), offerId, variantId: randomUUID(), recordedAt: '2026-05-03' })
+    const offerLookup = { ...lookup, scopeColumn: 'offer_id' as const, scopeId: offerId, before: new Date('2026-05-04') }
+    expect(await fetchOmnibusPrecedingIds(em, [offerLookup, { ...offerLookup, variantId }])).toEqual([[productPrice], [variantPrice]])
+  })
 
   it.each(['preceding', 'campaign'] as const)('%s cancels same-millisecond creates while retaining same-time redos', async (selector) => {
     const validId = await insertHistory({ priceId: randomUUID(), gross: 100, recordedAt: '2026-05-01' })

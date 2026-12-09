@@ -37,8 +37,8 @@ export const integrationMeta = { dependsOnModules: ['sales'] }
  *   95.00 recorded 20 days ago (the lowest prior price), 120.00 recorded 10 days ago;
  * - the price is then reduced through the API to 80.00 with `startsAt` 5 minutes ago (announced).
  * High precision history references must serialize to fixed4 in both existing catalog responses.
- * Expected: reference `lowestPriceGross = 95.1235` (not the promo 80),
- * `previousPriceGross = 110.9877`, `applicable = true`, `announced_promotion`, window anchored on
+ * Expected: reference `lowestPriceGross = 95.1234` (not the promo 80),
+ * `previousPriceGross = 110.9876`, `applicable = true`, `announced_promotion`, window anchored on
  * `startsAt`. With Omnibus disabled the preview is `null` and the products list carries no block.
  *
  * The Omnibus config is tenant-wide, so the scenario runs in a fresh tenant. Older history rows are
@@ -169,9 +169,9 @@ test.describe('TC-CAT-OMNI-002: EU Omnibus reference price', () => {
         windowEnd: promotionStartsAt,
         coverageStartAt: null,
         lowestPriceNet: '77.2358',
-        lowestPriceGross: '95.1235',
-        previousPriceNet: '89.4310',
-        previousPriceGross: '110.9877',
+        lowestPriceGross: '95.1234',
+        previousPriceNet: '89.4309',
+        previousPriceGross: '110.9876',
         currencyCode: 'EUR',
         applicable: true,
         applicabilityReason: 'announced_promotion',

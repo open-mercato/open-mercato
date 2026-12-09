@@ -280,6 +280,7 @@ export type OmnibusPrecedingLookup = {
   currencyCode: string
   channelId: string | null
   before: Date
+  variantId?: string | null
 }
 
 export const OMNIBUS_PRECEDING_LIMIT = 2
@@ -291,7 +292,9 @@ async function runPrecedingGroup(
   lookups: OmnibusPrecedingLookup[],
 ): Promise<LookupRow[]> {
   const scopeRef = SCOPE_COLUMNS[scopeColumn]
-  const scopeLevelClause = SCOPE_LEVEL_CLAUSES[scopeColumn]
+  const scopeLevelClause = scopeColumn === 'offer_id'
+    ? sql`AND h.variant_id IS NOT DISTINCT FROM w.variant_id`
+    : SCOPE_LEVEL_CLAUSES[scopeColumn]
   const channelClause = withChannel ? sql`AND (h.channel_id = w.channel_id OR h.channel_id IS NULL)` : sql``
   const query = sql<LookupRow>`
     WITH w AS (
@@ -302,8 +305,9 @@ async function runPrecedingGroup(
         ${lookups.map((lookup) => lookup.priceKindId)}::uuid[],
         ${lookups.map((lookup) => lookup.currencyCode)}::text[],
         ${lookups.map((lookup) => lookup.channelId)}::uuid[],
-        ${lookups.map((lookup) => lookup.before.toISOString())}::timestamptz[]
-      ) WITH ORDINALITY AS t(tenant_id, organization_id, scope_id, price_kind_id, currency_code, channel_id, before_at, ord)
+        ${lookups.map((lookup) => lookup.before.toISOString())}::timestamptz[],
+        ${lookups.map((lookup) => lookup.variantId ?? null)}::uuid[]
+      ) WITH ORDINALITY AS t(tenant_id, organization_id, scope_id, price_kind_id, currency_code, channel_id, before_at, variant_id, ord)
     )
     SELECT w.ord, 'preceding' AS part, preceding.id
     FROM w

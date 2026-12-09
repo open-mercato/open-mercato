@@ -542,6 +542,7 @@ const complianceDateOrNull = (value: string | null | undefined): string | null =
 
 export const buildComplianceProductPayload = (
   values: ProductFormValues,
+  initialFirstListedAt?: string,
 ): Record<string, unknown> => ({
   countryOfOriginCode: complianceTrimOrNull(values.countryOfOriginCode),
   pkwiuCode: complianceTrimOrNull(values.pkwiuCode),
@@ -563,7 +564,7 @@ export const buildComplianceProductPayload = (
   launchAt: complianceDateOrNull(values.launchAt),
   endOfLifeAt: complianceDateOrNull(values.endOfLifeAt),
   omnibusExempt: values.omnibusExempt === true,
-  firstListedAt: complianceDateOrNull(values.firstListedAt),
+  ...(values.firstListedAt === initialFirstListedAt ? {} : { firstListedAt: complianceDateOrNull(values.firstListedAt) }),
   availableFrom: complianceDateOrNull(values.availableFrom),
   availableUntil: complianceDateOrNull(values.availableUntil),
   minOrderQty: compliancePositiveIntOrNull(values.minOrderQty),
@@ -673,6 +674,7 @@ export const complianceFormValuesFromApiRecord = (
 
 export const createInitialProductFormValues = (): ProductFormValues => ({
   ...BASE_INITIAL_VALUES,
+  firstListedAt: new Date().toISOString().slice(0, 10),
   mediaDraftId: createLocalId(),
   variants: [createVariantDraft(null, { isDefault: true })],
 });
