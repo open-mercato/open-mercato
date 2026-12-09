@@ -138,8 +138,104 @@ const ROWS: Record<string, FakeRow[]> = {
   ],
 }
 
-function makeContainer() {
-  const db = makeFakeDb(ROWS)
+/**
+ * Rows whose free-form diagnostics are filled in, shaped like the writers that produce them:
+ * the CRUD bridge records a failed domain event of another tenant with no scope at all, and
+ * an all-tenant reindex lists every tenant it touched in `details`.
+ */
+function diagnosticRows(): Record<string, FakeRow[]> {
+  const ownTenant = {
+    tenant_id: TENANT,
+    organization_id: 'org-1',
+    message: 'own tenant failure',
+    entity_type: 'customers:customer_entity',
+    occurred_at: new Date('2026-12-01T10:00:00.000Z'),
+  }
+  const platformWide = {
+    tenant_id: null,
+    organization_id: null,
+    message: 'platform-wide failure',
+    entity_type: 'customers:customer_entity',
+    occurred_at: new Date('2026-12-01T09:00:00.000Z'),
+  }
+  const tenantlessOwnOrganization = {
+    tenant_id: null,
+    organization_id: 'org-1',
+    message: 'tenant-less rebuild of org-1',
+    entity_type: 'customers:customer_entity',
+    occurred_at: new Date('2026-12-01T08:00:00.000Z'),
+  }
+  return {
+    custom_field_defs: [],
+    entity_index_jobs: [],
+    indexer_error_logs: [
+      {
+        ...ownTenant,
+        id: 'err-own',
+        source: 'query_index',
+        handler: 'event:query_index.upsert_one',
+        record_id: 'own-record',
+        stack: 'Error: own\n    at /srv/app/own.js:1:1',
+        payload: { tenantId: TENANT, id: 'own-record' },
+      },
+      {
+        ...platformWide,
+        id: 'err-platform',
+        source: 'query_index',
+        handler: 'event:query_index.crud_bridge.upsert',
+        record_id: 'foreign-record',
+        stack: 'QueryIndexScopeError: scope\n    at /srv/app/node_modules/@open-mercato/core/dist/di.js:1:1',
+        payload: { tenantId: 'tenant-2', organizationId: 'org-of-tenant-2', id: 'foreign-record', email: 'someone@example.com' },
+      },
+      {
+        ...tenantlessOwnOrganization,
+        id: 'err-tenantless-org-1',
+        source: 'query_index',
+        handler: 'cli:query_index.rebuild',
+        record_id: null,
+        stack: 'Error: rebuild\n    at /srv/app/cli.js:1:1',
+        payload: { entityType: 'customers:customer_entity' },
+      },
+    ],
+    indexer_status_logs: [
+      {
+        ...ownTenant,
+        id: 'log-own',
+        source: 'query_index',
+        handler: 'event:query_index.reindex',
+        level: 'info',
+        record_id: null,
+        details: { processed: 3, total: 3 },
+      },
+      {
+        ...platformWide,
+        id: 'log-platform',
+        source: 'query_index',
+        handler: 'event:query_index.reindex',
+        level: 'info',
+        record_id: null,
+        details: {
+          processed: 9,
+          total: 9,
+          tenantScopes: [TENANT, 'tenant-2'],
+          scopes: [{ tenantId: 'tenant-2', organizationId: 'org-of-tenant-2' }],
+        },
+      },
+      {
+        ...tenantlessOwnOrganization,
+        id: 'log-tenantless-org-1',
+        source: 'query_index',
+        handler: 'cli:query_index.rebuild',
+        level: 'info',
+        record_id: null,
+        details: { processed: 1 },
+      },
+    ],
+  }
+}
+
+function makeContainer(rows: Record<string, FakeRow[]> = ROWS) {
+  const db = makeFakeDb(rows)
   const em = { getKysely: () => db }
   return {
     resolve: (name: string) => {
@@ -232,5 +328,108 @@ describe('query_index status route — which log rows each scope sees', () => {
 
     expect(logs).toEqual(['worker:fulltext:index:org-1'])
     expect(errors).toEqual(['worker:fulltext:index:org-1'])
+  })
+})
+
+describe('query_index status route — diagnostics of tenant-less rows (#12018)', () => {
+  const ALL_ORGANIZATIONS = { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT }
+
+  async function readRows() {
+    const res = await GET(new Request('http://localhost/api/query_index/status'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    const byId = (rows: Array<Record<string, any>>) => new Map(rows.map((row) => [row.id, row]))
+    return {
+      errors: byId(body.errors as Array<Record<string, any>>),
+      logs: byId(body.logs as Array<Record<string, any>>),
+    }
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockGetEntityIds.mockReturnValue({})
+    mockFlattenSystemEntityIds.mockReturnValue([])
+    mockCreateRequestContainer.mockResolvedValue(makeContainer(diagnosticRows()))
+  })
+
+  it('lists platform-wide rows to a tenant admin but withholds their payload, stack and details', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'user-1' })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
+
+    const { errors, logs } = await readRows()
+
+    const platformError = errors.get('err-platform')
+    expect(platformError).toMatchObject({
+      message: 'platform-wide failure',
+      handler: 'event:query_index.crud_bridge.upsert',
+      entityType: 'customers:customer_entity',
+      tenantId: null,
+      organizationId: null,
+      occurredAt: '2026-12-01T09:00:00.000Z',
+      payload: null,
+      stack: null,
+    })
+    expect(Object.keys(platformError ?? {})).toEqual(expect.arrayContaining(['payload', 'stack']))
+    expect(logs.get('log-platform')).toMatchObject({
+      message: 'platform-wide failure',
+      entityType: 'customers:customer_entity',
+      tenantId: null,
+      details: null,
+    })
+    expect(JSON.stringify([...errors.values(), ...logs.values()])).not.toContain('tenant-2')
+  })
+
+  it('keeps the diagnostics of the caller\'s own tenant rows', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'user-1' })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
+
+    const { errors, logs } = await readRows()
+
+    expect(errors.get('err-own')).toMatchObject({
+      payload: { tenantId: TENANT, id: 'own-record' },
+      stack: 'Error: own\n    at /srv/app/own.js:1:1',
+    })
+    expect(logs.get('log-own')).toMatchObject({ details: { processed: 3, total: 3 } })
+  })
+
+  it('withholds them from an organization-scoped caller too', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'user-1' })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+      tenantId: TENANT,
+    })
+
+    const { errors, logs } = await readRows()
+
+    expect(errors.get('err-tenantless-org-1')).toMatchObject({ message: 'tenant-less rebuild of org-1', payload: null, stack: null })
+    expect(logs.get('log-tenantless-org-1')).toMatchObject({ message: 'tenant-less rebuild of org-1', details: null })
+    expect(errors.get('err-own')).toMatchObject({ payload: { tenantId: TENANT, id: 'own-record' } })
+  })
+
+  it('withholds them from a caller whose role is named superadmin but who lacks the isSuperAdmin flag', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'user-1', roles: ['superadmin'] })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
+
+    const { errors, logs } = await readRows()
+
+    expect(errors.get('err-platform')).toMatchObject({ message: 'platform-wide failure', payload: null, stack: null })
+    expect(logs.get('log-platform')).toMatchObject({ message: 'platform-wide failure', details: null })
+  })
+
+  it('returns the full diagnostics of platform-wide rows to a superadmin', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: TENANT, orgId: 'org-1', sub: 'admin-1', isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue(ALL_ORGANIZATIONS)
+
+    const { errors, logs } = await readRows()
+
+    expect(errors.get('err-platform')).toMatchObject({
+      payload: { tenantId: 'tenant-2', organizationId: 'org-of-tenant-2', id: 'foreign-record', email: 'someone@example.com' },
+      stack: expect.stringContaining('QueryIndexScopeError'),
+    })
+    expect(logs.get('log-platform')).toMatchObject({
+      details: expect.objectContaining({ tenantScopes: [TENANT, 'tenant-2'] }),
+    })
   })
 })
