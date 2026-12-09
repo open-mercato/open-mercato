@@ -70,9 +70,9 @@
 
 ### Phase 2: Thin Host Facades (`shared`) & Positive/Negative Query Predicates
 
-- [ ] 2.1 Implement positive/negative predicates and direct lookups in postgres provider
-- [ ] 2.2 Refactor shared search modules into thin host facades
-- [ ] 2.3 Migrate not-ilike, BasicQueryEngine, and HybridQueryEngine to provider contract
+- [x] 2.1 Implement positive/negative predicates and direct lookups in postgres provider — 62d3ff6caa
+- [x] 2.2 Refactor shared search modules into thin host facades — 55b629a31e
+- [x] 2.3 Migrate not-ilike, BasicQueryEngine, and HybridQueryEngine to provider contract — cf86b2e993
 
 ### Phase 3: Ranked Search, Writers & Maintenance Extraction
 
