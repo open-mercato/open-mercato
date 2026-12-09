@@ -75,7 +75,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const result = await changeStateCommand.execute(input, ctx)
 
-            expect(result).toEqual({ overrideToggleId: null })
+            expect(result).toEqual({ overrideToggleId: null, updatedAt: null })
             expect(em.nativeDelete).toHaveBeenCalledWith(expect.any(Function), {
                 toggle: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
                 tenantId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22'
@@ -132,7 +132,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const result = await changeStateCommand.execute(input, ctx)
 
-            expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33' })
+            expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33', updatedAt: null })
             expect(em.flush).toHaveBeenCalled()
             expect(invalidateIsEnabledCacheByKey).toHaveBeenCalledWith('test_feature', 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22')
         })
@@ -185,7 +185,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const result = await changeStateCommand.execute(input, ctx)
 
-            expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33' })
+            expect(result).toEqual({ overrideToggleId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a33', updatedAt: null })
             expect(em.create).toHaveBeenCalledWith(expect.any(Function), {
                 toggle: existingToggle,
                 tenantId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
@@ -460,7 +460,7 @@ describe('feature_toggles.overrides commands', () => {
 
             const result = await command.redo!({ input, ctx, logEntry })
 
-            expect(result).toEqual({ overrideToggleId: overrideId })
+            expect(result).toEqual({ overrideToggleId: overrideId, updatedAt: restoredUpdatedAt })
             expect(em.create).toHaveBeenCalledWith(expect.any(Function), {
                 id: overrideId,
                 toggle: state.toggle,
@@ -479,7 +479,7 @@ describe('feature_toggles.overrides commands', () => {
             const { ctx, em } = buildRedoContext()
             const logEntry = { commandPayload: { undo: { before } }, snapshotAfter: after }
 
-            await expect(command.redo!({ input, ctx, logEntry })).resolves.toEqual({ overrideToggleId: overrideId })
+            await expect(command.redo!({ input, ctx, logEntry })).resolves.toMatchObject({ overrideToggleId: overrideId })
 
             expect(em.create).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ id: overrideId, value: false, tenantId }))
         })
@@ -512,7 +512,7 @@ describe('feature_toggles.overrides commands', () => {
             expect(invalidateIsEnabledCacheByKey).not.toHaveBeenCalled()
 
             state.override = null
-            await expect(command.redo!({ input, ctx, logEntry })).resolves.toEqual({ overrideToggleId: overrideId })
+            await expect(command.redo!({ input, ctx, logEntry })).resolves.toMatchObject({ overrideToggleId: overrideId })
             expect(state.override).toMatchObject({ id: overrideId, value: after.value, tenantId })
             expect(invalidateIsEnabledCacheByKey).toHaveBeenCalledTimes(1)
         })
@@ -549,7 +549,7 @@ describe('feature_toggles.overrides commands', () => {
             expect(invalidateIsEnabledCacheByKey).not.toHaveBeenCalled()
 
             state.override = null
-            await expect(command.redo!({ input, ctx, logEntry })).resolves.toEqual({ overrideToggleId: overrideId })
+            await expect(command.redo!({ input, ctx, logEntry })).resolves.toMatchObject({ overrideToggleId: overrideId })
             expect(state.override).toMatchObject({ id: overrideId, value: after.value })
             expect(invalidateIsEnabledCacheByKey).toHaveBeenCalledTimes(1)
         })
@@ -567,7 +567,7 @@ describe('feature_toggles.overrides commands', () => {
             }
             state.override = otherTenantOverride
 
-            await expect(command.redo!({ input, ctx, logEntry: { commandPayload: { undo: { before, after } } } })).resolves.toEqual({ overrideToggleId: overrideId })
+            await expect(command.redo!({ input, ctx, logEntry: { commandPayload: { undo: { before, after } } } })).resolves.toMatchObject({ overrideToggleId: overrideId })
 
             expect(otherTenantOverride.value).toBe('other tenant value')
             expect(em.findOne).toHaveBeenCalledWith(expect.any(Function), { toggle: toggleId, tenantId }, undefined)
@@ -654,7 +654,7 @@ describe('feature_toggles.overrides commands', () => {
             const replayInput = { toggleId, tenantId, isOverride: false }
             const logEntry = { commandPayload: { undo: { before, after: before } } }
 
-            await expect(command.redo!({ input: replayInput, ctx, logEntry })).resolves.toEqual({ overrideToggleId: null })
+            await expect(command.redo!({ input: replayInput, ctx, logEntry })).resolves.toEqual({ overrideToggleId: null, updatedAt: null })
 
             expect(em.nativeDelete).toHaveBeenCalledWith(expect.any(Function), { toggle: toggleId, tenantId })
             expect(em.create).not.toHaveBeenCalled()

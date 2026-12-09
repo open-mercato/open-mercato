@@ -155,6 +155,8 @@ type FakeStrategyOptions = {
   ignoreFilter?: boolean
   ignoreTenant?: boolean
   fail?: boolean
+  partialMatch?: boolean
+  partialIds?: string[]
 }
 
 function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
@@ -183,7 +185,13 @@ function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
         })
         .sort((left, right) => right.score - left.score || left.id.localeCompare(right.id))
         .slice(0, searchOptions.limit ?? 50)
-        .map((product) => ({ entityId: PRODUCT_ENTITY, recordId: product.id, score: product.score, source: options.id }))
+        .map((product) => ({
+          entityId: PRODUCT_ENTITY,
+          recordId: product.id,
+          score: product.score,
+          source: options.id,
+          ...(options.partialMatch || options.partialIds?.includes(product.id) ? { partialMatch: true } : {}),
+        }))
     },
   }
 }
@@ -474,6 +482,25 @@ describe('suggestStorefrontSearch — one response shape for every backend (§8.
     }
   })
 
+  it('reports partialMatch when the tokens strategy fell back to partial matches (#11484)', async () => {
+    const ctx = makeContext()
+    const partial = await suggest(
+      makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialMatch: true })] })),
+      ctx,
+      'boot',
+    )
+    const full = await suggest(
+      makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })] })),
+      ctx,
+      'boot',
+    )
+
+    expect(partial.products.length).toBeGreaterThan(0)
+    expect(partial.partialMatch).toBe(true)
+    expect(full.partialMatch).toBe(false)
+    expect({ ...partial, partialMatch: false }).toEqual(full)
+  })
+
   it('returns identical payloads from ILIKE and tokens for the same fixture', async () => {
     const ctx = makeContext()
     const viaIlike = await suggest(makeContainer(), ctx, 'boot')
@@ -496,6 +523,7 @@ describe('suggestStorefrontSearch — one response shape for every backend (§8.
       ],
       suggestions: [],
       effectiveLocale: 'en',
+      partialMatch: false,
     })
   })
 
@@ -554,7 +582,7 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
   it('returns empty arrays for a term shorter than two characters without touching any backend', async () => {
     products = [{ id: 'p-1', title: 'A', sku: 'A', categoryIds: [], score: 1 }]
     const response = await suggest(makeContainer(), makeContext(), ' a ')
-    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en' })
+    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en', partialMatch: false })
     expect(counters.engine).toBe(0)
     expect(mockedCategories).not.toHaveBeenCalled()
   })
@@ -564,7 +592,7 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
     categories = [category('c-1', 'Boots')]
     const container = makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })] }))
     const response = await suggest(container, makeContext([]), 'boot')
-    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en' })
+    expect(response).toEqual({ products: [], categories: [], suggestions: [], effectiveLocale: 'en', partialMatch: false })
     expect(counters.strategy).toBe(0)
     expect(counters.engine).toBe(0)
     expect(mockedCategories).not.toHaveBeenCalled()
@@ -577,6 +605,23 @@ describe('suggestStorefrontSearch — buyer visibility', () => {
     ]
     const response = await suggest(makeContainer(), makeContext(), 'boot')
     expect(response.products.map((product) => product.id)).toEqual(['p-1'])
+  })
+
+  it('decides full or partial after hiding sold-out products, so a hidden full match keeps the partial ones (#11484)', async () => {
+    products = [
+      { id: 'p-1', title: 'Boot sold out', sku: 'B-1', categoryIds: [], score: 2, hideWhenOutOfStock: true },
+      { id: 'p-2', title: 'Boot', sku: 'B-2', categoryIds: [], score: 1 },
+      { id: 'p-3', title: 'Boots', sku: 'B-3', categoryIds: [], score: 1 },
+    ]
+    const hiddenFull = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialIds: ['p-2', 'p-3'] })
+    const partialOnly = await suggest(makeContainer(searchRegistry({ strategies: [hiddenFull] })), makeContext(), 'boot')
+    expect(partialOnly.products.map((product) => product.id).sort()).toEqual(['p-2', 'p-3'])
+    expect(partialOnly.partialMatch).toBe(true)
+
+    const visibleFull = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, partialIds: ['p-3'] })
+    const fullOnly = await suggest(makeContainer(searchRegistry({ strategies: [visibleFull] })), makeContext(), 'boot')
+    expect(fullOnly.products.map((product) => product.id)).toEqual(['p-2'])
+    expect(fullOnly.partialMatch).toBe(false)
   })
 
   it('never returns another tenant\'s product, even when a backend ranks it', async () => {

@@ -31,6 +31,8 @@ export type InterceptorContext = {
    * a decryption scope. `?? null` does not catch it.
    */
   organizationId: string
+  /** Organizations in the request read scope. Null means tenant-wide, undefined means not supplied. */
+  organizationIds?: readonly string[] | null
   /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager

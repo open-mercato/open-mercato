@@ -1,6 +1,8 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   generateSessionToken,
   createSessionApiKey,
@@ -267,6 +269,8 @@ export class OpenCodeAgentRunner {
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
       ttlMinutes: SESSION_TTL_MINUTES,
+    }, {
+      encryptionService: tryResolve<TenantDataEncryptionService>(this.container, 'tenantEncryptionService'),
     })
 
     // Correlation key = the per-run session token. The MCP server exposes it as

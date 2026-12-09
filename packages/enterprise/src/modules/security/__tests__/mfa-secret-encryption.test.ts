@@ -9,7 +9,7 @@ const organizationId = 'mfa-encryption-test-org'
 
 function createEncryptionService() {
   const map = defaultEncryptionMaps.find((entry) => entry.entityId === 'security:user_mfa_method')!
-  const execute = jest.fn(async (_sql: string, params: unknown[]) => params[1] === tenantId ? [{
+  const execute = jest.fn(async (sql: string, params: unknown[]) => (/entity_id = \?/.test(sql) ? params[1] : params[0]) === tenantId ? [{
     entity_id: map.entityId,
     tenant_id: tenantId,
     organization_id: organizationId,
