@@ -109,9 +109,17 @@
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
     },
+    "./lib/search/dictionary": {
+      "types": "./src/lib/search/dictionary.ts",
+      "default": "./dist/lib/search/dictionary.js"
+    },
     "./lib/search/fieldPolicy": {
       "types": "./src/lib/search/fieldPolicy.ts",
       "default": "./dist/lib/search/fieldPolicy.js"
+    },
+    "./lib/search/storageMode": {
+      "types": "./src/lib/search/storageMode.ts",
+      "default": "./dist/lib/search/storageMode.js"
     },
     "./lib/search/tokenKey": {
       "types": "./src/lib/search/tokenKey.ts",

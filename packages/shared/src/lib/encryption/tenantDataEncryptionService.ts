@@ -590,7 +590,7 @@ export class TenantDataEncryptionService {
       if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
     }
     this.systemDefaultMaps = new Map(
-      (opts?.defaultEncryptionMaps ?? [])
+      declaredMaps
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
     )
@@ -708,6 +708,12 @@ export class TenantDataEncryptionService {
 
   private usesStrictWriteKeys(): boolean {
     return typeof this.kms.resolveTenantWriteDek === 'function' && !this.usesOverriddenGetDek()
+  }
+
+  isKmsConfigured(): boolean {
+    if (this.kms.isConfigured?.() === false) return false
+    if (typeof this.kms.describeMode === 'function' && this.kms.describeMode() === 'none') return false
+    return true
   }
 
   private readStrictWriteEntry(keyId: string): StrictWriteEntry | null {
@@ -1022,6 +1028,41 @@ export class TenantDataEncryptionService {
     const held = this.usesStrictWriteKeys() ? this.lookupCurrentReadDek(keyId) : null
     if (!held) return others
     return [held, ...others.filter((dek) => dek.key !== held.key)]
+  }
+
+  /**
+   * Like {@link getReadDeks}, except under a strict primary key store (`vault` / `vault+env-fallback`)
+   * a primary outage or failure throws `EncryptionUnavailableError` instead of silently returning
+   * fallback-only keys. A healthy primary that legitimately has no key for `keyId` still returns
+   * configured fallback keys.
+   */
+  async getStrictReadDeks(keyId: string | null | undefined): Promise<TenantDek[]> {
+    if (!keyId) return []
+    if (!this.usesStrictWriteKeys()) {
+      if (typeof this.kms.getStrictTenantReadDeks === 'function') {
+        let listed: TenantDek[]
+        try {
+          listed = await this.kms.getStrictTenantReadDeks(keyId)
+        } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
+          throw new EncryptionUnavailableError({
+            retryAfterSeconds: encryptionRetryAfterSeconds(),
+            cause: err,
+          })
+        }
+        const current = await this.currentReadDek(keyId)
+        if (!current) return listed
+        return [current, ...listed.filter((dek) => dek.key !== current.key)]
+      }
+      return this.getReadDeks(keyId)
+    }
+    if (this.kms.isConfigured?.() === false) {
+      throw new EncryptionUnavailableError({ retryAfterSeconds: encryptionRetryAfterSeconds() })
+    }
+    const primary = await this.lookupStrictWriteDek(keyId, false)
+    const others = await this.getOtherReadDeks(keyId, primary)
+    if (primary) return [primary, ...others.filter((dek) => dek.key !== primary.key)]
+    return others
   }
 
   /**

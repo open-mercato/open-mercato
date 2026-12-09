@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { QueryCustomFieldSource, QueryJoinEdge, QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   findEntityIdsBySearchTokensAcrossSources,
   type SearchTokenDatabase,
@@ -112,7 +113,6 @@ async function enrichSearchSourcesWithCustomFieldTokens(
     return {
       ...source,
       fields: Array.from(new Set([
-        'search_text',
         ...source.fields,
         ...(customFieldKeys ? Array.from(customFieldKeys) : []),
       ])),
@@ -141,6 +141,7 @@ async function lookupSearchTokensAcrossSources({
       tenantId: ctx.auth?.tenantId !== undefined ? ctx.auth?.tenantId ?? null : undefined,
       organizationIds: organizationIds ?? undefined,
     },
+    keyDeps: resolveSearchTokenKeyDepsFromContainer(ctx.container),
   })
 }
 
@@ -153,8 +154,7 @@ export async function findMatchingEntityIdsBySearchTokensAcrossSources(
 }
 
 async function hasSearchTokensInListScope(ctx: CrudCtx, entityType: string): Promise<boolean> {
-  const organizationIds = ctx.organizationIds
-    ?? (ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : null)
+  const organizationIds = resolveSearchOrganizationIds(ctx)
   if (organizationIds && organizationIds.length === 0) return false
   const em = ctx.container.resolve('em') as EntityManager
   const availability = createSearchTokenAvailability({
