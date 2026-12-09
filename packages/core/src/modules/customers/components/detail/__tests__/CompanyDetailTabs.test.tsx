@@ -58,6 +58,30 @@ describe('CompanyDetailTabs', () => {
     expect(onTabChange).not.toHaveBeenCalled()
   })
 
+  it('places the built-in Relationships tab right after Hierarchy with its count badge', () => {
+    mockGrantedFeatures = ['customers.*']
+    render(
+      <CompanyDetailTabs activeTab="people" onTabChange={() => {}} relationshipsCount={7}>
+        <div>content</div>
+      </CompanyDetailTabs>,
+    )
+    const order = tabOrder()
+    expect(order.indexOf('Relationships7')).toBe(order.indexOf('Hierarchy') + 1)
+  })
+
+  it('shows the Relationships tab to a company viewer and keeps a relationships deep link', () => {
+    mockGrantedFeatures = ['customers.companies.view']
+    const onTabChange = jest.fn()
+    render(
+      <CompanyDetailTabs activeTab={resolveLegacyTab('relationships')} onTabChange={onTabChange}>
+        <div>content</div>
+      </CompanyDetailTabs>,
+    )
+    expect(resolveLegacyTab('relationships')).toBe('relationships')
+    expect(screen.getByRole('tab', { name: 'Relationships' })).toHaveAttribute('aria-selected', 'true')
+    expect(onTabChange).not.toHaveBeenCalled()
+  })
+
   it('preserves a pending injected selection and native defaults while sorting deduplicated tabs', () => {
     const onTabChange = jest.fn()
     const { rerender } = render(
@@ -140,7 +164,7 @@ describe('CompanyDetailTabs', () => {
       'Claims',
       'People',
       'Hierarchy',
-      'Deals',
+      'Relationships',
     ])
     expect(screen.getByRole('tablist').className).not.toMatch(/overflow-x-auto/)
     fireEvent.click(screen.getByRole('button', { name: /^More/ }))

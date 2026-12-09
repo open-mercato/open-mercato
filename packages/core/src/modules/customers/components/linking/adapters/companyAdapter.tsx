@@ -32,6 +32,7 @@ type CompanyAdapterOptions = {
   confirmButtonLabel: string
   excludeLinkedPersonId?: string
   excludeIds?: string[]
+  organizationId?: string | null
   defaultAvatarIcon?: React.ReactNode
   pageSize?: number
   addNew?: LinkEntityAdapter<CompanyDetails>['addNew']
@@ -40,6 +41,7 @@ type CompanyAdapterOptions = {
 }
 
 const DEFAULT_PAGE_SIZE = 20
+
 
 function normalizeCompanyRecord(record: Record<string, unknown>): LinkEntityOption | null {
   const id = typeof record.id === 'string' ? record.id : null
@@ -200,6 +202,9 @@ export function createCompanyLinkAdapter(
     }
     if (options.excludeLinkedPersonId) {
       params.set('excludeLinkedPersonId', options.excludeLinkedPersonId)
+    }
+    if (options.organizationId) {
+      params.set('organizationId', options.organizationId)
     }
     if (filterId && filterId !== 'all') {
       params.set('industry', filterId)

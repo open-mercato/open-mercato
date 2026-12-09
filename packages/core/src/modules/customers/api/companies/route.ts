@@ -71,6 +71,7 @@ const listSchema = z
     createdTo: z.string().optional(),
     id: z.string().uuid().optional(),
     parentCompanyId: companyParentIdSchema.optional(),
+    organizationId: z.string().uuid().optional(),
     tagIds: z
       .string()
       .optional()
@@ -186,6 +187,7 @@ const crud = makeCrudRoute({
       const filters: Record<string, unknown> = { kind: { $eq: 'company' } }
       if (query.id) filters.id = { $eq: query.id }
       if (query.parentCompanyId) filters['company_hierarchy.parent_company_id'] = { $eq: query.parentCompanyId }
+      if (query.organizationId) filters.organization_id = { $eq: query.organizationId }
       if (query.search) {
         const matchingIds = ctx
           ? await resolveListSearchEntityIds({

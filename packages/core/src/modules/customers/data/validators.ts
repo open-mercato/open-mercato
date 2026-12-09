@@ -979,3 +979,73 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+// --- Company relationship (link) schemas ---
+
+export const COMPANY_LINK_TYPE_LABELS_REQUIRED_MESSAGE_KEY = 'customers.companyLinkTypes.errors.labelsRequired'
+
+export const companyLinkDependencyTypeSchema = z.enum(['parent_child', 'equal'])
+
+const companyLinkTypeLabelSchema = z.preprocess(
+  emptyStringToNull,
+  z.string().trim().min(1).max(150).nullable().optional(),
+)
+
+export const companyLinkTypeCreateSchema = scopedSchema
+  .extend({
+    name: z.string().trim().min(1).max(150),
+    dependencyType: companyLinkDependencyTypeSchema,
+    parentLabel: companyLinkTypeLabelSchema,
+    childLabel: companyLinkTypeLabelSchema,
+  })
+  .superRefine((value, ctx) => {
+    if (value.dependencyType !== 'parent_child') return
+    if (!value.parentLabel) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['parentLabel'], message: COMPANY_LINK_TYPE_LABELS_REQUIRED_MESSAGE_KEY })
+    }
+    if (!value.childLabel) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['childLabel'], message: COMPANY_LINK_TYPE_LABELS_REQUIRED_MESSAGE_KEY })
+    }
+  })
+  .transform((value) => (
+    value.dependencyType === 'equal'
+      ? { ...value, parentLabel: null, childLabel: null }
+      : { ...value, parentLabel: value.parentLabel ?? null, childLabel: value.childLabel ?? null }
+  ))
+
+export const companyLinkTypeUpdateSchema = z.object({
+  id: uuid(),
+  name: z.string().trim().min(1).max(150).optional(),
+  dependencyType: companyLinkDependencyTypeSchema.optional(),
+  parentLabel: companyLinkTypeLabelSchema,
+  childLabel: companyLinkTypeLabelSchema,
+})
+
+export const companyLinkTypeDeleteSchema = z.object({
+  id: uuid(),
+})
+
+export const companyLinkCreateSchema = scopedSchema.extend({
+  linkTypeId: uuid(),
+  sourceCompanyId: uuid(),
+  targetCompanyId: uuid(),
+})
+
+export const companyLinkUpdateSchema = z.object({
+  id: uuid(),
+  linkTypeId: uuid().optional(),
+  sourceCompanyId: uuid().optional(),
+  targetCompanyId: uuid().optional(),
+})
+
+export const companyLinkDeleteSchema = z.object({
+  id: uuid(),
+})
+
+export type CompanyLinkDependencyType = z.infer<typeof companyLinkDependencyTypeSchema>
+export type CompanyLinkTypeCreateInput = z.infer<typeof companyLinkTypeCreateSchema>
+export type CompanyLinkTypeUpdateInput = z.infer<typeof companyLinkTypeUpdateSchema>
+export type CompanyLinkTypeDeleteInput = z.infer<typeof companyLinkTypeDeleteSchema>
+export type CompanyLinkCreateInput = z.infer<typeof companyLinkCreateSchema>
+export type CompanyLinkUpdateInput = z.infer<typeof companyLinkUpdateSchema>
+export type CompanyLinkDeleteInput = z.infer<typeof companyLinkDeleteSchema>

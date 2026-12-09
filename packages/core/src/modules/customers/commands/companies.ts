@@ -84,6 +84,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { assertValidCompanyParent, lockCompanyHierarchy } from '../lib/companyHierarchy'
+import { countActiveCompanyLinks, deleteRemovedCompanyLinks } from '../lib/companyLinks'
 
 const COMPANY_ENTITY_ID = 'customers:customer_company_profile'
 const INTERACTION_ENTITY_ID = 'customers:customer_interaction'
@@ -109,6 +110,7 @@ type CompanyDeleteBlockerCounts = {
   dealLinks: number
   directPeople: number
   childCompanies: number
+  relationships?: number
 }
 
 function buildCompanyHasDependentsError(
@@ -134,6 +136,11 @@ function buildCompanyHasDependentsError(
   if (counts.childCompanies > 0) {
     blockers.push(
       translate('customers.companies.delete.blockers.childCompanies', 'child companies ({{count}})', { count: counts.childCompanies }),
+    )
+  }
+  if ((counts.relationships ?? 0) > 0) {
+    blockers.push(
+      translate('customers.companies.delete.blockers.relationships', 'company relationships ({{count}})', { count: counts.relationships ?? 0 }),
     )
   }
   const summary = blockers.join(', ')
@@ -164,10 +171,11 @@ async function assertCompanyHasNoBlockingDependents(
   const dealLinks = await em.count(CustomerDealCompanyLink, { company })
   const directPeople = await em.count(CustomerPersonProfile, { company, ...scope })
   const childCompanies = await countChildCompanies(em, company)
-  if (personLinks > 0 || dealLinks > 0 || directPeople > 0 || childCompanies > 0) {
+  const relationships = await countActiveCompanyLinks(em, scope, company.id)
+  if (personLinks > 0 || dealLinks > 0 || directPeople > 0 || childCompanies > 0 || relationships > 0) {
     if (undoContext) await requireEntityCleanupAccess(em, company, undoContext, 'customers.companies.manage')
     const { translate } = await resolveTranslations()
-    throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople, childCompanies })
+    throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople, childCompanies, relationships })
   }
 }
 
@@ -732,6 +740,7 @@ const createCompanyCommand: CommandHandler<CompanyCreateInput, { entityId: strin
       const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
+      await deleteRemovedCompanyLinks(em, scope, entity.id)
       await em.nativeDelete(CustomerPersonCompanyLink, deletedPersonLinks)
       await em.nativeDelete(CustomerCompanyProfile, { entity, ...scope })
       em.remove(entity)
@@ -1250,6 +1259,7 @@ const deleteCompanyCommand: CommandHandler<
           ...dependentScope,
         })
         await em.nativeDelete(CustomerDealCompanyLink, { company: record })
+        await deleteRemovedCompanyLinks(em, dependentScope, record.id)
         await em.nativeDelete(CustomerCompanyProfile, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
         await removeEntityChildren(em, record)
         if (profile) {

@@ -1,5 +1,5 @@
 import { Collection, DateType, OptionalProps, type EventArgs } from '@mikro-orm/core'
-import { BeforeCreate, BeforeUpdate, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { BeforeCreate, BeforeUpdate, Check, Entity, Index, ManyToOne, OneToMany, OneToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import type { DictionaryEntrySortMode } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
@@ -1422,6 +1422,108 @@ export class CustomerEmailConversationShare {
   /** Required for OSS optimistic locking (default ON) on the share toggle. */
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
   updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+export type CustomerCompanyLinkDependencyType = 'parent_child' | 'equal'
+
+@Entity({ tableName: 'customer_company_link_types' })
+@Index({ name: 'customer_company_link_types_scope_idx', properties: ['organizationId', 'tenantId'] })
+@Index({
+  name: 'customer_company_link_types_name_uq',
+  expression:
+    `create unique index "customer_company_link_types_name_uq" on "customer_company_link_types" ("organization_id", "tenant_id", "normalized_name") where "deleted_at" is null`,
+})
+export class CustomerCompanyLinkType {
+  [OptionalProps]?: 'parentLabel' | 'childLabel' | 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ name: 'normalized_name', type: 'text' })
+  normalizedName!: string
+
+  @Property({ name: 'dependency_type', type: 'text' })
+  dependencyType!: CustomerCompanyLinkDependencyType
+
+  @Property({ name: 'parent_label', type: 'text', nullable: true })
+  parentLabel?: string | null
+
+  @Property({ name: 'child_label', type: 'text', nullable: true })
+  childLabel?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'customer_company_links' })
+@Index({ name: 'customer_company_links_scope_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'customer_company_links_source_idx', properties: ['sourceCompanyEntityId'] })
+@Index({ name: 'customer_company_links_target_idx', properties: ['targetCompanyEntityId'] })
+@Index({
+  name: 'customer_company_links_pair_uq',
+  expression:
+    `create unique index "customer_company_links_pair_uq" on "customer_company_links" ("link_type_id", "source_company_entity_id", "target_company_entity_id") where "deleted_at" is null`,
+})
+@Index({
+  name: 'customer_company_links_single_parent_uq',
+  expression:
+    `create unique index "customer_company_links_single_parent_uq" on "customer_company_links" ("link_type_id", "target_company_entity_id") where "deleted_at" is null and "dependency_type" = 'parent_child'`,
+})
+@Check({
+  name: 'customer_company_links_not_self_chk',
+  expression: `"source_company_entity_id" <> "target_company_entity_id"`,
+})
+@Check({
+  name: 'customer_company_links_equal_order_chk',
+  expression: `"dependency_type" <> 'equal' OR "source_company_entity_id" < "target_company_entity_id"`,
+})
+export class CustomerCompanyLink {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerCompanyLinkType, { mapToPk: true, fieldName: 'link_type_id', deleteRule: 'restrict' })
+  linkTypeId!: string
+
+  @Property({ name: 'dependency_type', type: 'text' })
+  dependencyType!: CustomerCompanyLinkDependencyType
+
+  @ManyToOne(() => CustomerEntity, { mapToPk: true, fieldName: 'source_company_entity_id', deleteRule: 'restrict' })
+  sourceCompanyEntityId!: string
+
+  @ManyToOne(() => CustomerEntity, { mapToPk: true, fieldName: 'target_company_entity_id', deleteRule: 'restrict' })
+  targetCompanyEntityId!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null

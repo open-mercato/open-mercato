@@ -92,6 +92,13 @@ const events = [
   { id: 'customers.label_assignment.updated', label: 'Label Assignment Updated', entity: 'label_assignment', category: 'crud' },
   { id: 'customers.label_assignment.deleted', label: 'Label Unassigned', entity: 'label_assignment', category: 'crud' },
 
+  // Company relationship types and company-to-company relationships
+  { id: 'customers.company_link_type.created', label: 'Company Relationship Type Created', entity: 'company_link_type', category: 'crud' },
+  { id: 'customers.company_link_type.updated', label: 'Company Relationship Type Updated', entity: 'company_link_type', category: 'crud' },
+  { id: 'customers.company_link_type.deleted', label: 'Company Relationship Type Deleted', entity: 'company_link_type', category: 'crud' },
+  { id: 'customers.company_link.created', label: 'Company Relationship Added', entity: 'company_link', category: 'crud', clientBroadcast: true },
+  { id: 'customers.company_link.updated', label: 'Company Relationship Updated', entity: 'company_link', category: 'crud', clientBroadcast: true },
+  { id: 'customers.company_link.deleted', label: 'Company Relationship Removed', entity: 'company_link', category: 'crud', clientBroadcast: true },
   // Person-Company Links
   { id: 'customers.person_company_link.created', label: 'Person Linked To Company', entity: 'person_company_link', category: 'crud', clientBroadcast: true },
   { id: 'customers.person_company_link.updated', label: 'Person-Company Link Updated', entity: 'person_company_link', category: 'crud', clientBroadcast: true },
