@@ -87,7 +87,3 @@ export function asksAboutDrop(goal: string): boolean {
 export function asksForOrders(goal: string): boolean {
   return /(?:któr|pokaz|pokaż|wymień).*zamówie|(?:which|show|list).*orders|(?:welche|zeige).*bestellungen|(?:qué|cuáles|muestra).*pedidos|(?:어떤|무슨).*주문/iu.test(goal)
 }
-
-export function placedOrdersHref(range: Pick<KpiRangeInput, 'from' | 'to'>): string {
-  return '/backend/sales/orders?' + new URLSearchParams({ placedAtFrom: range.from, placedAtTo: range.to }).toString()
-}

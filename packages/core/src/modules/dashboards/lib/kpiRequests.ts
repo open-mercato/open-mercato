@@ -45,6 +45,11 @@ const KPI_DEFINITIONS: Record<KpiKey, KpiDefinition> = {
   },
 }
 
+/** Analytics entity a KPI is computed from. */
+export function kpiEntityType(key: KpiKey): string {
+  return KPI_DEFINITIONS[key].entityType
+}
+
 function comparisonFromCompare(compare: DashboardDateRangeCompare): WidgetDataRequest['comparison'] | undefined {
   if (compare === 'none') return undefined
   return { type: compare }

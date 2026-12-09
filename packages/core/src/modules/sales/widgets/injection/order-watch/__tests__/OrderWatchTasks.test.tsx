@@ -40,7 +40,7 @@ it('preserves existing ownership, keeps unrelated customers apart and requires c
   fireEvent.click(dialog.getByRole('button', { name: 'Choose owner' }))
   fireEvent.change(dialog.getByLabelText('dashboards.watchTasks.due'), { target: { value: '2027-01-15' } })
   fireEvent.click(submit)
-  await waitFor(() => expect(mockCreate).toHaveBeenCalledWith('customers/order-follow-ups', expect.objectContaining({
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledWith('sales/order-follow-ups', expect.objectContaining({
     orderIds: ['one', 'two'], ownerUserId: 'user-1', dueDate: '2027-01-15',
   }), expect.anything()))
 })

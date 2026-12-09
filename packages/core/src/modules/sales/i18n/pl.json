@@ -1329,6 +1329,7 @@
   "sales.optionalRequires.inbox_ops": "Tworzenie dokumentów sprzedaży z propozycji skrzynki",
   "sales.optionalRequires.messages": "Otwieranie szkiców wiadomości wewnętrznych z dokumentów sprzedaży",
   "sales.optionalRequires.payment_gateways": "Statusy bramek płatności w dokumentach sprzedaży",
+  "sales.optionalRequires.perspectives": "Zapisane obserwacje zamówień w Briefie pulpitu",
   "sales.order-line-statuses.audit.create": "Dodaj status pozycji zamówienia",
   "sales.order-line-statuses.audit.delete": "Usuń status pozycji zamówienia",
   "sales.order-line-statuses.audit.update": "Zaktualizuj status pozycji zamówienia",

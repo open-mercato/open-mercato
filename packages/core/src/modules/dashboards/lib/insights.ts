@@ -21,6 +21,7 @@ import {
 } from './kpiRequests'
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { WidgetDataRequest, WidgetDataResponse } from '../services/widgetDataService'
+import type { AnalyticsRecordsLink } from '@open-mercato/shared/modules/analytics'
 
 const INSIGHTS_CACHE_TTL = 3_600_000
 const INSIGHTS_CACHE_VERSION = 4
@@ -67,6 +68,8 @@ export type InsightMetric = {
   signal?: InsightMetricSignal | null
   /** ISO code the amount is denominated in; set only for money metrics whose rows share the scope currency. */
   currency?: string | null
+  /** The list behind the number, as its module declares it; added by the route, never cached. */
+  records?: AnalyticsRecordsLink | null
 }
 
 export type InsightFindingDetector = 'process_behavior' | 'period_change'

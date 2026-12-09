@@ -54,7 +54,7 @@ function OrderAssignments({ orders }: { orders: Order[] }) {
     const controller = new AbortController()
     async function load() {
       try {
-        const result = await apiCall<AssignmentPage>(`/api/customers/order-follow-ups?orderIds=${encodeURIComponent(ids)}`, { signal: controller.signal })
+        const result = await apiCall<AssignmentPage>(`/api/sales/order-follow-ups?orderIds=${encodeURIComponent(ids)}`, { signal: controller.signal })
         if (!controller.signal.aborted) {
           setLookup({ ids, result: result.ok ? result.result ?? null : null, error: !result.ok && ![403, 404].includes(result.status) })
         }
@@ -92,7 +92,7 @@ function OrderAssignments({ orders }: { orders: Order[] }) {
       await runMutation({
         mutationPayload: payload,
         context: { entityId: 'customers:customer_interaction', retryLastMutation },
-        operation: () => createCrud('customers/order-follow-ups', payload, { headers: { 'Idempotency-Key': draft.id } }),
+        operation: () => createCrud('sales/order-follow-ups', payload, { headers: { 'Idempotency-Key': draft.id } }),
       })
       setDraft(null)
       setSelected([])

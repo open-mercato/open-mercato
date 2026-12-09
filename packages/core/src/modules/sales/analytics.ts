@@ -1,4 +1,5 @@
 import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
+import { ORDERS_RECORDS_LINK } from './lib/analyticsRecords'
 
 export const analyticsConfig: AnalyticsModuleConfig = {
   exampleData: {
@@ -16,6 +17,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         defaultScopeFields: ['tenant_id', 'organization_id'],
         currencyField: 'currencyCode',
       },
+      records: ORDERS_RECORDS_LINK,
       fieldMappings: {
         id: { dbColumn: 'id', type: 'uuid' },
         grandTotalGrossAmount: { dbColumn: 'grand_total_gross_amount', type: 'numeric' },

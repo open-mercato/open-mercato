@@ -1,104 +1,30 @@
 import { randomUUID } from 'node:crypto'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import type {
-  DashboardBlockQuery,
-  DashboardLayoutItem,
-  DashboardWidgetSize,
-} from '@open-mercato/shared/modules/dashboard/widgets'
-import { CLOSED_DEAL_STATUS_LIST } from '@open-mercato/core/modules/customers/lib/dealStatus'
+import {
+  getAnalyticsModuleConfigs,
+  type AnalyticsStarterView,
+  type AnalyticsStarterViewBlock,
+} from '@open-mercato/shared/modules/analytics'
+import type { DashboardLayoutItem, DashboardWidgetSize } from '@open-mercato/shared/modules/dashboard/widgets'
 import type { DashboardLayoutPreset, DashboardLayoutState } from './layoutState'
 
-/** Marker stored in `starterViews` once the CRM view was considered for a layout. */
-export const CRM_DEFAULT_VIEW_KEY = 'crm'
-
-const DEALS = 'customers:deals'
-const CUSTOM_METRIC = 'dashboards.analytics.customMetric'
-const DEALS_DATA_FEATURES = ['analytics.view', 'customers.deals.view']
 const DEFAULT_SIZE: DashboardWidgetSize = 'md'
 const MIN_BLOCKS = 3
 
 type Translate = (key: string, fallback?: string) => string
 
-type DefaultViewBlock = {
-  widgetId: string
-  size: DashboardWidgetSize
-  /** Features the block's data needs on top of the widget's own access. */
-  dataFeatures?: string[]
-  readsDeals?: boolean
-  title?: { key: string; fallback: string }
-  settings?: Record<string, unknown>
-  query?: DashboardBlockQuery
-}
-
-const OPEN_DEALS_QUERY: DashboardBlockQuery = {
-  entityType: DEALS,
-  filters: [
-    { filterId: 'closureOutcome', operator: 'in', values: [], includeEmpty: true },
-    { filterId: 'status', operator: 'not_in', values: [...CLOSED_DEAL_STATUS_LIST] },
-  ],
-}
-
-const WON_DEALS_QUERY: DashboardBlockQuery = {
-  entityType: DEALS,
-  filters: [{ filterId: 'closureOutcome', operator: 'in', values: ['won'] }],
-}
-
-const dealsMetric = (settings: Record<string, unknown>) => ({
-  entityType: DEALS,
-  dateRangeMode: 'global',
-  ...settings,
-})
-
-const CRM_BLOCKS: DefaultViewBlock[] = [
-  {
-    widgetId: CUSTOM_METRIC,
-    size: 'sm',
-    dataFeatures: DEALS_DATA_FEATURES,
-    readsDeals: true,
-    title: { key: 'dashboards.defaultViews.crm.openPipeline', fallback: 'Open pipeline' },
-    settings: dealsMetric({ metricField: 'valueAmount', aggregate: 'sum', visualization: 'kpi' }),
-    query: OPEN_DEALS_QUERY,
-  },
-  {
-    widgetId: CUSTOM_METRIC,
-    size: 'sm',
-    dataFeatures: DEALS_DATA_FEATURES,
-    readsDeals: true,
-    title: { key: 'dashboards.defaultViews.crm.dealsCreated', fallback: 'Deals created' },
-    settings: dealsMetric({ metricField: 'id', aggregate: 'count', visualization: 'kpi' }),
-  },
-  {
-    widgetId: CUSTOM_METRIC,
-    size: 'sm',
-    dataFeatures: DEALS_DATA_FEATURES,
-    readsDeals: true,
-    title: { key: 'dashboards.defaultViews.crm.wonDeals', fallback: 'Won deals' },
-    settings: dealsMetric({ metricField: 'valueAmount', aggregate: 'sum', visualization: 'kpi' }),
-    query: WON_DEALS_QUERY,
-  },
-  { widgetId: 'dashboards.analytics.newCustomersKpi', size: 'sm' },
-  { widgetId: 'dashboards.analytics.pipelineSummary', size: 'md', dataFeatures: DEALS_DATA_FEATURES, readsDeals: true },
-  {
-    widgetId: CUSTOM_METRIC,
-    size: 'md',
-    dataFeatures: DEALS_DATA_FEATURES,
-    readsDeals: true,
-    title: { key: 'dashboards.defaultViews.crm.dealsByOwner', fallback: 'Deals by owner' },
-    settings: dealsMetric({ metricField: 'id', aggregate: 'count', groupByField: 'ownerUserId', visualization: 'breakdown', limit: 10 }),
-  },
-  { widgetId: 'customers.dashboard.nextInteractions', size: 'md' },
-  { widgetId: 'customers.dashboard.todos', size: 'md' },
-  { widgetId: 'customers.dashboard.newDeals', size: 'md' },
-  { widgetId: 'dashboards.attention', size: 'md' },
-]
-
-export type DefaultViewAccess = {
+export type StarterViewAccess = {
   allowedWidgetIds: ReadonlySet<string>
   grantedFeatures: readonly string[]
 }
 
-function visibleCrmBlocks(access: DefaultViewAccess): DefaultViewBlock[] {
-  return CRM_BLOCKS.filter((block) => {
+/** Starter views declared by the enabled modules, in registration order. */
+export function listStarterViews(): AnalyticsStarterView[] {
+  return getAnalyticsModuleConfigs().flatMap((config) => config.starterViews ?? [])
+}
+
+function visibleBlocks(view: AnalyticsStarterView, access: StarterViewAccess): AnalyticsStarterViewBlock[] {
+  return view.blocks.filter((block) => {
     if (!access.allowedWidgetIds.has(block.widgetId)) return false
     if (!block.dataFeatures) return true
     return authorizeFeatures(block.dataFeatures, { grantedFeatures: [...access.grantedFeatures] })
@@ -106,31 +32,35 @@ function visibleCrmBlocks(access: DefaultViewAccess): DefaultViewBlock[] {
 }
 
 /**
- * Whether the caller gets the CRM view: they must see at least one block that reads deals and
- * enough blocks for the view to be worth opening first.
+ * Whether the caller gets a starter view: they must see at least one of the blocks it exists for
+ * and enough blocks for the view to be worth opening first.
  */
-export function canSeeCrmDefaultView(access: DefaultViewAccess): boolean {
-  const blocks = visibleCrmBlocks(access)
-  return blocks.length >= MIN_BLOCKS && blocks.some((block) => block.readsDeals)
+export function canSeeStarterView(view: AnalyticsStarterView, access: StarterViewAccess): boolean {
+  const blocks = visibleBlocks(view, access)
+  return blocks.length >= MIN_BLOCKS && blocks.some((block) => block.primary)
 }
 
-/** The CRM view as a saved view of the caller, built from the blocks they may see. */
-export function buildCrmDefaultView(access: DefaultViewAccess, translate: Translate): DashboardLayoutPreset | null {
-  if (!canSeeCrmDefaultView(access)) return null
-  const items: DashboardLayoutItem[] = visibleCrmBlocks(access).map((block, index) => ({
+/** The starter view as a saved view of the caller, built from the blocks they may see. */
+export function buildStarterView(
+  view: AnalyticsStarterView,
+  access: StarterViewAccess,
+  translate: Translate,
+): DashboardLayoutPreset | null {
+  if (!canSeeStarterView(view, access)) return null
+  const items: DashboardLayoutItem[] = visibleBlocks(view, access).map((block, index) => ({
     id: randomUUID(),
     widgetId: block.widgetId,
     order: index,
     priority: index,
     size: block.size,
     ...(block.settings
-      ? { settings: { ...block.settings, ...(block.title ? { title: translate(block.title.key, block.title.fallback) } : {}) } }
+      ? { settings: { ...block.settings, ...(block.titleKey ? { title: translate(block.titleKey, block.titleFallback) } : {}) } }
       : {}),
     ...(block.query ? { query: block.query } : {}),
   }))
   return {
     id: randomUUID(),
-    name: translate('dashboards.defaultViews.crm.name', 'CRM'),
+    name: translate(view.nameKey, view.nameFallback),
     items,
   }
 }
@@ -176,22 +106,23 @@ export function isUntouchedLayout(state: DashboardLayoutState, widgets: readonly
   })
 }
 
-function withStarterView(state: DashboardLayoutState): string[] {
-  return [...new Set([...(state.starterViews ?? []), CRM_DEFAULT_VIEW_KEY])]
+function withConsidered(state: DashboardLayoutState, viewIds: readonly string[]): string[] {
+  return [...new Set([...(state.starterViews ?? []), ...viewIds])]
 }
 
-/** Records that the CRM view was considered, so a layout is never offered it a second time. */
-export function markCrmDefaultViewConsidered(state: DashboardLayoutState): DashboardLayoutState {
-  return { ...state, starterViews: withStarterView(state) }
+/** Records that starter views were considered, so a layout is never offered them a second time. */
+export function markStarterViewsConsidered(state: DashboardLayoutState, viewIds: readonly string[]): DashboardLayoutState {
+  return { ...state, starterViews: withConsidered(state, viewIds) }
 }
 
 /**
- * Puts the CRM view first and makes it the view that opens. The view the layout already had stays
+ * Puts a starter view first and makes it the view that opens. The view the layout already had stays
  * as the next saved view: it was never changed, which does not mean it is not used.
  */
-export function applyCrmDefaultView(
+export function applyStarterView(
   state: DashboardLayoutState,
   view: DashboardLayoutPreset,
+  consideredViewIds: readonly string[],
   previousViewName: string,
 ): DashboardLayoutState {
   const storedView = state.presets?.[0]
@@ -211,6 +142,6 @@ export function applyCrmDefaultView(
     presets: previousView ? [view, previousView] : [view],
     activePresetId: view.id,
     homeDefault: view.id,
-    starterViews: withStarterView(state),
+    starterViews: withConsidered(state, consideredViewIds),
   }
 }

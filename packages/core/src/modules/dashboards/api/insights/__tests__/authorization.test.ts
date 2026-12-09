@@ -17,7 +17,7 @@ const cache = {
 const services: Record<string, unknown> = {
   em: { fork: () => em },
   cache,
-  analyticsRegistry: { getRequiredFeatures: () => [] },
+  analyticsRegistry: { getRequiredFeatures: () => [], getEntityConfig: () => null },
   rbacService: { getGrantedFeatures },
 }
 const container = { resolve: (name: string) => services[name] }

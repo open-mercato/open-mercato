@@ -28,6 +28,7 @@ import { resolveKpiSignal, type KpiSignalMode } from '@open-mercato/core/modules
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ArrowUpRight } from 'lucide-react'
 import { KpiExplorerTrigger } from '@open-mercato/core/modules/dashboards/widgets/dashboard/brief/KpiExplorerTrigger'
+import { CUSTOMERS_RECORDS_LINK } from '@open-mercato/core/modules/customers/lib/analyticsRecords'
 
 const logger = createLogger('dashboards').child({ component: 'new-customers-kpi' })
 
@@ -190,7 +191,7 @@ const NewCustomersKpiWidget: React.FC<DashboardWidgetComponentProps<NewCustomers
   }
 
   return (
-    <KpiExplorerTrigger metricKey="new_customers" title={t('dashboards.analytics.widgets.newCustomersKpi.title', 'New customers')} context={context} dateRangeMode={hydrated.dateRangeMode ?? 'global'} preset={hydrated.dateRange} disabled={loading || !!error}>
+    <KpiExplorerTrigger records={CUSTOMERS_RECORDS_LINK} metricKey="new_customers" title={t('dashboards.analytics.widgets.newCustomersKpi.title', 'New customers')} context={context} dateRangeMode={hydrated.dateRangeMode ?? 'global'} preset={hydrated.dateRange} disabled={loading || !!error}>
       <KpiCard appearance="minimal"
         axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
         title={t('dashboards.analytics.widgets.newCustomersKpi.title', 'New customers')}

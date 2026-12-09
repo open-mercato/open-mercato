@@ -1,13 +1,22 @@
+import { registerAnalyticsModuleConfigs } from '@open-mercato/shared/modules/analytics'
+import { analyticsConfig as customersAnalyticsConfig } from '@open-mercato/core/modules/customers/analytics'
 import {
-  CRM_DEFAULT_VIEW_KEY,
-  applyCrmDefaultView,
-  buildCrmDefaultView,
-  canSeeCrmDefaultView,
+  applyStarterView,
+  buildStarterView,
+  canSeeStarterView,
   isUntouchedLayout,
-  markCrmDefaultViewConsidered,
+  listStarterViews,
+  markStarterViewsConsidered,
   type DefaultViewWidget,
 } from '../defaultViews'
 import { normalizeLayoutState, type DashboardLayoutState } from '../layoutState'
+
+registerAnalyticsModuleConfigs([customersAnalyticsConfig])
+const crmView = listStarterViews().find((view) => view.id === 'crm')!
+const CRM_DEFAULT_VIEW_KEY = crmView.id
+const canSeeCrmDefaultView = (viewAccess: Parameters<typeof canSeeStarterView>[1]) => canSeeStarterView(crmView, viewAccess)
+const buildCrmDefaultView = (viewAccess: Parameters<typeof buildStarterView>[1], translateText: Parameters<typeof buildStarterView>[2]) =>
+  buildStarterView(crmView, viewAccess, translateText)
 
 const CRM_WIDGETS = [
   'dashboards.analytics.customMetric',
@@ -38,7 +47,11 @@ const untouchedItems = [
   { id: 'b', widgetId: 'customers.dashboard.todos', order: 1, priority: 1, size: 'md' as const },
 ]
 
-describe('CRM default view', () => {
+describe('CRM starter view', () => {
+  it('is declared by the customers module', () => {
+    expect(listStarterViews().map((view) => view.id)).toEqual(['crm'])
+  })
+
   it('is offered to a caller who sees deals and enough of its blocks', () => {
     expect(canSeeCrmDefaultView(access())).toBe(true)
   })
@@ -140,11 +153,11 @@ describe('isUntouchedLayout', () => {
   })
 })
 
-describe('applyCrmDefaultView', () => {
+describe('applyStarterView', () => {
   const view = { id: 'crm-view', name: 'CRM', items: [{ id: 'k', widgetId: 'dashboards.analytics.pipelineSummary', order: 0, priority: 0, size: 'md' as const }] }
 
   it('starts a new layout with the CRM view alone, opened first', () => {
-    expect(applyCrmDefaultView({ items: [] }, view, '')).toEqual({
+    expect(applyStarterView({ items: [] }, view, [CRM_DEFAULT_VIEW_KEY], '')).toEqual({
       items: view.items,
       presets: [view],
       activePresetId: 'crm-view',
@@ -156,7 +169,7 @@ describe('applyCrmDefaultView', () => {
   it('keeps the widgets of a layout without views as the next saved view, with its date range', () => {
     const dateRange = { preset: 'last_7_days' as const, compare: 'none' as const }
     const personal = { 'owner:view': [{ dimension: 'owner', operator: 'in' as const, values: ['u1'] }] }
-    const next = applyCrmDefaultView({ items: untouchedItems, preferences: { dateRange, viewFilters: personal } }, view, 'My dashboard')
+    const next = applyStarterView({ items: untouchedItems, preferences: { dateRange, viewFilters: personal } }, view, [CRM_DEFAULT_VIEW_KEY], 'My dashboard')
     expect(next.items).toEqual(view.items)
     expect(next.presets?.map((preset) => preset.name)).toEqual(['CRM', 'My dashboard'])
     expect(next.presets?.[1].items).toEqual(untouchedItems)
@@ -168,12 +181,12 @@ describe('applyCrmDefaultView', () => {
 
   it('keeps the one saved view as it is, after the CRM view', () => {
     const saved = { id: 'p', name: 'Mój pulpit', items: untouchedItems }
-    const next = applyCrmDefaultView({ items: untouchedItems, presets: [saved], activePresetId: 'p' }, view, 'My dashboard')
+    const next = applyStarterView({ items: untouchedItems, presets: [saved], activePresetId: 'p' }, view, [CRM_DEFAULT_VIEW_KEY], 'My dashboard')
     expect(next.presets).toEqual([view, saved])
   })
 
   it('marks a layout as considered without changing it', () => {
     const state: DashboardLayoutState = { items: untouchedItems, homeDefault: 'brief', starterViews: ['other'] }
-    expect(markCrmDefaultViewConsidered(state)).toEqual({ ...state, starterViews: ['other', CRM_DEFAULT_VIEW_KEY] })
+    expect(markStarterViewsConsidered(state, [CRM_DEFAULT_VIEW_KEY])).toEqual({ ...state, starterViews: ['other', CRM_DEFAULT_VIEW_KEY] })
   })
 })

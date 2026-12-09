@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '../lib/logger'
+import type { DashboardBlockQuery, DashboardWidgetSize } from './dashboard/widgets'
 
 const logger = createLogger('shared').child({ component: 'analytics-registry' })
 
@@ -98,6 +99,44 @@ export type AnalyticsEntityConfig = {
   dateFields?: AnalyticsDateField[]
   /** Fields a dashboard user may filter by. Encrypted and `jsonb` fields are not accepted. */
   filterFields?: AnalyticsFilterField[]
+  /** Where a dashboard sends the user to see the records behind a number. */
+  records?: AnalyticsRecordsLink
+}
+
+/**
+ * The owning module's list page for an analytics entity. With the two parameter names a dashboard
+ * can pass its date range (ISO dates) so the list opens on the same period.
+ */
+export type AnalyticsRecordsLink = {
+  href: string
+  dateFromParam?: string
+  dateToParam?: string
+}
+
+export type AnalyticsStarterViewBlock = {
+  widgetId: string
+  size: DashboardWidgetSize
+  /** Features the block's data needs on top of the widget's own access. */
+  dataFeatures?: string[]
+  /** A block the view exists for; the view is offered only when at least one of them is visible. */
+  primary?: boolean
+  /** Title written into the block's settings, in the caller's locale at the time the view is created. */
+  titleKey?: string
+  titleFallback?: string
+  settings?: Record<string, unknown>
+  query?: DashboardBlockQuery
+}
+
+/**
+ * A dashboard view a module ships for its users. It is offered once per user layout: a new layout
+ * starts with it, a layout the user never changed gets it in front, and it becomes the view that opens.
+ */
+export type AnalyticsStarterView = {
+  /** Stable key, recorded with a layout once the view was offered to it. */
+  id: string
+  nameKey: string
+  nameFallback: string
+  blocks: AnalyticsStarterViewBlock[]
 }
 
 export type AnalyticsAttentionSeverity = 'high' | 'medium' | 'low'
@@ -162,6 +201,7 @@ export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
   attention?: AnalyticsAttentionRule[]
   exampleData?: AnalyticsExampleData
+  starterViews?: AnalyticsStarterView[]
 }
 
 let _analyticsModuleConfigs: AnalyticsModuleConfig[] | null = null

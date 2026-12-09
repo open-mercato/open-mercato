@@ -1,4 +1,4 @@
-import { asksForOrders, buildInvestigationSpec, classifyRevenue, investigationSchema, placedOrdersHref, type BriefInvestigation } from '../briefInvestigation'
+import { asksForOrders, buildInvestigationSpec, classifyRevenue, investigationSchema, type BriefInvestigation } from '../briefInvestigation'
 
 function example(orders: number, orderValue: number): BriefInvestigation {
   return {
@@ -37,8 +37,7 @@ describe('a revenue investigation', () => {
     expect(investigationSchema.safeParse({ ...context, facts: [] }).success).toBe(false)
   })
 
-  it('drills into orders placed in the captured period', () => {
+  it('recognises a question about the orders behind the number', () => {
     expect(asksForOrders('Które zamówienia?')).toBe(true)
-    expect(placedOrdersHref(example(5, 100))).toBe('/backend/sales/orders?placedAtFrom=2026-11-01&placedAtTo=2026-11-07')
   })
 })

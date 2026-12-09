@@ -12,12 +12,12 @@ import { resolvePublicWidgetModuleId } from '@open-mercato/core/modules/dashboar
 import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
 import { normalizeLayoutState, resolveHomeDefault, serializeLayoutStateForStoredShape, type DashboardLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
 import {
-  CRM_DEFAULT_VIEW_KEY,
-  applyCrmDefaultView,
-  buildCrmDefaultView,
-  canSeeCrmDefaultView,
+  applyStarterView,
+  buildStarterView,
+  canSeeStarterView,
   isUntouchedLayout,
-  markCrmDefaultViewConsidered,
+  listStarterViews,
+  markStarterViewsConsidered,
 } from '@open-mercato/core/modules/dashboards/lib/defaultViews'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -147,19 +147,20 @@ export async function GET(req: Request) {
   }
   let hasChanged = false
 
-  // The CRM view is offered once per layout, to a caller who can see deals: a new layout starts
-  // with it, a layout the user never changed gets it in front, any other layout is only marked.
+  // A starter view a module ships is offered once per layout, to a caller who can see it: a new
+  // layout starts with it, a layout the user never changed gets it in front, any other layout is
+  // only marked. With several pending views the first one opens; all of them count as offered.
   const viewAccess = { allowedWidgetIds: allowedIdSet, grantedFeatures: effectiveFeatures }
-  const offerCrmView = hasRegisteredWidgets
-    && !auth.isApiKey
-    && !state.starterViews?.includes(CRM_DEFAULT_VIEW_KEY)
-    && canSeeCrmDefaultView(viewAccess)
-  const translate = offerCrmView ? (await resolveTranslations()).translate : null
-  const crmView = translate ? buildCrmDefaultView(viewAccess, translate) : null
+  const pendingViews = hasRegisteredWidgets && !auth.isApiKey
+    ? listStarterViews().filter((view) => !state.starterViews?.includes(view.id) && canSeeStarterView(view, viewAccess))
+    : []
+  const pendingViewIds = pendingViews.map((view) => view.id)
+  const translate = pendingViews.length > 0 ? (await resolveTranslations()).translate : null
+  const starterView = translate ? buildStarterView(pendingViews[0], viewAccess, translate) : null
 
   if (!layout) {
-    if (crmView) {
-      state = applyCrmDefaultView(state, crmView, '')
+    if (starterView) {
+      state = applyStarterView(state, starterView, pendingViewIds, '')
     } else {
       const defaults = allowedWidgets.filter((widget) => widget.metadata.defaultEnabled)
       state = {
@@ -198,7 +199,7 @@ export async function GET(req: Request) {
       hasChanged = true
     }
     state = { ...state, items }
-    if (crmView && translate) {
+    if (starterView && translate) {
       const untouched = isUntouchedLayout(state, widgets.map((widget) => ({
         id: widget.metadata.id,
         defaultEnabled: !!widget.metadata.defaultEnabled,
@@ -206,8 +207,8 @@ export async function GET(req: Request) {
         defaultSettings: widget.metadata.defaultSettings ?? null,
       })))
       state = untouched
-        ? applyCrmDefaultView(state, crmView, translate('dashboards.defaultViews.previousName', 'My dashboard'))
-        : markCrmDefaultViewConsidered(state)
+        ? applyStarterView(state, starterView, pendingViewIds, translate('dashboards.defaultViews.previousName', 'My dashboard'))
+        : markStarterViewsConsidered(state, pendingViewIds)
       hasChanged = true
     }
     if (!auth.isApiKey) {

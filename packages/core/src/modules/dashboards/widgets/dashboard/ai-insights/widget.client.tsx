@@ -30,6 +30,7 @@ import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { InsightFindings } from './InsightFindings'
+import { buildRecordsHref } from '../../../lib/recordsLink'
 
 const logger = createLogger('dashboards').child({ component: 'ai-insights-widget' })
 
@@ -263,6 +264,7 @@ const AiInsightsWidgetClient: React.FC<DashboardWidgetComponentProps<AiInsightsS
               return metric ? t(metric.label, METRIC_FALLBACKS[key]) : METRIC_FALLBACKS[key]
             }}
             rangeLabel={formatDayRange(activeRange.from, activeRange.to, locale)}
+            recordsHref={(key) => buildRecordsHref(data.metrics.find((entry) => entry.key === key)?.records)}
           />
         </div>
       ) : null}

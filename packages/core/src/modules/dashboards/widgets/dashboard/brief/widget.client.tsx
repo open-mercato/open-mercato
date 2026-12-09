@@ -30,7 +30,9 @@ import { AiOrb } from '@open-mercato/ui/backend/dashboard/v2/AiOrb'
 import { PromptComposer } from '@open-mercato/ui/backend/dashboard/v2/PromptComposer'
 import { ASK_STARTER_ICONS, ASK_STARTER_KEYS, useRotatingPlaceholder } from './useRotatingPlaceholder'
 import { asksAboutDrop, captureInvestigation, type BriefInvestigation } from '../../../lib/briefInvestigation'
-import { OrderWatch, isOrderWatchGoal } from './OrderWatch'
+import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
+import { isOrderWatchGoal } from '../../../lib/orderWatch'
+import { extensionPoints } from '../../../extension-points'
 import { AskSession } from './AskSession'
 
 const logger = createLogger('dashboards').child({ component: 'brief-widget' })
@@ -74,6 +76,8 @@ const COMPARE_LABEL_KEY: Record<BriefRange['compare'], string> = {
   none: 'dashboards.analytics.comparison.noComparison',
 }
 
+/** Where another module can show a watch: an always-on section of the brief, or the answer to an ask it recognises. */
+const BRIEF_WATCH_SPOT = extensionPoints.hosts.briefWatch.spotId
 const TILE_BUTTON_CLASS = 'block h-auto w-full whitespace-normal rounded-2xl border border-border bg-card p-5 text-left font-normal shadow-xs transition-shadow hover:bg-card hover:shadow-md dark:hover:bg-card'
 
 function resolveRange(context: DashboardWidgetComponentProps<Record<string, never>>['context']): BriefRange {
@@ -162,6 +166,8 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
   const [detailKey, setDetailKey] = React.useState<KpiKey | null>(null)
   const [askGoal, setAskGoal] = React.useState('')
   const [session, setSession] = React.useState<{ goal: string; title?: string; investigation?: BriefInvestigation } | null>(null)
+  const exitSession = React.useCallback(() => setSession(null), [])
+  const watchAvailable = useInjectionWidgets(BRIEF_WATCH_SPOT).widgets.length > 0
   const [choices, setChoices] = React.useState<KpiKey[]>([])
   const latestRequest = React.useRef(0)
   const rotatingPlaceholder = useRotatingPlaceholder(askGoal.trim().length === 0)
@@ -328,13 +334,13 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
       </header>
       )}
 
-      {session && isOrderWatchGoal(session.goal) ? (
-        <OrderWatch mode="ask" context={context} goal={session.goal} onExit={() => setSession(null)} />
+      {session && watchAvailable && isOrderWatchGoal(session.goal) ? (
+        <InjectionSpot spotId={BRIEF_WATCH_SPOT} context={{ mode: 'ask', context, goal: session.goal, onExit: exitSession }} />
       ) : session ? (
-        <AskSession initialGoal={session.goal} initialTitle={session.title} investigation={session.investigation} context={context} refreshToken={refreshToken} onRefreshStateChange={onRefreshStateChange} onExit={() => setSession(null)} />
+        <AskSession initialGoal={session.goal} initialTitle={session.title} investigation={session.investigation} investigationRecords={session.investigation ? metrics.find((entry) => entry.key === session.investigation?.focus)?.records ?? null : null} context={context} refreshToken={refreshToken} onRefreshStateChange={onRefreshStateChange} onExit={() => setSession(null)} />
       ) : (
         <>
-      <OrderWatch mode="brief" context={context} refreshToken={refreshToken} />
+      <InjectionSpot spotId={BRIEF_WATCH_SPOT} context={{ mode: 'brief', context, refreshToken }} />
       {metrics.length > 0 ? (
         <section aria-label={t('dashboards.widgets.brief.sections.numbers', 'The numbers')}>
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -489,6 +495,7 @@ const ScopedBrief: React.FC<DashboardWidgetComponentProps<Record<string, never>>
         metricKey={detailKey}
         title={detailKey ? metricLabel(detailKey) : ''}
         range={{ from: range.from, to: range.to, compare: range.compare, preset: rangePreset }}
+        records={detailKey ? metrics.find((entry) => entry.key === detailKey)?.records ?? null : null}
         onInvestigate={() => { if (detailKey) startSession(t('dashboards.investigation.action'), detailKey) }}
         onOpenChange={(open) => { if (!open) setDetailKey(null) }}
       />

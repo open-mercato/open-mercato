@@ -21,7 +21,8 @@ import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primiti
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import type { DateGranularity } from '../../../lib/aggregations'
-import { placedOrdersHref } from '../../../lib/briefInvestigation'
+import type { AnalyticsRecordsLink } from '@open-mercato/shared/modules/analytics'
+import { buildRecordsHref } from '../../../lib/recordsLink'
 import { fitBreakdownRows } from '../../../lib/fitBreakdownRows'
 import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import { buildKpiBreakdownRequest, buildKpiRequest, buildKpiSeriesRequest, type KpiKey } from '../../../lib/kpiRequests'
@@ -47,6 +48,8 @@ export type MetricExplorerDialogProps = {
   onOpenChange: (open: boolean) => void
   /** Starts an investigation of the metric; offered only while the dialog shows the dashboard range. */
   onInvestigate?: () => void
+  /** The list behind the metric, as its module declares it; without it the dialog offers no list link. */
+  records?: AnalyticsRecordsLink | null
 }
 
 type RangeChoice = 'dashboard' | 'last_7_days' | 'last_30_days' | 'last_90_days' | 'this_year'
@@ -143,12 +146,12 @@ type Summary = { value: WidgetDataResponse; series: WidgetDataResponse; seriesRe
  * value of every point on the chart, and split the number by status, channel or customer. It loads its
  * own data, so the tile that opens it only names the metric and the range it shows.
  */
-export function MetricExplorerDialog({ metricKey, title, range, onOpenChange, onInvestigate }: MetricExplorerDialogProps) {
+export function MetricExplorerDialog({ metricKey, title, range, onOpenChange, onInvestigate, records }: MetricExplorerDialogProps) {
   return (
     <Dialog open={metricKey !== null} onOpenChange={onOpenChange}>
       <DialogContent size="xl">
         {metricKey ? (
-          <MetricExplorer key={metricKey} metricKey={metricKey} title={title} dashboardRange={range} onInvestigate={onInvestigate} />
+          <MetricExplorer key={metricKey} metricKey={metricKey} title={title} dashboardRange={range} onInvestigate={onInvestigate} records={records} />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -160,9 +163,10 @@ type MetricExplorerProps = {
   title: string
   dashboardRange: MetricExplorerRange
   onInvestigate?: () => void
+  records?: AnalyticsRecordsLink | null
 }
 
-function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate }: MetricExplorerProps) {
+function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate, records }: MetricExplorerProps) {
   const t = useT()
   const locale = useLocale()
   const fetchWidgetData = useWidgetData()
@@ -263,7 +267,7 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate }: Met
         value: item.value ?? 0,
       }))
     : null
-  const reportHref = metricKey === 'new_customers' ? '/backend/customers/people' : placedOrdersHref({ from, to })
+  const reportHref = buildRecordsHref(records, { from, to })
   const periodText = formatDayRange(from, to, locale)
   // Scale of the chart, top to bottom; the sparkline spans the same minimum and maximum (values plus the band).
   const scaleLabels = React.useMemo(() => {
@@ -482,12 +486,14 @@ function MetricExplorer({ metricKey, title, dashboardRange, onInvestigate }: Met
       </div>
       <DialogFooter>
         {onInvestigate && from === dashboardRange.from && to === dashboardRange.to ? <Button type="button" variant="outline" onClick={onInvestigate}>{t('dashboards.investigation.action')}</Button> : null}
-        <Button asChild>
-          <Link ref={reportRef} href={reportHref}>
-            {t('dashboards.widgets.brief.detail.open')}
-            <ArrowRight className="size-4" aria-hidden="true" />
-          </Link>
-        </Button>
+        {reportHref ? (
+          <Button asChild>
+            <Link ref={reportRef} href={reportHref}>
+              {t('dashboards.widgets.brief.detail.open')}
+              <ArrowRight className="size-4" aria-hidden="true" />
+            </Link>
+          </Button>
+        ) : null}
       </DialogFooter>
     </div>
   )

@@ -10,10 +10,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { calendarTimezoneSchema } from '../../data/validators'
-import { CustomerInteraction } from '../../data/entities'
-import { resolveCustomersRequestContext } from '../../lib/interactionRequestContext'
-import { TERMINAL_INTERACTION_STATUS_LIST } from '../../lib/interactionStatus'
+import { calendarTimezoneSchema } from '@open-mercato/core/modules/customers/data/validators'
+import { CustomerInteraction } from '@open-mercato/core/modules/customers/data/entities'
+import { resolveCustomersRequestContext } from '@open-mercato/core/modules/customers/lib/interactionRequestContext'
+import { TERMINAL_INTERACTION_STATUS_LIST } from '@open-mercato/core/modules/customers/lib/interactionStatus'
 
 const orderIdsSchema = z.array(z.string().uuid()).min(1).max(100).refine(ids => new Set(ids).size === ids.length)
 const listSchema = z.object({ orderIds: z.string().transform(value => value.split(',')).pipe(orderIdsSchema) })

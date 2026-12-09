@@ -12,13 +12,6 @@ import type { InsightFinding, InsightMetric } from '../../../lib/insights'
 
 type TranslateFn = ReturnType<typeof useT>
 
-export const FINDING_RECORDS_HREF: Record<InsightMetric['key'], string> = {
-  revenue: '/backend/sales/orders',
-  orders: '/backend/sales/orders',
-  aov: '/backend/sales/orders',
-  new_customers: '/backend/customers/people',
-}
-
 export const FINDING_PIN_WIDGET: Record<InsightMetric['key'], string> = {
   revenue: 'dashboards.analytics.revenueKpi',
   orders: 'dashboards.analytics.ordersKpi',
@@ -104,9 +97,11 @@ export type InsightFindingsProps = {
   findings: InsightFinding[]
   metricLabel: (key: InsightMetric['key']) => string
   rangeLabel: string
+  /** Address of the list behind a metric; the action is left out when the metric has none. */
+  recordsHref?: (key: InsightMetric['key']) => string | null
 }
 
-export function InsightFindings({ findings, metricLabel, rangeLabel }: InsightFindingsProps) {
+export function InsightFindings({ findings, metricLabel, rangeLabel, recordsHref }: InsightFindingsProps) {
   const t = useT()
   const locale = useLocale()
 
@@ -123,15 +118,18 @@ export function InsightFindings({ findings, metricLabel, rangeLabel }: InsightFi
       {findings.map((finding) => {
         const label = metricLabel(finding.metricKey)
         const sentence = describeFinding(finding, label, t, locale)
+        const href = recordsHref?.(finding.metricKey) ?? null
         return (
           <li key={finding.id} className="flex items-start justify-between gap-3 rounded-xl bg-muted/50 p-4" data-finding-id={finding.id}>
             <FindingLine direction={finding.direction} sentence={sentence} className="min-w-0" />
             <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
-              <IconButton asChild variant="ghost" size="sm" aria-label={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')} title={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')}>
-                <Link href={FINDING_RECORDS_HREF[finding.metricKey]}>
-                  <ListChecks className="size-4" aria-hidden="true" />
-                </Link>
-              </IconButton>
+              {href ? (
+                <IconButton asChild variant="ghost" size="sm" aria-label={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')} title={t('dashboards.widgets.aiInsights.findings.actions.records', 'Show records')}>
+                  <Link href={href}>
+                    <ListChecks className="size-4" aria-hidden="true" />
+                  </Link>
+                </IconButton>
+              ) : null}
               <IconButton
                 type="button"
                 variant="ghost"

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import type { AnalyticsRecordsLink } from '@open-mercato/shared/modules/analytics'
 import { format } from 'date-fns/format'
 import type { DashboardWidgetRenderContext } from '@open-mercato/shared/modules/dashboard/widgets'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -18,6 +19,8 @@ export type KpiExplorerTriggerProps = {
   preset: DateRangePreset
   /** Keeps the tile inert, e.g. while it loads. */
   disabled?: boolean
+  /** The list behind the metric, declared by the module that owns the tile. */
+  records?: AnalyticsRecordsLink | null
   children: React.ReactNode
 }
 
@@ -27,7 +30,7 @@ export type KpiExplorerTriggerProps = {
  * so controls the tile renders itself can stay above it (give them `relative z-10`) and nothing nests
  * inside a button. Inert while the dashboard is being edited, where a click selects the card instead.
  */
-export function KpiExplorerTrigger({ metricKey, title, context, dateRangeMode, preset, disabled = false, children }: KpiExplorerTriggerProps) {
+export function KpiExplorerTrigger({ metricKey, title, context, dateRangeMode, preset, disabled = false, records, children }: KpiExplorerTriggerProps) {
   const t = useT()
   const [open, setOpen] = React.useState(false)
   const dashboardRange = context.dateRange
@@ -53,7 +56,7 @@ export function KpiExplorerTrigger({ metricKey, title, context, dateRangeMode, p
         onClick={() => setOpen(true)}
         className="absolute inset-0 size-full cursor-pointer rounded-xl p-0 hover:bg-transparent dark:hover:bg-transparent"
       />
-      <MetricExplorerDialog metricKey={open ? metricKey : null} title={title} range={range} onOpenChange={setOpen} />
+      <MetricExplorerDialog metricKey={open ? metricKey : null} title={title} range={range} onOpenChange={setOpen} records={records} />
     </div>
   )
 }

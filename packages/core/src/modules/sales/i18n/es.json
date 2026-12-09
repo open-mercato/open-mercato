@@ -1329,6 +1329,7 @@
   "sales.optionalRequires.inbox_ops": "Crear documentos de ventas a partir de propuestas del buzón",
   "sales.optionalRequires.messages": "Abrir borradores de mensajes internos desde documentos de ventas",
   "sales.optionalRequires.payment_gateways": "Estados de pasarelas de pago en documentos de ventas",
+  "sales.optionalRequires.perspectives": "Seguimientos de pedidos guardados en el resumen del panel",
   "sales.order-line-statuses.audit.create": "Agregar estado de línea de pedido de ventas",
   "sales.order-line-statuses.audit.delete": "Eliminar estado de línea de pedido de ventas",
   "sales.order-line-statuses.audit.update": "Actualizar estado de línea de pedido de ventas",

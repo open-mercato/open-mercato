@@ -22,7 +22,7 @@ test('watched orders share an assigned CRM task only within one customer', async
       expect(created.status(), await created.text()).toBe(201)
       orders.push((await created.json()).id)
     }
-    const endpoint = '/api/customers/order-follow-ups'
+    const endpoint = '/api/sales/order-follow-ups'
     const payload = { id: taskId, title: `Check shipments ${stamp}`, ownerUserId: getTokenScope(token).userId, dueDate: '2027-01-15', timezone: 'Europe/Warsaw' }
     const mixed = await apiRequest(request, 'POST', endpoint, { token, data: { ...payload, orderIds: [orders[0], orders[2]] } })
     expect(mixed.status(), await mixed.text()).toBe(400)

@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { SalesOrder, SalesOrderLine } from '@open-mercato/core/modules/sales/data/entities'
-import type { AnalyticsSeedScope } from './analytics'
+import type { AnalyticsExampleScope } from '@open-mercato/shared/modules/analytics'
+import { SalesOrder, SalesOrderLine } from '../data/entities'
 
 const regularBasket = [
   ['Desk pad', 78], ['Reading lamp', 122], ['Walnut tray', 128], ['Felt organizer', 72],
@@ -24,7 +24,7 @@ const weeks = [
   { firstDay: 22, dailyCounts: [4, 3, 5, 4, 4, 3, 5], basket: smallerBasket },
 ]
 
-export async function seedRevenueScenarios(em: EntityManager, scope: AnalyticsSeedScope, currencyCode: string): Promise<number> {
+export async function seedRevenueScenarios(em: EntityManager, scope: AnalyticsExampleScope, currencyCode: string): Promise<number> {
   if (!await em.count(Organization, { id: scope.organizationId, tenant: scope.tenantId, deletedAt: null })) {
     throw new Error('[internal] Demo organization does not belong to this tenant')
   }

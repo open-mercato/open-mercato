@@ -14,6 +14,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { computeInsights, type InsightsScope } from '../../lib/insights'
+import { kpiEntityType } from '../../lib/kpiRequests'
 import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService, WidgetDataValidationError } from '../../services/widgetDataService'
@@ -54,6 +55,10 @@ const insightMetricSchema = z.object({
   previousValue: z.number().nullable(),
   deltaPct: z.number().nullable(),
   currency: z.string().nullable().optional(),
+  records: z
+    .object({ href: z.string(), dateFromParam: z.string().optional(), dateToParam: z.string().optional() })
+    .nullable()
+    .optional(),
   signal: z
     .object({
       status: z.enum(['routine', 'signal', 'shift']),
@@ -185,7 +190,11 @@ export async function GET(req: Request) {
       buildInsightsScope(tenantId, organizationIds),
       parsed.data,
     )
-    return NextResponse.json(result)
+    const metrics = result.metrics.map((metric) => ({
+      ...metric,
+      records: analyticsRegistry.getEntityConfig(kpiEntityType(metric.key))?.records ?? null,
+    }))
+    return NextResponse.json({ ...result, metrics })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     logger.error('Dashboard insights request failed', { err })

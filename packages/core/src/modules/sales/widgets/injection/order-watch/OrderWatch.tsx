@@ -20,7 +20,7 @@ import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/ba
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { isOrderWatchGoal, requestedWatchHours, type WatchedOrder } from '../../../lib/orderWatch'
+import { isOrderWatchGoal, requestedWatchHours, type WatchedOrder } from '@open-mercato/core/modules/dashboards/lib/orderWatch'
 import { loadOrderWatch, WATCH_NAME, type OrderWatchReview } from './orderWatchClient'
 import { OrderWatchTasks } from './OrderWatchTasks'
 

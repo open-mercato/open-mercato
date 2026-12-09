@@ -30,6 +30,7 @@ import { resolveKpiSignal, type KpiSignalMode } from '@open-mercato/core/modules
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ArrowUpRight } from 'lucide-react'
 import { KpiExplorerTrigger } from '@open-mercato/core/modules/dashboards/widgets/dashboard/brief/KpiExplorerTrigger'
+import { ORDERS_RECORDS_LINK } from '@open-mercato/core/modules/sales/lib/analyticsRecords'
 
 const logger = createLogger('dashboards').child({ component: 'aov-kpi' })
 
@@ -194,7 +195,7 @@ const AovKpiWidget: React.FC<DashboardWidgetComponentProps<AovKpiSettings>> = ({
   }
 
   return (
-    <KpiExplorerTrigger metricKey="aov" title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')} context={context} dateRangeMode={hydrated.dateRangeMode ?? 'global'} preset={hydrated.dateRange} disabled={loading || !!error}>
+    <KpiExplorerTrigger records={ORDERS_RECORDS_LINK} metricKey="aov" title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')} context={context} dateRangeMode={hydrated.dateRangeMode ?? 'global'} preset={hydrated.dateRange} disabled={loading || !!error}>
       <KpiCard appearance="minimal"
         axisLabels={!showDateRangeControls && context.dateRange ? { start: formatShortDate(context.dateRange.from, locale), end: formatShortDate(context.dateRange.to, locale) } : undefined}
         title={t('dashboards.analytics.widgets.aovKpi.title', 'Average order value')}

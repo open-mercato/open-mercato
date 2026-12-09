@@ -151,7 +151,7 @@ To be completed per phase.
 - 2026-11-10: Dev runtime banner follows the design system. `DevRuntimeDiagnosticsBanner` used a fully tinted surface, tinted buttons, a dot between health and incident title, and four buttons in a row. It now uses the alert's floating style (`alertVariants` stroke, status icon badge, `AlertTitle`/`AlertDescription`) with roomier padding; the headline says what is happening in plain words ("The app is running with errors"), incident titles are translated by code (`ui.devRuntime.issues.<code>`), a generic fallback title is dropped when the incident has its own message, and the message loses its log decoration (bundler cross mark, bare "Error:" prefix). One recommended step stays visible as a link button (the classifier's action, otherwise Retry) next to Show details; restart, retry and the log tail moved into the details. Roles, live regions and the outside-dismiss shield are unchanged; tests updated (32 pass).
 - 2026-11-26: QA round at 390, 768, 1024 and 1440 px. Metric explorer: below `sm` the dimension choice is a DS `Select` (the segmented control ran off a phone screen and `Trend` could not be reached); month and quarter buckets are labelled with the year (`Oct 2026`, not `Oct 26`). Brief: KPI tiles no longer share the accessible name `Show details` (the tile's own text names it, the hint moved to `title`); on a phone the tile icon is hidden and the rows of the waiting list wrap instead of squeezing the label. The Revenue Trend widget fills quiet buckets with zero up to today through `fillTimeSeriesGaps`, like the custom metric trend, so the line no longer stops at the last day with sales.
 - 2026-11-26: Metric explorer fits shorter screens without scrolling. The chart and breakdown panel is a flex item of the dialog (`basis-72`, shrinks down to `min-h-40`), so it gives up height before the dialog scrolls; its height still depends on the screen only, never on the period or the dimension. The number of breakdown rows follows the measured panel height (`ResizeObserver`, 3 to 7 rows; the rest is folded by `fitBreakdownRows` as before). Measured in the browser: no inner scroll at 768x1024, 1024x768, 1440x789 and 1440x900, the same dialog height across four dimensions at every size. Still scrolling: phones (the four tiles take two rows) and viewports shorter than about 725 px, where the panel is already at its minimum.
-- 2026-11-27: Phase 7 implemented (uncommitted): the CRM view opens first for users who can see deals and the brief is listed second. See "Phase 7" below.
+- 2026-11-27: Phase 7 implemented (uncommitted): the CRM view opens first for users who can see deals and the brief is listed second. See "Phase 7" below. 2026-12-09: the view is now declared by `customers` as a starter view and `dashboards` handles starter views generically.
 - 2026-11-26: Phone fixes from the same round. View bar: the `Tools` switch is shown from `sm` up; at 390 px it overlapped the view name and the new-view button. Tool dock: below `sm` the labelled tools (`Add widget`, `Describe a view`, `Edit`, `Cancel`) are icons with the label kept as the accessible name and `title`, `Reset layout` is left out of the edit dock (it stays in the view dock), and no tool shrinks any more; before, `Describe a view` was squeezed to a few letters and `Save` left the screen. `Needs attention` rows give the text a minimum width so the actions wrap under it instead of the text breaking one word per line. Add-widget drawer: `New chart` tile labels match the other tiles (size, regular weight). A shared view without widgets says `This view is empty` (`dashboard.v2.emptyView`, five locales) instead of `Your dashboard is empty`. `order-watch` scope key sort got an explicit comparator with the same order (repo guard `explicit-sort-comparators`).
 
 ## Phase 5 — Contextual home (added 2026-11-09)
@@ -256,19 +256,20 @@ The four composed blocks are Custom Metric blocks with a title in the user's loc
 
 ### Where the code lives
 
-- `dashboards/lib/defaultViews.ts`: the template, `canSeeCrmDefaultView`, `buildCrmDefaultView`, `isUntouchedLayout`, `applyCrmDefaultView`, `markCrmDefaultViewConsidered`.
+- `customers/analytics.ts`: the CRM view, declared as `starterViews` of the module's analytics config (blocks, titles, the features their data needs).
+- `packages/shared/src/modules/analytics.ts`: `AnalyticsStarterView` and `AnalyticsStarterViewBlock`; any module may declare starter views the same way.
+- `dashboards/lib/defaultViews.ts`: generic handling with no knowledge of a module: `listStarterViews`, `canSeeStarterView`, `buildStarterView`, `isUntouchedLayout`, `applyStarterView`, `markStarterViewsConsidered`.
 - `dashboards/lib/layoutState.ts`: `starterViews` in the layout state.
-- `dashboards/api/layout/route.ts`: `GET` offers the view; `PUT` keeps the marker.
+- `dashboards/api/layout/route.ts`: `GET` offers the first pending view and records every pending view as offered; `PUT` keeps the marker. A caller authenticated with an API key is never offered a view, because such a read writes nothing.
 - `packages/ui/src/backend/dashboard/v2/DashboardHeader.tsx`: order of the switcher.
-- i18n: `dashboards.defaultViews.*` in five locales.
+- i18n: `customers.analytics.starterViews.crm.*` and `dashboards.defaultViews.previousName` in five locales.
 
 ### Backward compatibility
 
-The response of `GET /api/dashboards/layout` keeps its shape; it uses the existing `presets`, `activePresetId` and `homeDefault`. The stored layout gains one optional key. No database change.
+The response of `GET /api/dashboards/layout` keeps its shape; it uses the existing `presets`, `activePresetId` and `homeDefault`. The stored layout gains one optional key. No database change. `AnalyticsModuleConfig` gains the optional member `starterViews`.
 
 ### Known limits
 
 - Open pipeline and Won deals count deals by created date within the view's range, like every other block; a closed date does not exist yet.
 - Demo data has no deal owners and no closure outcomes, so on a demo tenant "Deals by owner" shows one group and "Won deals" shows zero.
 - The view is created in the locale of the first load; its name and block titles do not follow a later language change.
-

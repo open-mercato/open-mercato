@@ -55,7 +55,11 @@ jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
   resolveAllowedWidgetIds: (...args: unknown[]) => resolveAllowedWidgetIdsMock(...args),
 }))
 
+import { registerAnalyticsModuleConfigs } from '@open-mercato/shared/modules/analytics'
+import { analyticsConfig as customersAnalyticsConfig } from '@open-mercato/core/modules/customers/analytics'
 import { GET, PUT } from '../route'
+
+registerAnalyticsModuleConfigs([customersAnalyticsConfig])
 
 const widget = (id: string, extra: Record<string, unknown> = {}) => ({ key: `core:${id}`, moduleId: 'dashboards', metadata: { id, title: id, ...extra } })
 

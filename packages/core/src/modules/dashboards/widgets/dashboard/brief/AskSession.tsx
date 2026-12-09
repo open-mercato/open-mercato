@@ -18,7 +18,9 @@ import { MetricDelta, TileHeader, relativeChange } from '@open-mercato/ui/backen
 import { AiBuiltMark } from '@open-mercato/ui/backend/dashboard/v2/AiBuiltMark'
 import { PromptComposer } from '@open-mercato/ui/backend/dashboard/v2/PromptComposer'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { asksForOrders, classifyRevenue, investigationOrder, investigationQuery, placedOrdersHref, type BriefInvestigation } from '../../../lib/briefInvestigation'
+import { asksForOrders, classifyRevenue, investigationOrder, investigationQuery, type BriefInvestigation } from '../../../lib/briefInvestigation'
+import { buildRecordsHref } from '../../../lib/recordsLink'
+import type { AnalyticsRecordsLink } from '@open-mercato/shared/modules/analytics'
 import { heuristicViewName } from '../../../lib/compose'
 import { formatCurrency, formatCurrencyWithDecimals } from '../../../lib/formatters'
 import { MetricIcon } from '../../../lib/metricIcon'
@@ -65,6 +67,8 @@ function formatFact(key: BriefInvestigation['focus'], value: number, currency: s
 export type AskSessionProps = {
   /** The request that opens the session; it runs once the analytics catalog is loaded. */
   investigation?: BriefInvestigation
+  /** The list behind the investigated metric, as its module declares it. */
+  investigationRecords?: AnalyticsRecordsLink | null
   initialGoal: string
   /** Short form of the opening request (a starter question); the header shows it instead of the full request. */
   initialTitle?: string
@@ -79,7 +83,7 @@ export type AskSessionProps = {
  * A generative canvas conversation hosted inside the brief: the first request streams a canvas,
  * further sentences revise it, every turn is a history step, and the result can be saved as a view.
  */
-export function AskSession({ initialGoal, initialTitle, investigation, context, refreshToken, onRefreshStateChange, onExit }: AskSessionProps) {
+export function AskSession({ initialGoal, initialTitle, investigation, investigationRecords, context, refreshToken, onRefreshStateChange, onExit }: AskSessionProps) {
   const t = useT()
   const locale = useLocale()
   const router = useRouter()
@@ -98,14 +102,15 @@ export function AskSession({ initialGoal, initialTitle, investigation, context, 
 
   React.useEffect(() => () => abortRef.current?.abort(), [])
 
+  const ordersHref = investigation && investigation.focus !== 'new_customers' ? buildRecordsHref(investigationRecords, investigation) : null
   const current = turnIndex >= 0 ? turns[turnIndex] ?? null : null
   const shownSpec = status === 'streaming' ? draft : current?.spec ?? null
 
   const run = React.useCallback(async (request: string, label?: string) => {
     const trimmed = request.trim()
     if (trimmed.length < 3 || status === 'streaming') return
-    if (investigation && investigation.focus !== 'new_customers' && asksForOrders(trimmed)) {
-      router.push(placedOrdersHref(investigation))
+    if (ordersHref && asksForOrders(trimmed)) {
+      router.push(ordersHref)
       return
     }
     abortRef.current?.abort()
@@ -159,7 +164,7 @@ export function AskSession({ initialGoal, initialTitle, investigation, context, 
         onRefreshStateChange?.(false)
       }
     }
-  }, [router, investigation, allowedWidgetIds, current, entities, onRefreshStateChange, status, t, turnIndex])
+  }, [router, ordersHref, investigation, allowedWidgetIds, current, entities, onRefreshStateChange, status, t, turnIndex])
 
   const runRef = React.useRef(run)
   runRef.current = run
@@ -208,9 +213,9 @@ export function AskSession({ initialGoal, initialTitle, investigation, context, 
               {t('dashboards.widgets.ask.undoChange')}
             </Button>
           ) : null}
-          {investigation && investigation.focus !== 'new_customers' ? (
+          {ordersHref ? (
             <Button asChild variant="outline">
-              <Link href={placedOrdersHref(investigation)}>
+              <Link href={ordersHref}>
                 <ListOrdered className="size-4" aria-hidden="true" />
                 {t('dashboards.investigation.openOrders')}
               </Link>
