@@ -8,8 +8,13 @@ import {
   listPaymentGatewayDescriptors,
   type PaymentGatewayDescriptor,
 } from '@open-mercato/shared/modules/payment_gateways/types'
-import type { CredentialsService } from '../../integrations/lib/credentials-service'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  isCredentialsEncryptionUnavailableError,
+  type CredentialsService,
+} from '../../integrations/lib/credentials-service'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
+import { resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 
 export type PaymentGatewayConfigurationStatus =
   | 'configured'
@@ -35,6 +40,27 @@ function findGatewayIntegration(providerKey: string) {
   return getAllIntegrations().find(
     (integration) => integration.hub === 'payment_gateways' && integration.providerKey === providerKey,
   )
+}
+
+async function resolveReadableCredentials(
+  integrationId: string,
+  scope: IntegrationScope,
+  deps: Deps,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return await deps.integrationCredentialsService.resolve(integrationId, scope)
+  } catch (error: unknown) {
+    if (!isCredentialsEncryptionUnavailableError(error)) throw error
+    if (error.reason !== 'no-dek') return null
+    const translate = await resolvePaymentGatewayTranslator()
+    throw new CrudHttpError(503, {
+      code: 'payment_gateway_credentials_unavailable',
+      error: translate(
+        'payment_gateways.errors.credentialsTemporarilyUnavailable',
+        'Payment gateway credentials are temporarily unavailable. Try again in a moment.',
+      ),
+    }, { cause: error })
+  }
 }
 
 async function resolveDescriptor(
@@ -65,7 +91,7 @@ async function resolveDescriptor(
   }
 
   const [credentials, state] = await Promise.all([
-    deps.integrationCredentialsService.resolve(integration.id, scope),
+    resolveReadableCredentials(integration.id, scope, deps),
     deps.integrationStateService.resolveState(integration.id, scope),
   ])
 

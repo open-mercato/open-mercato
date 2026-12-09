@@ -1,0 +1,168 @@
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  sql,
+} from 'kysely'
+import {
+  createPostgresSearchTokenProvider,
+  type SearchTokenHostCallbacks,
+  type SearchTokenKeyMaterial,
+  type SearchTokenReadContext,
+} from '../index'
+
+function createCompileDb() {
+  return new Kysely<any>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (db) => new PostgresIntrospector(db),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+}
+
+function createMockHost(): SearchTokenHostCallbacks {
+  return {
+    logger: { debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    reportError: jest.fn(),
+    resolveReadKeys: jest.fn(async () => []),
+    resolveWriteKeySet: jest.fn(async () => {
+      throw new Error('unused')
+    }),
+    hashSearchToken: jest.fn((token, km) => ({ hash: `${km.keyVersion}00${token.length}`, keyVersion: km.keyVersion })),
+    hashSearchTokenCandidates: jest.fn((tokens, keys) => {
+      const hashesByWord = tokens.map((token, wi) => keys.map((k) => `${k.keyVersion}0${wi}${token.length}`))
+      const allHashes = Array.from(new Set(hashesByWord.flat()))
+      return { allHashes, hashesByWord }
+    }),
+    hashLegacyToken: jest.fn((token) => `legacy_${token}`),
+  }
+}
+
+describe('PostgresSearchTokenProvider read & predicate builders', () => {
+  const db = createCompileDb()
+  const key1: SearchTokenKeyMaterial = { key: Buffer.alloc(32, 1), keyVersion: 1, scope: 'tenant', domain: 'plaintext' }
+  const key2: SearchTokenKeyMaterial = { key: Buffer.alloc(32, 2), keyVersion: 2, scope: 'tenant', domain: 'encrypted' }
+
+  it('builds compact_v2 positive subquery with native uuid comparison and distinct fast-path for 1 word', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    const readContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['customers:customer_entity', 7]]),
+      fieldIds: new Map([['display_name', 12]]),
+      readKeys: [key1],
+    }
+
+    const compiled = db
+      .selectFrom('customer_entities as base')
+      .select('base.id')
+      .where((eb) =>
+        provider.buildPositivePredicate(eb, {
+          alias: 'st_0',
+          entity: 'customers:customer_entity',
+          field: 'display_name',
+          tokens: ['acme'],
+          legacyHashes: ['legacy_acme'],
+          recordIdColumn: 'base.id',
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        }),
+      )
+      .compile()
+
+    expect(compiled.sql).toContain('"base"."id" in (select distinct "st_0"."entity_id" from "search_tokens" as "st_0"')
+    expect(compiled.sql).toContain('::bigint[]')
+    expect(compiled.sql).not.toContain('::text in')
+  })
+
+  it('builds multi-key word_slot CASE HAVING on compact_v2 multi-word queries', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    const readContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['customers:customer_entity', 7]]),
+      fieldIds: new Map([['display_name', 12]]),
+      readKeys: [key1, key2],
+    }
+
+    const compiled = db
+      .selectFrom('customer_entities as base')
+      .select('base.id')
+      .where((eb) =>
+        provider.buildPositivePredicate(eb, {
+          alias: 'st_1',
+          entity: 'customers:customer_entity',
+          field: 'display_name',
+          tokens: ['acme', 'corp'],
+          legacyHashes: ['legacy_acme', 'legacy_corp'],
+          recordIdColumn: 'base.id',
+          recordIdIsUuid: false,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        }),
+      )
+      .compile()
+
+    expect(compiled.sql).toContain('"base"."id"::text in (select "st_1"."entity_id"::text as "entity_id"')
+    expect(compiled.sql).toContain('count(distinct (case when')
+  })
+
+  it('fails closed to false when entityTypeId is missing in compact_v2', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    const readContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map(),
+      fieldIds: new Map(),
+      readKeys: [key1],
+    }
+    const compiled = db
+      .selectFrom('customer_entities as base')
+      .select('base.id')
+      .where((eb) =>
+        provider.buildPositivePredicate(eb, {
+          alias: 'st_2',
+          entity: 'customers:missing',
+          field: 'display_name',
+          tokens: ['acme'],
+          legacyHashes: ['legacy_acme'],
+          recordIdColumn: 'base.id',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        }),
+      )
+      .compile()
+    expect(compiled.sql).toContain('where false')
+  })
+
+  it('builds uncorrelated compact_v2 exclusion predicate without ExpressionBuilder', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    const readContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['customers:customer_entity', 7]]),
+      fieldIds: new Map([['display_name', 12]]),
+      readKeys: [key1, key2],
+    }
+    const predicate = provider.buildExclusionPredicate({
+      expression: sql.ref('base.display_name'),
+      entity: 'customers:customer_entity',
+      field: 'display_name',
+      tokens: ['acme', 'corp'],
+      legacyHashes: ['legacy_acme', 'legacy_corp'],
+      recordIdColumn: 'base.id',
+      recordIdIsUuid: true,
+      organizationIdColumn: 'base.organization_id',
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationScope: { ids: ['00000000-0000-4000-8000-000000000010'], includeNull: false },
+      readContext,
+    })
+    const compiled = db.selectFrom('customer_entities as base').select('base.id').where(predicate).compile()
+    expect(compiled.sql).toContain('exists (select 1 from search_tokens where')
+    expect(compiled.sql).toContain('not ("base"."id" in (')
+    expect(compiled.sql).toContain('count(distinct (case when')
+  })
+})

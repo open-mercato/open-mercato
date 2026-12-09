@@ -1,6 +1,7 @@
 import { asFunction, createContainer, asValue, AwilixContainer, InjectionMode, type Resolver, Lifetime } from 'awilix'
 import { RequestContext } from '@mikro-orm/core'
 import { getOrm } from '@open-mercato/shared/lib/db/mikro'
+import { recordRequestContainer } from '../db/requestCost'
 import { EntityManager } from '@mikro-orm/postgresql'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -256,7 +257,7 @@ function getProcessRootState(): ProcessRootState {
 }
 
 export function isProcessContainerRootEnabled(): boolean {
-  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT, false)
+  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
 }
 
 export function invalidateProcessContainer(): void {
@@ -589,7 +590,12 @@ async function disposeFailedContainer(
   throw initializationError
 }
 
-export function createRequestContainer(): Promise<AppContainer> {
+export type CreateRequestContainerOptions = {
+  fresh?: boolean
+}
+
+export function createRequestContainer(_options?: CreateRequestContainerOptions): Promise<AppContainer> {
+  recordRequestContainer()
   return runWithRequestScopeAcquisition(buildRequestContainer)
 }
 

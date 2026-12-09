@@ -66,6 +66,25 @@ test.describe('TC-WMS-DASHBOARD-UI-001: Operational dashboard UI', () => {
     await expect(page.getByRole('button', { name: 'Refresh' }).first()).toBeVisible()
   })
 
+  test('shows count-neutral Polish badges for singular and plural quantities', async ({ page }) => {
+    await login(page, 'admin')
+    await page.context().addCookies([{ name: 'locale', value: 'pl', url: new URL(page.url()).origin }])
+    await page.route(url => url.pathname === '/api/wms/dashboard/operational', async route => {
+      const response = await route.fetch()
+      expect(response.ok()).toBeTruthy()
+      const dashboard = await response.json()
+      const counts: Record<string, number> = { lowStock: 1, reorderCritical: 2, expiringSoon: 5 }
+      for (const kpi of dashboard.kpis) {
+        if (Object.hasOwn(counts, kpi.id)) kpi.count = counts[kpi.id]
+      }
+      await route.fulfill({ response, json: dashboard })
+    })
+    await page.goto('/backend/wms')
+    for (const badge of ['Aktywne: 1', 'Krytyczne: 2', 'Liczba partii: 5']) {
+      await expect(page.getByText(badge, { exact: true }).first()).toBeVisible()
+    }
+  })
+
   test('filters dashboard KPIs by warehouse after selecting a fixture warehouse', async ({
     page,
     request,
