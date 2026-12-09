@@ -466,13 +466,14 @@ export class BasicQueryEngine implements QueryEngine {
     return new Proxy(service, {
       get(target, prop, receiver) {
         if (prop === 'decryptEntityPayload' && typeof target.decryptEntityPayload === 'function') {
+          const decrypt = target.decryptEntityPayload.bind(target)
           return (
             entityId: EntityId,
             payload: Record<string, unknown>,
             tenantId?: string | null,
             organizationId?: string | null,
             options?: { em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
-          ) => target.decryptEntityPayload!(
+          ) => decrypt(
             entityId,
             payload,
             tenantId,
@@ -481,12 +482,13 @@ export class BasicQueryEngine implements QueryEngine {
           )
         }
         if (prop === 'getEncryptedFieldNames' && typeof target.getEncryptedFieldNames === 'function') {
+          const getFieldNames = target.getEncryptedFieldNames.bind(target)
           return (
             entityId: EntityId,
             tenantId?: string | null,
             organizationId?: string | null,
             options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
-          ) => target.getEncryptedFieldNames!(
+          ) => getFieldNames(
             entityId,
             tenantId,
             organizationId,
@@ -494,12 +496,13 @@ export class BasicQueryEngine implements QueryEngine {
           )
         }
         if (prop === 'getEncryptedFieldNamesBatch' && typeof target.getEncryptedFieldNamesBatch === 'function') {
+          const getFieldNamesBatch = target.getEncryptedFieldNamesBatch.bind(target)
           return (
             entityIds: readonly EntityId[],
             tenantId?: string | null,
             organizationId?: string | null,
             options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager; trx?: Kysely<any> | Transaction<any> },
-          ) => target.getEncryptedFieldNamesBatch!(
+          ) => getFieldNamesBatch(
             entityIds,
             tenantId,
             organizationId,

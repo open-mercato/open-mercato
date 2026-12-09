@@ -1,7 +1,7 @@
 import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
 import {
   TenantDataEncryptionError,
@@ -67,6 +67,57 @@ type MapCacheKey = {
 
 type SqlConnection = {
   execute(sql: string, params?: readonly unknown[]): Promise<unknown>
+}
+
+interface EncryptionMapsTable {
+  id: string
+  entity_id: string
+  tenant_id: string | null
+  organization_id: string | null
+  fields_json: unknown
+  is_active: boolean
+  deleted_at: Date | null
+  created_at: Date
+}
+
+interface EncryptionMapsDatabase {
+  encryption_maps: EncryptionMapsTable
+}
+
+async function queryEncryptionMapsWithKysely(
+  trx: KyselyPolicyExecutor,
+  params: {
+    entityId?: string
+    entityIds?: readonly string[]
+    tenantId: string | null
+    organizationId: string | null
+    limit?: number
+  },
+): Promise<EncryptionMapRows> {
+  const db = trx as unknown as Kysely<EncryptionMapsDatabase>
+  let query = db
+    .selectFrom('encryption_maps')
+    .select(['entity_id', 'tenant_id', 'organization_id', 'fields_json'])
+    .where('is_active', '=', true)
+    .where('deleted_at', 'is', null)
+  if (params.entityId !== undefined) {
+    query = query.where('entity_id', '=', params.entityId)
+  } else if (params.entityIds !== undefined) {
+    query = query.where('entity_id', 'in', [...params.entityIds])
+  }
+  if (params.organizationId == null) {
+    query = query.where(sql<boolean>`(tenant_id is not distinct from ${params.tenantId} or (tenant_id is null and organization_id is null))`)
+  } else {
+    query = query.where(sql<boolean>`((tenant_id is not distinct from ${params.tenantId} and (organization_id = ${params.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`)
+  }
+  query = query
+    .orderBy('organization_id', 'asc')
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+  if (params.limit !== undefined) {
+    query = query.limit(params.limit)
+  }
+  return toMapRows(await query.execute())
 }
 
 // Mirror the Vault KMS default DEK TTL so a rotated/revoked tenant key is picked
@@ -1229,27 +1280,11 @@ export class TenantDataEncryptionService {
     trx?: KyselyPolicyExecutor,
   ): Promise<EncryptionMapRows | null> {
     if (trx) {
-      let query = trx
-        .selectFrom('encryption_maps' as any)
-        .select([
-          'entity_id' as any,
-          'tenant_id' as any,
-          'organization_id' as any,
-          'fields_json' as any,
-        ])
-        .where('is_active' as any, '=', true)
-        .where('deleted_at' as any, 'is', null)
-      if (scope.organizationId == null) {
-        query = query.where(sql<boolean>`(tenant_id is not distinct from ${scope.tenantId ?? null} or (tenant_id is null and organization_id is null))`)
-      } else {
-        query = query.where(sql<boolean>`((tenant_id is not distinct from ${scope.tenantId ?? null} and (organization_id = ${scope.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`)
-      }
-      const rows = toMapRows(await query
-        .orderBy('organization_id' as any, 'asc')
-        .orderBy('created_at' as any, 'asc')
-        .orderBy('id' as any, 'asc')
-        .limit(SCOPE_ROWS_LIMIT + 1)
-        .execute())
+      const rows = await queryEncryptionMapsWithKysely(trx, {
+        tenantId: scope.tenantId ?? null,
+        organizationId: scope.organizationId ?? null,
+        limit: SCOPE_ROWS_LIMIT + 1,
+      })
       return rows.length > SCOPE_ROWS_LIMIT ? null : rows
     }
     const conn = getSqlExecutor(em)
@@ -1281,29 +1316,12 @@ export class TenantDataEncryptionService {
     em?: EntityManager,
     trx?: KyselyPolicyExecutor,
   ): Promise<ResolvedEncryptionPolicy> {
-    const includeAllOrganizations = key.organizationId == null
     if (trx) {
-      let query = trx
-        .selectFrom('encryption_maps' as any)
-        .select([
-          'entity_id' as any,
-          'tenant_id' as any,
-          'organization_id' as any,
-          'fields_json' as any,
-        ])
-        .where('entity_id' as any, '=', key.entityId)
-        .where('is_active' as any, '=', true)
-        .where('deleted_at' as any, 'is', null)
-      if (includeAllOrganizations) {
-        query = query.where(sql<boolean>`(tenant_id is not distinct from ${key.tenantId} or (tenant_id is null and organization_id is null))`)
-      } else {
-        query = query.where(sql<boolean>`((tenant_id is not distinct from ${key.tenantId} and (organization_id = ${key.organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`)
-      }
-      const records = toMapRows(await query
-        .orderBy('organization_id' as any, 'asc')
-        .orderBy('created_at' as any, 'asc')
-        .orderBy('id' as any, 'asc')
-        .execute())
+      const records = await queryEncryptionMapsWithKysely(trx, {
+        entityId: key.entityId,
+        tenantId: key.tenantId,
+        organizationId: key.organizationId,
+      })
       return this.resolvePolicyRecords(key, records)
     }
     // Bypass ORM lifecycle hooks to avoid recursive decrypt loops by querying directly.
@@ -1311,6 +1329,7 @@ export class TenantDataEncryptionService {
     if (!conn) {
       throw new Error('[internal] Encryption policy lookup requires an EntityManager that can execute SQL')
     }
+    const includeAllOrganizations = key.organizationId == null
     const scopeClause = includeAllOrganizations
       ? 'tenant_id is not distinct from ?'
       : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
@@ -1533,30 +1552,14 @@ export class TenantDataEncryptionService {
       missingIds.add(key.entityId)
       pendingRows ??= Promise.resolve().then(async () => {
         const candidates = [...missingIds]
-        const includeAllOrganizations = organizationId == null
         if (trx) {
-          let query = trx
-            .selectFrom('encryption_maps' as any)
-            .select([
-              'entity_id' as any,
-              'tenant_id' as any,
-              'organization_id' as any,
-              'fields_json' as any,
-            ])
-            .where('entity_id' as any, 'in', candidates)
-            .where('is_active' as any, '=', true)
-            .where('deleted_at' as any, 'is', null)
-          if (includeAllOrganizations) {
-            query = query.where(sql<boolean>`(tenant_id is not distinct from ${tenantId ?? null} or (tenant_id is null and organization_id is null))`)
-          } else {
-            query = query.where(sql<boolean>`((tenant_id is not distinct from ${tenantId ?? null} and (organization_id = ${organizationId} or organization_id is null)) or (tenant_id is null and organization_id is null))`)
-          }
-          return toMapRows(await query
-            .orderBy('organization_id' as any, 'asc')
-            .orderBy('created_at' as any, 'asc')
-            .orderBy('id' as any, 'asc')
-            .execute())
+          return queryEncryptionMapsWithKysely(trx, {
+            entityIds: candidates,
+            tenantId: tenantId ?? null,
+            organizationId: organizationId ?? null,
+          })
         }
+        const includeAllOrganizations = organizationId == null
         const scopeClause = includeAllOrganizations
           ? 'tenant_id is not distinct from ?'
           : '(tenant_id is not distinct from ? and (organization_id = ? or organization_id is null))'
