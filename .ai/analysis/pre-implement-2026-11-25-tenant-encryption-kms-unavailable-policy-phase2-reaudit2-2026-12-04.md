@@ -2,7 +2,7 @@
 
 **Readiness: no-go, one Critical, fixable by a spec edit.** The revision resolves all four Criticals of the 2026-12-03 re-audit. One new Critical remains: in the monorepo, `turbo run initialize` strips the environment, so the D31/D40 key fill inside `mercato init` cannot see a key, Vault or driver that is set only in the environment, and writes a second key that the app never uses. The fix is small (a decision on turbo `passThroughEnv`). Ten Important gaps should be written into the spec in the same edit; none of them needs a new owner decision except I1.
 
-Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · PR #11602 at `451edbab6a` · code read at `main` `64991d6651` (#11582 merged) · audited 2026-12-04.
+Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` · PR #11602 at `451edbab6a` · code read at `main` `64991d6651` (#11582 merged) · audited 2026-12-04.
 - **Rules applied:** `BACKWARD_COMPATIBILITY.md` (§1–14, Change Records since #11665), spec template, root, `packages/shared`, `packages/core` and `packages/create-app` `AGENTS.md`, `.ai/qa/AGENTS.md`.
 - **Scope:** Phase 2 only, mainly D37–D43 and the 2026-12-04 corrections. The implementation PR #11616 (open, head `168b8332f7`) was not reviewed.
 

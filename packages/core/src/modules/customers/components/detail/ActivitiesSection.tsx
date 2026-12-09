@@ -25,7 +25,7 @@ import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -365,7 +365,7 @@ export function ActivitiesSection({
     } catch (error) {
       if (isStale()) return
       logger.error('customers.activities.history failed', { err: error })
-      getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
+      reportTelemetryError(error, { module: 'customers', code: 'customers.activity_history_load_failed' })
       setLoadFailed(true)
       setActivities([])
       setHasMore(false)

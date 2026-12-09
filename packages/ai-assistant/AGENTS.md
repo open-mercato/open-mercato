@@ -1253,13 +1253,7 @@ MUST delete `_sessionToken` from args before passing to the tool handler.
 
 ### Step 2: Look Up the Session Key
 
-```typescript
-// http-server.ts → apiKeyService.ts
-const sessionKey = await findApiKeyBySessionToken(em, sessionToken)
-// Returns null if: not found, deleted, or expired
-```
-
-MUST handle `null` return — return a `SESSION_EXPIRED` error.
+`resolveSessionContext` calls `lookupSessionApiKeyWithSecret`: `rejected` → `SESSION_EXPIRED`, `unavailable` → `ENCRYPTION_UNAVAILABLE`.
 
 ### Step 3: Load ACL
 
@@ -1427,7 +1421,8 @@ Guide: `mcp.mdx` → "Agent tools". Publish agents only via `defineAgentTool` or
 
 | Code | Message | When returned |
 |------|---------|---------------|
-| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired |
+| `SESSION_EXPIRED` | "Your chat session has expired..." | When the session token has expired or is refused |
+| `ENCRYPTION_UNAVAILABLE` | See `mcp.mdx` | Encryption cannot verify the session |
 | `UNAUTHORIZED` | "Session token required" | When `_sessionToken` is missing from args |
 | `UNAUTHORIZED` | "Insufficient permissions" | When user lacks required features for the tool |
 
