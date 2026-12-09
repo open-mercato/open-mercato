@@ -330,6 +330,7 @@ export async function GET(req: Request) {
     }
   }
 
+  const addressTranslations = entityIds.some(isAddressCustomFieldHost) ? await resolveTranslations() : null
   let cacheKey: string | null = null
   if (cache && !fieldsetFilter) {
     cacheKey = createDefinitionsCacheKey({
@@ -337,6 +338,7 @@ export async function GET(req: Request) {
       organizationId,
       entityIds,
     })
+    if (addressTranslations) cacheKey += `:locale=${addressTranslations.locale}`
     try {
       const cached = await cache.get(cacheKey)
       if (cached) {
@@ -442,6 +444,14 @@ export async function GET(req: Request) {
       if (fieldsetFilter && !effectiveFieldsets.includes(fieldsetFilter)) continue
       const groupInfo = normalizeFieldGroup(d.configJson?.group)
       const keyLower = String(d.key).toLowerCase()
+      let validation: unknown[] | undefined = Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined
+      if (addressTranslations && isAddressCustomFieldHost(entityId) && d.configJson?.required === true &&
+        !validation?.some((item) => item && typeof item === 'object' && 'rule' in item && item.rule === 'required')) {
+        validation = [...(validation ?? []), {
+          rule: 'required',
+          message: addressTranslations.translate('entities.customFields.editor.ruleRequiredMessage', 'This field is required'),
+        }]
+      }
       const candidateBase = {
         key: d.key,
         kind: d.kind,
@@ -479,7 +489,7 @@ export async function GET(req: Request) {
           ? Boolean(d.configJson.dictionaryInlineCreate)
           : undefined,
         priority: typeof d.configJson?.priority === 'number' ? d.configJson.priority : 0,
-        validation: Array.isArray(d.configJson?.validation) ? d.configJson.validation : undefined,
+        validation,
         defaultValue: d.configJson?.defaultValue !== undefined ? d.configJson.defaultValue : undefined,
         // attachments config passthrough
         maxAttachmentSizeMb: typeof d.configJson?.maxAttachmentSizeMb === 'number' ? d.configJson.maxAttachmentSizeMb : undefined,

@@ -38,7 +38,7 @@ import { Pencil, Plus, Save, Trash2 } from 'lucide-react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
-import { handleSectionMutationError } from './optimisticLock'
+import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
 
 const logger = createLogger('sales')
 
@@ -339,7 +339,8 @@ export function SalesDocumentAddressesSection({
   const [additionalSaving, setAdditionalSaving] = React.useState(false)
   const [deletingAddressIds, setDeletingAddressIds] = React.useState<Set<string>>(new Set())
   const locked = Boolean(lockedReason)
-  const [editingAddressId, setEditingAddressId] = React.useState<string | null>(null)
+  const [editingAddress, setEditingAddress] = React.useState<DocumentAddressAssignment | null>(null)
+  const editingAddressId = editingAddress?.id
   const [editingDraft, setEditingDraft] = React.useState<AddressEditorDraft>(emptyDraft)
   const [editingSaving, setEditingSaving] = React.useState(false)
   const mutationContextId = React.useMemo(
@@ -417,6 +418,14 @@ export function SalesDocumentAddressesSection({
   React.useEffect(() => {
     if (additionalCopySource) additionalFields.setInitialValues(additionalPreview ?? {})
   }, [additionalCopySource, additionalFields.setInitialValues, additionalPreview])
+  const copyStructure = (id: string | null) => (
+    id && addressOptionsMap.get(id)?.customValues && customerFieldStructure.status !== 'ready'
+      ? customerFieldStructure : fieldStructure
+  )
+  const shippingStructure = copyStructure(shippingCopySource)
+  const billingStructure = copyStructure(billingCopySource)
+  const additionalStructure = copyStructure(additionalCopySource)
+  const additionalFieldsBlocked = additionalFields.blocked || (Boolean(additionalCopySource) && additionalStructure.status !== 'ready')
   const copyShippingFields = shippingPreview !== null
   const copyBillingFields = billingPreview !== null
   const copyAdditionalFields = additionalPreview !== null
@@ -449,7 +458,7 @@ export function SalesDocumentAddressesSection({
 
   React.useEffect(() => {
     if (editingAddressId && !documentAddresses.some((entry) => entry.id === editingAddressId)) {
-      setEditingAddressId(null)
+      setEditingAddress(null)
       setEditingDraft(emptyDraft)
       setEditingSaving(false)
     }
@@ -730,7 +739,8 @@ export function SalesDocumentAddressesSection({
       flash(t('sales.documents.detail.addresses.select', 'Select an address to add.'), 'error')
       return
     }
-    const fields = additionalFields.prepare()
+    if (additionalFieldsBlocked) return
+    const fields = additionalFields.prepare(true)
     if (!fields.valid) return
     setAdditionalSaving(true)
     try {
@@ -834,6 +844,7 @@ export function SalesDocumentAddressesSection({
     additionalSelectedId,
     additionalUseCustom,
     additionalFields,
+    additionalFieldsBlocked,
     addressOptionsMap,
     copyAdditionalFields,
     customerId,
@@ -848,18 +859,13 @@ export function SalesDocumentAddressesSection({
   ])
 
   const handleCancelEdit = React.useCallback(() => {
-    setEditingAddressId(null)
+    setEditingAddress(null)
     setEditingDraft(emptyDraft)
     setEditingSaving(false)
   }, [])
 
   const handleUpdateDocumentAddress = React.useCallback(async () => {
-    if (!editingAddressId) return
-    const current = documentAddresses.find((entry) => entry.id === editingAddressId)
-    if (!current) {
-      handleCancelEdit()
-      return
-    }
+    if (!editingAddress) return
     if (guardLocked()) return
     const fields = editingFields.prepare()
     if (!fields.valid) return
@@ -892,10 +898,10 @@ export function SalesDocumentAddressesSection({
     setEditingSaving(true)
     try {
       const payload = {
-        id: editingAddressId,
+        id: editingAddress.id,
         documentId,
         documentKind: kind,
-        customerAddressId: current.customerAddressId ?? undefined,
+        customerAddressId: editingAddress.customerAddressId ?? undefined,
         customValues: fields.customValues,
         name: nameValue,
         purpose: purposeValue,
@@ -911,7 +917,7 @@ export function SalesDocumentAddressesSection({
       }
       await runGuardedMutation(
         () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(current.updatedAt), () =>
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(editingAddress.updatedAt), () =>
             apiCallOrThrow(
               '/api/sales/document-addresses',
               {
@@ -942,7 +948,10 @@ export function SalesDocumentAddressesSection({
       flash(t('sales.documents.detail.updatedMessage', 'Document updated.'), 'success')
       handleCancelEdit()
     } catch (err) {
-      if (surfaceRecordConflict(err, t, { onRefresh: loadDocumentAddresses }) || editingFields.showErrors(err)) return
+      if (surfaceRecordConflict(err, t, { onRefresh: () => {
+        handleCancelEdit()
+        void loadDocumentAddresses()
+      } }) || editingFields.showErrors(err)) return
       const message =
         err instanceof Error && err.message
           ? err.message
@@ -951,7 +960,7 @@ export function SalesDocumentAddressesSection({
     } finally {
       setEditingSaving(false)
     }
-  }, [documentAddresses, documentId, editingAddressId, editingDraft, editingFields, guardLocked, handleCancelEdit, kind, loadDocumentAddresses, resolveAddressSummary, runGuardedMutation, t])
+  }, [documentId, editingAddress, editingAddressId, editingDraft, editingFields, guardLocked, handleCancelEdit, kind, loadDocumentAddresses, resolveAddressSummary, runGuardedMutation, t])
 
   const handleDeleteDocumentAddress = React.useCallback(
     async (id: string) => {
@@ -1014,10 +1023,12 @@ export function SalesDocumentAddressesSection({
   const primaryFieldsBlocked =
     ((useCustomShipping || Boolean(shippingAddressIdState)) && shippingFields.blocked) ||
     (!sameAsShipping && (useCustomBilling || Boolean(billingAddressIdState)) && billingFields.blocked) ||
+    (Boolean(shippingCopySource) && shippingStructure.status !== 'ready') ||
+    (!sameAsShipping && Boolean(billingCopySource) && billingStructure.status !== 'ready') ||
     (mirrorBillingFields && fieldStructure.status !== 'ready')
 
   const handleSave = React.useCallback(async () => {
-    if (guardLocked()) return
+    if (guardLocked() || primaryFieldsBlocked) return
     const shippingSnapshot = useCustomShipping
       ? normalizeAddressDraft(shippingDraft, shippingAddressSnapshot)
       : null
@@ -1025,11 +1036,11 @@ export function SalesDocumentAddressesSection({
       ? shippingSnapshot
       : useCustomBilling ? normalizeAddressDraft(billingDraft, billingAddressSnapshot) : null
     const shippingInput: ReturnType<typeof shippingFields.prepare> = shippingSnapshot || (!useCustomShipping && shippingAddressIdState)
-      ? shippingFields.prepare()
+      ? shippingFields.prepare(Boolean(shippingCopySource))
       : { valid: true }
     const billingInput: ReturnType<typeof billingFields.prepare> = sameAsShipping
       ? shippingInput
-      : billingSnapshot || (!useCustomBilling && billingAddressIdState) ? billingFields.prepare() : { valid: true }
+      : billingSnapshot || (!useCustomBilling && billingAddressIdState) ? billingFields.prepare(Boolean(billingCopySource)) : { valid: true }
     if (!shippingInput.valid || !billingInput.valid) return
     if (mirrorBillingFields && fieldStructure.status !== 'ready') return
     setSaving(true)
@@ -1114,7 +1125,7 @@ export function SalesDocumentAddressesSection({
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
       const call = await runGuardedMutation(
         () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(documentUpdatedAt ?? updatedAt), () =>
+          withScopedApiRequestHeaders(buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt ?? updatedAt }, t)), () =>
             apiCallOrThrow<Record<string, unknown>>(
               endpoint,
               {
@@ -1170,6 +1181,7 @@ export function SalesDocumentAddressesSection({
     billingAddressIdState,
     billingAddressCustomValues,
     billingAddressSnapshot,
+    billingCopySource,
     billingDraft,
     billingFields,
     copyBillingFields,
@@ -1183,11 +1195,13 @@ export function SalesDocumentAddressesSection({
     mirrorBillingFields,
     onReload,
     onUpdated,
+    primaryFieldsBlocked,
     sameAsShipping,
     saveBillingAddress,
     saveShippingAddress,
     shippingAddressIdState,
     shippingAddressSnapshot,
+    shippingCopySource,
     shippingDraft,
     shippingFields,
     t,
@@ -1203,9 +1217,9 @@ export function SalesDocumentAddressesSection({
     setSource(id)
   }
 
-  const renderCustomFields = (fields: typeof shippingFields, busy: boolean, recordId?: string) => (
+  const renderCustomFields = (fields: typeof shippingFields, busy: boolean, structure = fieldStructure, recordId?: string) => (
     <AddressCustomFieldEditor
-      structure={fieldStructure}
+      structure={structure}
       labels={fieldLabels}
       values={fields.values}
       onChange={fields.onChange}
@@ -1344,7 +1358,7 @@ export function SalesDocumentAddressesSection({
               />
             </div>
           ) : null}
-          {useCustomShipping || shippingAddressIdState ? renderCustomFields(shippingFields, saving) : null}
+          {useCustomShipping || shippingAddressIdState ? renderCustomFields(shippingFields, saving, shippingStructure) : null}
         </div>
 
         <div className="space-y-3 rounded border bg-card p-4">
@@ -1423,7 +1437,7 @@ export function SalesDocumentAddressesSection({
                   />
                 </div>
               ) : null}
-              {useCustomBilling || billingAddressIdState ? renderCustomFields(billingFields, saving) : null}
+              {useCustomBilling || billingAddressIdState ? renderCustomFields(billingFields, saving, billingStructure) : null}
             </>
           ) : null}
         </div>
@@ -1520,7 +1534,7 @@ export function SalesDocumentAddressesSection({
                       hidePrimaryToggle
                       disabled={locked || editingSaving}
                     />
-                    {renderCustomFields(editingFields, editingSaving, entry.id)}
+                    {renderCustomFields(editingFields, editingSaving, fieldStructure, entry.id)}
                     <div className="flex justify-end gap-2">
                       <Button
                         type="button"
@@ -1558,7 +1572,7 @@ export function SalesDocumentAddressesSection({
                           variant="ghost"
                           size="icon"
                           onClick={() => {
-                            setEditingAddressId(entry.id)
+                            setEditingAddress(entry)
                             setEditingDraft(draftFromDocumentAddress(entry))
                             editingFields.reset(entry.customValues ?? {})
                           }}
@@ -1661,13 +1675,13 @@ export function SalesDocumentAddressesSection({
                 disabled={locked || additionalSaving}
               />
             ) : null}
-            {additionalUseCustom || additionalSelectedId ? renderCustomFields(additionalFields, additionalSaving) : null}
+            {additionalUseCustom || additionalSelectedId ? renderCustomFields(additionalFields, additionalSaving, additionalStructure) : null}
 
             <div className="flex justify-end gap-2">
               <Button
                 type="button"
                 onClick={handleAddAdditionalAddress}
-                disabled={additionalSaving || (!additionalUseCustom && customerRequired) || locked || additionalFields.blocked}
+                disabled={additionalSaving || (!additionalUseCustom && customerRequired) || locked || additionalFieldsBlocked}
               >
                 {additionalSaving
                   ? t('sales.documents.form.address.saving', 'Saving…')

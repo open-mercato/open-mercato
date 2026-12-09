@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { validateValuesAgainstDefs } from '@open-mercato/shared/modules/entities/validation'
@@ -26,7 +26,7 @@ type ScopedAddressHost = AddressScope & { entityId: string }
 
 export function readAddressCustomValues(value: unknown): AddressValues | null {
   if (value == null) return null
-  const parsed = addressCustomValuesSchema.safeParse(value)
+  const parsed = addressCustomValuesSchema.safeParse(typeof value === 'string' ? parseDecryptedFieldValue(value) : value)
   if (!parsed.success) {
     throw new CrudHttpError(503, { code: 'address_custom_values_unavailable' })
   }
@@ -49,8 +49,9 @@ export async function loadAddressCustomFieldDefinitions(
   }
   const winners = new Map<string, CustomFieldDef>()
   for (const [key, candidates] of grouped) {
+    if (candidates.some((definition) => definition.deletedAt != null)) continue
     const definition = selectVisibleDefinitionWinner(candidates)
-    if (definition?.isActive && !definition.deletedAt && isSupportedAddressCustomField(key, definition.kind)) {
+    if (definition?.isActive && isSupportedAddressCustomField(key, definition.kind)) {
       winners.set(key, definition)
     }
   }
@@ -62,6 +63,10 @@ export function filterAddressCustomValues(value: unknown, definitions: ReadonlyM
   if (!stored) return null
   const visible = Object.entries(stored).filter(([key]) => definitions.has(key))
   return visible.length ? Object.fromEntries(visible) : null
+}
+
+function isEditableAddressDefinition(definition: CustomFieldDef): boolean {
+  return definition.configJson?.formEditable !== false && definition.configJson?.sectionOnly !== true
 }
 
 export async function applyAddressCustomValues(
@@ -80,7 +85,7 @@ export async function applyAddressCustomValues(
   const next = { ...input.previous }
   for (const [key, value] of Object.entries(input.patch)) {
     const definition = definitions.get(key)
-    if (!definition || definition.configJson?.formEditable === false || !acceptsAddressCustomFieldValue(definition.kind, definition.configJson ?? {}, value)) {
+    if (!definition || !isEditableAddressDefinition(definition) || !acceptsAddressCustomFieldValue(definition.kind, definition.configJson ?? {}, value)) {
       fieldErrors[`cf_${key}`] = invalid
     } else if (value === null) {
       delete next[key]
@@ -88,7 +93,7 @@ export async function applyAddressCustomValues(
       next[key] = value
     }
   }
-  const activeDefinitions = Array.from(definitions.values()).filter((definition) => definition.configJson?.formEditable !== false)
+  const activeDefinitions = Array.from(definitions.values()).filter(isEditableAddressDefinition)
   const activeValues = Object.fromEntries(activeDefinitions.map(({ key }) => [key, next[key]]))
   const validation = validateValuesAgainstDefs(activeValues, activeDefinitions, { rejectUndeclaredKeys: true })
   Object.assign(fieldErrors, validation.fieldErrors)
@@ -121,7 +126,7 @@ export async function copyAddressCustomValues(
     const sourceDefinition = source.get(key)
     const targetDefinition = target.get(key)
     if (!sourceDefinition || !targetDefinition || sourceDefinition.kind !== targetDefinition.kind) return false
-    if (sourceDefinition.configJson?.formEditable === false || targetDefinition.configJson?.formEditable === false) return false
+    if (!isEditableAddressDefinition(sourceDefinition) || !isEditableAddressDefinition(targetDefinition)) return false
     if (sourceDefinition.configJson?.optionsUrl !== targetDefinition.configJson?.optionsUrl) return false
     if (sourceDefinition.configJson?.dictionaryId !== targetDefinition.configJson?.dictionaryId) return false
     if (sourceDefinition.configJson?.relatedEntityId !== targetDefinition.configJson?.relatedEntityId) return false

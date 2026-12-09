@@ -1,7 +1,7 @@
 // @ts-nocheck
 
 import { isDeepStrictEqual } from 'node:util'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -22,7 +22,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { applyAddressCustomValues, loadAddressCustomFieldDefinitions, readAddressCustomValues, sealAddressCustomValues } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
-import { readCopiedAddressValues } from '../lib/addressCustomValues'
+import { readAddressValuesForRedo, readCopiedAddressValues } from '../lib/addressCustomValues'
 
 const DOCUMENT_ADDRESS_ENTITY_TYPE = E.sales.sales_document_address
 const DOCUMENT_ADDRESS_RESOURCE_KIND = 'sales.document_address'
@@ -55,10 +55,7 @@ type DocumentAddressUndoPayload = {
   after?: DocumentAddressSnapshot | null
 }
 
-const lockedAddressUpdates = new WeakMap<{ id: string }, {
-  before: DocumentAddressSnapshot
-  after: DocumentAddressSnapshot
-}>()
+const lockedAddressSnapshots = new WeakMap<{ id: string }, DocumentAddressUndoPayload>()
 
 function snapshotDocumentAddress(entity: SalesDocumentAddress): DocumentAddressSnapshot {
   return {
@@ -83,21 +80,6 @@ function snapshotDocumentAddress(entity: SalesDocumentAddress): DocumentAddressS
     latitude: entity.latitude ?? null,
     longitude: entity.longitude ?? null,
   }
-}
-
-async function loadDocumentAddressSnapshot(
-  em: EntityManager,
-  id: string,
-  { tenantId, organizationId, documentId, documentKind }: {
-    tenantId: string
-    organizationId: string
-    documentId: string
-    documentKind: 'order' | 'quote'
-  },
-): Promise<DocumentAddressSnapshot | null> {
-  const scope = { tenantId, organizationId }
-  const entity = await findOneWithDecryption(em, SalesDocumentAddress, { id, documentId, documentKind, deletedAt: null, ...scope }, {}, scope)
-  return entity ? snapshotDocumentAddress(entity) : null
 }
 
 async function applyDocumentAddressSnapshot(
@@ -200,6 +182,23 @@ async function lockDocumentAddress(
   return entity
 }
 
+async function throwAddressUndoStale(kind: 'order' | 'quote'): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, { error: translate(kind === 'order' ? 'sales.documents.errors.undoStaleOrder' : 'sales.documents.errors.undoStaleQuote') })
+}
+
+async function lockAddressForUndo(em: EntityManager, snapshot: DocumentAddressSnapshot) {
+  const { id, tenantId, organizationId, documentId, documentKind } = snapshot
+  const scope = { tenantId, organizationId }
+  const table = documentKind === 'order' ? 'sales_orders' : 'sales_quotes'
+  if (!await lockSalesDocumentRow(em, table, documentId, scope)) return throwAddressUndoStale(documentKind)
+  const entity = await findOneWithDecryption(em, SalesDocumentAddress, { id, ...scope }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
+  if (entity && (entity.documentId !== documentId || entity.documentKind !== documentKind || entity.deletedAt)) {
+    return throwAddressUndoStale(documentKind)
+  }
+  return entity
+}
+
 async function assertAddressEditable(
   em: EntityManager,
   params: { organizationId: string; tenantId: string; status: string | null }
@@ -226,33 +225,39 @@ async function resolveAdditionalAddressValues(
   input: DocumentAddressCreateInput | DocumentAddressUpdateInput,
   nextAddressId: string | null,
   existing?: SalesDocumentAddress,
+  redoLogEntry?: CommandUndoLogEntry,
 ) {
   const copy = input.copyCustomerAddressCustomValues === true
   const valuesEdited = copy || input.customValues !== undefined
   const changed = (existing?.customerAddressId ?? null)?.toLowerCase() !== nextAddressId?.toLowerCase()
-  if (!valuesEdited) return changed && existing?.customValues != null ? null : undefined
+  if (!valuesEdited && !changed) return undefined
 
   const scope = { tenantId: document.tenantId, organizationId: document.organizationId }
   const host = { ...scope, entityId: DOCUMENT_ADDRESS_ENTITY_TYPE }
-  const definitions = await loadAddressCustomFieldDefinitions(em, host)
   const stored = readAddressCustomValues(existing?.customValues)
+  const replay = redoLogEntry ? {
+    logEntry: redoLogEntry, kind: input.documentKind, parentId: document.id, recordId: existing?.id, current: stored,
+  } : undefined
+  if (replay && existing && !copy) await readAddressValuesForRedo(replay, scope)
+  if (!valuesEdited) return stored === null ? undefined : null
+  const definitions = copy && replay ? undefined : await loadAddressCustomFieldDefinitions(em, host)
   const previous = copy
-    ? await readCopiedAddressValues(em, ctx, scope, document.customerEntityId, input.customerAddressId, definitions)
+    ? await readCopiedAddressValues(em, ctx, scope, document.customerEntityId, input.customerAddressId, definitions, replay)
     : changed ? null : stored
-  const values = await applyAddressCustomValues(em, { ...host, previous, patch: input.customValues ?? {}, definitions })
+  const values = copy && replay ? previous : await applyAddressCustomValues(em, { ...host, previous, patch: input.customValues ?? {}, definitions })
   return sealAddressCustomValues(ctx.container, { ...host, column: 'customValues', values, em })
 }
 
-const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: string }> = {
+const createDocumentAddress = {
   id: 'sales.document-addresses.create',
-  async execute(rawInput, ctx) {
+  async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await rootEm.transactional(async (em) => {
+    const { result, entity } = await rootEm.transactional(async (em) => {
       const document = await requireDocument(em, input.documentKind, input.documentId, input.organizationId, input.tenantId)
-      const customValues = await resolveAdditionalAddressValues(em, ctx, document, input, input.customerAddressId ?? null)
+      const customValues = await resolveAdditionalAddressValues(em, ctx, document, input, input.customerAddressId ?? null, undefined, redoLogEntry)
       const entity = em.create(SalesDocumentAddress, {
         ...(customValues !== undefined ? { customValues } : {}),
         organizationId: input.organizationId,
@@ -277,15 +282,18 @@ const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: st
         quote: input.documentKind === 'quote' ? (document as SalesQuote) : null,
       })
       await em.persist(entity).flush()
-      return entity
+      const result = { id: entity.id }
+      const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+      const created = assertFound(await findOneWithDecryption(
+        em, SalesDocumentAddress, { id: result.id, ...scope }, { refresh: true }, scope,
+      ), 'sales.document.address.not_found')
+      lockedAddressSnapshots.set(result, { after: snapshotDocumentAddress(created) })
+      return { result, entity }
     })
     await emitDocumentAddressIndexSideEffects(ctx, 'created', entity)
-    return { id: entity.id }
+    return result
   },
-  captureAfter: async (input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return result?.id ? loadDocumentAddressSnapshot(em, result.id, input) : null
-  },
+  captureAfter: async (_input, result) => lockedAddressSnapshots.get(result)?.after ?? null,
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as DocumentAddressSnapshot | undefined
     if (!after) return null
@@ -309,17 +317,21 @@ const createDocumentAddress: CommandHandler<DocumentAddressCreateInput, { id: st
     ensureTenantScope(ctx, after.tenantId)
     ensureOrganizationScope(ctx, after.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
-    const entity = await findOneWithDecryption(em, SalesDocumentAddress, { id: after.id, ...scope }, {}, scope)
-    if (!entity) return
-    await em.remove(entity).flush()
+    await em.transactional(async (tx) => {
+      const entity = await lockAddressForUndo(tx, after)
+      if (!entity || !isDeepStrictEqual(snapshotDocumentAddress(entity), after)) return throwAddressUndoStale(after.documentKind)
+      await tx.remove(entity).flush()
+    })
     await emitDocumentAddressIndexSideEffects(ctx, 'deleted', after)
   },
-}
+  redo({ input, ctx, logEntry }): Promise<{ id: string }> {
+    return createDocumentAddress.execute(input, ctx, logEntry)
+  },
+} satisfies CommandHandler<DocumentAddressCreateInput, { id: string }>
 
-const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: string }> = {
+const updateDocumentAddress = {
   id: 'sales.document-addresses.update',
-  async execute(rawInput, ctx) {
+  async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
@@ -331,7 +343,7 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
       const nextAddressId = input.addressLine1 === undefined && input.customerAddressId === undefined
         ? entity.customerAddressId ?? null
         : input.customerAddressId ?? null
-      const customValues = await resolveAdditionalAddressValues(em, ctx, document, input, nextAddressId, entity)
+      const customValues = await resolveAdditionalAddressValues(em, ctx, document, input, nextAddressId, entity, redoLogEntry)
       if (customValues !== undefined) {
         entity.customValues = customValues
         entity.updatedAt = new Date()
@@ -358,16 +370,16 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
         em, SalesDocumentAddress, { id: entity.id, ...scope }, { refresh: true }, scope,
       ), 'sales.document.address.not_found')
       const result = { id: entity.id }
-      lockedAddressUpdates.set(result, { before, after: snapshotDocumentAddress(refreshed) })
+      lockedAddressSnapshots.set(result, { before, after: snapshotDocumentAddress(refreshed) })
       return { result, entity }
     })
     await emitDocumentAddressIndexSideEffects(ctx, 'updated', entity)
     return result
   },
-  captureAfter: async (_input, result) => lockedAddressUpdates.get(result)?.after ?? null,
+  captureAfter: async (_input, result) => lockedAddressSnapshots.get(result)?.after ?? null,
   buildLog: async ({ result }) => {
-    const snapshots = lockedAddressUpdates.get(result)
-    if (!snapshots) return null
+    const snapshots = lockedAddressSnapshots.get(result)
+    if (!snapshots?.before || !snapshots.after) return null
     const { before, after } = snapshots
     const { translate } = await resolveTranslations()
     return {
@@ -389,62 +401,47 @@ const updateDocumentAddress: CommandHandler<DocumentAddressUpdateInput, { id: st
     if (!before) return
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
-    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
     const after = payload?.after
     const changed = after != null && !isDeepStrictEqual(before.addressCustomValues ?? null, after.addressCustomValues ?? null)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
     await rootEm.transactional(async (em) => {
-      const table = before.documentKind === 'order' ? 'sales_orders' : 'sales_quotes'
-      const locked = await lockSalesDocumentRow(em, table, before.documentId, scope)
-      const existing = locked
-        ? await findOneWithDecryption(
-            em, SalesDocumentAddress,
-            { id: before.id, documentId: before.documentId, documentKind: before.documentKind, deletedAt: null, ...scope },
-            { lockMode: LockMode.PESSIMISTIC_WRITE }, scope,
-          )
-        : null
-      if (!locked || (changed && (!existing || !isDeepStrictEqual(readAddressCustomValues(existing.customValues), after?.addressCustomValues ?? null)))) {
-        const { translate } = await resolveTranslations()
-        const key = before.documentKind === 'order' ? 'sales.documents.errors.undoStaleOrder' : 'sales.documents.errors.undoStaleQuote'
-        throw new CrudHttpError(409, { error: translate(key) })
+      const entity = await lockAddressForUndo(em, before)
+      if (!entity || (changed && !isDeepStrictEqual(readAddressCustomValues(entity.customValues), after?.addressCustomValues ?? null))) {
+        return throwAddressUndoStale(before.documentKind)
       }
-      const entity = existing ?? em.create(SalesDocumentAddress, { id: before.id } as Partial<SalesDocumentAddress>)
       await applyDocumentAddressSnapshot(em, ctx, entity, before, changed)
       await em.persist(entity).flush()
     })
     await emitDocumentAddressIndexSideEffects(ctx, 'updated', before)
   },
-}
+  redo({ input, ctx, logEntry }): Promise<{ id: string }> {
+    return updateDocumentAddress.execute(input, ctx, logEntry)
+  },
+} satisfies CommandHandler<DocumentAddressUpdateInput, { id: string }>
 
 const deleteDocumentAddress: CommandHandler<
   DocumentAddressDeleteInput,
   { ok: true; id: string }
 > = {
   id: 'sales.document-addresses.delete',
-  async prepare(rawInput, ctx) {
-    const parsed = documentAddressDeleteSchema.parse(rawInput)
-    ensureTenantScope(ctx, parsed.tenantId)
-    ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = ctx.container.resolve('em') as EntityManager
-    const snapshot = await loadDocumentAddressSnapshot(em, parsed.id, parsed)
-    return snapshot ? { before: snapshot } : {}
-  },
   async execute(rawInput, ctx) {
     const input = documentAddressDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = (ctx.container.resolve('em') as EntityManager).fork()
+    const result = { ok: true as const, id: input.id }
     const entity = await rootEm.transactional(async (em) => {
       await requireDocument(em, input.documentKind, input.documentId, input.organizationId, input.tenantId)
       const entity = await lockDocumentAddress(em, ctx, input)
+      lockedAddressSnapshots.set(result, { before: snapshotDocumentAddress(entity) })
       await em.remove(entity).flush()
       return entity
     })
     await emitDocumentAddressIndexSideEffects(ctx, 'deleted', entity)
-    return { ok: true, id: input.id }
+    return result
   },
-  buildLog: async ({ result, snapshots }) => {
-    const before = snapshots.before as DocumentAddressSnapshot | undefined
+  buildLog: async ({ result }) => {
+    const before = lockedAddressSnapshots.get(result)?.before
     if (!before) return null
     const { translate } = await resolveTranslations()
     return {
@@ -466,11 +463,12 @@ const deleteDocumentAddress: CommandHandler<
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
-    const existing = await findOneWithDecryption(em, SalesDocumentAddress, { id: before.id, ...scope }, {}, scope)
-    const entity = existing ?? em.create(SalesDocumentAddress, { id: before.id } as Partial<SalesDocumentAddress>)
-    await applyDocumentAddressSnapshot(em, ctx, entity, before, before.addressCustomValues !== undefined)
-    await em.persist(entity).flush()
+    await em.transactional(async (tx) => {
+      if (await lockAddressForUndo(tx, before)) return throwAddressUndoStale(before.documentKind)
+      const entity = tx.create(SalesDocumentAddress, { id: before.id } as Partial<SalesDocumentAddress>)
+      await applyDocumentAddressSnapshot(tx, ctx, entity, before, before.addressCustomValues !== undefined)
+      await tx.persist(entity).flush()
+    })
     await emitDocumentAddressIndexSideEffects(ctx, 'created', before)
   },
 }

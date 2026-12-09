@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerAddress } from '@open-mercato/core/modules/customers/data/entities'
@@ -34,14 +37,14 @@ type DocumentAddressInput = {
   copyShippingAddressCustomValues?: boolean
 }
 
-const primaryAddressValuesSchema = z.object({
+const primaryAddressValuesSchema = z.strictObject({
   billing: addressCustomValuesSchema.optional(),
   shipping: addressCustomValuesSchema.optional(),
 })
 
 export function readPrimaryAddressValues(value: unknown): PrimaryAddressValues | null {
   if (value == null) return null
-  const parsed = primaryAddressValuesSchema.safeParse(value)
+  const parsed = primaryAddressValuesSchema.safeParse(typeof value === 'string' ? parseDecryptedFieldValue(value) : value)
   if (!parsed.success) {
     throw new CrudHttpError(503, { code: 'address_custom_values_unavailable' })
   }
@@ -59,6 +62,45 @@ function addressIdChanged(previousId?: string | null, nextId?: string | null): b
   return (previousId?.toLowerCase() ?? null) !== (nextId?.toLowerCase() ?? null)
 }
 
+type AddressValueReplay = {
+  logEntry: CommandUndoLogEntry
+  kind: 'order' | 'quote'
+  slot?: Slot
+  recordId?: string
+  parentId?: string
+  current?: AddressValues | null
+}
+
+type SavedAddress = Partial<Scope> & {
+  id?: string
+  documentId?: string
+  documentKind?: string
+  customerAddressId?: string | null
+  billingAddressId?: string | null
+  shippingAddressId?: string | null
+  addressCustomValues?: unknown
+}
+
+export async function readAddressValuesForRedo(replay: AddressValueReplay, scope: Scope, sourceId?: string): Promise<AddressValues | null> {
+  type Snapshot = SavedAddress & { order?: SavedAddress; quote?: SavedAddress }
+  const snapshots = extractUndoPayload<{ before?: Snapshot; after?: Snapshot }>(replay.logEntry)
+  const { slot, kind } = replay
+  const after = slot ? snapshots?.after?.[kind] : snapshots?.after
+  const before = slot ? snapshots?.before?.[kind] : snapshots?.before
+  const values = (saved?: SavedAddress) => slot
+    ? readPrimaryAddressValues(saved?.addressCustomValues)?.[slot] ?? null
+    : readAddressCustomValues(saved?.addressCustomValues)
+  const savedSourceId = slot ? after?.[`${slot}AddressId`] : after?.customerAddressId
+  if (!after || after.tenantId !== scope.tenantId || after.organizationId !== scope.organizationId ||
+    (sourceId !== undefined && addressIdChanged(savedSourceId, sourceId)) || (replay.recordId && after.id !== replay.recordId) ||
+    (!slot && (after.documentId !== replay.parentId || after.documentKind !== kind)) ||
+    (replay.recordId && (!before || !isDeepStrictEqual(values(before), replay.current ?? null)))) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, { error: translate(kind === 'order' ? 'sales.documents.errors.undoStaleOrder' : 'sales.documents.errors.undoStaleQuote') })
+  }
+  return values(after)
+}
+
 export async function readCopiedAddressValues(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -66,6 +108,7 @@ export async function readCopiedAddressValues(
   customerId: string | null | undefined,
   sourceId: string | null | undefined,
   targetDefinitions?: ReadonlyMap<string, CustomFieldDef>,
+  replay?: AddressValueReplay,
 ): Promise<AddressValues | null> {
   const { translate } = await resolveTranslations()
   const missingSource = () => new CrudHttpError(404, {
@@ -78,9 +121,11 @@ export async function readCopiedAddressValues(
     throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
   }
   const source = await findOneWithDecryption(
-    em, CustomerAddress, { id: sourceId, entity: customerId, ...scope }, { fields: ['id', 'tenantId', 'organizationId', 'customValues'] }, scope,
+    em, CustomerAddress, { id: sourceId, entity: customerId, ...scope },
+    { fields: replay ? ['id', 'tenantId', 'organizationId'] : ['id', 'tenantId', 'organizationId', 'customValues'] }, scope,
   )
   if (!source) throw missingSource()
+  if (replay) return readAddressValuesForRedo(replay, scope, sourceId)
   return copyAddressCustomValues(em, { ...scope, sourceValues: readAddressCustomValues(source.customValues), targetDefinitions })
 }
 
@@ -88,6 +133,8 @@ type PrimaryAddressContext = Scope & {
   kind: 'order' | 'quote'
   customerId?: string | null
   customerChanged?: boolean
+  redoLogEntry?: CommandUndoLogEntry
+  recordId?: string
   previous?: Pick<SalesOrder | SalesQuote, 'billingAddressId' | 'shippingAddressId' | 'billingAddressSnapshot' | 'shippingAddressSnapshot' | 'addressCustomValues'>
   current: Pick<SalesOrder | SalesQuote, 'billingAddressId' | 'shippingAddressId' | 'billingAddressSnapshot' | 'shippingAddressSnapshot'>
   input: DocumentAddressInput
@@ -96,7 +143,7 @@ type PrimaryAddressContext = Scope & {
 export async function resolvePrimaryAddressValues(
   em: EntityManager,
   ctx: CommandRuntimeContext,
-  { kind, customerId, customerChanged, previous, current, input, tenantId, organizationId }: PrimaryAddressContext,
+  { kind, customerId, customerChanged, previous, current, input, tenantId, organizationId, redoLogEntry, recordId }: PrimaryAddressContext,
 ): Promise<AddressValues | string | null | undefined> {
   const slots = [
     {
@@ -115,25 +162,29 @@ export async function resolvePrimaryAddressValues(
     },
   ]
   const hasEdit = hasPrimaryAddressCustomEdit(input)
-  if (!hasEdit && (previous?.addressCustomValues == null ||
+  if (!hasEdit && ((previous?.addressCustomValues == null && !redoLogEntry) ||
     (!customerChanged && slots.every(({ idChanged, cleared }) => !idChanged && !cleared)))) return undefined
 
   const scope = { tenantId, organizationId }
   const host = { ...scope, entityId: E.sales.sales_document_address }
-  const definitions = hasEdit ? await loadAddressCustomFieldDefinitions(em, host) : undefined
+  const validateSlot = slots.some(({ copy, patch }) => copy ? !redoLogEntry : patch !== undefined)
+  const definitions = validateSlot ? await loadAddressCustomFieldDefinitions(em, host) : undefined
   const existing = readPrimaryAddressValues(previous?.addressCustomValues)
   const next: PrimaryAddressValues = {}
   for (const { name, sourceId, idChanged, present, cleared, patch, copy } of slots) {
-    const copied = copy ? await readCopiedAddressValues(em, ctx, scope, customerId, sourceId, definitions) : null
+    const reset = customerChanged || idChanged || cleared
+    const replay = redoLogEntry ? { logEntry: redoLogEntry, kind, slot: name, recordId, current: existing?.[name] } : undefined
+    if (replay && recordId && !copy && (patch !== undefined || reset)) await readAddressValuesForRedo(replay, scope)
+    const copied = copy ? await readCopiedAddressValues(em, ctx, scope, customerId, sourceId, definitions, replay) : null
     if ((copy || (patch && Object.keys(patch).length)) && !present) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(400, {
         error: translate('entities.customFields.address.invalidValue', 'Enter a valid address field value.'),
       })
     }
-    const base = copy ? copied : customerChanged || idChanged || cleared ? null : existing?.[name]
+    const base = copy ? copied : reset ? null : existing?.[name]
     try {
-      const values = await applyAddressCustomValues(em, { ...host, previous: base, patch: copy ? patch ?? {} : patch, definitions })
+      const values = copy && replay ? copied : await applyAddressCustomValues(em, { ...host, previous: base, patch: copy ? patch ?? {} : patch, definitions })
       if (values) next[name] = values
     } catch (error) {
       if (!isCrudHttpError(error) || !error.body.fieldErrors) throw error

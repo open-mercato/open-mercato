@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { readRequestOrganizationScope, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { acceptsAddressCustomFieldValue } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { validateAddressCustomFields } from '@open-mercato/ui/backend/detail/AddressCustomFields'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError, normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -24,7 +25,7 @@ function buildAddressBody(entry: CustomerAddressValue) {
   }
   if (typeof entry.latitude === 'number') body.latitude = entry.latitude
   if (typeof entry.longitude === 'number') body.longitude = entry.longitude
-  if (entry.customValues && Object.keys(entry.customValues).length) body.customValues = entry.customValues
+  if (entry.customValues !== undefined) body.customValues = entry.customValues
   return body
 }
 
@@ -94,9 +95,16 @@ export function useCustomerAddressDraftSubmission(
     if (remaining.length && customFields.structure.status !== 'ready') {
       throw fail(customFields.structure.status === 'loading' ? customFields.labels.loading : customFields.labels.error)
     }
+    const definitions = new Map(customFields.structure.definitions.map((definition) => [definition.key, definition]))
     for (const entry of remaining) {
       if (typeof entry.addressLine1 !== 'string' || !entry.addressLine1.trim()) {
         throw fail(t('customers.people.detail.addresses.draftInvalid'))
+      }
+      for (const [key, value] of Object.entries(entry.customValues ?? {})) {
+        const definition = definitions.get(key)
+        if (!definition || !acceptsAddressCustomFieldValue(definition.kind, definition, value)) {
+          throw fail(t('customers.people.detail.addresses.draftInvalid'), t('entities.customFields.address.invalidValue'))
+        }
       }
       const errors = validateAddressCustomFields(customFields.structure, entry.customValues ?? {})
       const firstError = Object.values(errors)[0]

@@ -181,11 +181,11 @@ export function useAddressCustomValueDraft(customFields?: AddressTileCustomField
       : initialValues
     return { ...defaults, ...patch }
   }, [initialValues, patch, structure?.fields])
-  const prepare = React.useCallback((): { valid: boolean; customValues?: AddressValues } => {
+  const prepare = React.useCallback((validateUnchanged = false): { valid: boolean; customValues?: AddressValues } => {
     if (!structure) return { valid: true }
     if (blocked) return { valid: false }
     const customValues = initialValues === null ? values : patch
-    if (initialValues !== null && !hasChanges) return { valid: true }
+    if (initialValues !== null && !hasChanges && !validateUnchanged) return { valid: true }
     const fieldErrors = validateAddressCustomFields(structure, values)
     setErrors(fieldErrors)
     return { valid: !Object.keys(fieldErrors).length, customValues }

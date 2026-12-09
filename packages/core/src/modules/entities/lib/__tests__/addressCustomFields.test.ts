@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomFieldDef } from '../../data/entities'
 import {
   applyAddressCustomValues,
+  copyAddressCustomValues,
   loadAddressCustomFieldDefinitions,
   readAddressCustomValues,
   sealAddressCustomValues,
@@ -44,6 +45,13 @@ describe('address custom field values', () => {
     expect(definitions.has('gate_code')).toBe(false)
   })
 
+  it('matches the form definition endpoint when a visible inherited key is tombstoned', async () => {
+    const active = definition('memo', scope)
+    const tombstone = definition('memo', { isActive: false, deletedAt: new Date() })
+    const definitions = await loadAddressCustomFieldDefinitions(managerWith([active, tombstone]), scope)
+    expect(definitions.has('memo')).toBe(false)
+  })
+
   it('clears an explicit null and preserves omitted active and parked values', async () => {
     const previous = { gate_code: '1234', bay: 'West', retired_key: 'Historical' }
     const updated = await applyAddressCustomValues(managerWith([definition('gate_code'), definition('bay')]), {
@@ -51,6 +59,36 @@ describe('address custom field values', () => {
     })
     expect(updated).toEqual({ bay: 'West', retired_key: 'Historical' })
     expect(previous.gate_code).toBe('1234')
+  })
+
+  it('accepts digit and underscore prefixes permitted by the definition API', async () => {
+    const values = { '24h_contact': 'Reception', _delivery_bay: 'West' }
+    await expect(applyAddressCustomValues(managerWith(Object.keys(values).map((key) => definition(key))), {
+      ...scope, previous: null, patch: values,
+    })).resolves.toEqual(values)
+  })
+
+  it('accepts decrypted JSON text while rejecting JSON scalars and arrays', () => {
+    expect(readAddressCustomValues('{"gate_code":"123"}')).toEqual({ gate_code: '123' })
+    for (const invalid of ['null', '"text"', '[]', '{"gate_code":{"unexpected":true}}']) {
+      expect(() => readAddressCustomValues(invalid)).toThrow()
+    }
+  })
+
+  it('keeps section-only fields out of form writes, required checks and customer-to-sales copies', async () => {
+    const hidden = definition('back_office_note', {
+      configJson: { sectionOnly: true, validation: [{ rule: 'required', message: 'Required' }] },
+    })
+    const visible = definition('bay')
+    const manager = managerWith([hidden, visible])
+    await expect(applyAddressCustomValues(manager, { ...scope, previous: null, patch: { bay: 'West' } }))
+      .resolves.toEqual({ bay: 'West' })
+    await expect(applyAddressCustomValues(manager, { ...scope, previous: null, patch: { back_office_note: 'New' } }))
+      .rejects.toMatchObject({ status: 400 })
+    await expect(copyAddressCustomValues(manager, {
+      ...scope, sourceValues: { back_office_note: 'Private', bay: 'West' },
+      targetDefinitions: new Map([[hidden.key, definition(hidden.key)], [visible.key, visible]]),
+    })).resolves.toEqual({ bay: 'West' })
   })
 
   it('rejects reserved writes and an unreadable encrypted storage value', async () => {

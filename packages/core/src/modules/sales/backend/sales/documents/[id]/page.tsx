@@ -1959,15 +1959,23 @@ function StatusInlineEditor({
   )
 }
 
-export default function SalesDocumentDetailPage({
-  params,
-  initialKind,
-  includeAmountInMessageMetadata,
-}: {
+type SalesDocumentDetailPageProps = {
   params: { id: string }
   initialKind?: 'order' | 'quote'
   includeAmountInMessageMetadata?: boolean
-}) {
+}
+
+export default function SalesDocumentDetailPage(props: SalesDocumentDetailPageProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedSalesDocumentDetail key={`${scopeVersion}:${props.initialKind ?? ''}:${props.params.id}`} {...props} scopeVersion={scopeVersion} />
+}
+
+function ScopedSalesDocumentDetail({
+  params,
+  initialKind,
+  includeAmountInMessageMetadata,
+  scopeVersion,
+}: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
@@ -2079,7 +2087,6 @@ export default function SalesDocumentDetailPage({
   )
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
   const { data: currencyDictionary } = useCurrencyDictionary()
-  const scopeVersion = useOrganizationScopeVersion()
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
@@ -4395,10 +4402,7 @@ export default function SalesDocumentDetailPage({
           lockedReason={addressGuardMessage}
           documentUpdatedAt={record.updatedAt ?? null}
           onUpdated={(patch) => setRecord((prev) => (prev ? { ...prev, ...patch } : prev))}
-          onReload={async () => {
-            const refreshed = await fetchDocumentByKind(record.id, kind)
-            if (refreshed) setRecord(refreshed)
-          }}
+          onReload={() => setReloadKey((previous) => previous + 1)}
         />
       )
     }

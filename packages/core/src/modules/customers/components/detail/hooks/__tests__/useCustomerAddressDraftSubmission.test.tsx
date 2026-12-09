@@ -44,6 +44,42 @@ test('retries rejected children against the created parent without resending a s
   expect(createAddress.mock.calls.map(([, body]) => body.addressLine1)).toEqual(['1 Main Street', '2 Main Street', '2 Main Street'])
 })
 
+test('blocks a missing required value before creating the customer and preserves an explicitly empty bag for server validation', async () => {
+  const requiredFields: AddressTileCustomFields = {
+    ...fields,
+    structure: {
+      ...fields.structure,
+      definitions: [{ key: 'memo', kind: 'text', validation: [{ rule: 'required', message: 'Enter delivery instructions' }] }],
+    },
+  }
+  const createParent = jest.fn(async () => ({ id: 'customer-1' }))
+  const { result, rerender } = renderHook(
+    (currentFields) => useCustomerAddressDraftSubmission((key) => key, currentFields, scope),
+    { initialProps: requiredFields },
+  )
+  const draft = { ...drafts[0], customValues: {} }
+  await expect(result.current.submit([draft], createParent)).rejects.toThrow('customers.people.detail.addresses.draftInvalid')
+  expect(createParent).not.toHaveBeenCalled()
+  rerender(fields)
+  await expect(result.current.submit([draft], createParent)).resolves.toBe('customer-1')
+  expect(createAddress.mock.calls[0][1].customValues).toEqual({})
+})
+
+test('validates numeric address values before creating the customer', async () => {
+  const numericFields: AddressTileCustomFields = {
+    ...fields,
+    structure: { ...fields.structure, definitions: [{ key: 'floor', kind: 'integer' }] },
+  }
+  const createParent = jest.fn(async () => ({ id: 'customer-1' }))
+  const { result } = renderHook(() => useCustomerAddressDraftSubmission((key) => key, numericFields, scope))
+  const invalid = { ...drafts[0], customValues: { floor: '1.5' } }
+  await expect(result.current.submit([invalid], createParent)).rejects.toThrow('customers.people.detail.addresses.draftInvalid')
+  expect(createParent).not.toHaveBeenCalled()
+  expect(createAddress).not.toHaveBeenCalled()
+  await expect(result.current.submit([{ ...invalid, customValues: { floor: 2 } }], createParent)).resolves.toBe('customer-1')
+  expect(createAddress.mock.calls[0][1].customValues).toEqual({ floor: 2 })
+})
+
 test('uses the request selection while the organization switcher is loading and rejects a changed selection', async () => {
   document.cookie = `om_selected_org=${scope.organizationId}; path=/`
   const unresolvedScope: Parameters<typeof useCustomerAddressDraftSubmission>[2] = { organizationId: null, tenantId: null }

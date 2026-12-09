@@ -21,6 +21,7 @@ jest.mock('@open-mercato/shared/lib/db/recordScope', () => ({
 import '@open-mercato/core/modules/customers/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import { CustomerAddress, CustomerEntity } from '../../data/entities'
 
@@ -41,6 +42,7 @@ type AddressRow = {
   tenantId: string
   organizationId: string
   addressLine1: string
+  updatedAt?: Date
   isPrimary: boolean
   customValues?: Record<string, unknown> | null
 }
@@ -111,6 +113,7 @@ function makeStore(
       organizationId: row.organizationId,
       tenantId: row.tenantId,
       addressLine1: row.addressLine1,
+      updatedAt: row.updatedAt,
       isPrimary: row.isPrimary,
       customValues: row.customValues,
       entity: customers.get(row.entityId)!,
@@ -275,7 +278,15 @@ async function run(
 ): Promise<LogEntry> {
   const handler = getHandler(commandId)
   const ctx = makeCtx(store.em)
-  const prepared = handler.prepare ? await handler.prepare(input, ctx) : {}
+  let prepared: { before?: unknown } | null = null
+  if (handler.prepareSnapshotInsideTransaction && handler.prepare) {
+    const prepare = handler.prepare
+    ctx.beforeTransactionalWrite = async (transactionalEm) => {
+      prepared = await prepare(input, { ...ctx, transactionalEm })
+    }
+  } else if (handler.prepare) {
+    prepared = await handler.prepare(input, ctx)
+  }
   const result = redoLogEntry && typeof handler.redo === 'function'
     ? await handler.redo({ input, ctx, logEntry: redoLogEntry } as any)
     : await handler.execute(input, ctx)
@@ -288,8 +299,8 @@ async function run(
   }
 }
 
-async function undo(commandId: string, logEntry: LogEntry, store: Store): Promise<void> {
-  await getHandler(commandId).undo!({ logEntry, ctx: makeCtx(store.em) } as any)
+async function undo(commandId: string, logEntry: LogEntry, store: Store, ctx = makeCtx(store.em)): Promise<void> {
+  await getHandler(commandId).undo!({ logEntry, ctx } as any)
 }
 
 const createInput = (overrides: Record<string, unknown> = {}) => ({
@@ -329,15 +340,46 @@ describe('customers.addresses update undo and custom values', () => {
 
   it('preserves newer custom values when undoing a postal-only or unchanged custom update', async () => {
     const store = makeStore([{ id: ADDRESS_A_ID, isPrimary: false, customValues: { instructions: 'Initial' } }])
-    const log = await run('customers.addresses.update', {
+    const input = {
       id: ADDRESS_A_ID, addressLine1: 'New street', customValues: { instructions: 'Initial' },
-    }, store)
+    }
+    const log = await run('customers.addresses.update', input, store)
     expect(log.commandPayload.undo).not.toHaveProperty('before.addressCustomValues')
     expect(log.commandPayload.undo).not.toHaveProperty('after.addressCustomValues')
     store.rows.get(ADDRESS_A_ID)!.customValues = { instructions: 'Written afterwards' }
 
     await undo('customers.addresses.update', log, store)
     expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Written afterwards' })
+    await run('customers.addresses.update', input, store, log)
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Written afterwards' })
+  })
+
+  it('only redoes a value change while the address still matches the undone bag', async () => {
+    const command = 'customers.addresses.update'
+    const store = makeStore([{ id: ADDRESS_A_ID, isPrimary: false }])
+    const input = { id: ADDRESS_A_ID, customValues: { instructions: 'Original update' } }
+    const log = await run(command, input, store)
+    await undo(command, log, store)
+    const redone = await run(command, input, store, log)
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual(input.customValues)
+    await undo(command, redone, store)
+    store.rows.get(ADDRESS_A_ID)!.customValues = { instructions: 'Another update' }
+
+    await expect(run(command, input, store, redone)).rejects.toMatchObject({ status: 409 })
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Another update' })
+  })
+
+  it.each(['tenant', 'organization'])('rejects address update undo from another %s', async (scope) => {
+    const command = 'customers.addresses.update'
+    const store = makeStore([{ id: ADDRESS_A_ID, isPrimary: false }])
+    const customValues = { instructions: 'Original update' }
+    const log = await run(command, { id: ADDRESS_A_ID, customValues }, store)
+    const ctx = makeCtx(store.em)
+    if (scope === 'tenant') ctx.auth = { ...ctx.auth!, tenantId: OTHER_TENANT_ID }
+    else ctx.selectedOrganizationId = OTHER_ORG_ID
+
+    await expect(undo(command, log, store, ctx)).rejects.toMatchObject({ status: 403 })
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual(customValues)
   })
 
   it('refuses undo after another writer changes a bag captured by the update', async () => {
@@ -348,6 +390,55 @@ describe('customers.addresses update undo and custom values', () => {
 
     await expect(undo('customers.addresses.update', log, store)).rejects.toMatchObject({ status: 409 })
     expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Written afterwards' })
+  })
+
+  it('rejects a stale delete without removing the current address', async () => {
+    const store = makeStore([{
+      id: ADDRESS_A_ID, isPrimary: false, updatedAt: new Date('2026-10-02T00:00:00Z'),
+      customValues: { instructions: 'Latest' },
+    }])
+    const ctx = makeCtx(store.em)
+    ctx.request = new Request('https://example.test/api/customers/addresses', {
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-10-01T00:00:00.000Z' },
+    })
+    await expect(getHandler('customers.addresses.delete').execute({ id: ADDRESS_A_ID }, ctx))
+      .rejects.toMatchObject({ status: 409 })
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Latest' })
+  })
+
+  it('restores the values present when the delete obtains the row lock', async () => {
+    const store = makeStore([{ id: ADDRESS_A_ID, isPrimary: false, customValues: { instructions: 'Earlier' } }])
+    store.em.begin.mockImplementationOnce(async () => {
+      store.rows.get(ADDRESS_A_ID)!.customValues = { instructions: 'Latest' }
+    })
+    const log = await run('customers.addresses.delete', { id: ADDRESS_A_ID }, store)
+    await undo('customers.addresses.delete', log, store)
+    expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual({ instructions: 'Latest' })
+  })
+
+  it('records the creation before another writer changes the bag and rejects stale create undo', async () => {
+    const store = makeStore([])
+    store.em.commit.mockImplementationOnce(async () => {
+      store.rows.get(ADDRESS_B_ID)!.customValues = { instructions: 'Later' }
+    })
+    const log = await run('customers.addresses.create', createInput({ customValues: { instructions: 'Original' } }), store)
+    expect(log.commandPayload.undo).toMatchObject({ after: { addressCustomValues: { instructions: 'Original' } } })
+    await expect(undo('customers.addresses.create', log, store)).rejects.toMatchObject({ status: 409 })
+    expect(store.rows.get(ADDRESS_B_ID)?.customValues).toEqual({ instructions: 'Later' })
+  })
+
+  it('refuses to replay create or undo delete over a replacement address', async () => {
+    const store = makeStore([])
+    const input = createInput({ customValues: { instructions: 'Original' } })
+    const creation = await run('customers.addresses.create', input, store)
+    const deletion = await run('customers.addresses.delete', { id: ADDRESS_B_ID }, store)
+    store.rows.set(ADDRESS_B_ID, {
+      id: ADDRESS_B_ID, tenantId: TENANT_ID, organizationId: ORG_ID, entityId: PERSON_ID,
+      isPrimary: false, addressLine1: 'Replacement', customValues: { instructions: 'Later' },
+    })
+    await expect(run('customers.addresses.create', input, store, creation)).rejects.toMatchObject({ status: 409 })
+    await expect(undo('customers.addresses.delete', deletion, store)).rejects.toMatchObject({ status: 409 })
+    expect(store.rows.get(ADDRESS_B_ID)?.customValues).toEqual({ instructions: 'Later' })
   })
 })
 

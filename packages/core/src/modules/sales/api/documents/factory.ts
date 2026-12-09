@@ -364,10 +364,6 @@ async function attachPrimaryAddressCustomValues(
   payload: { items?: Array<Record<string, unknown>> },
   ctx: CrudCtx & { query: ListQuery },
 ) {
-  for (const item of payload.items ?? []) {
-    delete item.addressCustomValues
-    delete item.address_custom_values
-  }
   if (!ctx.query?.id || ctx.query.format) return
   const id = ctx.query.id.toLowerCase()
   const item = payload.items?.find((entry) => entry.id === id)
@@ -681,7 +677,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       },
     },
     hooks: {
-      afterList: async (payload: any, ctx: CrudCtx & { query: ListQuery }) => {
+      afterList: async (payload: { items?: Array<Record<string, unknown>> }, ctx: CrudCtx & { query: ListQuery }) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
         await attachContactEmails(binding.entity, payload, ctx)

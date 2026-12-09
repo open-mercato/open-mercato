@@ -71,8 +71,11 @@ function omitAddressValueBags(value: unknown): unknown {
     .map(([key, child]) => [key, omitAddressValueBags(child)]))
 }
 
-function omitAddressValues(entry: ActionLog): ActionLog {
-  if (!entry.resourceKind || !ADDRESS_VALUE_RESOURCE_KINDS.has(entry.resourceKind)) return entry
+export function omitAuditAddressValues<T extends Pick<ActionLog, 'snapshotBefore' | 'snapshotAfter' | 'changesJson'>>(
+  resourceKind: string | null | undefined,
+  entry: T,
+): T {
+  if (!resourceKind || !ADDRESS_VALUE_RESOURCE_KINDS.has(resourceKind)) return entry
   return {
     ...entry,
     snapshotBefore: omitAddressValueBags(entry.snapshotBefore) as ActionLog['snapshotBefore'],
@@ -101,7 +104,7 @@ export async function redactActionLogEntries(
   viewerUserId: string | null,
   entries: ActionLog[],
 ): Promise<ActionLog[]> {
-  const result = entries.map(omitAddressValues)
+  const result = entries.map((entry) => omitAuditAddressValues(entry.resourceKind, entry))
   for (const [prefix, providerKey] of protectedResourceProviders) {
     const matching = result.flatMap((entry, index) => entry.resourceKind?.startsWith(prefix) ? [index] : [])
     if (matching.length === 0) continue

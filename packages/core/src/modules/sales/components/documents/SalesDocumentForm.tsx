@@ -62,7 +62,7 @@ import {
   type CompanyFormValues,
   type PersonFormValues,
 } from '@open-mercato/core/modules/customers/components/formConfig'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   formatAddressString,
   type AddressFormatStrategy,
@@ -930,7 +930,12 @@ function CustomerGroupComponent({ values, setValue, t, customers, setCustomers, 
   )
 }
 
-export function SalesDocumentForm({ onCreated, isSubmitting = false, initialKind, inboxPreFill }: SalesDocumentFormProps) {
+export function SalesDocumentForm(props: SalesDocumentFormProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedSalesDocumentForm key={scopeVersion} {...props} />
+}
+
+function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind, inboxPreFill }: SalesDocumentFormProps) {
   const t = useT()
   const { payload: backendChrome, isReady: backendChromeReady } = useBackendChrome()
   const canEditDocumentNumber = backendChromeReady && hasFeature(backendChrome?.grantedFeatures, 'sales.documents.number.edit')

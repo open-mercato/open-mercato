@@ -86,6 +86,7 @@ import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
 import { buildQueryParams } from './query-params'
+import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
 import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
 import { parseExtensionHeaders } from '../umes/extension-headers'
 import { createGenericOptimisticLockReader } from './optimistic-lock'
@@ -2174,7 +2175,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           .flatMap(([name, property]) => [name, ...(property.fieldNames ?? [])])
         : []
       let registeredCustomFields: Readonly<Record<string, readonly string[]>> | undefined
-      if (hasCustomQueryField && opts.list.entityId) {
+      const includeCustomFields = !isAddressCustomFieldHost(opts.list.entityId)
+      if (hasCustomQueryField && opts.list.entityId && includeCustomFields) {
         registeredCustomFields = {}
         if (emForFieldPolicy && propertyEntries.length > 0 && ctx.auth.tenantId) {
           const entityIds = new Set([opts.list.entityId as EntityId, ...(opts.list.customFieldSources ?? []).map((source) => source.entityId)])
@@ -2558,7 +2560,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
-          includeCustomFields: true,
+          includeCustomFields,
           sort,
           page,
           filters: mergedFilters,

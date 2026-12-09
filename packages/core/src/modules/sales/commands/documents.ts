@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
-import type { CommandHandler, CommandRuntimeContext } from "@open-mercato/shared/lib/commands";
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from "@open-mercato/shared/lib/commands";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import {
   buildChanges,
@@ -1137,6 +1137,7 @@ async function applyDocumentUpdate({
   input,
   em,
   ctx,
+  redoLogEntry,
   ignoreMissingTags,
   container,
 }: {
@@ -1146,6 +1147,7 @@ async function applyDocumentUpdate({
   input: DocumentUpdateInput;
   em: EntityManager;
   ctx: CommandRuntimeContext;
+  redoLogEntry?: CommandUndoLogEntry;
   ignoreMissingTags: boolean;
 }): Promise<void> {
   const organizationId = (entity as any).organizationId as string;
@@ -1457,7 +1459,7 @@ async function applyDocumentUpdate({
   if (input.billingAddressSnapshot !== undefined) {
     entity.billingAddressSnapshot = input.billingAddressSnapshot ?? null;
   }
-  if (wantsAddressChange || (input.customerEntityId !== undefined && previousAddresses.addressCustomValues != null)) {
+  if (wantsAddressChange || (input.customerEntityId !== undefined && (previousAddresses.addressCustomValues != null || redoLogEntry))) {
     const addressCustomValues = await resolvePrimaryAddressValues(
       em.fork({ keepTransactionContext: true }),
       ctx,
@@ -1468,6 +1470,8 @@ async function applyDocumentUpdate({
         customerId: entity.customerEntityId,
         customerChanged: (entity.customerEntityId?.toLowerCase() ?? null) !== (previousCustomerId?.toLowerCase() ?? null),
         previous: previousAddresses,
+        redoLogEntry,
+        recordId: entity.id,
         current: entity,
         input,
       },
@@ -5458,6 +5462,7 @@ const createQuoteCommand = {
     rawInput: QuoteCreateInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
+    redoLogEntry?: CommandUndoLogEntry,
   ): Promise<{ quoteId: string }> {
     const initial = quoteCreateSchema.parse(rawInput ?? {});
     const quoteNumber = await resolveDocumentCreateNumber(ctx, initial, "quote", initial.quoteNumber);
@@ -5489,21 +5494,8 @@ const createQuoteCommand = {
       })),
     );
     const quoteId = randomUUID();
-    const addressCustomValues = hasPrimaryAddressCustomEdit(parsed) ? await resolvePrimaryAddressValues(em, ctx, {
-      kind: "quote",
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      customerId: parsed.customerEntityId,
-      current: {
-        billingAddressId: parsed.billingAddressId,
-        shippingAddressId: parsed.shippingAddressId,
-        billingAddressSnapshot: resolvedBillingSnapshot,
-        shippingAddressSnapshot: resolvedShippingSnapshot,
-      },
-      input: parsed,
-    }) : undefined;
+    const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const quote = em.create(SalesQuote, {
-      ...(addressCustomValues !== undefined ? { addressCustomValues } : {}),
       id: quoteId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -5716,10 +5708,17 @@ const createQuoteCommand = {
     // Persist the quote header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built quote committed (#2336).
+    let createdSnapshot: QuoteGraphSnapshot | null = null;
     await withAtomicFlush(
       em,
       [
         async () => {
+          if (hasAddressEdit) {
+            quote.addressCustomValues = await resolvePrimaryAddressValues(em, ctx, {
+              kind: "quote", tenantId: parsed.tenantId, organizationId: parsed.organizationId,
+              customerId: parsed.customerEntityId, current: quote, input: parsed, redoLogEntry,
+            });
+          }
           em.persist(quote);
           linesWithCustomFields = await replaceQuoteLines(em, quote, calculation, normalizedLineInputs);
           await replaceQuoteAdjustments(
@@ -5754,6 +5753,9 @@ const createQuoteCommand = {
             customFields: parsed.customFields,
           });
         },
+        ...(hasAddressEdit ? [async () => {
+          createdSnapshot = await loadQuoteSnapshot(em.fork({ keepTransactionContext: true }), quote.id);
+        }] : []),
       ],
       { transaction: true },
     );
@@ -5828,12 +5830,11 @@ const createQuoteCommand = {
       "created",
     );
 
-    return { quoteId: quote.id };
+    const result = { quoteId: quote.id };
+    if (createdSnapshot) lockedQuoteGraphSnapshots.set(result, { before: null, after: createdSnapshot });
+    return result;
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadQuoteSnapshot(em, result.quoteId);
-  },
+  captureAfter: async (_input, result, ctx) => captureLockedQuoteGraphAfter(ctx, result, result.quoteId),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -5877,8 +5878,8 @@ const createQuoteCommand = {
       await tx.flush();
     });
   },
-  redo({ input, ctx }): Promise<{ quoteId: string }> {
-    return createQuoteCommand.execute(input, ctx, true);
+  redo({ input, ctx, logEntry }): Promise<{ quoteId: string }> {
+    return createQuoteCommand.execute(input, ctx, true, logEntry);
   },
 } satisfies CommandHandler<QuoteCreateInput, { quoteId: string }>;
 
@@ -5887,9 +5888,10 @@ const deleteQuoteCommand: CommandHandler<
   { quoteId: string }
 > = {
   id: "sales.quotes.delete",
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, "Quote id is required");
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadQuoteSnapshot(em, id);
     if (snapshot) {
       ensureQuoteScope(
@@ -5927,6 +5929,7 @@ const deleteQuoteCommand: CommandHandler<
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+          await ctx.beforeTransactionalWrite?.(em, input);
           const [addresses, notes, tags, adjustments, lines] = await Promise.all([
             findWithDecryption(
               em,
@@ -6286,6 +6289,7 @@ const updateQuoteCommand = {
     rawInput: DocumentUpdateInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
+    redoLogEntry?: CommandUndoLogEntry,
   ): Promise<{ quote: SalesQuote }> {
     const parsed = withExactAmounts(
       documentUpdateSchema.parse(rawInput ?? {}),
@@ -6325,6 +6329,7 @@ const updateQuoteCommand = {
             input: parsed,
             em,
             ctx,
+            redoLogEntry,
             ignoreMissingTags,
             container: ctx.container,
           });
@@ -6511,8 +6516,8 @@ const updateQuoteCommand = {
     if (!before) return;
     await undoQuoteGraph(ctx, before, payload?.after);
   },
-  redo({ input, ctx }): Promise<{ quote: SalesQuote }> {
-    return updateQuoteCommand.execute(input, ctx, true);
+  redo({ input, ctx, logEntry }): Promise<{ quote: SalesQuote }> {
+    return updateQuoteCommand.execute(input, ctx, true, logEntry);
   },
 } satisfies CommandHandler<DocumentUpdateInput, { quote: SalesQuote }>;
 
@@ -6580,6 +6585,7 @@ const updateOrderCommand = {
     rawInput: DocumentUpdateInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
+    redoLogEntry?: CommandUndoLogEntry,
   ): Promise<{ order: SalesOrder }> {
     const parsed = withExactAmounts(
       documentUpdateSchema.parse(rawInput ?? {}),
@@ -6651,6 +6657,7 @@ const updateOrderCommand = {
             input: parsed,
             em,
             ctx,
+            redoLogEntry,
             ignoreMissingTags,
             container: ctx.container,
           });
@@ -6868,8 +6875,8 @@ const updateOrderCommand = {
     if (!before) return;
     await undoOrderGraph(ctx, before, payload?.after);
   },
-  redo({ input, ctx }): Promise<{ order: SalesOrder }> {
-    return updateOrderCommand.execute(input, ctx, true);
+  redo({ input, ctx, logEntry }): Promise<{ order: SalesOrder }> {
+    return updateOrderCommand.execute(input, ctx, true, logEntry);
   },
 } satisfies CommandHandler<DocumentUpdateInput, { order: SalesOrder }>;
 
@@ -6882,6 +6889,7 @@ const createOrderCommand = {
     rawInput: OrderCreateInput,
     ctx: CommandRuntimeContext,
     ignoreMissingTags = false,
+    redoLogEntry?: CommandUndoLogEntry,
   ): Promise<CreateOrderResult> {
     const deprecatedPaymentLedgerFields = resolveSuppliedOrderPaymentLedgerFields(rawInput)
     const initial = orderCreateSchema.parse(rawInput ?? {});
@@ -6931,21 +6939,8 @@ const createOrderCommand = {
     );
 
     const orderId = randomUUID()
-    const addressCustomValues = hasPrimaryAddressCustomEdit(parsed) ? await resolvePrimaryAddressValues(em, ctx, {
-      kind: "order",
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
-      customerId: parsed.customerEntityId,
-      current: {
-        billingAddressId: parsed.billingAddressId,
-        shippingAddressId: parsed.shippingAddressId,
-        billingAddressSnapshot: resolvedBillingSnapshot,
-        shippingAddressSnapshot: resolvedShippingSnapshot,
-      },
-      input: parsed,
-    }) : undefined;
+    const hasAddressEdit = hasPrimaryAddressCustomEdit(parsed);
     const order = em.create(SalesOrder, {
-      ...(addressCustomValues !== undefined ? { addressCustomValues } : {}),
       id: orderId,
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -7201,10 +7196,17 @@ const createOrderCommand = {
     // Persist the order header, lines, adjustments, totals and tags atomically.
     // replace*/setRecordCustomFields flush mid-build, so without a transaction a
     // later failure (e.g. tag sync) would leave a half-built order committed (#2336).
+    let createdSnapshot: OrderGraphSnapshot | null = null;
     await withAtomicFlush(
       em,
       [
         async () => {
+          if (hasAddressEdit) {
+            order.addressCustomValues = await resolvePrimaryAddressValues(em, ctx, {
+              kind: "order", tenantId: parsed.tenantId, organizationId: parsed.organizationId,
+              customerId: parsed.customerEntityId, current: order, input: parsed, redoLogEntry,
+            });
+          }
           em.persist(order);
           linesWithCustomFields = await replaceOrderLines(em, order, calculation, modedLineInputs);
           await replaceOrderAdjustments(
@@ -7239,6 +7241,9 @@ const createOrderCommand = {
             customFields: parsed.customFields,
           });
         },
+        ...(hasAddressEdit ? [async () => {
+          createdSnapshot = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id);
+        }] : []),
       ],
       { transaction: true },
     );
@@ -7318,7 +7323,7 @@ const createOrderCommand = {
       previousStatus: null,
     });
 
-    return {
+    const result: CreateOrderResult = {
       orderId: order.id,
       ...(deprecatedPaymentLedgerFields.length
         ? {
@@ -7331,11 +7336,10 @@ const createOrderCommand = {
           }
         : {}),
     };
+    if (createdSnapshot) lockedOrderGraphSnapshots.set(result, { before: null, after: createdSnapshot });
+    return result;
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    return loadOrderSnapshot(em, result.orderId);
-  },
+  captureAfter: async (_input, result, ctx) => captureLockedOrderGraphAfter(ctx, result, result.orderId),
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -7387,8 +7391,8 @@ const createOrderCommand = {
       },
     );
   },
-  redo({ input, ctx }): Promise<CreateOrderResult> {
-    return createOrderCommand.execute(input, ctx, true);
+  redo({ input, ctx, logEntry }): Promise<CreateOrderResult> {
+    return createOrderCommand.execute(input, ctx, true, logEntry);
   },
 } satisfies CommandHandler<OrderCreateInput, CreateOrderResult>;
 
@@ -7398,9 +7402,10 @@ const deleteOrderCommand: CommandHandler<
 > = {
   id: "sales.orders.delete",
   outputSchema: orderIdOutputSchema,
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, "Order id is required");
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm?.fork({ keepTransactionContext: true }) ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadOrderSnapshot(em, id);
     if (snapshot) {
       ensureOrderScope(
@@ -7477,6 +7482,7 @@ const deleteOrderCommand: CommandHandler<
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
           await enforceSalesDocumentOptimisticLock(ctx, lockedOrder, SALES_RESOURCE_KIND_ORDER);
+          await ctx.beforeTransactionalWrite?.(em, input);
           if (shipmentIds.length) {
             await em.nativeDelete(SalesShipmentItem, {
               shipment: { $in: shipmentIds },
@@ -7596,6 +7602,7 @@ const convertQuoteToOrderCommand: CommandHandler<
   { orderId: string }
 > = {
   id: "sales.quotes.convert_to_order",
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const parsed = quoteConvertToOrderSchema.safeParse(input ?? {});
     const quoteId = parsed.success
@@ -7604,7 +7611,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         ? (input as any).quoteId
         : null;
     if (!quoteId) return {};
-    const em = ctx.container.resolve("em") as EntityManager;
+    const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadQuoteSnapshot(em, quoteId);
     if (snapshot)
       ensureQuoteScope(
@@ -7648,6 +7655,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         await ensureDocumentNumberEditPermission(ctx, quote);
       }
       await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+      await ctx.beforeTransactionalWrite?.(em, rawInput);
       const snapshot = await loadQuoteSnapshot(em, payload.quoteId);
       if (!snapshot)
         throw notFound(translate(
@@ -7967,23 +7975,30 @@ const convertQuoteToOrderCommand: CommandHandler<
       em.remove(quote);
       await em.flush();
 
-      return order;
+      const result = { orderId: order.id };
+      if (ctx.beforeTransactionalWrite) {
+        const after = await loadOrderSnapshot(em.fork({ keepTransactionContext: true }), order.id);
+        lockedOrderGraphSnapshots.set(result, { before: null, after });
+      }
+      return { result, order };
     };
     if (callerEm) {
-      const order = await runConversion(callerEm);
+      const { result, order } = await runConversion(callerEm);
       await deferAfterTransactionCommit(callerEm, async () => {
         const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
-      return { orderId: order.id };
+      return result;
     }
-    const order = typeof transactionalEm.transactional === "function"
+    const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
     await queueConvertedOrderIndex(ctx, "created", order);
-    return { orderId: order.id };
+    return result;
   },
   captureAfter: async (_input, result, ctx) => {
+    const locked = lockedOrderGraphSnapshots.get(result);
+    if (locked) return locked.after;
     // Prefer the caller's transactional EM so the just-created (still
     // uncommitted) order is visible when building the audit "after" snapshot.
     const em =

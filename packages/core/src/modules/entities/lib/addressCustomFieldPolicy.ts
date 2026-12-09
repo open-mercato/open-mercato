@@ -1,5 +1,6 @@
-export const CUSTOMER_ADDRESS_FIELD_HOST = 'customers:customer_address'
-export const SALES_ADDRESS_FIELD_HOST = 'sales:sales_document_address'
+import { CUSTOMER_ADDRESS_FIELD_HOST, SALES_ADDRESS_FIELD_HOST, isAddressCustomFieldHost } from '@open-mercato/shared/modules/entities/address-field-hosts'
+
+export { CUSTOMER_ADDRESS_FIELD_HOST, SALES_ADDRESS_FIELD_HOST, isAddressCustomFieldHost }
 
 const reservedAddressKeys = new Set([
   'id', 'entityid', 'customerid', 'customerentityid', 'customeraddressid', 'documentid', 'documentkind',
@@ -8,10 +9,6 @@ const reservedAddressKeys = new Set([
   'flatnumber', 'city', 'region', 'postalcode', 'country', 'latitude', 'longitude', 'isprimary', 'phone', 'taxid',
   'taxidtype', 'customvalues', 'addresscustomvalues', 'customfields', 'constructor', 'prototype', 'proto',
 ])
-
-export function isAddressCustomFieldHost(entityId: string): boolean {
-  return entityId === CUSTOMER_ADDRESS_FIELD_HOST || entityId === SALES_ADDRESS_FIELD_HOST
-}
 
 export function isReservedAddressCustomFieldKey(key: string): boolean {
   return reservedAddressKeys.has(key.replace(/[_-]/g, '').toLowerCase())
@@ -50,11 +47,25 @@ export function acceptsAddressCustomFieldValue(
   })
 }
 
+function hasAddressValues(entityType: string | null | undefined) {
+  return entityType === CUSTOMER_ADDRESS_FIELD_HOST || entityType === SALES_ADDRESS_FIELD_HOST
+    || entityType === 'sales:sales_order' || entityType === 'sales:sales_quote'
+}
+
 export function isAddressValuesIndexField(entityType: string | null | undefined, field: string): boolean {
-  const lowerField = field.toLowerCase()
-  const normalizedField = lowerField.split(':').at(-1)?.replace(/_/g, '')
-  if (entityType && isAddressCustomFieldHost(entityType)) {
-    return normalizedField === 'customvalues' || lowerField.startsWith('cf:') || lowerField.startsWith('cf_')
+  if (!hasAddressValues(entityType)) return false
+  const fieldKey = field.toLowerCase().replace(/^l10n:[^:]+:/, '')
+  if (fieldKey.startsWith('cf:') || fieldKey.startsWith('cf_')) {
+    return isAddressCustomFieldHost(entityType)
   }
-  return (entityType === 'sales:sales_order' || entityType === 'sales:sales_quote') && normalizedField === 'addresscustomvalues'
+  const normalizedField = fieldKey.split(':').at(-1)?.replace(/_/g, '')
+  if (isAddressCustomFieldHost(entityType)) {
+    return normalizedField === 'customvalues'
+  }
+  return normalizedField === 'addresscustomvalues'
+}
+
+export function omitAddressIndexValues(entityType: string | undefined, fields: Record<string, unknown>): Record<string, unknown> {
+  if (!hasAddressValues(entityType)) return fields
+  return Object.fromEntries(Object.entries(fields).filter(([key]) => !isAddressValuesIndexField(entityType, key)))
 }

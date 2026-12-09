@@ -133,7 +133,7 @@ async function loadAddressSnapshot(
     latitude: address.latitude ?? null,
     longitude: address.longitude ?? null,
     isPrimary: address.isPrimary,
-    ...(includeCustomValues ? { addressCustomValues: address.customValues ?? null } : {}),
+    ...(includeCustomValues ? { addressCustomValues: readAddressCustomValues(address.customValues) } : {}),
   }
 }
 
@@ -208,6 +208,64 @@ async function restoreDemotedPrimaryAddresses(
   )
 }
 
+const addressAfterSnapshots = new WeakMap<AddressCommandResult, AddressSnapshot>()
+
+async function captureCreatedAddress(em: EntityManager, address: CustomerAddress, ctx: CommandRuntimeContext): Promise<AddressCommandResult> {
+  const demoted = address.isPrimary
+    ? await enforcePrimaryAddress(em, resolveAddressEntityId(address), address.id, {
+        tenantId: address.tenantId, organizationId: address.organizationId,
+      })
+    : []
+  const snapshot = await loadAddressSnapshot(em, address.id, ctx)
+  if (!snapshot) throw notFound('Address not found')
+  const result = { addressId: address.id, ...(demoted.length ? { demotedPrimaryAddresses: demoted } : {}) }
+  addressAfterSnapshots.set(result, snapshot)
+  return result
+}
+
+async function throwStaleAddressReplay(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate('auth.replay.errors.stale', 'This action cannot be replayed because the target has changed.'),
+  })
+}
+
+function postalAddressFields(snapshot: AddressSnapshot) {
+  return {
+    name: snapshot.name,
+    recipientName: snapshot.recipientName,
+    phone: snapshot.phone,
+    purpose: snapshot.purpose,
+    companyName: snapshot.companyName,
+    addressLine1: snapshot.addressLine1,
+    addressLine2: snapshot.addressLine2,
+    buildingNumber: snapshot.buildingNumber,
+    flatNumber: snapshot.flatNumber,
+    city: snapshot.city,
+    region: snapshot.region,
+    postalCode: snapshot.postalCode,
+    country: snapshot.country,
+    latitude: snapshot.latitude,
+    longitude: snapshot.longitude,
+    isPrimary: snapshot.isPrimary,
+  }
+}
+
+async function restoreAddressRecord(em: EntityManager, ctx: CommandRuntimeContext, snapshot: AddressSnapshot): Promise<CustomerAddress> {
+  const { id, tenantId, organizationId, entityId, addressCustomValues } = snapshot
+  const scope = { tenantId, organizationId }
+  ensureTenantScope(ctx, tenantId)
+  ensureOrganizationScope(ctx, organizationId)
+  const existing = await findOneWithDecryption(em, CustomerAddress, { id, ...scope }, { lockMode: LockMode.PESSIMISTIC_WRITE }, scope)
+  if (existing && addressCustomValues !== undefined) return throwStaleAddressReplay()
+  const entity = await requireCustomerEntity(em, entityId, scope, undefined, 'Customer not found')
+  const customValues = await sealCustomerAddressCustomValues(ctx.container, scope, addressCustomValues, em)
+  const fields = { ...postalAddressFields(snapshot), entity, ...(customValues !== undefined ? { customValues } : {}) }
+  const address = existing ? Object.assign(existing, fields) : em.create(CustomerAddress, { id, ...scope, ...fields })
+  em.persist(address)
+  return address
+}
+
 const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandResult> = {
   id: 'customers.addresses.create',
   async execute(rawInput, ctx) {
@@ -253,18 +311,10 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       createdAt: new Date(),
       updatedAt: new Date(),
     })
-    let demotedPrimaryAddresses: DemotedPrimaryAddress[] = []
+    let result!: AddressCommandResult
     await withAtomicFlush(em, [
-      async () => {
-        em.persist(address)
-        await em.flush()
-        if (address.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, entity.id, address.id, {
-            tenantId: entity.tenantId,
-            organizationId: entity.organizationId,
-          })
-        }
-      },
+      () => { em.persist(address) },
+      async () => { result = await captureCreatedAddress(em, address, ctx) },
     ], { transaction: true })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -281,15 +331,9 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       events: addressCrudEvents,
     })
 
-    return {
-      addressId: address.id,
-      ...(demotedPrimaryAddresses.length ? { demotedPrimaryAddresses } : {}),
-    }
+    return result
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadAddressSnapshot(em, result.addressId, ctx)
-  },
+  captureAfter: async (_input, result) => addressAfterSnapshots.get(result),
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
     const snapshot = snapshots.after as AddressSnapshot | undefined
@@ -319,20 +363,21 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
     const address = await findScopedCustomerCommandRecord(em, CustomerAddress, { id: addressId }, undefined, ctx)
     if (!address) return
     const payload = extractUndoPayload<AddressUndoPayload>(logEntry)
-    const heldPrimary = address.isPrimary === true
-    const scope = {
-      entityId: resolveAddressEntityId(address),
-      tenantId: address.tenantId,
-      organizationId: address.organizationId,
-    }
+    let primaryScope: { entityId: string; tenantId: string; organizationId: string } | undefined
     await withAtomicFlush(em, [
-      () => {
-        em.remove(address)
+      async () => {
+        const current = await findScopedCustomerCommandTarget(em, CustomerAddress, { id: addressId }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, ctx)
+        if (!current) return
+        if (!isDeepStrictEqual(readAddressCustomValues(current.customValues), readAddressCustomValues(payload?.after?.addressCustomValues))) {
+          await throwStaleAddressReplay()
+        }
+        if (current.isPrimary) {
+          primaryScope = { entityId: resolveAddressEntityId(current), tenantId: current.tenantId, organizationId: current.organizationId }
+        }
+        em.remove(current)
       },
       async () => {
-        if (heldPrimary) {
-          await restoreDemotedPrimaryAddresses(em, payload?.demotedPrimaryAddresses, scope)
-        }
+        if (primaryScope) await restoreDemotedPrimaryAddresses(em, payload?.demotedPrimaryAddresses, primaryScope)
       },
     ], { transaction: true })
   },
@@ -342,75 +387,11 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for address create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const entity = await requireCustomerEntity(em, after.entityId, { tenantId: after.tenantId, organizationId: after.organizationId }, undefined, 'Customer not found')
-    const customValues = await sealCustomerAddressCustomValues(ctx.container, after, after.addressCustomValues)
-    let address = await findOneWithDecryption(
-      em,
-      CustomerAddress,
-      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
-      undefined,
-      { tenantId: after.tenantId, organizationId: after.organizationId },
-    )
-    if (!address) {
-      address = em.create(CustomerAddress, {
-        id: after.id,
-        organizationId: after.organizationId,
-        tenantId: after.tenantId,
-        entity,
-        name: after.name,
-        recipientName: after.recipientName,
-        phone: after.phone,
-        purpose: after.purpose,
-        companyName: after.companyName,
-        addressLine1: after.addressLine1,
-        addressLine2: after.addressLine2,
-        buildingNumber: after.buildingNumber,
-        flatNumber: after.flatNumber,
-        city: after.city,
-        region: after.region,
-        postalCode: after.postalCode,
-        country: after.country,
-        latitude: after.latitude,
-        longitude: after.longitude,
-        isPrimary: after.isPrimary,
-        customValues,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      })
-      em.persist(address)
-    } else {
-      address.entity = entity
-      address.name = after.name
-      address.recipientName = after.recipientName
-      address.phone = after.phone
-      address.purpose = after.purpose
-      address.companyName = after.companyName
-      address.addressLine1 = after.addressLine1
-      address.addressLine2 = after.addressLine2
-      address.buildingNumber = after.buildingNumber
-      address.flatNumber = after.flatNumber
-      address.city = after.city
-      address.region = after.region
-      address.postalCode = after.postalCode
-      address.country = after.country
-      address.latitude = after.latitude
-      address.longitude = after.longitude
-      address.isPrimary = after.isPrimary
-      if (customValues !== undefined) address.customValues = customValues
-    }
-    const restoredAddress = address
-    let demotedPrimaryAddresses: DemotedPrimaryAddress[] = []
+    let restoredAddress!: CustomerAddress
+    let result!: AddressCommandResult
     await withAtomicFlush(em, [
-      async () => {
-        em.persist(restoredAddress)
-        await em.flush()
-        if (after.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, after.entityId, after.id, {
-            tenantId: after.tenantId,
-            organizationId: after.organizationId,
-          })
-        }
-      },
+      async () => { restoredAddress = await restoreAddressRecord(em, ctx, after) },
+      async () => { result = await captureCreatedAddress(em, restoredAddress, ctx) },
     ], { transaction: true })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -427,26 +408,24 @@ const createAddressCommand: CommandHandler<AddressCreateInput, AddressCommandRes
       events: addressCrudEvents,
     })
 
-    return {
-      addressId: restoredAddress.id,
-      ...(demotedPrimaryAddresses.length ? { demotedPrimaryAddresses } : {}),
-    }
+    return result
   },
 }
 
-const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandResult> = {
+const updateAddressCommand = {
   id: 'customers.addresses.update',
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = addressUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
     const snapshot = await loadAddressSnapshot(em, parsed.id, ctx, false)
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(rawInput, ctx) {
+  async execute(rawInput: AddressUpdateInput, ctx: CommandRuntimeContext, replayBefore?: AddressSnapshot): Promise<AddressCommandResult> {
     const parsed = addressUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let address!: CustomerAddress
-    let demotedPrimaryAddresses: DemotedPrimaryAddress[] = []
+    const result: AddressCommandResult = { addressId: parsed.id }
     let customValuesChange: AddressCustomValuesChange | undefined
     await withAtomicFlush(em, [
       async () => {
@@ -454,6 +433,10 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
         if (!record) throw notFound('Address not found')
         ensureTenantScope(ctx, record.tenantId)
         ensureOrganizationScope(ctx, record.organizationId)
+        if (replayBefore) {
+          ensureSameScope(record, replayBefore.organizationId, replayBefore.tenantId)
+          if (record.id !== replayBefore.id) await throwStaleAddressReplay()
+        }
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
           resourceKind: 'customers.address',
           resourceId: record.id,
@@ -461,10 +444,14 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
           request: ctx.request,
         })
         address = record
+        await ctx.beforeTransactionalWrite?.(em, rawInput)
 
         let customValues: CustomerAddress['customValues']
         if (parsed.customValues !== undefined) {
           const before = readAddressCustomValues(address.customValues)
+          if (replayBefore?.addressCustomValues !== undefined && !isDeepStrictEqual(before, readAddressCustomValues(replayBefore.addressCustomValues))) {
+            await throwStaleAddressReplay()
+          }
           const after = await applyAddressCustomValues(em, {
             entityId: E.customers.customer_address,
             tenantId: address.tenantId,
@@ -506,11 +493,15 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
       },
       async () => {
         if (address.isPrimary) {
-          demotedPrimaryAddresses = await enforcePrimaryAddress(em, resolveAddressEntityId(address), address.id, {
+          const demoted = await enforcePrimaryAddress(em, resolveAddressEntityId(address), address.id, {
             tenantId: address.tenantId,
             organizationId: address.organizationId,
           })
+          if (demoted.length) result.demotedPrimaryAddresses = demoted
         }
+        const snapshot = await loadAddressSnapshot(em, address.id, ctx, false)
+        if (!snapshot) throw notFound('Address not found')
+        addressAfterSnapshots.set(result, snapshot)
       },
     ], { transaction: true })
 
@@ -528,17 +519,10 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
       events: addressCrudEvents,
     })
 
-    const result = {
-      addressId: address.id,
-      ...(demotedPrimaryAddresses.length ? { demotedPrimaryAddresses } : {}),
-    }
     if (customValuesChange) addressCustomValuesChanges.set(result, customValuesChange)
     return result
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadAddressSnapshot(em, result.addressId, ctx, false)
-  },
+  captureAfter: async (_input, result) => addressAfterSnapshots.get(result),
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
     const beforeSnapshot = snapshots.before as AddressSnapshot | undefined
@@ -599,6 +583,8 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
     const payload = extractUndoPayload<AddressUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
     const beforeCustomValues = before.addressCustomValues
@@ -613,32 +599,14 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
         if (beforeCustomValues !== undefined && afterCustomValues !== undefined) {
           const current = existing ? readAddressCustomValues(existing.customValues) : null
           if (!existing || !isDeepStrictEqual(current, afterCustomValues)) {
-            const { translate } = await resolveTranslations()
-            throw new CrudHttpError(409, {
-              error: translate('auth.replay.errors.stale', 'This action cannot be replayed because the target has changed.'),
-            })
+            await throwStaleAddressReplay()
           }
           customValues = await sealCustomerAddressCustomValues(ctx.container, scope, beforeCustomValues, em)
         }
         const entity = await requireCustomerEntity(em, before.entityId, scope, undefined, 'Customer not found')
         const fields = {
           entity,
-          name: before.name,
-          recipientName: before.recipientName,
-          phone: before.phone,
-          purpose: before.purpose,
-          companyName: before.companyName,
-          addressLine1: before.addressLine1,
-          addressLine2: before.addressLine2,
-          buildingNumber: before.buildingNumber,
-          flatNumber: before.flatNumber,
-          city: before.city,
-          region: before.region,
-          postalCode: before.postalCode,
-          country: before.country,
-          latitude: before.latitude,
-          longitude: before.longitude,
-          isPrimary: before.isPrimary,
+          ...postalAddressFields(before),
           ...(customValues !== undefined ? { customValues } : {}),
         }
         address = existing ? Object.assign(existing, fields) : em.create(CustomerAddress, { id: before.id, ...scope, ...fields })
@@ -671,26 +639,42 @@ const updateAddressCommand: CommandHandler<AddressUpdateInput, AddressCommandRes
       events: addressCrudEvents,
     })
   },
-}
+  redo({ input, ctx, logEntry }): Promise<AddressCommandResult> {
+    const before = extractUndoPayload<AddressUndoPayload>(logEntry)?.before ?? undefined
+    const redoInput = before?.addressCustomValues === undefined ? { ...input, customValues: undefined } : input
+    return updateAddressCommand.execute(redoInput, ctx, before)
+  },
+} satisfies CommandHandler<AddressUpdateInput, AddressCommandResult>
 
 const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { addressId: string }> =
   {
     id: 'customers.addresses.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Address id required')
-      const em = (ctx.container.resolve('em') as EntityManager)
+      const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
       const snapshot = await loadAddressSnapshot(em, id, ctx)
       return snapshot ? { before: snapshot } : {}
     },
     async execute(input, ctx) {
       const id = requireId(input, 'Address id required')
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const address = await findScopedCustomerCommandTarget(em, CustomerAddress, { id }, undefined, ctx)
-      if (!address) throw notFound('Address not found')
-      ensureTenantScope(ctx, address.tenantId)
-      ensureOrganizationScope(ctx, address.organizationId)
-      em.remove(address)
-      await em.flush()
+      let address!: CustomerAddress
+      await withAtomicFlush(em, [async () => {
+        const record = await findScopedCustomerCommandTarget(em, CustomerAddress, { id }, { lockMode: LockMode.PESSIMISTIC_WRITE }, ctx)
+        if (!record) throw notFound('Address not found')
+        ensureTenantScope(ctx, record.tenantId)
+        ensureOrganizationScope(ctx, record.organizationId)
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: 'customers.address',
+          resourceId: record.id,
+          current: record.updatedAt,
+          request: ctx.request,
+        })
+        await ctx.beforeTransactionalWrite?.(em, input)
+        address = record
+        em.remove(record)
+      }], { transaction: true })
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       await emitCrudSideEffects({
@@ -732,66 +716,13 @@ const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; que
       const before = payload?.before
       if (!before) return
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
-      const customValues = await sealCustomerAddressCustomValues(ctx.container, before, before.addressCustomValues)
-      let address = await findOneWithDecryption(em, CustomerAddress, { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId }, undefined, {
-        tenantId: before.tenantId,
-        organizationId: before.organizationId,
-      })
-      if (!address) {
-        address = em.create(CustomerAddress, {
-          id: before.id,
-          organizationId: before.organizationId,
-          tenantId: before.tenantId,
-          entity,
-          name: before.name,
-          recipientName: before.recipientName,
-          phone: before.phone,
-          purpose: before.purpose,
-          companyName: before.companyName,
-          addressLine1: before.addressLine1,
-          addressLine2: before.addressLine2,
-          buildingNumber: before.buildingNumber,
-          flatNumber: before.flatNumber,
-          city: before.city,
-          region: before.region,
-          postalCode: before.postalCode,
-          country: before.country,
-          latitude: before.latitude,
-          longitude: before.longitude,
-          isPrimary: before.isPrimary,
-          customValues,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        em.persist(address)
-      } else {
-        address.entity = entity
-        address.name = before.name
-        address.recipientName = before.recipientName
-        address.phone = before.phone
-        address.purpose = before.purpose
-        address.addressLine1 = before.addressLine1
-        address.addressLine2 = before.addressLine2
-        address.buildingNumber = before.buildingNumber
-        address.flatNumber = before.flatNumber
-        address.city = before.city
-        address.region = before.region
-        address.postalCode = before.postalCode
-        address.country = before.country
-        address.latitude = before.latitude
-        address.longitude = before.longitude
-        address.isPrimary = before.isPrimary
-        if (customValues !== undefined) address.customValues = customValues
-      }
+      let address!: CustomerAddress
       await withAtomicFlush(em, [
+        async () => { address = await restoreAddressRecord(em, ctx, before) },
         async () => {
-          em.persist(address)
-          await em.flush()
           if (before.isPrimary) {
             await enforcePrimaryAddress(em, before.entityId, before.id, {
-              tenantId: before.tenantId,
-              organizationId: before.organizationId,
+              tenantId: before.tenantId, organizationId: before.organizationId,
             })
           }
         },
