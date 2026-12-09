@@ -38,6 +38,7 @@ export const upsertCustomFieldDefSchema = z.object({
       listVisible: z.boolean().optional(),
       priority: z.number().optional(),
       encrypted: z.boolean().optional(),
+      privacyIdentifierKind: z.string().min(1).max(100).optional().nullable(),
       relatedEntityId: z.string().optional(),
       dictionaryId: z.string().uuid().optional(),
       dictionaryInlineCreate: z.boolean().optional(),
