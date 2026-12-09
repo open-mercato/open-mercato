@@ -1637,13 +1637,13 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
             )}
           </div>
           </header>
-          <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
           <div
             data-testid="appshell-conflict-banner-slot"
             className="pointer-events-none mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
           >
             <RecordConflictBanner />
           </div>
+          <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
         </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />

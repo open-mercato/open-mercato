@@ -1328,6 +1328,7 @@ describe('AppShell', () => {
       expect(main.contains(banner)).toBe(false)
       expect(banner).toHaveAttribute('data-placement', 'page')
       expect(header.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(banner.compareDocumentPosition(progressBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(banner.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
 
