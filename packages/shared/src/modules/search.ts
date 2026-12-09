@@ -356,6 +356,26 @@ export type SearchFieldPolicy = {
   hashOnly?: string[]
   /** Fields to exclude from all search */
   excluded?: string[]
+  /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
+  enumFields?: string[]
+  /** Exact field names tokenized as whole words only (unless OM_SEARCH_LONG_TEXT_PARTIALS=true) */
+  longTextFields?: string[]
+  /** Exact field names (document numbers, external call IDs, codes) that bypass search_tokens for SQL ILIKE when plaintext */
+  literalSearchFields?: string[]
+  /** Exact field names for UI presentation metadata (icons, colors) omitted from search_tokens when plaintext */
+  nonSearchableMetadataFields?: string[]
+}
+
+/**
+ * Declarative 1:1 parent-entity link for cross-source token search without hardcoding
+ * domain-specific joins inside shared/search packages.
+ */
+export type SearchTokenParentSource = {
+  entityId: EntityId
+  joinTable: string
+  profileIdColumn?: string
+  parentIdColumn: string
+  parentFields?: string[]
 }
 
 export type SearchAclFeaturesMode = 'all' | 'any'
@@ -382,6 +402,8 @@ export type SearchEntityConfig = {
   resolveLinks?: (ctx: SearchBuildContext) => Promise<SearchResultLink[] | null> | SearchResultLink[] | null
   /** Define which fields are searchable vs hash-only */
   fieldPolicy?: SearchFieldPolicy
+  /** Optional 1:1 parent-entity source merged at token-search time instead of duplicating parent tokens onto child profiles */
+  tokenParentSource?: SearchTokenParentSource
   /**
    * Per-record index gate, evaluated by the search indexer before any strategy
    * (fulltext, vector, tokens) receives the record — on live index events,
@@ -470,17 +492,34 @@ export type SearchDeletePayload = {
 // Global Registry for Search Module Configs
 // =============================================================================
 
-let _searchModuleConfigs: SearchModuleConfig[] | null = null
+const SEARCH_MODULE_CONFIGS_KEY = Symbol.for('@open-mercato/shared/search-module-configs')
+
+type SearchModuleConfigsRegistryState = {
+  configs: SearchModuleConfig[] | null
+  revision: number
+}
+
+function getSearchModuleConfigsState(): SearchModuleConfigsRegistryState {
+  const g = globalThis as Record<symbol, unknown>
+  let state = g[SEARCH_MODULE_CONFIGS_KEY] as SearchModuleConfigsRegistryState | undefined
+  if (!state) {
+    state = { configs: null, revision: 0 }
+    g[SEARCH_MODULE_CONFIGS_KEY] = state
+  }
+  return state
+}
 
 /**
  * Register search module configurations globally.
  * Called during app bootstrap with configs from search.generated.ts.
  */
 export function registerSearchModuleConfigs(configs: SearchModuleConfig[]): void {
-  if (_searchModuleConfigs !== null && process.env.NODE_ENV === 'development') {
+  const state = getSearchModuleConfigsState()
+  if (state.configs !== null && process.env.NODE_ENV === 'development') {
     logger.debug('Search module configs re-registered (this may occur during HMR)')
   }
-  _searchModuleConfigs = configs
+  state.configs = configs
+  state.revision += 1
 }
 
 /**
@@ -488,5 +527,13 @@ export function registerSearchModuleConfigs(configs: SearchModuleConfig[]): void
  * Returns empty array if not registered (search module may not be enabled).
  */
 export function getSearchModuleConfigs(): SearchModuleConfig[] {
-  return _searchModuleConfigs ?? []
+  return getSearchModuleConfigsState().configs ?? []
+}
+
+/**
+ * Monotonic revision incremented on every `registerSearchModuleConfigs()` call so derived
+ * policy caches can invalidate automatically across duplicated module instances.
+ */
+export function getSearchModuleConfigsRevision(): number {
+  return getSearchModuleConfigsState().revision
 }
