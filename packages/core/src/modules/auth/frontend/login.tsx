@@ -561,30 +561,44 @@ export default function LoginPage() {
               )}
             </form>
           </LoginFormSection>
-          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (
-            <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
-              <div className="flex items-baseline justify-between gap-3">
-                <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
-                  {translate('auth.login.demoAccounts.title', 'Demo accounts')}
-                </h2>
-                <span className="text-xs text-muted-foreground">
-                  {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: demoAccounts[0].password })}
-                </span>
-              </div>
-              {demoAccounts.map((account) => (
-                <button
-                  key={account.email}
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => fillDemoAccount(account)}
-                  aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
-                >
-                  <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
-                  <span className="truncate text-xs text-muted-foreground">{account.email}</span>
-                </button>
-              ))}
-            </section>
-          ) : null}
+          {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (() => {
+            const sharedDemoPassword = demoAccounts.every((account) => account.password === demoAccounts[0].password)
+              ? demoAccounts[0].password
+              : null
+            return (
+              <section className="mt-6 grid gap-2 border-t border-border pt-5" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+                <div className="flex items-baseline justify-between gap-3">
+                  <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
+                    {translate('auth.login.demoAccounts.title', 'Demo accounts')}
+                  </h2>
+                  {sharedDemoPassword ? (
+                    <span className="text-xs text-muted-foreground">
+                      {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: sharedDemoPassword })}
+                    </span>
+                  ) : null}
+                </div>
+                {demoAccounts.map((account) => (
+                  <button
+                    key={account.email}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => fillDemoAccount(account)}
+                    aria-label={translate('auth.login.demoAccounts.fill', 'Fill in {email}', { email: account.email })}
+                  >
+                    <span>{translate(`auth.roles.${account.role}`, account.role)}</span>
+                    <span className="flex min-w-0 flex-col items-end">
+                      <span className="max-w-full truncate text-xs text-muted-foreground">{account.email}</span>
+                      {!sharedDemoPassword ? (
+                        <span className="max-w-full truncate text-xs text-muted-foreground">
+                          {translate('auth.login.demoAccounts.password', 'Password: {password}', { password: account.password })}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))}
+              </section>
+            )
+          })() : null}
         </CardContent>
       </Card>
     </div>

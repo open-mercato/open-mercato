@@ -56,9 +56,9 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Demo accounts',
   methods: {
     GET: {
-      summary: 'List seeded demo accounts that still use the default password',
+      summary: 'List verified seeded demo accounts for local development',
       description:
-        'Lists verified demo accounts for the configured tenant and organization when explicitly enabled in development. Returns an empty list when disabled, outside development, or for roles with operator-supplied passwords.',
+        'Lists verified demo accounts for the configured tenant and organization when explicitly enabled in development. Returns an empty list when disabled, outside development, or when a stored account password no longer matches the configured init password.',
       responses: [
         { status: 200, description: 'Demo accounts available for one-click sign in', mediaType: 'application/json' },
       ],

@@ -16,12 +16,11 @@ function readEnvValue(env: Record<string, string | undefined>, key: string): str
 }
 
 /**
- * Lists the accounts `mercato init` seeds with the documented default password,
- * so the login page can offer them as one-click demo entries. Only non-production
- * runs qualify: production derives random passwords and requires an
- * operator-supplied superadmin password. A role is skipped when its
- * `OM_INIT_*_PASSWORD` override is set, because the page must never reveal a
- * password the operator chose. `OM_LOGIN_DEMO_ACCOUNTS=true` opts in.
+ * Lists the accounts `mercato init` seeds for local development, so the login
+ * page can offer them as one-click demo entries with their configured
+ * `OM_INIT_*_PASSWORD` (or the default `'secret'` when unset). Only
+ * `NODE_ENV=development` runs with `OM_LOGIN_DEMO_ACCOUNTS=true` qualify —
+ * production never exposes login demo accounts.
  */
 export function resolveDemoAccountCandidates(
   env: Record<string, string | undefined> = process.env,
@@ -42,11 +41,11 @@ export function resolveDemoAccountCandidates(
   const candidates: DemoAccountCandidate[] = []
   for (const entry of entries) {
     if (!entry.email.includes('@')) continue
-    if (readEnvValue(env, entry.passwordKey)) continue
     const key = entry.email.toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    candidates.push({ role: entry.role, email: entry.email, password: DEMO_ACCOUNT_DEFAULT_PASSWORD })
+    const password = readEnvValue(env, entry.passwordKey) || DEMO_ACCOUNT_DEFAULT_PASSWORD
+    candidates.push({ role: entry.role, email: entry.email, password })
   }
   return candidates
 }

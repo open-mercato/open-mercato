@@ -28,10 +28,17 @@ describe('resolveDemoAccountCandidates', () => {
     expect(resolveDemoAccountCandidates({ ...demoEnv, OM_LOGIN_DEMO_ACCOUNTS: 'false' })).toEqual([])
   })
 
-  it('never exposes a role whose password the operator overrode', () => {
-    const accounts = resolveDemoAccountCandidates({ ...demoEnv, OM_INIT_ADMIN_PASSWORD: 'chosen-by-operator' })
-    expect(accounts.map((account) => account.role)).toEqual(['superadmin', 'employee'])
-    expect(accounts.every((account) => account.password === 'secret')).toBe(true)
+  it('uses configured OM_INIT_*_PASSWORD values in development', () => {
+    const accounts = resolveDemoAccountCandidates({
+      ...demoEnv,
+      OM_INIT_SUPERADMIN_PASSWORD: 'secret',
+      OM_INIT_ADMIN_PASSWORD: 'custom-dev-admin-password',
+    })
+    expect(accounts).toEqual([
+      { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
+      { role: 'admin', email: 'admin@acme.com', password: 'custom-dev-admin-password' },
+      { role: 'employee', email: 'employee@acme.com', password: 'secret' },
+    ])
   })
 
   it('drops duplicate emails', () => {

@@ -39,6 +39,7 @@ describe('GET /api/auth/demo-accounts', () => {
     process.env.OM_LOGIN_DEMO_TENANT_ID = tenantId
     process.env.OM_LOGIN_DEMO_ORGANIZATION_ID = organizationId
     jest.clearAllMocks()
+    authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }) => user.email !== 'employee@acme.com')
     mockFindWithDecryption.mockResolvedValue([
       { email: 'superadmin@acme.com' },
       { email: 'admin@acme.com' },
@@ -85,6 +86,20 @@ describe('GET /api/auth/demo-accounts', () => {
     const { GET } = await loadRoute()
     expect(await (await GET()).json()).toEqual({ accounts: [] })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('verifies configured OM_INIT_*_PASSWORD overrides against the stored user password', async () => {
+    process.env.OM_INIT_ADMIN_PASSWORD = 'custom-dev-admin-password'
+    authServiceMock.verifyPassword.mockImplementation(async (user: { email: string }, password?: string) => {
+      if (user.email === 'admin@acme.com') return password === 'custom-dev-admin-password'
+      return user.email === 'superadmin@acme.com' && password === 'secret'
+    })
+    const { GET } = await loadRoute()
+    const body = await (await GET()).json()
+    expect(body.accounts).toEqual([
+      { role: 'superadmin', email: 'superadmin@acme.com', password: 'secret' },
+      { role: 'admin', email: 'admin@acme.com', password: 'custom-dev-admin-password' },
+    ])
   })
 
   it('returns an empty list in production without touching the database', async () => {
