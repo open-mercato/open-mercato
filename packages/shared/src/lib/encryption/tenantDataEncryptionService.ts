@@ -1,3 +1,4 @@
+import { notifyDekInvalidated } from './dekInvalidation'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -148,9 +149,29 @@ const toSnakeCase = (value: string): string =>
 const toCamelCase = (value: string): string =>
   value.replace(/_([a-z])/g, (_, c) => c.toUpperCase())
 
+const FIELD_CANDIDATES_CACHE_CAP = 4096
+const alternateFieldCandidatesCache = new Map<string, readonly string[]>()
+
+function getAlternateFieldCandidates(key: string): readonly string[] {
+  const cached = alternateFieldCandidatesCache.get(key)
+  if (cached !== undefined) return cached
+  const snake = toSnakeCase(key)
+  const camel = toCamelCase(key)
+  const alternates: string[] = []
+  if (snake !== key) alternates.push(snake)
+  if (camel !== key && camel !== snake) alternates.push(camel)
+  if (alternateFieldCandidatesCache.size >= FIELD_CANDIDATES_CACHE_CAP) {
+    alternateFieldCandidatesCache.clear()
+  }
+  alternateFieldCandidatesCache.set(key, alternates)
+  return alternates
+}
+
 function findKey(obj: Record<string, unknown>, key: string): string | null {
-  const candidates = [key, toSnakeCase(key), toCamelCase(key)]
-  for (const candidate of candidates) {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) return key
+  const alternates = getAlternateFieldCandidates(key)
+  for (let i = 0; i < alternates.length; i += 1) {
+    const candidate = alternates[i]
     if (Object.prototype.hasOwnProperty.call(obj, candidate)) return candidate
   }
   return null
@@ -1315,6 +1336,7 @@ export class TenantDataEncryptionService {
     this.inflightStrictWriteDeks.delete(`lookup:${tenantId}`)
     this.inflightStrictWriteDeks.delete(`create:${tenantId}`)
     this.kms.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 
   /**
@@ -1696,10 +1718,16 @@ export class TenantDataEncryptionService {
       if (fields.some((rule) => isSealedField(payload, rule.field))) this.assertSealedReadAllowed(keyId)
       return payload
     }
-    debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    if (isEncryptionDebugEnabled()) {
+      debug('🔓 decrypt_entity', { entityId, tenantId, organizationId, fields: fields.length })
+    }
     const decrypted = this.decryptFields(payload, fields, [dek])
     const unopened = fields.filter((rule) => isUnopenedEnvelope(decrypted, payload, rule.field))
-    if (!unopened.length || !keyId) return finish(decrypted)
+    if (!unopened.length) {
+      if (status) status.readKeyAvailable = status.readKeyAvailable !== false
+      return decrypted
+    }
+    if (!keyId) return finish(decrypted)
     let otherDeks: TenantDek[]
     try {
       otherDeks = await this.getOtherReadDeks(keyId, dek)
