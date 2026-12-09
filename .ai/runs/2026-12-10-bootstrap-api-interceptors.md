@@ -29,13 +29,14 @@ Use the existing generated API interceptor registry in the shared Node bootstrap
 The Node bootstrap loads server-side module interceptor imports. Verify the generated app registry can load in Node and that registry errors prevent startup with a partial policy set. Older generated fixtures may omit the registry.
 
 ## Progress
+PR: #12088
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Registry loading and filter handling
 
-- [ ] 1.1 Load and register generated API interceptors in Node bootstrap.
-- [ ] 1.2 Preserve complete conditions in bounded legacy filter parsing.
+- [x] 1.1 Load and register generated API interceptors in Node bootstrap. — 87a00895ef
+- [x] 1.2 Preserve complete conditions in bounded legacy filter parsing. — f5fee19013
 
 ### Phase 2: Verification and review
 
