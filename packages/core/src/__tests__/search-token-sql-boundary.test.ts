@@ -12,11 +12,12 @@ const PHYSICAL_TABLES = [
   'search_token_backfill_state',
 ]
 
-// Matches actual Kysely/SQL operational table queries (selectFrom/deleteFrom/insertInto/updateTable/from/join/into/table),
-// excluding plain comments, diagnostics, CLI copy, and TypeScript interface/type declarations.
+// Matches actual Kysely/SQL operational table queries (selectFrom/deleteFrom/insertInto/updateTable/sql.table/from/join/into/table),
+// including optional schema qualifiers (e.g. public.search_tokens), excluding plain comments, diagnostics, CLI copy, and TS types.
+const SCHEMA_PREFIX = '(?:"?\\w+"?\\.)?'
 const SQL_TABLE_REFERENCE_PATTERN = new RegExp(
-  `(?:selectFrom|deleteFrom|insertInto|updateTable)\\s*\\(\\s*['"\`](?:${PHYSICAL_TABLES.join('|')})(?:\\s+as\\s+\\w+)?['"\`]`
-  + `|\\b(?:from|join|into|update|truncate\\s+table|lock\\s+table|alter\\s+table|drop\\s+table)\\s+(?:if\\s+exists\\s+)?(?:"?)(?:${PHYSICAL_TABLES.join('|')})(?:"?)(?:\\b|$)`,
+  `(?:selectFrom|deleteFrom|insertInto|updateTable|sql\\.table)\\s*\\(\\s*['"\`]${SCHEMA_PREFIX}(?:${PHYSICAL_TABLES.join('|')})(?:\\s+as\\s+\\w+)?['"\`]`
+  + `|\\b(?:from|join|into|update|truncate\\s+table|lock\\s+table|alter\\s+table|drop\\s+table)\\s+(?:if\\s+exists\\s+)?${SCHEMA_PREFIX}(?:"?)(?:${PHYSICAL_TABLES.join('|')})(?:"?)(?:\\b|$)`,
   'gi',
 )
 
@@ -83,6 +84,20 @@ describe('Search-token provider SQL and client-bundle boundaries', () => {
     expect(violations).toEqual([])
   })
 
+  it('detects schema-qualified table references and sql.table(...) calls in the SQL boundary pattern', () => {
+    const samples = [
+      'select * from public.search_tokens',
+      'select * from "public"."search_tokens_v2"',
+      "db.selectFrom('public.search_tokens')",
+      "sql.table('search_tokens')",
+      'sql.table("public.search_token_fields")',
+    ]
+    for (const sample of samples) {
+      SQL_TABLE_REFERENCE_PATTERN.lastIndex = 0
+      expect(SQL_TABLE_REFERENCE_PATTERN.test(sample)).toBe(true)
+    }
+  })
+
   it('keeps @open-mercato/shared/lib/search/config strictly browser-safe and shared/src/index.ts empty', () => {
     const configSource = fs.readFileSync(
       path.join(REPO_ROOT, 'packages/shared/src/lib/search/config.ts'),
@@ -118,7 +133,7 @@ describe('Search-token provider SQL and client-bundle boundaries', () => {
       const source = stripLineAndBlockComments(fs.readFileSync(file, 'utf8'))
       expect(source).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]@open-mercato\//)
       expect(source).not.toMatch(/\bprocess\.env\b/)
-      expect(source).not.toMatch(/(?:from|import|require)\s*\(?\s*['"]node:crypto['"]/)
+      expect(source).not.toMatch(/(?:from|import|require)\s*\(?\s*['"](?:node:)?crypto['"]/)
     }
   })
 })
