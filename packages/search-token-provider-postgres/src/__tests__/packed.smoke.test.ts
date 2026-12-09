@@ -1,11 +1,49 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 const PACKAGE_DIR = path.resolve(__dirname, '../..')
 const REPO_ROOT = path.resolve(PACKAGE_DIR, '../..')
 const PACKED_WORKSPACES = ['kms-driver-vault', 'search-token-provider-postgres', 'shared'] as const
+
+function latestMtimeMs(targetPath: string, options: { excludeTests?: boolean } = {}): { mtimeMs: number; file: string | null } {
+  if (!existsSync(targetPath)) return { mtimeMs: 0, file: null }
+  const stat = statSync(targetPath)
+  if (!stat.isDirectory()) return { mtimeMs: stat.mtimeMs, file: targetPath }
+
+  let newestMtime = 0
+  let newestFile: string | null = null
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (options.excludeTests && (entry.name === '__tests__' || entry.name === '__integration__')) continue
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(fullPath)
+      } else if (entry.isFile()) {
+        if (options.excludeTests && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) continue
+        const entryMtime = statSync(fullPath).mtimeMs
+        if (entryMtime > newestMtime) {
+          newestMtime = entryMtime
+          newestFile = fullPath
+        }
+      }
+    }
+  }
+  walk(targetPath)
+  return { mtimeMs: newestMtime, file: newestFile }
+}
+
+function findStaleSourceFile(workspaceDir: string): string | null {
+  const distDir = path.join(workspaceDir, 'dist')
+  const newestDist = latestMtimeMs(distDir)
+  if (newestDist.mtimeMs === 0) return null
+
+  const newestSrc = latestMtimeMs(path.join(workspaceDir, 'src'), { excludeTests: true })
+  const pkgStat = latestMtimeMs(path.join(workspaceDir, 'package.json'))
+  const candidate = pkgStat.mtimeMs > newestSrc.mtimeMs ? pkgStat : newestSrc
+  return candidate.mtimeMs > newestDist.mtimeMs ? candidate.file : null
+}
 
 const SMOKE_SCRIPT = `
 import assert from 'node:assert/strict'
@@ -189,8 +227,21 @@ describe('packed @open-mercato/search-token-provider-postgres shared-only smoke'
 
     for (const workspace of PACKED_WORKSPACES) {
       const workspaceDir = path.join(REPO_ROOT, 'packages', workspace)
-      if (!existsSync(path.join(workspaceDir, 'dist'))) {
+      const distDir = path.join(workspaceDir, 'dist')
+      if (!existsSync(distDir)) {
         execFileSync(process.execPath, ['build.mjs'], { cwd: workspaceDir, stdio: 'pipe', timeout: 120_000 })
+      } else if (!process.env.CI) {
+        const staleSource = findStaleSourceFile(workspaceDir)
+        if (staleSource) {
+          if (process.env.OM_PACKED_SMOKE_AUTOBUILD === '1') {
+            execFileSync(process.execPath, ['build.mjs'], { cwd: workspaceDir, stdio: 'pipe', timeout: 120_000 })
+          } else {
+            throw new Error(
+              `Stale dist/ in packages/${workspace} (${path.relative(REPO_ROOT, staleSource)} is newer than dist/). `
+              + 'Run "yarn build:packages" (or set OM_PACKED_SMOKE_AUTOBUILD=1) before running packed.smoke.test.ts.',
+            )
+          }
+        }
       }
       const tarball = path.join(packDir, `${workspace}.tgz`)
       execFileSync('yarn', ['pack', '--out', tarball], { cwd: workspaceDir, stdio: 'pipe', timeout: 120_000 })
@@ -219,5 +270,37 @@ describe('packed @open-mercato/search-token-provider-postgres shared-only smoke'
       matchedIds: ['33333333-3333-4333-8333-333333333333'],
       searchAbsent: true,
     })
+  })
+
+  it('detects stale dist/ when production src/ or package.json is newer while ignoring test-only edits', () => {
+    workDir = mkdtempSync(path.join(os.tmpdir(), 'om-search-token-stale-'))
+    mkdirSync(path.join(workDir, 'src', '__tests__'), { recursive: true })
+    mkdirSync(path.join(workDir, 'dist'), { recursive: true })
+
+    const srcFile = path.join(workDir, 'src', 'index.ts')
+    const testFile = path.join(workDir, 'src', '__tests__', 'index.test.ts')
+    const pkgFile = path.join(workDir, 'package.json')
+    const distFile = path.join(workDir, 'dist', 'index.js')
+
+    writeFileSync(srcFile, 'export const a = 1\n')
+    writeFileSync(testFile, 'export {}\n')
+    writeFileSync(pkgFile, '{"name":"fixture"}\n')
+    writeFileSync(distFile, 'export const a = 1\n')
+
+    const tOld = new Date(1_700_000_000_000)
+    const tDist = new Date(1_700_000_010_000)
+    const tNew = new Date(1_700_000_020_000)
+
+    utimesSync(srcFile, tOld, tOld)
+    utimesSync(pkgFile, tOld, tOld)
+    utimesSync(distFile, tDist, tDist)
+    utimesSync(testFile, tNew, tNew)
+
+    // Test-only edit newer than dist/ must not flag stale dist.
+    expect(findStaleSourceFile(workDir)).toBeNull()
+
+    // Production src edit newer than dist/ must flag stale dist.
+    utimesSync(srcFile, tNew, tNew)
+    expect(findStaleSourceFile(workDir)).toBe(srcFile)
   })
 })

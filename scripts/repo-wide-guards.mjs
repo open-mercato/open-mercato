@@ -462,7 +462,7 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   },
   {
     path: 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts',
-    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir rather than auditing repository sources; Turbo selects it whenever those workspaces change.',
+    reason: 'Packed shared-only smoke test — packs search-token-provider-postgres, kms-driver-vault, and shared tarballs into a temp dir (too slow for the ~10s static REPO_WIDE_GUARDS lane); explicitly triggered by CROSS_WORKSPACE_PACKED_TESTS in scripts/ci/run-related-unit-tests.mts whenever any of those three workspaces changes.',
   },
 ]
 
