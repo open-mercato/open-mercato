@@ -5,6 +5,8 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { seedPendingActionInDb, deletePendingActionInDb } from './helpers/aiAssistantFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type CommentList = { items: Array<{ id: string; body: string }> }
 type Confirmation = { ok?: boolean; pendingAction?: { status: string }; code?: string }
 

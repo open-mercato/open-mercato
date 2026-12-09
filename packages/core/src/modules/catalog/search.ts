@@ -2,20 +2,23 @@ import type { SearchBuildContext, SearchIndexSource, SearchModuleConfig, SearchR
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
-const CATALOG_PRODUCTS_URL = '/backend/catalog/products'
-const CATALOG_CATEGORIES_URL = '/backend/catalog/categories'
+import {
+  CATALOG_PRODUCTS_URL,
+  buildCategoryCitationLabel,
+  buildCategoryHref,
+  buildOfferHref,
+  buildProductCitationLabel,
+  buildProductHref,
+  buildServiceHref,
+  buildVariantCitationLabel,
+  buildVariantHref,
+  formatOfferTitle,
+  normalizeRecordText,
+} from './lib/recordLinks'
+
 const CATALOG_CONFIG_URL = '/backend/config/catalog'
 
-function normalizeText(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : null
-  }
-  if (value instanceof Date) return value.toISOString()
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
-  return null
-}
+const normalizeText = normalizeRecordText
 
 function pickText(...candidates: Array<unknown>): string | null {
   for (const candidate of candidates) {
@@ -88,21 +91,6 @@ function buildIndexSource(
   }
 }
 
-function buildProductUrl(productId: string | null): string | null {
-  if (!productId) return null
-  return `${CATALOG_PRODUCTS_URL}/${encodeURIComponent(productId)}`
-}
-
-function buildVariantUrl(productId: string | null, variantId: string | null): string | null {
-  if (!productId || !variantId) return null
-  return `${CATALOG_PRODUCTS_URL}/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`
-}
-
-function buildCategoryUrl(categoryId: string | null): string | null {
-  if (!categoryId) return null
-  return `${CATALOG_CATEGORIES_URL}/${encodeURIComponent(categoryId)}/edit`
-}
-
 function resolveProductId(record: Record<string, unknown>): string | null {
   // Check direct FK fields first
   const directId = readRecordText(record, 'product_id', 'productId')
@@ -124,9 +112,7 @@ function buildProductPresenter(
 ): SearchResultPresenter {
   const label = translate('catalog.search.badge.product', 'Product')
   const title = pickText(
-    readRecordText(record, 'title'),
-    readRecordText(record, 'sku'),
-    readRecordText(record, 'handle'),
+    buildProductCitationLabel(record),
     readRecordText(record, 'id'),
   ) ?? label
   const isActive = record.is_active ?? record.isActive
@@ -144,6 +130,27 @@ function buildProductPresenter(
   return { title, subtitle, icon: 'package', badge: label }
 }
 
+function buildServicePresenter(
+  translate: TranslateFn,
+  record: Record<string, unknown>,
+): SearchResultPresenter {
+  const label = translate('catalog.search.badge.service', 'Service')
+  const title = pickText(
+    readRecordText(record, 'title'),
+    readRecordText(record, 'id'),
+  ) ?? label
+  const isActive = record.is_active ?? record.isActive
+  const statusText = isActive === false ? translate('catalog.search.status.inactive', 'Inactive') : null
+  const priceAmount = readRecordText(record, 'default_price_amount', 'defaultPriceAmount')
+  const priceCurrency = readRecordText(record, 'default_price_currency_code', 'defaultPriceCurrencyCode')
+  const subtitle = formatSubtitle(
+    readRecordText(record, 'scope'),
+    priceAmount && priceCurrency ? `${priceAmount} ${priceCurrency}` : null,
+    statusText,
+  ) ?? snippet(readRecordText(record, 'description'))
+  return { title, subtitle, icon: 'briefcase-business', badge: label }
+}
+
 function buildVariantPresenter(
   translate: TranslateFn,
   record: Record<string, unknown>,
@@ -152,8 +159,7 @@ function buildVariantPresenter(
   const isDefault = record.is_default ?? record.isDefault
   const defaultLabel = isDefault ? translate('catalog.search.variant.default', 'Default') : null
   const title = pickText(
-    readRecordText(record, 'name'),
-    readRecordText(record, 'sku'),
+    buildVariantCitationLabel(record),
     defaultLabel,
     readRecordText(record, 'id'),
   ) ?? label
@@ -174,8 +180,7 @@ function buildCategoryPresenter(
 ): SearchResultPresenter {
   const label = translate('catalog.search.badge.category', 'Category')
   const title = pickText(
-    readRecordText(record, 'name'),
-    readRecordText(record, 'slug'),
+    buildCategoryCitationLabel(record),
     readRecordText(record, 'id'),
   ) ?? label
   const isActive = record.is_active ?? record.isActive
@@ -199,7 +204,7 @@ function buildOfferPresenter(
     readRecordText(record, 'title'),
     readRecordText(record, 'id'),
   ) ?? label
-  const titleWithChannel = channelLabel ? `${title} · ${channelLabel}` : title
+  const titleWithChannel = formatOfferTitle(title, channelLabel)
   const isActive = record.is_active ?? record.isActive
   const statusText = isActive === false ? translate('catalog.search.status.inactive', 'Inactive') : null
   const subtitle = formatSubtitle(statusText) ?? snippet(readRecordText(record, 'description'))
@@ -322,7 +327,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildProductPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildProductUrl(readRecordText(ctx.record, 'id')),
+      resolveUrl: async (ctx) => buildProductHref(readRecordText(ctx.record, 'id')),
       fieldPolicy: {
         searchable: [
           'title',
@@ -336,6 +341,32 @@ export const searchConfig: SearchModuleConfig = {
           'unit_price_reference_unit',
         ],
         excluded: ['metadata', 'dimensions', 'tax_rate_id'],
+      },
+    },
+    {
+      entityId: 'catalog:catalog_service',
+      aclFeatures: ['catalog.services.view'],
+      enabled: true,
+      priority: 9,
+      buildSource: async (ctx) => {
+        const { t: translate } = await resolveTranslations()
+        const record = ctx.record
+        const lines: string[] = []
+        appendLine(lines, 'Title', record.title)
+        appendLine(lines, 'Description', record.description)
+        appendLine(lines, 'Scope', record.scope)
+        appendLine(lines, 'Default price', record.default_price_amount ?? record.defaultPriceAmount)
+        appendLine(lines, 'Default currency', record.default_price_currency_code ?? record.defaultPriceCurrencyCode)
+        return buildIndexSource(ctx, buildServicePresenter(translate, record), lines)
+      },
+      formatResult: async (ctx) => {
+        const { t: translate } = await resolveTranslations()
+        return buildServicePresenter(translate, ctx.record)
+      },
+      resolveUrl: async (ctx) => buildServiceHref(readRecordText(ctx.record, 'id')),
+      fieldPolicy: {
+        searchable: ['title', 'description', 'scope', 'default_price_currency_code'],
+        excluded: ['metadata'],
       },
     },
     {
@@ -360,7 +391,7 @@ export const searchConfig: SearchModuleConfig = {
       resolveUrl: async (ctx) => {
         const productId = resolveProductId(ctx.record)
         const variantId = readRecordText(ctx.record, 'id')
-        return buildVariantUrl(productId, variantId)
+        return buildVariantHref(productId, variantId)
       },
       fieldPolicy: {
         searchable: ['name', 'sku', 'barcode'],
@@ -386,7 +417,7 @@ export const searchConfig: SearchModuleConfig = {
         const { t: translate } = await resolveTranslations()
         return buildCategoryPresenter(translate, ctx.record)
       },
-      resolveUrl: async (ctx) => buildCategoryUrl(readRecordText(ctx.record, 'id')),
+      resolveUrl: async (ctx) => buildCategoryHref(readRecordText(ctx.record, 'id')),
       fieldPolicy: {
         searchable: ['name', 'slug', 'description', 'tree_path'],
         excluded: ['metadata', 'ancestor_ids', 'child_ids', 'descendant_ids'],
@@ -412,7 +443,7 @@ export const searchConfig: SearchModuleConfig = {
       },
       resolveUrl: async (ctx) => {
         const productId = resolveProductId(ctx.record)
-        return buildProductUrl(productId)
+        return buildOfferHref(productId)
       },
       fieldPolicy: {
         searchable: ['title', 'description'],
@@ -487,7 +518,7 @@ export const searchConfig: SearchModuleConfig = {
       },
       resolveUrl: async (ctx) => {
         const productId = resolveProductId(ctx.record)
-        return buildProductUrl(productId)
+        return buildOfferHref(productId)
       },
       fieldPolicy: {
         searchable: ['unit_code'],

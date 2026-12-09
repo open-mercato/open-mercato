@@ -152,6 +152,7 @@ export const evalSetFileCaseMocksSchema = z
 export const evalSetFileCaseSchema = z
   .object({
     key: z.string().min(1).max(200),
+    updatedAt: z.string().datetime().optional(),
     name: z.string().max(500).nullable().optional(),
     input: jsonSchema,
     expected: jsonSchema.nullable().optional(),

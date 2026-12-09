@@ -22,6 +22,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -38,6 +39,7 @@ import { WORK_INBOX_PRIORITIES } from '../../lib/work-inbox/provider'
 import type { WorkInboxWireRow } from '../../lib/work-inbox/provider'
 import { buildWorkInboxListQueryParams } from '../../lib/work-inbox/query'
 import { buildWorkInboxItemHref } from '../../lib/work-inbox/navigation'
+import { isHostCompletedTask } from '../../lib/task-completion'
 import { resolveWorkInboxEmptyState } from '../../lib/work-inbox/empty-state'
 import {
   WORK_INBOX_OVERDUE_TONE,
@@ -179,7 +181,7 @@ export default function WorkInboxPage() {
     }
     flash(t('workflows.tasks.messages.claimed'), 'success')
     invalidate()
-    router.push(buildWorkInboxItemHref(claimed.id))
+    router.push(claimed.detailHref ?? buildWorkInboxItemHref(claimed.id))
   }, [invalidate, router, t])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
@@ -289,9 +291,26 @@ export default function WorkInboxPage() {
             ) : null}
             {row.original.entityBindings.length > 0 ? (
               <div className="text-xs text-muted-foreground">
-                {row.original.entityBindings
-                  .map((binding) => binding.label || `${binding.entityType} ${binding.entityId}`)
-                  .join(', ')}
+                {row.original.entityBindings.map((binding, index) => {
+                  const text = binding.label || `${binding.entityType} ${binding.entityId}`
+                  return (
+                    <React.Fragment key={`${binding.entityType}:${binding.entityId}:${index}`}>
+                      {index > 0 ? ', ' : null}
+                      {binding.href ? (
+                        <Link
+                          href={binding.href}
+                          className="text-primary hover:underline"
+                          data-testid="work-inbox-entity-link"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {text}
+                        </Link>
+                      ) : (
+                        text
+                      )}
+                    </React.Fragment>
+                  )
+                })}
               </div>
             ) : null}
             {row.original.overdue ? (
@@ -431,7 +450,13 @@ export default function WorkInboxPage() {
             })
           }
 
-          if (item.detailHref && (item.status === 'PENDING' || item.status === 'IN_PROGRESS')) {
+          // A host-owned task (issue #7179) is finished in its host's flow, which
+          // `view` already links to; offering "Complete" would promise core's form.
+          if (
+            item.detailHref &&
+            (item.status === 'PENDING' || item.status === 'IN_PROGRESS') &&
+            !isHostCompletedTask(item.completion)
+          ) {
             items.push({
               id: 'complete',
               label: t('workflows.tasks.actions.complete'),
@@ -439,7 +464,11 @@ export default function WorkInboxPage() {
             })
           }
 
-          return <RowActions items={items} />
+          return (
+            <div data-testid="work-inbox-task-actions">
+              <RowActions items={items} />
+            </div>
+          )
         },
       },
     ],
