@@ -40,6 +40,7 @@ export type ReindexJobOptions = {
   force?: boolean
   batchSize?: number
   emitVectorizeEvents?: boolean
+  skipVectorOrphanPrune?: boolean
   eventBus?: {
     emitEvent(event: string, payload: any, options?: any): Promise<void>
   }
@@ -788,7 +789,7 @@ export async function reindexEntity(
       }
     }
 
-    if (force && vectorService && (!usingPartitions || partitionIndex === null)) {
+    if (force && options.skipVectorOrphanPrune !== true && vectorService && (!usingPartitions || partitionIndex === null)) {
       try {
         await vectorService.removeOrphans({
           entityId: entityType,

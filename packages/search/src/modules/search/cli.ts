@@ -671,6 +671,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
               batchSize,
               eventBus: isVectorEnabled ? (baseEventBus ?? undefined) : undefined,
               emitVectorizeEvents: isVectorEnabled,
+              skipVectorOrphanPrune: !isVectorEnabled,
               partitionCount,
               partitionIndex: part,
               resetCoverage: shouldResetCoverage(part),
@@ -737,6 +738,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
         },
       ).catch((logError) => {
         logger.warn('Failed to record search reindex completion log', { entityType, err: logError })
+        getTelemetryRuntime()?.reportError(logError, { module: 'search', code: 'search.reindex_completion_log_failed' })
       })
       return totalProcessed
     }
@@ -781,6 +783,7 @@ async function reindexCommand(rest: string[]): Promise<void> {
           },
         ).catch((logError) => {
           logger.warn('Failed to record search reindex skip log', { entityType: id, err: logError })
+          getTelemetryRuntime()?.reportError(logError, { module: 'search', code: 'search.reindex_skip_log_failed' })
         })
         continue
       }

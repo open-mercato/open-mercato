@@ -109,6 +109,7 @@ describe('search reindex CLI (#11826)', () => {
 
     const entityCall = calls.find((opts) => opts.entityType === 'customers:customer_entity')
     expect(entityCall?.emitVectorizeEvents).toBe(false)
+    expect(entityCall?.skipVectorOrphanPrune).toBe(true)
     expect(entityCall?.eventBus).toBeUndefined()
 
     const channelCall = calls.find((opts) => opts.entityType === 'sales:sales_channel')
@@ -117,6 +118,7 @@ describe('search reindex CLI (#11826)', () => {
 
     const profileCall = calls.find((opts) => opts.entityType === 'customers:customer_person_profile')
     expect(profileCall?.emitVectorizeEvents).toBe(true)
+    expect(profileCall?.skipVectorOrphanPrune).toBe(false)
     expect(profileCall?.eventBus).toBe(eventBus)
 
     expect(purgeEntity).toHaveBeenCalledTimes(1)
