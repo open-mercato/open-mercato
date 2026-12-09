@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import type { RealmPlugin, Translation } from '@mdxeditor/editor'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import type { ComponentOverride } from '@open-mercato/shared/modules/widgets/component-registry'
+import polishDictionary from '../../../../../../apps/mercato/src/i18n/pl.json'
 import { ComponentOverrideProvider } from '../../injection/ComponentOverrideProvider'
 import MarkdownField, { MARKDOWN_FIELD_COMPONENT_HANDLE, type MarkdownFieldProps } from '../MarkdownField'
 import MdxEditorImpl from '../MdxEditorImpl'
@@ -39,7 +40,7 @@ jest.mock('@mdxeditor/editor', () => {
       const initialTranslation = ReactModule.useRef(props.translation)
       ReactModule.useImperativeHandle(ref, () => ({ setMarkdown: mockSetMarkdown }))
       ReactModule.useEffect(() => {
-        mockMount()
+        mockMount(initialTranslation.current?.('toolbar.bold', 'Bold'))
         mockToolbarTranslation = initialTranslation.current
         return () => { mockUnmount() }
       }, [])
@@ -50,7 +51,7 @@ jest.mock('@mdxeditor/editor', () => {
           },
         } as unknown as EditorRealm
         for (const plugin of props.plugins) plugin.update?.(realm)
-      }, [props.plugins])
+      })
       return ReactModule.createElement('textarea', {
         'aria-label': 'Markdown', defaultValue: props.markdown,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => props.onChange(event.target.value),
@@ -64,6 +65,11 @@ const liveEditor: ComponentOverride<MarkdownFieldProps> = {
   wrapper: () => MdxEditorImpl,
 }
 
+const dictionaries = {
+  en: {},
+  pl: { ...polishDictionary, 'custom.languages.script': 'Skrypt' },
+}
+
 function options() {
   return mockPlugins.find((plugin) => plugin.name === 'codeMirrorPlugin')?.params?.codeBlockLanguages
 }
@@ -74,12 +80,7 @@ function EditorHost({ overrides, locale = 'en' }: {
 }) {
   const [value, setValue] = React.useState('```js\noriginal\n```')
   return (
-    <I18nProvider locale={locale} dict={locale === 'pl' ? {
-      'custom.languages.script': 'Skrypt',
-      'ui.forms.markdown.toolbar.bold': 'Pogrubienie',
-      'ui.forms.markdown.toolbar.undo': 'Cofnij {{shortcut}}',
-      'ui.forms.markdown.toolbar.blockTypes.heading': 'Nagłówek {{level}}',
-    } : {}}>
+    <I18nProvider locale={locale} dict={dictionaries[locale]}>
       <ComponentOverrideProvider overrides={[liveEditor, ...overrides] as ComponentOverride[]}>
         <MarkdownField value={value} onChange={setValue} codeBlockLanguages={{ php: 'PHP' }} />
       </ComponentOverrideProvider>
@@ -127,14 +128,20 @@ it('updates late overrides and translated labels without remounting or resetting
   expect(mockSetMarkdown).not.toHaveBeenCalled()
 })
 
-it('localizes toolbar labels and follows the app locale without remounting', () => {
+it('localizes toolbar and editor labels and follows the app locale without remounting', () => {
   const view = render(<EditorHost overrides={[]} locale="pl" />)
   const input = screen.getByRole('textbox', { name: 'Markdown' })
   fireEvent.change(input, { target: { value: 'unsaved work' } })
 
+  expect(mockMount).toHaveBeenCalledWith('Pogrubienie')
   expect(mockToolbarTranslation?.('toolbar.bold', 'Bold')).toBe('Pogrubienie')
   expect(mockToolbarTranslation?.('toolbar.blockTypes.heading', 'Heading {{level}}', { level: 2 })).toBe('Nagłówek 2')
   expect(mockToolbarTranslation?.('toolbar.undo', 'Undo {{shortcut}}', { shortcut: 'Ctrl+Z' })).toBe('Cofnij Ctrl+Z')
+  expect(mockToolbarTranslation?.('dialogControls.save', 'Save')).toBe('Zapisz')
+  expect(mockToolbarTranslation?.('table.deleteTable', 'Delete table')).toBe('Usuń tabelę')
+  expect(mockToolbarTranslation?.('codeblock.delete', 'Delete code block')).toBe('Usuń blok kodu')
+  expect(mockToolbarTranslation?.('linkPreview.open', 'Open {{url}} in new window', { url: 'https://example.com' }))
+    .toBe('Otwórz https://example.com w nowym oknie')
 
   view.rerender(<EditorHost overrides={[]} locale="en" />)
   expect(mockToolbarTranslation?.('toolbar.bold', 'Bold')).toBe('Bold')
