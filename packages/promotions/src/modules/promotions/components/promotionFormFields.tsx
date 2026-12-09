@@ -10,6 +10,7 @@ import { z } from 'zod'
 import type { CrudField, CrudFieldOption, CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { useT } from '@open-mercato/shared/lib/i18n/context'
+import { PromotionDecimalInput } from './PromotionDecimalInput'
 
 export type PromotionFormValues = {
   name: string
@@ -88,6 +89,10 @@ export function createPromotionFormSchema(t: Translate): z.ZodType<PromotionForm
 }
 
 export function createPromotionFormFields(t: Translate): CrudField[] {
+  const maxBudgetDescription = t(
+    'promotions.form.fields.maxBudget.description',
+    'Optional spend cap for this promotion. Setting it requires a budget currency.',
+  )
   return [
     { id: 'name', label: t('promotions.form.fields.name', 'Name'), type: 'text', required: true },
     { id: 'description', label: t('promotions.form.fields.description', 'Description'), type: 'textarea', rows: 3 },
@@ -122,11 +127,20 @@ export function createPromotionFormFields(t: Translate): CrudField[] {
     {
       id: 'maxBudget',
       label: t('promotions.form.fields.maxBudget', 'Max budget'),
-      description: t(
-        'promotions.form.fields.maxBudget.description',
-        'Optional spend cap for this promotion. Setting it requires a budget currency.',
+      description: maxBudgetDescription,
+      type: 'custom',
+      component: ({ id, labelId, value, error, autoFocus, disabled, setValue }) => (
+        <PromotionDecimalInput
+          id={id}
+          aria-labelledby={labelId}
+          aria-description={[error, maxBudgetDescription].filter(Boolean).join(' ')}
+          aria-invalid={Boolean(error) || undefined}
+          value={value}
+          onChange={setValue}
+          autoFocus={autoFocus}
+          disabled={disabled}
+        />
       ),
-      type: 'text',
       layout: 'half',
     },
     {

@@ -12,6 +12,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { comparisonOperatorValues } from '../data/validators'
 import { discountTypeOptions, type ComparisonOperator, type DiscountTypeId } from './ruleTreeTypes'
 import type { FieldSpec } from './ruleFieldSpecs'
+import { PromotionDecimalInput } from './PromotionDecimalInput'
 
 const OPERATOR_LABEL_KEYS: Record<ComparisonOperator, string> = {
   eq: 'promotions.operators.eq',
@@ -119,13 +120,16 @@ export function RuleFieldInput({ spec, value, onChange, disabled }: RuleFieldInp
   return (
     <label className="flex flex-col gap-1 text-xs">
       <span className="text-muted-foreground">{label}</span>
-      <Input
-        type={spec.kind === 'number' ? 'number' : spec.kind === 'date' ? 'date' : 'text'}
-        inputMode={spec.kind === 'decimal' ? 'decimal' : undefined}
-        value={stringValue}
-        onChange={(event) => handleTextChange(event.target.value)}
-        disabled={disabled}
-      />
+      {spec.kind === 'decimal' ? (
+        <PromotionDecimalInput value={stringValue} onChange={handleTextChange} disabled={disabled} />
+      ) : (
+        <Input
+          type={spec.kind === 'number' ? 'number' : spec.kind === 'date' ? 'date' : 'text'}
+          value={stringValue}
+          onChange={(event) => handleTextChange(event.target.value)}
+          disabled={disabled}
+        />
+      )}
       {spec.hintKey ? <span className="text-muted-foreground">{t(spec.hintKey, spec.hintFallback ?? '')}</span> : null}
     </label>
   )

@@ -119,7 +119,7 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       promotionId = expectId(promotionId, 'the create response identifies the promotion');
       await page.waitForURL(`**/backend/promotions/${promotionId}`);
       await page.reload();
-      await expect(budget).toHaveValue('1500.50');
+      await expect(budget).toHaveValue('1500,50');
       await expect(currency).toContainText('USD');
       await expectOctoberDates(page);
 
@@ -138,8 +138,8 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       ]);
       expect(savedTree.ok(), 'the rule tree accepts a comma benefit').toBeTruthy();
       await page.reload();
-      await expect(value).toHaveValue('10.5');
-      await expect(budget).toHaveValue('1500.50');
+      await expect(value).toHaveValue('10,5');
+      await expect(budget).toHaveValue('1500,50');
       await expectOctoberDates(page);
       expect(await getPromotionDetail(request, token, promotionId)).toMatchObject({
         ...windowDates,
@@ -161,8 +161,8 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       ]);
       expect(rejected.status()).toBe(400);
       await page.reload();
-      await expect(budget).toHaveValue('1500.50');
-      await expect(value).toHaveValue('10.5');
+      await expect(budget).toHaveValue('1500,50');
+      await expect(value).toHaveValue('10,5');
       await expectOctoberDates(page);
     } finally {
       try {

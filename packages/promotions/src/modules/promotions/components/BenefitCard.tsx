@@ -25,6 +25,7 @@ import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
 import { RuleFieldInput } from './RuleFieldInput'
+import { PromotionDecimalInput } from './PromotionDecimalInput'
 import { BENEFIT_FIELD_SPECS } from './ruleFieldSpecs'
 import {
   applyAppliesToChange,
@@ -206,14 +207,12 @@ function TiersEditor({
         <div key={index} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-muted-foreground">{t('promotions.fields.tierThreshold', 'Threshold (net)')}</span>
-            <Input
-              type="text"
-              inputMode="decimal"
+            <PromotionDecimalInput
               value={tier.threshold}
               disabled={disabled}
-              onChange={(event) => {
+              onChange={(threshold) => {
                 const next = [...tiers]
-                next[index] = { ...tier, threshold: event.target.value }
+                next[index] = { ...tier, threshold }
                 onChange(next)
               }}
             />
@@ -243,14 +242,12 @@ function TiersEditor({
           </label>
           <label className="flex flex-col gap-1 text-xs">
             <span className="text-muted-foreground">{t('promotions.fields.tierValue', 'Value')}</span>
-            <Input
-              type="text"
-              inputMode="decimal"
+            <PromotionDecimalInput
               value={tier.value}
               disabled={disabled}
-              onChange={(event) => {
+              onChange={(value) => {
                 const next = [...tiers]
-                next[index] = { ...tier, value: event.target.value }
+                next[index] = { ...tier, value }
                 onChange(next)
               }}
             />

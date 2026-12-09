@@ -20,7 +20,7 @@ import { DndContext } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { BenefitCard } from '../BenefitCard'
-import { createEmptyBenefit, BENEFIT_TYPE_OPTIONS, type BenefitTypeId } from '../ruleTreeTypes'
+import { createEmptyBenefit, BENEFIT_TYPE_OPTIONS, type BenefitTypeId, type LocalBenefitNode } from '../ruleTreeTypes'
 
 const SERVED_LOCALES = ['en', 'pl', 'es']
 
@@ -33,11 +33,15 @@ beforeAll(() => {
 function Harness({
   onTypeChange,
   onLabelsChange,
+  initialBenefit,
+  onConfigChange,
 }: {
   onTypeChange?: (next: BenefitTypeId) => void
   onLabelsChange?: (next: Record<string, string>) => void
+  initialBenefit?: LocalBenefitNode
+  onConfigChange?: (next: Record<string, unknown>) => void
 }) {
-  const [benefit, setBenefit] = React.useState(() => createEmptyBenefit(0))
+  const [benefit, setBenefit] = React.useState(() => initialBenefit ?? createEmptyBenefit(0))
   return (
     <DndContext>
       <SortableContext items={[benefit.clientId]} strategy={verticalListSortingStrategy}>
@@ -48,7 +52,10 @@ function Harness({
             setBenefit((current) => ({ ...current, benefitType: next }))
           }}
           onAppliesToChange={() => {}}
-          onConfigChange={() => {}}
+          onConfigChange={(next) => {
+            onConfigChange?.(next)
+            setBenefit((current) => ({ ...current, config: next }))
+          }}
           onLabelsChange={(next) => {
             onLabelsChange?.(next)
             setBenefit((current) => ({ ...current, labels: next }))
@@ -125,6 +132,63 @@ describe('BenefitCard labels editor locale picker', () => {
 })
 
 describe('BenefitCard tiered discount', () => {
+  it('redisplays persisted tier amounts in Polish without mutating the saved configuration', () => {
+    const benefit = createEmptyBenefit(0, 'tiered_discount')
+    benefit.config = {
+      ...benefit.config,
+      tiers: [{ threshold: '1500.50', discountType: 'fixed', value: '10.50' }],
+    }
+    const onConfigChange = jest.fn()
+    renderWithProviders(<Harness initialBenefit={benefit} onConfigChange={onConfigChange} />, { locale: 'pl' })
+
+    expect(screen.getByRole('textbox', { name: 'Threshold (net)' })).toHaveValue('1500,50')
+    expect(screen.getByRole('textbox', { name: 'Value' })).toHaveValue('10,50')
+    expect(onConfigChange).not.toHaveBeenCalled()
+  })
+
+  it('preserves the other tier field and keeps empty or invalid drafts for validation', () => {
+    const benefit = createEmptyBenefit(0, 'tiered_discount')
+    benefit.config = {
+      ...benefit.config,
+      tiers: [{ threshold: '1500.50', discountType: 'fixed', value: '10.50' }],
+    }
+    const onConfigChange = jest.fn()
+    renderWithProviders(<Harness initialBenefit={benefit} onConfigChange={onConfigChange} />, { locale: 'pl' })
+    const threshold = screen.getByRole('textbox', { name: 'Threshold (net)' })
+    const value = screen.getByRole('textbox', { name: 'Value' })
+
+    fireEvent.focus(threshold)
+    fireEvent.change(threshold, { target: { value: '1600,25' } })
+    fireEvent.blur(threshold)
+    expect(onConfigChange).toHaveBeenLastCalledWith({
+      ...benefit.config,
+      tiers: [{ threshold: '1600,25', discountType: 'fixed', value: '10.50' }],
+    })
+    expect(value).toHaveValue('10,50')
+
+    fireEvent.focus(value)
+    fireEvent.change(value, { target: { value: '' } })
+    fireEvent.blur(value)
+    expect(value).toHaveValue('')
+    expect(onConfigChange).toHaveBeenLastCalledWith({
+      ...benefit.config,
+      tiers: [{ threshold: '1600,25', discountType: 'fixed', value: '' }],
+    })
+
+    fireEvent.focus(threshold)
+    fireEvent.change(threshold, { target: { value: '1,500.50' } })
+    fireEvent.blur(threshold)
+    fireEvent.focus(value)
+    fireEvent.change(value, { target: { value: 'invalid' } })
+    fireEvent.blur(value)
+    expect(threshold).toHaveValue('1,500.50')
+    expect(value).toHaveValue('invalid')
+    expect(onConfigChange).toHaveBeenLastCalledWith({
+      ...benefit.config,
+      tiers: [{ threshold: '1,500.50', discountType: 'fixed', value: 'invalid' }],
+    })
+  })
+
   it('labels the tier threshold as net and explains the basis', () => {
     const benefit = createEmptyBenefit(0, 'tiered_discount')
     renderWithProviders(
