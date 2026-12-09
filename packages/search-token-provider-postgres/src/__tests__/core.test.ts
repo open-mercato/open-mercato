@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { sql } from 'kysely'
 import {
   POSTGRES_SEARCH_TOKEN_PROVIDER_ID,
   SearchTokenDictionaryOverflowError,
@@ -190,6 +191,7 @@ describe('@open-mercato/search-token-provider-postgres core', () => {
       blockedEntityTypes: [],
       globalEntityTypes: [],
       parentSourceArms: [],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
       limit: 10,
       offset: 0,
     })

@@ -8,8 +8,8 @@
 
 ## Scope
 
-- New MIT workspace package `@open-mercato/search-token-provider-postgres` with zero runtime back-edges to Mercato packages (`kysely` `0.29.5` in `dependencies`, host-injected `SearchTokenHostCallbacks`, `clearDist: true`, `watch.mjs`, `publishConfig`, `repository`).
-- Logical server contract + `globalThis[Symbol.for('@open-mercato/shared/search-token-provider')]` registry in `@open-mercato/shared/lib/search/tokenProvider` (exported in `packages/shared/package.json`, `kysely` `0.29.5` in `dependencies`, empty `packages/shared/src/index.ts`, browser-safe `lib/search/config.ts`).
+- New MIT workspace package `@open-mercato/search-token-provider-postgres` with zero runtime back-edges to Mercato packages (`kysely` `>=0.29.5 <1.0.0` as optional `peerDependencies`, host-injected `SearchTokenHostCallbacks`, `clearDist: true`, `watch.mjs`, `publishConfig`, `repository`).
+- Logical server contract + `globalThis[Symbol.for('@open-mercato/shared/search-token-provider')]` registry in `@open-mercato/shared/lib/search/tokenProvider` (exported in `packages/shared/package.json`, no pinned `kysely` in `dependencies`, empty `packages/shared/src/index.ts`, browser-safe `lib/search/config.ts`).
 - Thin host facades in `packages/shared/src/lib/search/{storageMode,dictionary,availability,tokenLookup}.ts` preserving all existing exports, generics, and `BACKWARD_COMPATIBILITY.md` surfaces.
 - Migration of `not-ilike.ts`, `BasicQueryEngine`, `HybridQueryEngine`, `TokenSearchStrategy`, `search-tokens.ts`, and `stale.ts` to the provider contract (leaving `search-tokens-backfill.ts` cutover/rekey DDL, migrations/entities, `reindexer.ts` guard, `system-entities.ts`, preflight scripts, RLS/GDPR/Data-Exit governance in their existing owners).
 - App-owned registration (`src/providers/search-token.ts` in `apps/mercato` and `packages/create-app/template`), CLI generator (`search-token-providers.ts` wired into `mercato.ts`, `mercato init`, and watch mode), bootstrap wiring (`bootstrap-common.ts`, `dynamicLoader.ts`, `bootstrap.ts`), Docker/Compose/resolver/packed-test lockstep, docs, `UPGRADE_NOTES.md`, `BACKWARD_COMPATIBILITY.md`, and Delta archival to `.ai/specs/capabilities/search-token-providers.md`.
@@ -25,7 +25,7 @@
 
 ### Phase 1: Server Contract, Package Scaffold & Monorepo Wiring
 
-- **1.1** Define `@open-mercato/shared/lib/search/tokenProvider` contract, host callbacks, error class, `globalThis[Symbol.for('@open-mercato/shared/search-token-provider')]` registry & registration helpers, and export subpath + `"kysely": "0.29.5"` in `packages/shared/package.json`.
+- **1.1** Define `@open-mercato/shared/lib/search/tokenProvider` contract, host callbacks, error class, `globalThis[Symbol.for('@open-mercato/shared/search-token-provider')]` registry & registration helpers, and export subpath in `packages/shared/package.json` (with `kysely` kept as optional `peerDependencies` on the provider package).
 - **1.2** Scaffold `@open-mercato/search-token-provider-postgres` with zero Mercato runtime imports, `clearDist: true`, `watch.mjs`, `publishConfig`/`repository`, and implement storage-mode detection/retry, dictionary lookup/allocation, shadow-lock support (`SearchTokenPostgresSupport`), and availability probe.
 - **1.3** Wire monorepo packaging, Docker/Compose, Jest resolver (`scripts/jest-typescript-resolver.cjs`), `packages/cache-provider-infinispan/src/__tests__/packed.container.test.ts`, `apps/mercato/package.json`, and `packages/create-app/template/package.json.template`.
 
