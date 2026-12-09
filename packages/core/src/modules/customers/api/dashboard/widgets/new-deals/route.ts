@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createDashboardReadPresentation, dashboardReadMetaSchema } from '@open-mercato/core/modules/dashboards/lib/readPresentation'
 import { CustomerDeal } from '../../../../data/entities'
 import { resolveWidgetScope, type WidgetScopeContext } from '../utils'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -60,14 +64,15 @@ export async function GET(req: Request) {
       where.organizationId = organizationIds.length === 1 ? organizationIds[0] : { $in: Array.from(new Set(organizationIds)) }
     }
 
-    const deals = await em.find(CustomerDeal, where, {
+    const deals = await runWithSealedReadsKept(() => findWithDecryption(em, CustomerDeal, where, {
       limit,
       orderBy: { createdAt: 'desc' as const },
-    })
+    }, { tenantId }))
 
+    const presentation = createDashboardReadPresentation()
     const items = deals.map((deal) => ({
       id: deal.id,
-      title: deal.title,
+      title: presentation.text(deal.title),
       status: deal.status,
       organizationId: deal.organizationId,
       createdAt: deal.createdAt.toISOString(),
@@ -76,10 +81,10 @@ export async function GET(req: Request) {
       valueCurrency: deal.valueCurrency ?? null,
     }))
 
-    return NextResponse.json({ items })
+    return NextResponse.json({ items, ...(presentation.meta.degraded ? { meta: presentation.meta } : {}) })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return crudHttpErrorResponse(err)
     }
     logger.error('customers.widgets.newDeals failed', { err })
     return NextResponse.json(
@@ -102,6 +107,7 @@ const newDealsItemSchema = z.object({
 
 const newDealsResponseSchema = z.object({
   items: z.array(newDealsItemSchema),
+  meta: dashboardReadMetaSchema.optional(),
 })
 
 const widgetErrorSchema = z.object({ error: z.string() })
