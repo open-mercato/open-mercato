@@ -500,8 +500,15 @@ mercato data_exit subject-erase --tenant <id> [--organization <id>] \
   --mode anonymize|hard_delete [--policy strict|fallback_anonymize] \
   --subjects-file <path> [--apply --plan-hash <token> --confirm <phrase>] [--out batch-report.json]
 
-# Retry unfinished per-module drivers on an incomplete run
+# Approve or reject a submitted run from a separate authorized operator session
+mercato data_exit subject-erase --tenant <id> --approval-preview <runId>
+mercato data_exit subject-erase --tenant <id> --approve <runId> --plan-hash <token> --confirm <phrase>
+mercato data_exit subject-erase --tenant <id> --reject <runId> [--reason-code <code>]
+
+# Inspect, retry, or download scoped evidence
+mercato data_exit status <runId>
 mercato data_exit subject-erase --tenant <id> --retry <runId> [--out certificate.json]
+mercato data_exit subject-erase --tenant <id> --certificate <runId> --out certificate.json
 ```
 
 - **Batch semantics (`--subjects-file`):** Runs sequentially one subject per `DataExitRun` (no `identifiers`, so address matching can never widen the batch). A refused or `incomplete` subject is recorded in `batch-report.json` and skipped — remaining subjects continue.
@@ -529,7 +536,7 @@ mercato data_exit subject-erase --tenant <id> --retry <runId> [--out certificate
 | `query_index` | `query_index.entity_indexes` (`post_erase`, `40`) | `queryIndexPrivacyHandler.postErase`: calls own `markDeleted` for `context.touchedRefs` and `upsertIndexRow` ONLY for `context.anonymizedRefs`. |
 | `search` | `search.indexes` (`post_erase`, `50`) | `searchPrivacyHandler.postErase`: calls own `searchService.delete` for `context.touchedRefs` and `searchIndexer.indexRecordById` ONLY for `context.anonymizedRefs`; returns failed refs in `pending`. |
 
-CLI submissions use the same verified targets and plan. With two-person approval enabled, the CLI queues an approval request and prints the run ID. A separate authorized session approves it. The batch token binds the reviewed list and the canonical per-subject plans. The server verifies the token and creates each eligible child run from its own confirmed result. A drifting child is reported stale and does not invalidate other confirmed children. The CLI uses the batch API or the same service, and chunks longer files without widening the reviewed target set. Single-subject CLI mode defaults to preview.
+CLI submissions use the same verified targets and plan. With two-person approval enabled, the CLI queues an approval request and prints the run ID. A separate authorized session uses the approval preview and approve or reject action. CLI credentials resolve to an authenticated operator context and go through the same feature and scope checks as HTTP. The batch token binds the reviewed list and the canonical per-subject plans. The server verifies the token and creates each eligible child run from its own confirmed result. A drifting child is reported stale and does not invalidate other confirmed children. The CLI uses the batch API or the same service, and chunks longer files without widening the reviewed target set. Single-subject CLI mode defaults to preview.
 
 ## 📝 UI/UX
 
