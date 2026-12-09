@@ -583,7 +583,7 @@ describe('NotesSection', () => {
     })
   })
 
-  it('keeps the composer enabled during an in-flight list refresh and preserves a newly created note when the stale refresh resolves', async () => {
+  it.each(['succeeds', 'fails'])('preserves a note created during a list refresh that %s', async (outcome) => {
     const initialAdapter = createDataAdapter()
     const { rerender } = renderWithProviders(<NotesSection {...baseProps(initialAdapter)} disableMarkdown />)
     await screen.findByText('Existing note')
@@ -591,9 +591,13 @@ describe('NotesSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
 
     let finishRefresh: (notes: Array<{ id: string; body: string; createdAt: string; authorName: string }>) => void = () => undefined
+    let failRefresh: (error: Error) => void = () => undefined
     const refreshingAdapter: NotesDataAdapter = {
       ...initialAdapter,
-      list: jest.fn(() => new Promise((resolve) => { finishRefresh = resolve })),
+      list: jest.fn(() => new Promise((resolve, reject) => {
+        finishRefresh = resolve
+        failRefresh = reject
+      })),
       create: jest.fn(async () => ({
         id: 'note-concurrent',
         updatedAt: '2026-06-03T00:00:00.000Z',
@@ -612,7 +616,13 @@ describe('NotesSection', () => {
 
     await waitFor(() => expect(refreshingAdapter.create).toHaveBeenCalledTimes(1))
 
+    await waitFor(() => expect(textarea).toHaveValue(''))
+
     await act(async () => {
+      if (outcome === 'fails') {
+        failRefresh(new Error('Notes refresh failed'))
+        return
+      }
       finishRefresh([
         {
           id: 'note-1',
@@ -624,6 +634,10 @@ describe('NotesSection', () => {
     })
 
     expect(await screen.findByRole('button', { name: 'Note created during refresh', exact: true })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Existing note', exact: true })).toBeInTheDocument()
+    if (outcome === 'fails') {
+      expect(screen.getAllByText('Notes refresh failed').length).toBeGreaterThan(0)
+    } else {
+      expect(screen.getByRole('button', { name: 'Existing note', exact: true })).toBeInTheDocument()
+    }
   })
 })

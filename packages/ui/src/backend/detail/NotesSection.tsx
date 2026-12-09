@@ -592,7 +592,7 @@ function NotesSectionImpl<C = unknown>({
         if (cancelled) return
         const message =
           err instanceof Error ? err.message : label('loadError', 'Failed to load notes.')
-        setNotes([])
+        setNotes(mergeWithConcurrentCreates([]))
         setLoadError(message)
         setCurrentPage(1)
         setHasMore(false)
