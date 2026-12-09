@@ -31,8 +31,10 @@ const BUDGETS = {
   // `packages/shared/src/lib/search/availability.ts`; #8991 removes it, then this drops to 0.
   list: { statements: 20, encryptionPolicyReads: 21, containers: 3, schemaProbes: 1 },
   lookup: { statements: 36, encryptionPolicyReads: 26, containers: 3 },
-  create: { statements: 56, encryptionPolicyReads: 30, containers: 3 },
-  update: { statements: 60, encryptionPolicyReads: 39, containers: 3 },
+  create: { statements: 56, encryptionPolicyReads: 28, containers: 3 },
+  // Raised 60 -> 64 (72 with enterprise hooks): compact_v2 writes require 2 shadow-locked
+  // transactions (START / pg_advisory_xact_lock / COMMIT) after folding unchanged compare to 1 query.
+  update: { statements: 64, encryptionPolicyReads: 27, containers: 3 },
 } satisfies Record<string, RequestBudget>;
 
 async function writeBudget(request: APIRequestContext, token: string, operation: 'create' | 'update'): Promise<RequestBudget> {

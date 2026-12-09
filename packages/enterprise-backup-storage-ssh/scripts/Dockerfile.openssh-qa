@@ -1,0 +1,29 @@
+FROM alpine:3.21
+
+RUN apk add --no-cache openssh-server openssh-sftp-server && \
+    adduser -D -s /sbin/nologin backup && \
+    passwd -u backup || true && \
+    mkdir -p /home/backup/.ssh /srv/backups /etc/ssh/hostkeys && \
+    chmod 700 /home/backup/.ssh /srv/backups && \
+    chown -R backup:backup /home/backup/.ssh /srv/backups
+
+RUN cat <<'EOF' > /etc/ssh/sshd_config
+Port 2222
+ListenAddress 0.0.0.0
+HostKey /etc/ssh/hostkeys/ssh_host_ed25519_key
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile /home/backup/.ssh/authorized_keys
+Subsystem sftp internal-sftp
+AllowUsers backup
+Match User backup
+  ForceCommand internal-sftp
+  AllowTcpForwarding no
+  X11Forwarding no
+EOF
+
+EXPOSE 2222
+
+CMD ["/usr/sbin/sshd", "-D", "-e"]
