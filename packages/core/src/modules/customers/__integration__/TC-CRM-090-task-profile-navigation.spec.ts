@@ -247,7 +247,7 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
   for (const unified of [false, true]) {
     const mode = unified ? 'unified' : 'compatibility'
 
-    test(`checks declared read access and task scope at the dispatch boundary in ${mode} mode`, async ({ page, request }, testInfo) => {
+    test(`checks declared and legacy read grants and task scope at the dispatch boundary in ${mode} mode`, async ({ page, request }, testInfo) => {
       test.setTimeout(90_000)
       const { setupToken, adminToken } = await getTaskFixtureTokens()
       const { tenantId, organizationId } = getTokenContext(adminToken)
@@ -302,10 +302,12 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
         taskIds.push(legacyTaskId)
 
         const readerFeatures = ['customers.interactions.view', 'customers.people.view']
+        const legacyFeatures = ['customers.view', 'customers.people.view']
         const reader = await createActor('reader', organizationId, readerFeatures)
-        const legacy = await createActor('legacy', organizationId, ['customers.view', 'customers.people.view'])
+        const legacy = await createActor('legacy', organizationId, legacyFeatures)
         const denied = await createActor('denied', organizationId, ['customers.people.view'])
         const foreignReader = await createActor('foreign-reader', siblingOrganizationId, readerFeatures)
+        const foreignLegacy = await createActor('foreign-legacy', siblingOrganizationId, legacyFeatures)
         const wildcard = await createActor('wildcard', organizationId, ['customers.*'])
         const foreignWildcard = await createActor('foreign-wildcard', siblingOrganizationId, ['customers.*'])
         const query = `?entityId=${personId}`
@@ -315,10 +317,11 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
           expect(response.status(), `${endpoint} should refuse a caller without its feature`).toBe(403)
         }
 
-        for (const endpoint of [LEGACY_TASKS, MERGED_TASKS]) {
-          await expectDenied(endpoint, legacy.token)
-          await expectDenied(endpoint, denied.token)
-        }
+        expect(await readTaskIds(request, legacy.token, LEGACY_TASKS, personId)).toContain(legacyTaskId)
+        await expectDenied(MERGED_TASKS, legacy.token)
+        await expectDenied(INTERACTIONS, legacy.token)
+        await expectDenied(LEGACY_TASKS, denied.token)
+        await expectDenied(MERGED_TASKS, denied.token)
         const ownLegacyIds = await readTaskIds(request, reader.token, LEGACY_TASKS, personId)
         expect(ownLegacyIds).toContain(legacyTaskId)
         if (!unified) expect(ownLegacyIds).not.toContain(nativeTaskId)
@@ -333,8 +336,16 @@ test.describe('TC-CRM-090: Customer task navigation to the person Tasks tab', ()
           data: { id: nativeTaskId, title: 'Forbidden update' },
         })
         expect(deniedWrite.status(), 'Task read grants must not enable native task updates').toBe(403)
+        for (const [endpoint, id] of [[LEGACY_TASKS, legacyTaskId], [INTERACTIONS, nativeTaskId]]) {
+          const legacyWrite = await apiRequest(request, 'PUT', endpoint, {
+            token: legacy.token,
+            data: { id, title: 'Forbidden update' },
+          })
+          expect(legacyWrite.status(), endpoint).toBe(403)
+        }
 
         for (const [endpoint, token] of [
+          [LEGACY_TASKS, foreignLegacy.token],
           [LEGACY_TASKS, foreignReader.token],
           [MERGED_TASKS, foreignReader.token],
           [LEGACY_TASKS, foreignWildcard.token],

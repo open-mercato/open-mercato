@@ -222,6 +222,8 @@ export type CrudMethodMetadata = {
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
   rateLimit?: RateLimitConfig
 }
 

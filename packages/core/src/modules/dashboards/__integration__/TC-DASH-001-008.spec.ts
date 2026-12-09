@@ -575,27 +575,51 @@ test.describe('TC-DASH-001..008: Dashboard API integration coverage', () => {
     )
   })
 
-  for (const { name, features, customerAccess, productAccess } of [
+  for (const { name, features, customerAccess, productAccess, growthWidgetAccess } of [
     {
       name: 'all-entity-views',
       features: ['customers.people.view', 'customers.companies.view', 'catalog.products.view'],
       customerAccess: true,
       productAccess: true,
+      growthWidgetAccess: true,
     },
     {
       name: 'people-and-product-views',
       features: ['customers.people.view', 'catalog.products.view'],
       customerAccess: false,
       productAccess: true,
+      growthWidgetAccess: false,
     },
     {
       name: 'company-view-only',
       features: ['customers.companies.view'],
       customerAccess: false,
       productAccess: false,
+      growthWidgetAccess: false,
+    },
+    {
+      name: 'legacy-customer-and-people-views',
+      features: ['customers.view', 'customers.people.view'],
+      customerAccess: true,
+      productAccess: false,
+      growthWidgetAccess: true,
+    },
+    {
+      name: 'legacy-customer-view-only',
+      features: ['customers.view'],
+      customerAccess: true,
+      productAccess: false,
+      growthWidgetAccess: false,
+    },
+    {
+      name: 'legacy-catalog-view-only',
+      features: ['catalog.view'],
+      customerAccess: false,
+      productAccess: true,
+      growthWidgetAccess: false,
     },
   ]) {
-    test(`TC-DASH-008: analytics checks concrete grants for ${name}`, async ({ request }) => {
+    test(`TC-DASH-008: analytics checks source and widget grants for ${name}`, async ({ request }) => {
       const superadminToken = await getAuthToken(request, 'superadmin')
       const adminToken = await getAuthToken(request, 'admin')
       const scope = getTokenScope(adminToken)
@@ -608,7 +632,7 @@ test.describe('TC-DASH-001..008: Dashboard API integration coverage', () => {
       try {
         const widgetId = 'dashboards.analytics.newCustomersKpi'
         const layout = await readLayout(request, actor.token)
-        expect(layout.allowedWidgetIds?.includes(widgetId)).toBe(customerAccess)
+        expect(layout.allowedWidgetIds?.includes(widgetId)).toBe(growthWidgetAccess)
 
         const queries = [
           { entityType: 'customers:entities', allowed: customerAccess },

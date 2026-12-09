@@ -10,6 +10,7 @@ const widget: DashboardWidgetModule<NewCustomersKpiSettings> = {
     title: 'Customer Growth',
     description: 'New customer count with period comparison',
     features: ['analytics.view', 'customers.people.view', 'customers.companies.view'],
+    legacyFeatures: [['analytics.view', 'customers.people.view', 'customers.view']],
     defaultSize: 'sm',
     defaultEnabled: false,
     defaultSettings: DEFAULT_SETTINGS,

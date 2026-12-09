@@ -33,6 +33,7 @@ The module follows an auto-discovery pattern similar to `search.ts` for extensib
 type AnalyticsEntityConfig = {
   entityId: string
   requiredFeatures?: string[]
+  legacyRequiredFeatures?: string[][]
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
@@ -165,6 +166,16 @@ An analytics entity is queryable only when it declares `requiredFeatures` as an 
 array of nonempty feature IDs. An explicit empty array keeps the route's baseline
 dashboard permission without adding entity-specific requirements.
 
+Single and batch requests require `analytics.view`. During the grant migration
+(`earliest-removal=0.13.0`), a source may also declare `legacyRequiredFeatures`.
+Each inner array is a complete alternative to its primary all-of requirement.
+Before 0.13.0, migrate `customers.view` on `customers:entities` to both
+`customers.people.view` and `customers.companies.view`, and `catalog.view` on
+`catalog:products` to `catalog.products.view`. Customer Growth accepts the same
+declared customer grants plus `analytics.view`. Its deprecated `legacyFeatures`
+alternative requires `analytics.view`, `customers.people.view` and `customers.view`
+together, preserving access for users who could see the widget and load its data.
+
 ## Caching
 
 Widget data responses are cached with 2-minute TTL. The cache system automatically falls back to in-memory storage if Redis is not configured.
@@ -192,12 +203,6 @@ the optional integration degrades without preventing dashboard reads.
 | Sales by Region | sales:orders | BarChart | Revenue by shipping region |
 | Top Products | sales:order_lines | BarChart | Best-selling products |
 | Top Customers | sales:orders | TopNTable | Highest-revenue customers |
-
-Single and batched widget data requests require `analytics.view` and all view
-grants for the requested source. The `customers:entities` source can aggregate
-people and companies together, so it requires both `customers.people.view` and
-`customers.companies.view`. The Customer Growth widget uses the same grants for
-visibility. The `catalog:products` source requires `catalog.products.view`.
 
 ## Adding New Analytics
 
@@ -325,8 +330,9 @@ const direction = determineChangeDirection(current, previous)
 
 ## Changelog
 
-### 2026-11-30
-- Wired customer and catalog analytics to declared entity view grants (#11192).
+### 2026-12-09
+
+- Wired customer and catalog analytics and Customer Growth visibility to declared grants, with scoped legacy alternatives through 0.12.x (#11192).
 
 ### 2026-08-01
 - Added optional `metadata.currency` propagation for money widgets.

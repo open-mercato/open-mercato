@@ -626,16 +626,28 @@ See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-pr
 
 ## Customer task and dashboard analytics grants (#11192)
 
-The legacy customer todos endpoint now uses `customers.interactions.view`,
-the same grant as canonical task reads. Review custom roles, user grants and
-API keys configured with the undeclared `customers.view` value before upgrading.
-Grant `customers.interactions.view` only where the principal should read CRM
-interactions. Customer Growth and `customers:entities` analytics require both
-`customers.people.view` and `customers.companies.view` because the source
-includes both record types. `catalog:products` analytics uses
-`catalog.products.view`. Review custom grants that used `catalog.view` and
-grant `catalog.products.view` where product access is intended. Both analytics
-sources also require `analytics.view`.
+Existing custom roles, user ACLs and API keys can continue using their stored
+`customers.view` and `catalog.view` grants on the four reads below. This
+deprecated bridge covers the 0.12.x line (`earliest-removal=0.13.0`).
+Migrate each principal before 0.13.0, according to the records it should
+be able to read. Every grant in a table cell is required.
+
+| Read surface | Legacy grants accepted | Declared grants to migrate to |
+| --- | --- | --- |
+| `GET /api/customers/todos` | `customers.view` | `customers.interactions.view` |
+| `customers:entities` analytics, single or batch | `analytics.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+| `catalog:products` analytics, single or batch | `analytics.view`, `catalog.view` | `analytics.view`, `catalog.products.view` |
+| Customer Growth widget visibility | `analytics.view`, `customers.people.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+
+Canonical interaction reads require `customers.interactions.view`. Grant it
+only where reading CRM interactions is intended. The customer analytics source
+includes people and companies. The catalog source reads products.
+
+For module authors, route method metadata accepts optional `legacyRequireFeatures`,
+analytics entities accept `legacyRequiredFeatures`, and dashboard widget metadata
+accepts `legacyFeatures`. Each field lists alternative all-of sets for that
+surface. Keep the declared grants in the primary field and remove the deprecated
+alternative when its migration window closes.
 
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
