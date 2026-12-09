@@ -33,6 +33,16 @@ describe('starter chrome design-system coverage', () => {
     expect(source).not.toMatch(/<button\b/)
   })
 
+  it('keeps the app and template GlobalNoticeBars byte-identical and free of arbitrary classes', () => {
+    const [[, appDir], [, templateDir]] = componentPairs
+    const appSource = fs.readFileSync(path.join(appDir, 'GlobalNoticeBars.tsx'), 'utf8')
+    const templateSource = fs.readFileSync(path.join(templateDir, 'GlobalNoticeBars.tsx'), 'utf8')
+
+    expect(templateSource).toBe(appSource)
+    expect(appSource).not.toMatch(/max-w-\[calc\(/)
+    expect(appSource).not.toMatch(/supports-\[backdrop-filter\]/)
+  })
+
   // The two copies are the only writers of `om_selected_tenant`, and only the app copy is covered
   // by behavioral tests — parity is what keeps a scaffolded app from silently keeping the bug.
   // See packages/create-app/AGENTS.md § Template Sync Checklist.
