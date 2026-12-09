@@ -682,6 +682,14 @@ TODO: Fix that latter to have reference by the package names
   body {
     @apply bg-background text-foreground;
   }
+  /* Browser autofill — keep the field's own surface instead of the browser tint */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus {
+    -webkit-text-fill-color: var(--foreground);
+    caret-color: var(--foreground);
+    box-shadow: 0 0 0 1000px var(--background) inset;
+  }
   /* Native form controls — use the DS indigo accent instead of browser default */
   input[type="checkbox"],
   input[type="radio"] {

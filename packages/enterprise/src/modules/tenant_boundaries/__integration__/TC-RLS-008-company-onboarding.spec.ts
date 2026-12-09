@@ -124,8 +124,6 @@ test.describe('TC-RLS-008: self-service company onboarding on restricted FORCE R
         await expect(page.locator('form[data-auth-ready="1"]')).toBeVisible()
         const acceptCookies = page.getByRole('button', { name: 'Accept cookies', exact: true })
         if (await acceptCookies.isVisible()) await acceptCookies.click()
-        const dismissDemoNotice = page.getByRole('button', { name: 'Dismiss demo notice', exact: true })
-        if (await dismissDemoNotice.isVisible()) await dismissDemoNotice.click()
         await page.getByLabel('Email').fill(email)
         await page.getByLabel('Password', { exact: true }).fill(password)
         await page.getByRole('button', { name: 'Sign in' }).click()

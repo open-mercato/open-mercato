@@ -7,9 +7,7 @@ import { LanguageSwitcher } from './LanguageSwitcher'
 export function AuthFooter() {
   const pathname = usePathname()
   const t = useT()
-  const shouldShow =
-    pathname === '/login' ||
-    (typeof pathname === 'string' && pathname.startsWith('/onboarding'))
+  const shouldShow = typeof pathname === 'string' && pathname.startsWith('/onboarding')
   if (!shouldShow) return null
   return (
     <footer className="w-full border-t bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80">
