@@ -54,6 +54,11 @@ import {
 } from '@open-mercato/ui/primitives/dialog'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  COMPANY_CONTACT_TYPES_ROUTE_KIND,
+  CONTACT_POINT_RESERVED_DICTIONARY_KINDS,
+  PERSON_CONTACT_TYPES_ROUTE_KIND,
+} from '../../lib/contactPoints/constants'
 
 const logger = createLogger('customers')
 
@@ -216,7 +221,10 @@ const BUILTIN_CATEGORIES: CategoryDef[] = [
   },
 ]
 
-const BUILTIN_CATEGORY_KINDS = new Set(BUILTIN_CATEGORIES.map((category) => category.kind))
+const RESERVED_TAG_CATEGORY_KINDS = new Set([
+  ...BUILTIN_CATEGORIES.map((category) => category.kind),
+  ...CONTACT_POINT_RESERVED_DICTIONARY_KINDS, PERSON_CONTACT_TYPES_ROUTE_KIND, COMPANY_CONTACT_TYPES_ROUTE_KIND,
+])
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -548,7 +556,7 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
       }
 
       const customCategories = kindSettings
-        .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
+        .filter((setting) => !RESERVED_TAG_CATEGORY_KINDS.has(setting.kind))
         .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
         .map((setting) => createCustomCategoryDef(setting.kind))
       const resolvedCategories = [...BUILTIN_CATEGORIES, ...customCategories]

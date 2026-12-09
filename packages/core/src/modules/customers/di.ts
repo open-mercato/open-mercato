@@ -5,11 +5,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { E } from '#generated/entities.ids.generated'
+import { registerQueryIndexExcludedEntityTypes } from '@open-mercato/core/modules/query_index/lib/excluded-entity-types'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import { CustomerEntity, CustomerAddress, CustomerInteraction } from './data/entities'
+import { CustomerEntity, CustomerAddress, CustomerContactPoint, CustomerInteraction } from './data/entities'
+import { CONTACT_POINT_RESOURCE_KIND } from './lib/contactPoints/constants'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
 import { customerReferenceReader } from './services/customerReferenceReader'
@@ -69,10 +73,21 @@ const readCustomerPersonUpdatedAt: OptimisticLockCurrentReader = async (
 // `customer_entities` polymorphic table. Registered unconditionally — the
 // guard's mode check short-circuits when `OM_OPTIMISTIC_LOCK=off`.
 registerOptimisticLockReaders({
+  [CONTACT_POINT_RESOURCE_KIND]: async (em, { resourceId, tenantId, organizationId }) => {
+    if (!organizationId) return null
+    const scope = { tenantId, organizationId }
+    const row = await findOneWithDecryption(em, CustomerContactPoint, { id: resourceId, ...scope }, {
+      fields: ['updatedAt'],
+      refresh: true,
+    }, scope)
+    return row?.updatedAt.toISOString() ?? null
+  },
   [RESOURCE_KIND_COMPANY]: readCustomerCompanyUpdatedAt,
   [RESOURCE_KIND_PERSON]: readCustomerPersonUpdatedAt,
   [RESOURCE_KIND_PEOPLE]: readCustomerPersonUpdatedAt,
 })
+
+registerQueryIndexExcludedEntityTypes(E.customers.customer_contact_point)
 
 const calendarEventTypeRegistry = createCalendarEventTypeRegistry()
 

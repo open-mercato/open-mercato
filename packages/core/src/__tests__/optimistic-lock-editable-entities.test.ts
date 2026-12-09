@@ -47,6 +47,7 @@ const moduleEntities: Record<string, string[]> = {
   customers: [
     'CustomerEntity',
     'CustomerAddress',
+    'CustomerContactPoint',
     'CustomerDeal',
     'CustomerInteraction',
     'CustomerTag',

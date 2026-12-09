@@ -104,6 +104,7 @@ function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog
   let companyRemoved = false
   const em: any = {
     fork: jest.fn().mockReturnThis(),
+    execute: jest.fn(async (sql: string) => sql.includes('current_setting') ? [{ previous: '0' }] : []),
     findOne: jest.fn(async (ctor: any, _where: any, options?: any) => {
       opLog.push({ op: 'findOne', entity: ctor, options })
       if (ctor === CustomerEntity) return entity

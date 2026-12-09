@@ -23,6 +23,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { AttachmentsSection, ErrorMessage, LoadingMessage, RecordNotFoundState, type SectionAction } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
@@ -43,6 +44,7 @@ import { resolveActivityStartOnDay } from '../../../../components/detail/schedul
 import { PersonDetailHeader } from '../../../../components/detail/PersonDetailHeader'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { PersonDetailTabs, PERSON_DETAIL_TAB_IDS, resolveLegacyTab, type PersonTabId } from '../../../../components/detail/PersonDetailTabs'
+import { contactPointGuardContext, resolveContactPointProfileUpdate, type ContactPointParentChange } from '../../../../components/detail/contactPointsFlow'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { PersonCompaniesSection } from '../../../../components/detail/PersonCompaniesSection'
 import { MobilePersonDetail } from '../../../../components/detail/MobilePersonDetail'
@@ -61,6 +63,9 @@ import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
+const ContactPointsSection = React.lazy(async () => ({
+  default: (await import('../../../../components/detail/ContactPointsSection')).ContactPointsSection,
+}))
 
 type PersonDetailOverview = PersonOverview & {
   person: PersonOverview['person'] & { createdByUserId?: string | null }
@@ -76,6 +81,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const { payload: chrome } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures
   const canManagePerson = hasFeature(grantedFeatures, 'customers.people.manage')
+  const canManageContactPoints = canManagePerson && hasFeature(grantedFeatures, 'customers.people.view')
   const canViewInteractions = hasFeature(grantedFeatures, 'customers.interactions.view')
   const canManageInteractions = hasFeature(grantedFeatures, 'customers.interactions.manage')
   const canViewActivities = hasFeature(grantedFeatures, 'customers.activities.view')
@@ -110,21 +116,28 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const useCanonicalInteractions = data?.interactionMode === 'canonical'
   const canViewLegacyTasks = !useCanonicalInteractions && hasFeature(grantedFeatures, 'customers.view')
   const canViewTasks = canViewInteractions || canViewLegacyTasks
-  // Mirror the latest `data` into a ref so save handlers always read the current
-  // optimistic-lock token (`person.updatedAt`) instead of the value captured in
-  // their `useCallback` closure. Without this, a header-field save issued after a
-  // prior in-page reload would send a stale token (or none), letting a concurrent
-  // two-tab overwrite slip through without the 409 + conflict bar (#2055, Alina A7).
-  const dataRef = React.useRef<PersonOverview | null>(null)
-  React.useEffect(() => {
-    dataRef.current = data
-  }, [data])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
 
   // Form state lifted for header Save button
   const [isDirty, setIsDirty] = React.useState(false)
+  const record = data?.person
+  const [reconciledVersion, setReconciledVersion] = React.useState<{ record: PersonDetailOverview['person']; token: string } | null>(null)
+  const formVersion = reconciledVersion && reconciledVersion.record === record
+    ? reconciledVersion.token
+    : record?.updatedAt ?? record?.updated_at
+  const formState = React.useRef({ id, record, version: formVersion, dirty: isDirty })
+  React.useLayoutEffect(() => {
+    formState.current = { id, record, version: formVersion, dirty: isDirty }
+  }, [id, record, formVersion, isDirty])
+  const [projectionNoticeFor, setProjectionNoticeFor] = React.useState<string | null>(null)
+  const handleDirtyChange = React.useCallback((dirty: boolean) => {
+    formState.current.dirty = dirty
+    setIsDirty(dirty)
+    if (!dirty) setProjectionNoticeFor(null)
+  }, [])
+  const [contactPointsAction, setContactPointsAction] = React.useState<SectionAction | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
 
@@ -177,7 +190,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
 
   // Data loading
   const initialLoadDoneRef = React.useRef(false)
-  const loadData = React.useCallback(async (lockTokenOverride?: string | null) => {
+  const loadData = React.useCallback(async (lockTokenOverride?: string | null, shouldRefresh?: () => boolean) => {
     if (!id) {
       setIsNotFound(true)
       setIsLoading(false)
@@ -199,6 +212,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       // concurrent third-party bump between save and reload must stay stale so the
       // next in-page save 409s (#2055, Alina A7). Applied in the same state update
       // as the refresh to avoid a redundant second re-render.
+      if (shouldRefresh && !shouldRefresh()) return
       const next = lockTokenOverride && payload?.person
         ? { ...payload, person: { ...payload.person, updatedAt: lockTokenOverride, updated_at: lockTokenOverride } }
         : payload
@@ -208,7 +222,10 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
         setIsNotFound(true)
       } else {
         const message = err instanceof Error ? err.message : t('customers.people.detail.error.load', 'Failed to load person.')
-        setError(message)
+        if (shouldRefresh) {
+          shouldRefresh()
+          flash(message, 'error')
+        } else setError(message)
       }
       if (!initialLoadDoneRef.current) setData(null)
     } finally {
@@ -216,6 +233,19 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       initialLoadDoneRef.current = true
     }
   }, [id, t])
+
+  const handleContactPointParentChange = React.useCallback(async (change: ContactPointParentChange) => {
+    const shouldReload = () => {
+      const update = resolveContactPointProfileUpdate(change, id, formState.current)
+      if (update.action === 'notice') setProjectionNoticeFor(update.entityId)
+      if (update.action === 'advance') {
+        formState.current = update.form
+        setReconciledVersion(update.reconciledVersion)
+      }
+      return update.action === 'reload'
+    }
+    if (shouldReload()) await loadData(change.entityUpdatedAt, shouldReload)
+  }, [id, loadData])
 
   React.useEffect(() => {
     loadData().catch((err) => logger.warn('loadData failed', { component: 'people-v2', err }))
@@ -248,7 +278,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       return runMutation({
         operation,
         mutationPayload,
-        context: injectionContext,
+        context: { ...injectionContext, ...contactPointGuardContext(mutationPayload) },
       })
     },
     [injectionContext, runMutation],
@@ -277,7 +307,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     buildRecordInjectionContext({
       resourceKind: 'customers.person',
       resourceId: currentPersonId,
-      updatedAt: data?.person?.updatedAt ?? data?.person?.updated_at ?? null,
+      updatedAt: formVersion ?? null,
       data: data as Record<string, unknown> | null,
       path: pathname,
     }),
@@ -430,13 +460,11 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
 
         // Attach the current optimistic-lock token directly on this write path so
         // every header-field edit (displayName/status/…) carries `updatedAt`, not
-        // just the fields the embedded CrudForm intercepts. Read from `dataRef` so
+        // just the fields the embedded CrudForm intercepts. Read the current version so
         // the token reflects the latest in-page reload rather than a stale closure
         // capture, and let the 409 propagate to CrudForm's surfaceRecordConflict so
         // the unified conflict bar renders (#2055, Alina A7).
-        const lockedUpdatedAt = dataRef.current?.person?.updatedAt
-          ?? dataRef.current?.person?.updated_at
-          ?? null
+        const lockedUpdatedAt = formState.current.version
         const updateResponse = await withScopedApiRequestHeaders(
           buildOptimisticLockHeader(lockedUpdatedAt),
           () => updateCrud<{ updatedAt?: string | null }>('customers/people', payload),
@@ -471,7 +499,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       try {
         await runMutationWithContext(
           () => withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(data?.person?.updatedAt ?? data?.person?.updated_at ?? null),
+            buildOptimisticLockHeader(formState.current.version),
             () => deleteCrud('customers/people', { id: personId }),
           ),
           { id: personId, operation: 'deletePerson' },
@@ -592,6 +620,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             }}
           />
 
+          {isDirty && projectionNoticeFor === personId && (
+            <Alert status="warning" size="sm">
+              <AlertDescription>{t('customers.contactPoints.projectionChanged')}</AlertDescription>
+            </Alert>
+          )}
+
           {/* Zone content shared between desktop (CollapsibleZoneLayout) and mobile (MobilePersonDetail). */}
           <CustomerDetailSidebar spotId={extensionPoints.hosts.personSidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
           {(() => {
@@ -610,7 +644,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                   fields={fields}
                   groups={groups}
                   initialValues={initialValues}
-                  optimisticLockUpdatedAt={data.person.updatedAt ?? data.person.updated_at ?? null}
+                  optimisticLockUpdatedAt={formVersion ?? null}
                   onSubmit={handleFormSubmit}
                   onDelete={handleFormDelete}
                   readOnly={!canManagePerson}
@@ -619,12 +653,13 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                   hideFooterActions
                   collapsibleGroups={{ pageType: 'person-v2', chevronPosition: 'right' }}
                   sortableGroups={{ pageType: 'person-v2' }}
-                  onDirtyChange={setIsDirty}
+                  onDirtyChange={handleDirtyChange}
                 />
               </div>
             )
             const zone2Content = (
               <PersonDetailTabs
+                showContactPoints
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
@@ -635,7 +670,9 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                 companiesCount={companyCount}
                 addressesCount={data?.counts?.addresses ?? 0}
                 tasksCount={todoCount}
-                sectionAction={selectedTab === activeTab && (activeTab !== 'tasks' || canManageInteractions) ? sectionAction : null}
+                sectionAction={activeTab === 'contact-points'
+                  ? (canManageContactPoints ? contactPointsAction : null)
+                  : (selectedTab === activeTab && (activeTab !== 'tasks' || canManageInteractions) ? sectionAction : null)}
               >
                 <div className="min-w-0">
                 {(() => {
@@ -713,6 +750,23 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
+                  if (activeTab === 'contact-points') {
+                    return (
+                      <React.Suspense fallback={<LoadingMessage label={t('customers.people.detail.sectionLoading')} />}>
+                        <ContactPointsSection
+                          key={personId}
+                          entityId={personId}
+                          parentKind="person"
+                          canManage={canManageContactPoints}
+                          runGuardedMutation={runMutationWithContext}
+                          onParentVersionChanged={handleContactPointParentChange}
+                          t={detailTranslator}
+                          onActionChange={setContactPointsAction}
+                        />
+                      </React.Suspense>
+                    )
+                  }
+
                   if (activeTab === 'addresses') {
                     return (
                       <AddressesSection
@@ -782,8 +836,14 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             // CrudForm instances bound to one `formWrapperRef`, so header Save
             // could submit the hidden instance's stale values and silently
             // discard the edit (#2453). `useIsMobile` is SSR-safe.
+            const mobileZone = (showActivity: boolean) => (
+              <>
+                <div hidden={showActivity}>{zone1Content}</div>
+                {showActivity ? zone2Content : null}
+              </>
+            )
             return isMobile ? (
-              <MobilePersonDetail zone1={zone1Content} zone2={zone2Content} />
+              <MobilePersonDetail zone1={mobileZone(false)} zone2={mobileZone(true)} />
             ) : (
               <CollapsibleZoneLayout
                 pageType="person-v2"

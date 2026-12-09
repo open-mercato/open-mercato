@@ -66,3 +66,17 @@ describe('customer dictionary activity type behavior', () => {
     }).behavior).toBeNull()
   })
 })
+
+describe('customer dictionary create-only scope', () => {
+  test.each(['person_contact_type', 'company_contact_type'] as const)('rejects create-only for %s, so first-entry defaults never meet it', (kind) => {
+    const result = customerDictionaryEntryCreateSchema.safeParse({ tenantId, organizationId, kind, value: 'work', createOnly: true })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([['createOnly']])
+  })
+
+  test('keeps create-only for activity types', () => {
+    expect(customerDictionaryEntryCreateSchema.parse({
+      tenantId, organizationId, kind: 'activity_type', value: 'site-visit', createOnly: true,
+    }).createOnly).toBe(true)
+  })
+})

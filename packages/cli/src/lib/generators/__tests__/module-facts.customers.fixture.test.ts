@@ -22,7 +22,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     // `CustomerEmailConversationShare` (the read grant backing owner-controlled
     // conversation sharing). Bump deliberately: this guard exists to make an
     // entity-surface change visible, not to be silenced.
-    expect(facts.entities).toHaveLength(26)
+    expect(facts.entities).toHaveLength(27)
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -42,7 +42,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     // `customers.email.share_conversation` (owner-scoped: it only ever lets you
     // share your OWN conversation, so the existing `customers.*` admin wildcard
     // grants no escalation).
-    expect(facts.events).toHaveLength(51)
+    expect(facts.events).toHaveLength(54)
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only

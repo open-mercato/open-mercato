@@ -37,12 +37,15 @@ function warnIfReindexRefused(entityType: string, result: ReindexJobResult): voi
     ? 'the source table has no tenant_id column and the entity type is not declared tenant-global'
     : result.refused === 'declared-global-but-org-scoped'
       ? 'the entity type is declared tenant-global but its table carries an organization_id column'
-      : "the source table's columns could not be read, so no scope could be proven (usually transient)"
+      : result.refused === 'excluded-entity-type'
+        ? 'the entity type is excluded from the query index'
+        : "the source table's columns could not be read, so no scope could be proven (usually transient)"
   console.warn(`  -> ${entityType}: reindex REFUSED, nothing was indexed - ${detail}`)
 }
 import { purgeIndexScope } from './lib/purge'
 import { refreshCoverageSnapshot } from './lib/coverage'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
+import { withoutQueryIndexExcludedEntityTypes } from './lib/excluded-entity-types'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import type { EventBus } from '@open-mercato/events'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -740,7 +743,7 @@ const rebuildAll: ModuleCli = {
       const db = em.getKysely<any>()
 
       const { getEntityIds } = await import('@open-mercato/shared/lib/encryption/entityIds')
-      const entityIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+      const entityIds = withoutQueryIndexExcludedEntityTypes(flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>))
       if (!entityIds.length) {
         console.log('No entity definitions registered for query indexing.')
         return
@@ -1016,7 +1019,7 @@ const reindex: ModuleCli = {
       }
 
       const { getEntityIds } = await import('@open-mercato/shared/lib/encryption/entityIds')
-      const entityIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+      const entityIds = withoutQueryIndexExcludedEntityTypes(flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>))
       if (!entityIds.length) {
         console.log('No entity definitions registered for query indexing.')
         return
@@ -1265,7 +1268,7 @@ const purge: ModuleCli = {
       }
 
       const { getEntityIds } = await import('@open-mercato/shared/lib/encryption/entityIds')
-      const entityIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+      const entityIds = withoutQueryIndexExcludedEntityTypes(flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>))
       for (const id of entityIds) {
         await bus.emitEvent(
           'query_index.purge',

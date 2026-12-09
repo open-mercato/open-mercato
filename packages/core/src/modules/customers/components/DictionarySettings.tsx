@@ -19,6 +19,7 @@ import {
   getCustomerDictionarySettingsSectionId,
   type CustomerDictionaryKind,
 } from '../lib/dictionaries'
+import { COMPANY_CONTACT_TYPES_ROUTE_KIND, PERSON_CONTACT_TYPES_ROUTE_KIND } from '../lib/contactPoints/constants'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import {
   DictionaryForm,
@@ -122,6 +123,16 @@ export default function DictionarySettings() {
       title: t('customers.config.dictionaries.sections.addressTypes.title', 'Address types'),
       description: t('customers.config.dictionaries.sections.addressTypes.description', 'Define the available address types.'),
     },
+    {
+      kind: PERSON_CONTACT_TYPES_ROUTE_KIND,
+      title: t('customers.config.dictionaries.sections.personContactTypes.title', 'Person contact types'),
+      description: t('customers.config.dictionaries.sections.personContactTypes.description', 'Classify email addresses and phone numbers for people.'),
+    },
+    {
+      kind: COMPANY_CONTACT_TYPES_ROUTE_KIND,
+      title: t('customers.config.dictionaries.sections.companyContactTypes.title', 'Company contact types'),
+      description: t('customers.config.dictionaries.sections.companyContactTypes.description', 'Classify email addresses and phone numbers for companies.'),
+    },
   ], [t])
 
   React.useEffect(() => {
@@ -190,7 +201,7 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const scopeVersion = useOrganizationScopeVersion()
   const [entries, setEntries] = React.useState<DictionaryTableEntry[]>([])
-  const [loading, setLoading] = React.useState<boolean>(true)
+  const [loadState, setLoadState] = React.useState<'loading' | 'loaded' | 'failed'>('loading')
   const [dialog, setDialog] = React.useState<DialogState | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
 
@@ -233,8 +244,10 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
     return template.replace('{{count}}', String(count))
   }, [])
 
+  const loadRequest = React.useRef(0)
   const loadEntries = React.useCallback(async () => {
-    setLoading(true)
+    const request = ++loadRequest.current
+    setLoadState('loading')
     try {
       const data = await readApiResultOrThrow<{ items?: unknown[] }>(
         `/api/customers/dictionaries/${kind}?labels=base`,
@@ -255,12 +268,15 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : null,
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : null,
       }))
+      if (request !== loadRequest.current) return
       setEntries(mapped)
+      setLoadState('loaded')
     } catch (err) {
+      if (request !== loadRequest.current) return
+      setEntries([])
+      setLoadState('failed')
       logger.error('customers.dictionaries.list failed', { err })
       flash(errorLoad, 'error')
-    } finally {
-      setLoading(false)
     }
   }, [errorLoad, kind, scopeVersion])
 
@@ -429,10 +445,12 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
     refreshLabel: t('customers.config.dictionaries.actions.refresh', 'Refresh'),
     inheritedLabel,
     inheritedTooltip,
-    emptyLabel: t('customers.config.dictionaries.empty', 'No entries yet.'),
+    emptyLabel: loadState === 'loaded' && entries.length === 0 && (kind === PERSON_CONTACT_TYPES_ROUTE_KIND || kind === COMPANY_CONTACT_TYPES_ROUTE_KIND)
+      ? t('customers.config.dictionaries.sections.contactTypes.empty', 'Built-in types are used while this list is empty. Adding a type saves them to this organization.')
+      : t('customers.config.dictionaries.empty', 'No entries yet.'),
     usageCountLabel: kind === 'person-company-roles' ? usageCountLabel : undefined,
     searchPlaceholder,
-  }), [inheritedLabel, inheritedTooltip, kind, searchPlaceholder, t, title, usageCountLabel])
+  }), [entries.length, inheritedLabel, inheritedTooltip, kind, loadState, searchPlaceholder, t, title, usageCountLabel])
 
   const formTranslations = React.useMemo(() => ({
     title: dialog?.mode === 'edit'
@@ -469,8 +487,8 @@ function CustomerDictionarySection({ kind, title, description }: CustomerDiction
       <div className="px-2 py-4 sm:px-4">
         <DictionaryTable
           entries={entries}
-          loading={loading}
-          canManage
+          loading={loadState === 'loading'}
+          canManage={loadState === 'loaded'}
           onCreate={handleCreate}
           onEdit={handleEdit}
           onDelete={handleDelete}

@@ -20,6 +20,8 @@ const REINDEX_REFUSAL_MESSAGES: Record<ReindexRefusalReason, string> = {
     'the entity type is declared tenant-global but its table carries an organization_id column. ' +
     'A global projection requires a table with neither scope column; remove the declaration or ' +
     'the column.',
+  'excluded-entity-type':
+    'the entity type is excluded from the query index because its rows hold values with no index consumer.',
 }
 
 export const metadata = { event: 'query_index.reindex', persistent: true }

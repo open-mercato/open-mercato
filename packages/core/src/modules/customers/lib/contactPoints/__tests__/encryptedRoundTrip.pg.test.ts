@@ -1,0 +1,208 @@
+/** @jest-environment node */
+import { randomUUID } from 'node:crypto'
+import type { MikroORM as CoreMikroORM } from '@mikro-orm/core'
+import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
+import { asValue, createContainer } from 'awilix'
+import type { StartedTestContainer } from 'testcontainers'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import * as customerEntities from '../../../data/entities'
+import { defaultEncryptionMaps } from '../../../encryption'
+import '../../../commands/contactPoints'
+import type { ContactPointCreateInput } from '../../../data/validators'
+import { withParentContactTransaction } from '../bridge'
+import type { ContactPointItem } from '../types'
+import { nextVersion } from '../versions'
+
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
+const entityType = 'customers:customer_contact_point'
+
+describeWithPostgres('contact point command with tenant encryption', () => {
+  const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+  const priorIds = getEntityIds(false)
+  let postgres: StartedTestContainer | undefined
+  let orm: CoreMikroORM<PostgreSqlDriver>
+  let encryption: TenantDataEncryptionService
+  let keyAvailable = true
+
+  beforeAll(async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, TENANT_DATA_ENCRYPTION: 'yes' })
+    delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+    const getDek = async (tenantId: string) => keyAvailable
+      ? { tenantId, key: Buffer.alloc(32, 7).toString('base64'), fetchedAt: Date.now() }
+      : null
+    const { GenericContainer, Wait } = await import('testcontainers')
+    postgres = await new GenericContainer('postgres:16-alpine')
+      .withEnvironment({ POSTGRES_DB: 'contacts', POSTGRES_USER: 'contacts', POSTGRES_PASSWORD: 'contacts' })
+      .withExposedPorts(5432)
+      .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+      .start()
+    orm = await MikroORM.init({
+      entities: [...Object.values(customerEntities), EncryptionMap],
+      host: postgres.getHost(), port: postgres.getMappedPort(5432),
+      dbName: 'contacts', user: 'contacts', password: 'contacts',
+    })
+    await orm.schema.create()
+    const em = orm.em.fork()
+    const map = defaultEncryptionMaps.find(({ entityId }) => entityId === entityType)
+    if (!map) throw new Error('[internal] Missing contact point encryption map')
+    const now = new Date()
+    em.create(EncryptionMap, { ...scope, entityId: entityType, fieldsJson: map.fields, isActive: true, createdAt: now, updatedAt: now })
+    await em.flush()
+    registerEntityIds({ customers: { customer_contact_point: entityType } })
+    encryption = new TenantDataEncryptionService(em, {
+      kms: { getTenantDek: getDek, createTenantDek: getDek, isHealthy: () => keyAvailable }, isolatedKeyCache: true,
+    })
+    registerTenantEncryptionSubscriber(orm.em, encryption)
+  }, 120_000)
+
+  const commandContext = (em: ReturnType<typeof orm.em.fork>, target = scope): CommandRuntimeContext => {
+    const container = createContainer()
+    container.register({ em: asValue(em), tenantEncryptionService: asValue(encryption) })
+    return {
+      container, auth: null, systemActor: true, selectedOrganizationId: target.organizationId,
+      organizationIds: [target.organizationId], bulkImport: { skipEvents: true },
+      organizationScope: {
+        tenantId: target.tenantId, selectedId: target.organizationId, allowedIds: [target.organizationId], filterIds: [target.organizationId],
+      },
+    }
+  }
+  const createHandler = () => {
+    const handler = commandRegistry.get<ContactPointCreateInput, { item: ContactPointItem; entityUpdatedAt: string }>('customers.contact_points.create')
+    if (!handler) throw new Error('[internal] Missing contact point create command')
+    return handler
+  }
+
+  afterAll(async () => {
+    try {
+      await orm?.close(true)
+    } finally {
+      await postgres?.stop()
+      registerEntityIds(priorIds)
+      jest.restoreAllMocks()
+    }
+  })
+
+  it('encrypts mapped columns, refuses writes without a key by default, and limits plaintext fallback to writes', async () => {
+    const em = orm.em.fork()
+    const parent = em.create(customerEntities.CustomerEntity, { ...scope, kind: 'person', displayName: 'Fixture' })
+    const otherParent = em.create(customerEntities.CustomerEntity, { ...scope, kind: 'person', displayName: 'Plaintext fixture' })
+    await em.flush()
+    const ctx = commandContext(em)
+    const handler = createHandler()
+    const create = (entityId: string, value: string) => handler.execute({ ...scope, entityId, kind: 'email', value }, ctx)
+    const load = (id: string, reader = orm.em.fork()) => findOneWithDecryption(
+      reader, customerEntities.CustomerContactPoint, { ...scope, id }, undefined, { ...scope, encryptionService: encryption },
+    )
+    const setSource = async (id: string, source: string) => {
+      const writer = orm.em.fork()
+      const row = await load(id, writer)
+      if (!row) throw new Error('[internal] Contact point missing after create')
+      row.deliverySource = source
+      row.updatedAt = nextVersion(row.updatedAt)
+      await writer.flush()
+    }
+    const stored = (entityId: string) => orm.em.getConnection().execute<
+      Array<{ id: string; value: string; normalized_value: string; delivery_source: string | null }>
+    >('select id, value, normalized_value, delivery_source from customer_contact_points where entity_id = ? and tenant_id = ? and organization_id = ?',
+      [entityId, scope.tenantId, scope.organizationId])
+
+    const address = 'Mixed.Case@example.org'
+    const source = 'mail-provider-fixture'
+    const { item } = await create(parent.id, address)
+    expect(item).toMatchObject({ value: address, normalizedValue: address.toLowerCase() })
+    await setSource(item.id, source)
+    const ciphertext = await stored(parent.id)
+    expect(ciphertext).toHaveLength(1)
+    const [row] = ciphertext
+    for (const column of [row.value, row.normalized_value, row.delivery_source]) expect(isEncryptedPayloadShape(column)).toBe(true)
+    expect(await load(item.id)).toMatchObject({ value: address, normalizedValue: address.toLowerCase(), deliverySource: source })
+
+    keyAvailable = false
+    encryption.invalidateDek(scope.tenantId)
+    const unavailable = { status: 503, body: { code: 'ENCRYPTION_UNAVAILABLE' } }
+    await expect(create(otherParent.id, address)).rejects.toMatchObject(unavailable)
+    expect(await stored(otherParent.id)).toEqual([])
+
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    const { item: fallback } = await create(otherParent.id, address)
+    await setSource(fallback.id, source)
+    expect(await stored(otherParent.id)).toEqual([
+      { id: fallback.id, value: address, normalized_value: address.toLowerCase(), delivery_source: source },
+    ])
+    expect(await load(fallback.id)).toMatchObject({ value: address, normalizedValue: address.toLowerCase(), deliverySource: source })
+    await expect(create(otherParent.id, address.toLowerCase())).rejects.toMatchObject({ status: 409, body: { code: 'CONTACT_POINT_DUPLICATE' } })
+    await expect(load(item.id)).rejects.toMatchObject(unavailable)
+    await expect(create(parent.id, 'new@example.org')).rejects.toMatchObject(unavailable)
+    expect(await stored(parent.id)).toEqual(ciphertext)
+  })
+
+  it('advances the parent version through real flushes while the clock trails the locked token and refuses the earlier token', async () => {
+    const plain = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const em = orm.em.fork()
+    const parent = em.create(customerEntities.CustomerEntity, { ...plain, kind: 'person', displayName: 'Version fixture' })
+    await em.flush()
+    const ctx = commandContext(em, plain)
+    const handler = createHandler()
+    const connection = orm.em.getConnection()
+    const ahead = new Date(Date.now() + 60_000)
+    await connection.execute('update customer_entities set updated_at = ?::timestamptz where id = ?', [ahead.toISOString(), parent.id])
+    const storedVersion = async () => (await connection.execute<Array<{ version: string }>>(
+      `select to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version from customer_entities where id = ?`, [parent.id],
+    ))[0].version.replace(/(\.\d{3})000Z$/, '$1Z')
+    const promote = (value: string, entityUpdatedAt: string) =>
+      handler.execute({ ...plain, entityId: parent.id, kind: 'email', value, isPrimary: true, entityUpdatedAt }, ctx)
+
+    const first = await promote('first@example.org', ahead.toISOString())
+    expect(Date.parse(first.entityUpdatedAt)).toBe(ahead.getTime() + 1)
+    expect(await storedVersion()).toBe(first.entityUpdatedAt)
+    const second = await promote('second@example.org', first.entityUpdatedAt)
+    expect(Date.now()).toBeLessThan(ahead.getTime())
+    expect(Date.parse(second.entityUpdatedAt)).toBe(ahead.getTime() + 2)
+    expect(await storedVersion()).toBe(second.entityUpdatedAt)
+    await expect(promote('third@example.org', first.entityUpdatedAt))
+      .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(await storedVersion()).toBe(second.entityUpdatedAt)
+  })
+
+  it('gives a nested parent contact write its own savepoint fork so a rolled-back savepoint publishes nothing', async () => {
+    const plain = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const marker = randomUUID()
+    const published: string[] = []
+    const nested: EntityManager[] = []
+    const write = (outer: EntityManager, name: string, fail: boolean) => withParentContactTransaction(outer, async (em, eventEm) => {
+      nested.push(em)
+      onTransactionLifetimeComplete(eventEm, (outcome) => { if (outcome === 'committed') published.push(name) })
+      em.create(customerEntities.CustomerEntity, { ...plain, kind: 'person', displayName: `${name} ${marker}` })
+      await em.flush()
+      if (fail) throw new Error('[internal] nested failure')
+    })
+    const names = async () => (await orm.em.getConnection().execute<Array<{ display_name: string }>>(
+      'select display_name from customer_entities where tenant_id = ? order by display_name', [plain.tenantId],
+    )).map(({ display_name }) => display_name)
+    await expect(withParentContactTransaction(orm.em.fork(), async (outer) => {
+      await write(outer, 'discarded', false)
+      expect(published).toEqual([])
+      throw new Error('[internal] outer failure')
+    })).rejects.toThrow('[internal] outer failure')
+    expect(published).toEqual([])
+    expect(await names()).toEqual([])
+    nested.length = 0
+    await withParentContactTransaction(orm.em.fork(), async (outer) => {
+      await expect(write(outer, 'rolled back', true)).rejects.toThrow('[internal] nested failure')
+      await write(outer, 'released', false)
+      expect(nested).toHaveLength(2)
+      expect(nested.every((em) => em !== outer)).toBe(true)
+      expect(published).toEqual([])
+    })
+    expect(published).toEqual(['released'])
+    expect(await names()).toEqual([`released ${marker}`])
+  })
+})

@@ -31,6 +31,7 @@ import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localizati
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
+import { isReservedContactPointDictionaryKind } from '../../../lib/contactPoints/constants'
 
 const logger = createLogger('customers')
 
@@ -100,7 +101,7 @@ export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
     const settings = await loadCustomerSettings(em, { tenantId, organizationId })
     const sortMode = resolveDictionaryEntrySortMode(settings?.dictionarySortModes?.[kind])
     let scopedOrganizationIds = readableOrganizationIds.length > 0 ? readableOrganizationIds : [organizationId]
-    if (mappedKind === 'activity_type') {
+    if (mappedKind === 'activity_type' || isReservedContactPointDictionaryKind(mappedKind)) {
       const hierarchy = container.resolve('organizationHierarchyService') as OrganizationHierarchyService
       const ancestors = await hierarchy.resolveAncestorIds({ tenantId, organizationId })
       if (ancestors === null) {
