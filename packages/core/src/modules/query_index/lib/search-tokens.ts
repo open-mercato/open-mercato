@@ -109,6 +109,7 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
   /** Unused; retained for signature compatibility. Encrypted base columns are always resolved when encryption is enabled. */
   candidateDoc?: Record<string, unknown> | null
   em?: EntityManager
+  trx?: SearchTokenExecutor
 }): Promise<Set<string> | null> {
   if (params.encryptedCustomFields === null) return null
   const result = new Set<string>()
@@ -127,9 +128,11 @@ export async function resolveEncryptedFieldsForTokenPolicy(params: {
     return null
   }
   const organizationId = params.organizationId ?? null
-  const lookupOptions: { ignoreRuntimeHealth: true; em?: EntityManager } = params.em
-    ? { ignoreRuntimeHealth: true, em: params.em }
-    : { ignoreRuntimeHealth: true }
+  const lookupOptions: { ignoreRuntimeHealth: true; em?: EntityManager; trx?: SearchTokenExecutor } = {
+    ignoreRuntimeHealth: true,
+    ...(params.em ? { em: params.em } : {}),
+    ...(params.trx ? { trx: params.trx } : {}),
+  }
   try {
     const ownFields = await encryption.getEncryptedFieldNames(params.entityType, params.tenantId, organizationId, lookupOptions)
     for (const field of ownFields) {
