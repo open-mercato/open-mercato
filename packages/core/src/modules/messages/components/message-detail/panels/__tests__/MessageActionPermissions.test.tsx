@@ -3,7 +3,9 @@
  */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ObjectDetailProps } from '@open-mercato/shared/modules/messages/types'
 import { MessageObjectDetail } from '@open-mercato/ui/backend/messages/MessageObjectDetail'
+import { registerMessageObjectTypes } from '../../../../lib/message-objects-registry'
 import { DefaultMessageActions } from '../../../defaults/DefaultMessageActions'
 import { configureMessageUiComponentRegistry } from '../../../utils/typeUiRegistry'
 import type { MessageAction, MessageDetail } from '../../types'
@@ -36,6 +38,7 @@ const messageDetail: MessageDetail = {
 
 describe('message detail action visibility', () => {
   afterEach(() => {
+    registerMessageObjectTypes([], { replace: true })
     configureMessageUiComponentRegistry({
       listItemComponents: {},
       contentComponents: {},
@@ -143,5 +146,55 @@ describe('message detail action visibility', () => {
     expect(screen.getByRole('link', { name: 'inbox' })).toHaveAttribute('href', '/backend/messages')
     fireEvent.click(screen.getByRole('button', { name: 'approve' }))
     await waitFor(() => expect(props.onExecuteAction).toHaveBeenCalledWith(commandAction, { id: 'record-1' }))
+  })
+
+  it('renders the registered link when a button-based renderer receives only a resolved command', () => {
+    const renderAsCommand = jest.fn(({ actions }: ObjectDetailProps) => (
+      <div>{actions.map((action) => <button key={action.id}>{action.id}</button>)}</div>
+    ))
+    configureMessageUiComponentRegistry({
+      listItemComponents: {},
+      contentComponents: {},
+      actionsComponents: {},
+      objectDetailComponents: { 'example:record': renderAsCommand },
+      objectPreviewComponents: {},
+    })
+    registerMessageObjectTypes([{
+      module: 'example',
+      entityType: 'record',
+      labelKey: 'example.record',
+      icon: 'file',
+      actions: [
+        { id: 'details', labelKey: 'example.details', href: '/backend/example/records/{entityId}' },
+        { id: 'approve', labelKey: 'example.approve', commandId: 'example.records.approve' },
+      ],
+    }])
+    const command = {
+      id: 'object:attachment-1:approve',
+      source: 'object',
+      label: 'Approve record',
+      commandId: 'example.records.approve',
+    } satisfies MessageAction
+
+    render(<MessageDetailObjectsSection
+      detail={{
+        ...messageDetail,
+        objects: [{
+          id: 'attachment-1',
+          entityModule: 'example',
+          entityType: 'record',
+          entityId: 'record-1',
+          actionRequired: true,
+        }],
+      }}
+      objectActionsByObjectId={new Map([['attachment-1', new Map([['approve', command]])]])}
+      canExecuteActions={false}
+      onExecuteAction={jest.fn()}
+    />)
+
+    expect(screen.getByRole('link', { name: 'details' }))
+      .toHaveAttribute('href', '/backend/example/records/record-1')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(renderAsCommand.mock.calls[0]?.[0].actions).toEqual([])
   })
 })

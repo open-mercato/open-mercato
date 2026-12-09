@@ -1,7 +1,9 @@
 "use client"
 
-import type { MessageObjectAction } from '@open-mercato/shared/modules/messages/types'
+import Link from 'next/link'
+import { sanitizeRichTextHref } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { Button } from '@open-mercato/ui/primitives/button'
 import {
   getMessageUiComponentRegistry,
 } from '../../utils/typeUiRegistry'
@@ -33,34 +35,53 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
           const objectType = getMessageObjectType(item.entityModule, item.entityType)
 
           if (DetailComponent) {
-            const actions: MessageObjectAction[] = objectActions?.size
-              ? Array.from(objectActions.entries())
-                .filter(([, action]) => props.canExecuteActions || (action.source === 'object' && Boolean(action.href)))
+            const registeredActions = objectType?.actions ?? []
+            const storedActions = Array.from(objectActions?.entries() ?? [])
+            const actions = storedActions.length > 0
+              ? storedActions.map(([actionId, action]) => toObjectAction(actionId, action))
+              : registeredActions
+            const navigationActions = objectType
+              ? registeredActions
+              : storedActions
+                .filter(([, action]) => action.source === 'object')
                 .map(([actionId, action]) => toObjectAction(actionId, action))
-              : (objectType?.actions ?? []).filter((action) => props.canExecuteActions || Boolean(action.href))
+            const readOnlyLinks = props.canExecuteActions ? [] : navigationActions.flatMap((action) => {
+              const href = sanitizeRichTextHref(action.href?.replaceAll('{entityId}', encodeURIComponent(item.entityId)))
+              return href ? [{ ...action, href }] : []
+            })
 
             return (
-              <DetailComponent
-                key={item.id}
-                entityId={item.entityId}
-                entityModule={item.entityModule}
-                entityType={item.entityType}
-                snapshot={item.snapshot ?? undefined}
-                previewData={item.preview ?? undefined}
-                actionRequired={item.actionRequired}
-                actionType={item.actionType ?? undefined}
-                actionLabel={item.actionLabel ?? undefined}
-                actionTaken={props.detail.actionTaken ?? null}
-                actionTakenAt={props.detail.actionTakenAt ? new Date(props.detail.actionTakenAt) : null}
-                actionTakenByUserId={props.detail.actionTakenByUserId ?? null}
-                actions={actions}
-                icon={objectType?.icon}
-                onAction={async (actionId, payload) => {
-                  const action = objectActions?.get(actionId)
-                  if (!props.canExecuteActions || !action) return
-                  await props.onExecuteAction(action, payload)
-                }}
-              />
+              <div key={item.id} className="space-y-2">
+                <DetailComponent
+                  entityId={item.entityId}
+                  entityModule={item.entityModule}
+                  entityType={item.entityType}
+                  snapshot={item.snapshot ?? undefined}
+                  previewData={item.preview ?? undefined}
+                  actionRequired={item.actionRequired}
+                  actionType={item.actionType ?? undefined}
+                  actionLabel={item.actionLabel ?? undefined}
+                  actionTaken={props.detail.actionTaken ?? null}
+                  actionTakenAt={props.detail.actionTakenAt ? new Date(props.detail.actionTakenAt) : null}
+                  actionTakenByUserId={props.detail.actionTakenByUserId ?? null}
+                  actions={props.canExecuteActions ? actions : []}
+                  icon={objectType?.icon}
+                  onAction={async (actionId, payload) => {
+                    const action = objectActions?.get(actionId)
+                    if (!props.canExecuteActions || !action) return
+                    await props.onExecuteAction(action, payload)
+                  }}
+                />
+                {readOnlyLinks.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {readOnlyLinks.map((action) => (
+                      <Button key={action.id} size="sm" variant={action.variant ?? 'default'} asChild>
+                        <Link href={action.href}>{t(action.labelKey ?? action.id, action.id)}</Link>
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             )
           }
           return null
