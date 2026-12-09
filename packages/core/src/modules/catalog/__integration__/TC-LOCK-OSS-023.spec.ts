@@ -17,6 +17,8 @@ import {
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
+export const integrationMeta = { optionalModules: ['sales'] }
+
 /**
  * TC-LOCK-OSS-023 — catalog false-positive guards + price kinds (manual cases
  * CAT-08 / CAT-09 / CAT-10) for OSS optimistic locking (#2055).
@@ -118,6 +120,7 @@ async function createChannelOffer(
 
 async function getFirstSalesChannelId(request: APIRequestContext, token: string): Promise<string> {
   const response = await apiRequest(request, 'GET', '/api/sales/channels?pageSize=1', { token })
+  test.skip(response.status() === 404, 'Requires Sales to create a channel offer')
   expect(response.status(), 'GET sales channels should be 200').toBe(200)
   const body = (await response.json()) as { items?: Array<{ id?: string }> }
   const id = body.items?.find((item) => typeof item.id === 'string')?.id
