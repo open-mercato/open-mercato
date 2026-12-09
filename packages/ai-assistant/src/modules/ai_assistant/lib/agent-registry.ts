@@ -223,18 +223,10 @@ function populateFromAgents(agents: unknown[]): void {
   }
 }
 
-async function loadOverrideEntries(): Promise<AiAgentOverrideConfigEntry[]> {
-  try {
-    const mod = (await importGeneratedAiAgentsModule()) as {
-      aiAgentOverrideEntries?: unknown[]
-    } | null
-    return mod && Array.isArray(mod.aiAgentOverrideEntries)
-      ? (mod.aiAgentOverrideEntries as AiAgentOverrideConfigEntry[])
-      : []
-  } catch {
-    // No generated file yet — pre-generate builds and tests fall through.
-    return []
-  }
+function loadOverrideEntries(mod: Record<string, unknown> | null): AiAgentOverrideConfigEntry[] {
+  return mod && Array.isArray(mod.aiAgentOverrideEntries)
+    ? (mod.aiAgentOverrideEntries as AiAgentOverrideConfigEntry[])
+    : []
 }
 
 function applyOverridesToRegistry(entries: readonly AiAgentOverrideConfigEntry[]): void {
@@ -253,19 +245,12 @@ function applyOverridesToRegistry(entries: readonly AiAgentOverrideConfigEntry[]
   }
 }
 
-async function loadExtensionEntries(): Promise<AiAgentExtension[]> {
-  try {
-    const mod = (await importGeneratedAiAgentsModule()) as {
-      aiAgentExtensionEntries?: unknown[]
-    } | null
-    const entries =
-      mod && Array.isArray(mod.aiAgentExtensionEntries)
-        ? (mod.aiAgentExtensionEntries as AiAgentExtensionConfigEntry[])
-        : []
-    return composeAgentExtensionEntries(entries).filter(isAiAgentExtension)
-  } catch {
-    return []
-  }
+function loadExtensionEntries(mod: Record<string, unknown> | null): AiAgentExtension[] {
+  const entries =
+    mod && Array.isArray(mod.aiAgentExtensionEntries)
+      ? (mod.aiAgentExtensionEntries as AiAgentExtensionConfigEntry[])
+      : []
+  return composeAgentExtensionEntries(entries).filter(isAiAgentExtension)
 }
 
 function applyExtensionsToRegistry(extensions: readonly AiAgentExtension[]): void {
@@ -306,19 +291,18 @@ function applyExtensionsToRegistry(extensions: readonly AiAgentExtension[]): voi
 
 export async function loadAgentRegistry(): Promise<void> {
   if (loaded) return
+  let mod: Record<string, unknown> | null = null
   try {
-    const mod = (await importGeneratedAiAgentsModule()) as {
-      allAiAgents?: unknown[]
-    } | null
+    mod = await importGeneratedAiAgentsModule()
     const agents = mod && Array.isArray(mod.allAiAgents) ? mod.allAiAgents : []
     populateFromAgents(agents)
   } catch (error) {
     logger.error('AI Agents — Could not load ai-agents.generated.ts (agent registry empty)', { err: error })
   } finally {
     try {
-      const overrideEntries = await loadOverrideEntries()
+      const overrideEntries = loadOverrideEntries(mod)
       applyOverridesToRegistry(overrideEntries)
-      const extensionEntries = await loadExtensionEntries()
+      const extensionEntries = loadExtensionEntries(mod)
       applyExtensionsToRegistry(extensionEntries)
     } catch (error) {
       logger.error('AI Agents — Failed to apply agent overrides/extensions', { err: error })
