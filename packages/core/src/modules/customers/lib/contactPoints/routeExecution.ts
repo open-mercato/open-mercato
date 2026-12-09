@@ -120,7 +120,7 @@ export async function withContactPointRoute<TInput>(
   handlerContext?: ContactPointHandlerContext,
 ): Promise<Response> {
   try {
-    const auth = handlerContext ? handlerContext.auth ?? null : await getAuthFromRequest(req)
+    const auth = handlerContext?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       const { translate } = await resolveTranslations()
       return Response.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })

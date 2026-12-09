@@ -142,11 +142,23 @@ describe.each(allRoutes)('%s access sequence', (route) => {
   it('uses the auth the dispatcher already resolved instead of authenticating the request again', async () => {
     const { state } = fixture()
     jest.mocked(getAuthFromRequest).mockClear()
-    expect((await cases[route].run(request(route), { auth: null })).status).toBe(401)
     state.grants = []
     expect((await cases[route].run(request(route), { auth: actor })).status).toBe(403)
     expect(resolveFeatureCheckContext).toHaveBeenCalledWith(expect.objectContaining({ auth: actor }))
     expect(getAuthFromRequest).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the request auth when an in-process caller passes a context without auth', async () => {
+    const { state } = fixture()
+    const trusted = { ...actor, sub: 'trusted-runner-user' }
+    state.grants = []
+    jest.mocked(getAuthFromRequest).mockClear().mockResolvedValueOnce(trusted)
+    const runnerContext = { params: {}, auth: undefined }
+    expect((await cases[route].run(request(route), runnerContext)).status).toBe(403)
+    expect(getAuthFromRequest).toHaveBeenCalledTimes(1)
+    expect(resolveFeatureCheckContext).toHaveBeenLastCalledWith(expect.objectContaining({ auth: trusted }))
+    jest.mocked(getAuthFromRequest).mockResolvedValueOnce(null)
+    expect((await cases[route].run(request(route), { auth: null })).status).toBe(401)
   })
 
   it('uses the same 404 for wrong kind permissions, missing or foreign records and empty selection', async () => {
