@@ -19,6 +19,8 @@ import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   registerSearchModule,
@@ -259,6 +261,12 @@ export async function bootstrap(container: AwilixContainer) {
   await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
   if (isTenantDataEncryptionEnabled()) {
@@ -388,6 +396,12 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   await prepareSelectedKmsDriver()
   const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
   const modules = getModules()
