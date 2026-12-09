@@ -49,6 +49,7 @@ Close all 8 actionable follow-up items surfaced by the post-merge code review (`
 - `packed.smoke.test.ts` stale-`dist/` check must not trigger false failures in CI where `build-artifacts` are unpacked: mitigated by only flagging when a source file mtime is strictly newer than the newest `dist/` mtime (and bypassing/respecting CI artifacts where `dist/` was built after checkout).
 
 ## Progress
+PR: #12087
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
