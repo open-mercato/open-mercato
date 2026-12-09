@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createRoleFixture,
@@ -13,6 +14,7 @@ import {
   deleteChannelIfExists,
   ingestInboundChatMessage,
   isChannelSeedingAvailable,
+  purgeSeededInboundMessage,
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
@@ -79,15 +81,27 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
     request,
   }) => {
     test.slow()
-    let adminToken: string | null = null
+    const adminToken = await getAuthToken(request, 'admin')
+    const { organizationId, tenantId } = getTokenContext(adminToken)
     let sharedChannelId: string | null = null
     let personalChannelId: string | null = null
     let operatorRoleId: string | null = null
     let outsiderRoleId: string | null = null
     let operatorUserId: string | null = null
     let outsiderUserId: string | null = null
+    const ingested: Array<{ channelId: string; messageId: string; conversationId: string; channelLinkId: string }> = []
+    const composedIds: string[] = []
+
+    async function ingestMessage(input: Parameters<typeof ingestInboundChatMessage>[2]) {
+      const { messageId, conversationId, channelLinkId, status } = await ingestInboundChatMessage(request, adminToken, input)
+      if (!messageId || !conversationId || !channelLinkId) {
+        throw new Error('[internal] Inbound test ingest returned an incomplete result')
+      }
+      ingested.push({ channelId: input.channelId, messageId, conversationId, channelLinkId })
+      return { status, messageId }
+    }
+
     try {
-      adminToken = await getAuthToken(request, 'admin')
       const seedingAvailable = await isChannelSeedingAvailable(request, adminToken)
       test.skip(
         !seedingAvailable,
@@ -96,7 +110,6 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
 
       const stamp = Date.now()
       const password = `${randomUUID()}Aa1!`
-      const { organizationId, tenantId } = getTokenContext(adminToken)
       const adminUserId = readTokenUserId(adminToken)
 
       // The operator may read and answer messages; the outsider holds a messages
@@ -152,28 +165,28 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
         providerFlavor: 'chat',
       })
 
-      const unassigned = await ingestInboundChatMessage(request, adminToken, {
+      const unassigned = await ingestMessage({
         channelId: sharedChannelId,
         senderIdentifier: `chat-user-${stamp}`,
         senderDisplayName: 'Karol Kapsa',
         body: 'is anyone there?',
         externalMessageId: `shared-message-${stamp}`,
-        externalConversationId: `shared-conversation-${stamp}`,
+        externalConversationId: `inbound-seed:shared-conversation-${stamp}`,
       })
       expect(unassigned.status, 'the hub must accept the inbound message').toBe('created')
-      const unassignedId = unassigned.messageId as string
+      const unassignedId = unassigned.messageId
       expect(unassignedId, 'a platform message must have been composed').toBeTruthy()
 
-      const personal = await ingestInboundChatMessage(request, adminToken, {
+      const personal = await ingestMessage({
         channelId: personalChannelId,
         senderIdentifier: `chat-user-personal-${stamp}`,
         senderDisplayName: 'Private Person',
         body: 'this is for the mailbox owner',
         externalMessageId: `personal-message-${stamp}`,
-        externalConversationId: `personal-conversation-${stamp}`,
+        externalConversationId: `inbound-seed:personal-conversation-${stamp}`,
       })
       expect(personal.status, 'the hub must accept the inbound message').toBe('created')
-      const personalId = personal.messageId as string
+      const personalId = personal.messageId
 
       // (1) The operator sees the unassigned message in Inbox and All, flagged new.
       const operatorInbox = await listFolder(request, operatorToken, 'inbox')
@@ -222,6 +235,7 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       expect(noteResponse.status(), 'the internal note must be composed').toBe(201)
       const noteId = (await readJsonSafe<{ id?: string }>(noteResponse))?.id as string
       expect(noteId, 'the internal note must have been persisted').toBeTruthy()
+      composedIds.push(noteId)
       expect(
         (await listFolder(request, operatorToken, 'inbox')).has(noteId),
         'an internal note on the channel thread must not be listed in the Inbox',
@@ -240,20 +254,21 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
       expect(replyResponse.status(), 'the operator must be able to answer the message').toBe(201)
       const replyId = (await readJsonSafe<{ id?: string }>(replyResponse))?.id as string
       expect(replyId, 'the reply must have been persisted').toBeTruthy()
+      composedIds.push(replyId)
       const inboxAfterReply = await listFolder(request, operatorToken, 'inbox')
       expect(inboxAfterReply.has(replyId), "the operator's own reply must not appear in their Inbox").toBe(false)
       expect(inboxAfterReply.has(unassignedId), 'the customer message must still be listed').toBe(true)
 
       // (6) A conversation assigned to a colleague leaves the operator's Inbox.
-      const assigned = await ingestInboundChatMessage(request, adminToken, {
+      const assigned = await ingestMessage({
         channelId: sharedChannelId,
         senderIdentifier: `chat-user-assigned-${stamp}`,
         senderDisplayName: 'Assigned Person',
         body: 'please route me to the admin',
         externalMessageId: `assigned-message-${stamp}`,
-        externalConversationId: `assigned-conversation-${stamp}`,
+        externalConversationId: `inbound-seed:assigned-conversation-${stamp}`,
       })
-      const assignedId = assigned.messageId as string
+      const assignedId = assigned.messageId
       expect((await listFolder(request, operatorToken, 'inbox')).has(assignedId)).toBe(true)
       const assignResponse = await apiRequest(
         request,
@@ -300,8 +315,30 @@ test.describe('TC-CHANNEL-INBOX-001: unassigned channel conversations in the Inb
         "one operator's actions must not change another operator's view",
       ).toBe('unread')
     } finally {
-      await deleteChannelIfExists(request, adminToken, sharedChannelId)
-      await deleteChannelIfExists(request, adminToken, personalChannelId)
+      if (ingested.length) {
+        const fixtureIds = [...ingested.map((message) => message.messageId), ...composedIds]
+        await expect.soft(withClient(async (client) => {
+          await client.query(
+            `delete from message_recipients using messages
+              where message_recipients.message_id = messages.id and messages.id = any($1::uuid[])
+                and messages.tenant_id = $2 and messages.organization_id = $3`,
+            [fixtureIds, tenantId, organizationId],
+          )
+          await client.query(
+            'delete from message_channel_links where message_id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
+            [composedIds, tenantId, organizationId],
+          )
+          return client.query(
+            'delete from messages where id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
+            [composedIds, tenantId, organizationId],
+          )
+        })).resolves.toMatchObject({ rowCount: composedIds.length })
+      }
+      for (const { channelId, ...message } of ingested) {
+        await purgeSeededInboundMessage(request, adminToken, channelId, message, { verify: true })
+      }
+      await deleteChannelIfExists(request, adminToken, sharedChannelId, { shared: true, verify: true })
+      await deleteChannelIfExists(request, adminToken, personalChannelId, { verify: true })
       await deleteUserIfExists(request, adminToken, operatorUserId)
       await deleteUserIfExists(request, adminToken, outsiderUserId)
       await deleteRoleIfExists(request, adminToken, operatorRoleId)

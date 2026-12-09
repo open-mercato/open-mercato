@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
+import type { StartedTestContainer } from 'testcontainers'
 import {
   DummyDriver,
   Kysely,
@@ -7,6 +8,7 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
 } from 'kysely'
+import type { MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
 import { buildChannelInboxPredicate } from '../channel-inbox-predicate'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -14,13 +16,13 @@ const ORG = '22222222-2222-4222-8222-222222222222'
 const OPERATOR = '33333333-3333-4333-8333-333333333333'
 const OTHER_USER = '44444444-4444-4444-8444-444444444444'
 
-function makeDb(): Kysely<any> {
-  return new Kysely<any>({
+function makeDb(): Kysely<MessagesParticipantScopeDatabase> {
+  return new Kysely<MessagesParticipantScopeDatabase>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
       createDriver: () => new DummyDriver(),
       createQueryCompiler: () => new PostgresQueryCompiler(),
-      createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
     },
   })
 }
@@ -29,7 +31,7 @@ function compile(scope: { tenantId: string; organizationId: string | null }, act
   const compiled = makeDb()
     .selectFrom('messages as m')
     .select('m.id')
-    .where((eb) => buildChannelInboxPredicate(eb as never, scope, actor))
+    .where((eb) => buildChannelInboxPredicate(eb, scope, actor))
     .compile()
   return { sql: compiled.sql.replace(/\s+/g, ' '), parameters: compiled.parameters }
 }
@@ -147,15 +149,26 @@ const accessCases: AccessCase[] = [
   { name: 'personal conversation without an actor', noActor: true, owner: OPERATOR, allowed: false },
 ]
 
-const describeWithPostgres = process.env.OM_CHANNEL_INBOX_PG_URL ? describe : describe.skip
+const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 describeWithPostgres('buildChannelInboxPredicate PostgreSQL authorization', () => {
   const schema = `channel_inbox_${randomUUID().replaceAll('-', '')}`
+  let postgres: StartedTestContainer | undefined
   let client: Client
   let created = false
 
   beforeAll(async () => {
-    client = new Client({ connectionString: process.env.OM_CHANNEL_INBOX_PG_URL, connectionTimeoutMillis: 5000, query_timeout: 5000 })
+    let connectionString = process.env.OM_CHANNEL_INBOX_PG_URL
+    if (!connectionString) {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      postgres = await new GenericContainer('postgres:16')
+        .withEnvironment({ POSTGRES_PASSWORD: 'postgres' })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+        .start()
+      connectionString = `postgresql://postgres:postgres@${postgres.getHost()}:${postgres.getMappedPort(5432)}/postgres`
+    }
+    client = new Client({ connectionString, connectionTimeoutMillis: 5000, query_timeout: 5000 })
     await client.connect()
     await client.query(`create schema "${schema}"`)
     created = true
@@ -167,13 +180,17 @@ describeWithPostgres('buildChannelInboxPredicate PostgreSQL authorization', () =
       create table channel_thread_mappings (id uuid primary key, external_conversation_id uuid, message_thread_id uuid, channel_id uuid, tenant_id uuid, organization_id uuid, assigned_user_id uuid);
       create table message_channel_links (id uuid primary key, message_id uuid, external_conversation_id uuid, direction text, tenant_id uuid, organization_id uuid);
     `)
-  })
+  }, 120_000)
 
   afterAll(async () => {
     try {
       if (created) await client.query(`drop schema "${schema}" cascade`)
     } finally {
-      await client?.end()
+      try {
+        await client?.end()
+      } finally {
+        await postgres?.stop()
+      }
     }
   })
 

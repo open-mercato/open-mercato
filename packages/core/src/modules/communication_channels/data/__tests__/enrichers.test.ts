@@ -9,7 +9,7 @@ import {
   PostgresQueryCompiler,
   type CompiledQuery,
 } from 'kysely'
-import { applyMessageParticipantScope } from '../../../messages/lib/participantScope'
+import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
 import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
@@ -167,7 +167,7 @@ describe('communication_channels enrichers — no duplicate MessageChannelLink l
   // findWithDecryption is a thin wrapper over em.find(entity, where, options),
   // so each entity passed to findWithDecryption surfaces here as call[0].
   function makeFind() {
-    return jest.fn(async (entity: unknown) => {
+    return jest.fn(async (entity: unknown, _where: unknown) => {
       if (entity === MessageChannelLink) {
         return [
           {
@@ -378,38 +378,36 @@ describe('message-channel enricher — participant scope agrees with the list ro
 describe('message-channel enricher — channel-inbox widening follows the list route (#6106)', () => {
   function run(options: { granted: boolean; hub?: boolean }) {
     const recorded: CompiledQuery[] = []
-    const db = new Kysely<any>({
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
       dialect: {
         createAdapter: () => new PostgresAdapter(),
         createDriver: () => new DummyDriver(),
         createQueryCompiler: () => new PostgresQueryCompiler(),
-        createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
       },
     })
-    ;(db.getExecutor() as any).executeQuery = async (query: CompiledQuery) => {
-      recorded.push(query)
-      return { rows: [] }
-    }
     const rbac = { userHasAllFeatures: jest.fn(async () => options.granted) }
     const container = {
       resolve: (name: string) => {
         if (name === 'rbacService') return rbac
         if (name === 'communicationChannelsBuildChannelInboxPredicate') {
-          if (options.hub === false) throw new Error('not registered')
-          return buildChannelInboxPredicate
+          return options.hub === false ? undefined : buildChannelInboxPredicate
         }
         return null
       },
     }
     const enricher = findEnricher('communication_channels.message-channel')
     return enricher
-      .enrichMany!([{ id: 'm1' }] as any, {
+      .enrichMany!([{ id: 'm1' }], {
         organizationId: 'org',
         tenantId: 'tenant',
         userId: 'user-1',
         em: { find: jest.fn(async () => []), getKysely: () => db },
         container,
-      } as any)
+      })
       .then(() => ({ recorded, rbac }))
   }
 

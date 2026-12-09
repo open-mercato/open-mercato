@@ -16,6 +16,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { Message } from '../../data/entities'
+import type { MessagesParticipantScopeDatabase } from '../../lib/participantScope'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -61,29 +62,34 @@ jest.mock('@open-mercato/cache', () => ({
   runWithCacheTenant: async (_tenantId: string, fn: () => unknown) => fn(),
 }))
 
+type ScopeRow = Pick<MessagesParticipantScopeDatabase['messages'], 'id' | 'sender_user_id' | 'is_draft'> & {
+  recipient_status: string | null
+  read_at: string | null
+}
+
 const recordedQueries: CompiledQuery[] = []
-let scopeRows: Array<Record<string, unknown>> = []
+let scopeRows: ScopeRow[] = []
 
 function isScopeQuery(q: CompiledQuery): boolean {
   const s = q.sql.toLowerCase()
   return s.includes('"messages"') && s.includes('order by')
 }
 
-function createRecordingKysely(): Kysely<any> {
-  const db = new Kysely<any>({
+function createRecordingKysely(): Kysely<MessagesParticipantScopeDatabase> {
+  const db = new Kysely<MessagesParticipantScopeDatabase>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
       createDriver: () => new DummyDriver(),
       createQueryCompiler: () => new PostgresQueryCompiler(),
-      createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
     },
   })
-  ;(db.getExecutor() as any).executeQuery = async (q: CompiledQuery) => {
-    recordedQueries.push(q)
-    if (q.sql.toLowerCase().includes('count(*)')) return { rows: [{ count: String(scopeRows.length) }] }
-    if (isScopeQuery(q)) return { rows: scopeRows }
+  jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (query) => {
+    recordedQueries.push(query)
+    if (query.sql.toLowerCase().includes('count(*)')) return { rows: [{ count: String(scopeRows.length) }] }
+    if (isScopeQuery(query)) return { rows: scopeRows }
     return { rows: [] }
-  }
+  })
   return db
 }
 
@@ -99,12 +105,12 @@ function makeMessage(id: string, senderUserId: string): Partial<Message> {
     subject: `Subject ${id}`,
     body: `Body ${id}`,
     senderUserId,
-    priority: null,
+    priority: 'normal',
     actionData: null,
     actionTaken: null,
     sentAt: new Date('2026-01-01T00:00:00Z'),
     threadId: id,
-  } as unknown as Partial<Message>
+  }
 }
 
 import { GET } from '../route'
@@ -118,8 +124,7 @@ function makeContainer(options: { hub: boolean }) {
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'communicationChannelsBuildChannelInboxPredicate') {
-        if (!options.hub) throw new Error('not registered')
-        return buildChannelInboxPredicate
+        return options.hub ? buildChannelInboxPredicate : undefined
       }
       return null
     },
@@ -136,7 +141,7 @@ function scopeParameters(): readonly unknown[] {
   return recordedQueries.find(isScopeQuery)!.parameters
 }
 
-function arrange(options: { hub?: boolean; granted?: boolean; rows?: Array<Record<string, unknown>> } = {}) {
+function arrange(options: { hub?: boolean; granted?: boolean; rows?: ScopeRow[] } = {}) {
   canUseChannelThreadFallbackMock.mockResolvedValue(options.granted ?? true)
   scopeRows = options.rows ?? []
   resolveMessageContextMock.mockResolvedValue({
@@ -152,10 +157,9 @@ beforeEach(() => {
   cacheGetMock.mockResolvedValue(undefined)
   findWithDecryptionMock.mockReset()
   findWithDecryptionMock.mockImplementation(
-    async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+    async (_em: unknown, entity: unknown, where: { id?: { $in?: string[] } }) => {
       if (entity === Message) {
-        const ids = (where as any)?.id?.$in as string[] | undefined
-        return (ids ?? []).map((id) => makeMessage(id, systemSenderId))
+        return (where.id?.$in ?? []).map((id) => makeMessage(id, systemSenderId))
       }
       return []
     },

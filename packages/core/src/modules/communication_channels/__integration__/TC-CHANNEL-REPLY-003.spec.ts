@@ -91,11 +91,12 @@ test('requires access to both mailboxes to read a mixed-channel thread', async (
 
     sharedChannelId = await seedConnectedChannel(request, mailboxOwnerToken, {
       externalIdentifier: `shared-${threadId}@test.invalid`,
+      shared: true,
     })
     const shared = await withClient((client) => client.query(
-      `update communication_channels set user_id = null, is_primary = false
-        where id = $1 and tenant_id = $2 and organization_id = $3 and user_id = $4`,
-      [sharedChannelId, tenantId, organizationId, mailboxOwnerId],
+      `select id from communication_channels
+        where id = $1 and tenant_id = $2 and organization_id = $3 and user_id is null`,
+      [sharedChannelId, tenantId, organizationId],
     ))
     expect(shared.rowCount).toBe(1)
     sharedMessage = await seedMessage(mailboxOwnerToken, sharedChannelId, 'Shared mailbox message')
@@ -122,19 +123,12 @@ test('requires access to both mailboxes to read a mixed-channel thread', async (
       expect.arrayContaining([sharedMessage.messageId, personalMessage.messageId]),
     )
   } finally {
-    await purgeSeededInboundMessage(request, mailboxOwnerToken, personalChannelId, personalMessage)
-    await purgeSeededInboundMessage(request, mailboxOwnerToken, sharedChannelId, sharedMessage)
-    await deleteChannelIfExists(request, mailboxOwnerToken, personalChannelId)
+    await purgeSeededInboundMessage(request, mailboxOwnerToken, personalChannelId, personalMessage, { verify: true })
+    await purgeSeededInboundMessage(request, mailboxOwnerToken, sharedChannelId, sharedMessage, { verify: true })
+    await deleteChannelIfExists(request, mailboxOwnerToken, personalChannelId, { verify: true })
+    await deleteChannelIfExists(request, mailboxOwnerToken, sharedChannelId, { shared: true, verify: true })
     await deleteUserIfExists(request, adminToken, teammateId)
     await deleteRoleIfExists(request, adminToken, roleId)
-    if (sharedChannelId) {
-      await withClient((client) => client.query(
-        `update communication_channels set user_id = $1
-          where id = $2 and tenant_id = $3 and organization_id = $4 and user_id is null`,
-        [mailboxOwnerId, sharedChannelId, tenantId, organizationId],
-      ))
-      await deleteChannelIfExists(request, mailboxOwnerToken, sharedChannelId)
-    }
     await deleteUserIfExists(request, adminToken, mailboxOwnerId)
   }
 })

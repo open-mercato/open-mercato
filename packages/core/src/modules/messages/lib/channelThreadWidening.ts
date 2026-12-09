@@ -1,7 +1,6 @@
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { canUseChannelThreadFallback } from './routeHelpers'
 import type { ChannelInboxPredicate } from './participantScope'
-
-type ContainerLike = { resolve: <T = unknown>(name: string) => T }
 
 export type ChannelInboxScope = {
   userId: string
@@ -28,21 +27,16 @@ type BuildChannelInboxPredicate = (
  * its own query, so there is no thread-id scan, no cap and no per-request lookup.
  */
 export async function resolveChannelInboxPredicate(
-  container: ContainerLike,
+  container: SoftResolver,
   scope: ChannelInboxScope,
 ): Promise<ChannelInboxPredicate | null> {
   const callerScope = { userId: scope.userId, tenantId: scope.tenantId, organizationId: scope.organizationId }
   if (!(await canUseChannelThreadFallback({ container }, callerScope))) return null
 
-  let build: BuildChannelInboxPredicate | undefined
-  try {
-    build = container.resolve<BuildChannelInboxPredicate>('communicationChannelsBuildChannelInboxPredicate')
-  } catch {
-    return null
-  }
+  const build = tryResolve<BuildChannelInboxPredicate>(container, 'communicationChannelsBuildChannelInboxPredicate')
   if (typeof build !== 'function') return null
 
   const hubScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
   const actor = { userId: scope.userId }
-  return (eb) => build!(eb, hubScope, actor)
+  return (eb) => build(eb, hubScope, actor)
 }

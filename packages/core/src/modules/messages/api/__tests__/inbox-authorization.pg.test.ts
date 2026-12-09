@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { Client, Pool } from 'pg'
+import type { StartedTestContainer } from 'testcontainers'
 import { Kysely, PostgresDialect, type CompiledQuery } from 'kysely'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
@@ -28,7 +29,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: Parameters<typeof findWithDecryptionMock>) => findWithDecryptionMock(...args),
 }))
 
-const describePg = process.env.OM_CHANNEL_INBOX_PG_URL ? describe : describe.skip
+const describePg = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 const tenantId = randomUUID()
 const organizationId = randomUUID()
 const userId = randomUUID()
@@ -53,6 +54,7 @@ function legacyListKey(folder: string) {
 
 describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
   const originalCacheFlag = process.env.ENABLE_CRUD_API_CACHE
+  let postgres: StartedTestContainer | undefined
   let client: Client
   let db: Kysely<MessagesParticipantScopeDatabase>
   let created = false
@@ -78,7 +80,17 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
 
   beforeAll(async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
-    client = new Client({ connectionString: process.env.OM_CHANNEL_INBOX_PG_URL, connectionTimeoutMillis: 5000, query_timeout: 10000 })
+    let connectionString = process.env.OM_CHANNEL_INBOX_PG_URL
+    if (!connectionString) {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      postgres = await new GenericContainer('postgres:16')
+        .withEnvironment({ POSTGRES_PASSWORD: 'postgres' })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
+        .start()
+      connectionString = `postgresql://postgres:postgres@${postgres.getHost()}:${postgres.getMappedPort(5432)}/postgres`
+    }
+    client = new Client({ connectionString, connectionTimeoutMillis: 5000, query_timeout: 10000 })
     await client.connect()
     await client.query(`create schema "${schema}"`)
     created = true
@@ -93,8 +105,11 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
       create table channel_thread_mappings (external_conversation_id uuid, message_thread_id uuid, channel_id uuid, tenant_id uuid, organization_id uuid, assigned_user_id uuid);
       create table message_channel_links (message_id uuid, external_conversation_id uuid, direction text, tenant_id uuid, organization_id uuid);
     `)
+    const scopedUrl = new URL(connectionString)
+    const connectionOptions = scopedUrl.searchParams.get('options')
+    scopedUrl.searchParams.set('options', [connectionOptions, `-c search_path=${schema}`].filter(Boolean).join(' '))
     db = new Kysely<MessagesParticipantScopeDatabase>({
-      dialect: new PostgresDialect({ pool: new Pool({ connectionString: process.env.OM_CHANNEL_INBOX_PG_URL, max: 1, connectionTimeoutMillis: 5000, statement_timeout: 10000, options: `-c search_path=${schema}` }) }),
+      dialect: new PostgresDialect({ pool: new Pool({ connectionString: scopedUrl.toString(), max: 1, connectionTimeoutMillis: 5000, statement_timeout: 10000 }) }),
       log: async (event) => {
         if (event.level !== 'query') return
         statements.push(event.query)
@@ -110,7 +125,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
       if (entity === MessageReaction) return (where.messageId?.$in ?? []).map(messageId => ({ messageId, emoji: 'test', reactedByUserId: userId, providerKey: 'test' }))
       return []
     })
-  })
+  }, 120_000)
 
   beforeEach(async () => {
     featuresGranted = true
@@ -137,9 +152,13 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
       if (db) await db.destroy()
       if (created) await client.query(`drop schema "${schema}" cascade`)
     } finally {
-      await client?.end()
       if (originalCacheFlag === undefined) delete process.env.ENABLE_CRUD_API_CACHE
       else process.env.ENABLE_CRUD_API_CACHE = originalCacheFlag
+      try {
+        await client?.end()
+      } finally {
+        await postgres?.stop()
+      }
     }
   })
 

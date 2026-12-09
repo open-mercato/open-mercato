@@ -11,6 +11,7 @@ import {
 import { MessageRecipient } from '../../data/entities'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
 import { ensureChannelInboxRecipient } from '../channelInboxRecipient'
+import type { MessagesParticipantScopeDatabase } from '../participantScope'
 
 const canUseChannelThreadFallbackMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
@@ -34,18 +35,18 @@ type Harness = ReturnType<typeof makeHarness>
 
 function makeHarness(options: { eligible: boolean; flushError?: Error; existingAfter?: unknown }) {
   const recorded: CompiledQuery[] = []
-  const db = new Kysely<any>({
+  const db = new Kysely<MessagesParticipantScopeDatabase>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
       createDriver: () => new DummyDriver(),
       createQueryCompiler: () => new PostgresQueryCompiler(),
-      createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
     },
   })
-  ;(db.getExecutor() as any).executeQuery = async (query: CompiledQuery) => {
+  jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async (query) => {
     recorded.push(query)
     return { rows: options.eligible ? [{ id: MESSAGE_ID }] : [] }
-  }
+  })
 
   const created: Array<Record<string, unknown>> = []
   const writeEm = {
@@ -70,8 +71,7 @@ function makeContainer(options: { hub?: boolean } = {}) {
   return {
     resolve: (name: string) => {
       if (name === 'communicationChannelsBuildChannelInboxPredicate') {
-        if (options.hub === false) throw new Error('not registered')
-        return buildChannelInboxPredicate
+        return options.hub === false ? undefined : buildChannelInboxPredicate
       }
       return null
     },

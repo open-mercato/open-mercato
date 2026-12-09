@@ -5,8 +5,14 @@ import {
   PostgresIntrospector,
   PostgresQueryCompiler,
   sql,
+  type SqlBool,
 } from 'kysely'
-import { applyMessageParticipantScope, channelInboxWideningClause } from '../participantScope'
+import {
+  applyMessageParticipantScope,
+  channelInboxWideningClause,
+  type ChannelInboxPredicate,
+  type MessagesParticipantScopeDatabase,
+} from '../participantScope'
 
 // A minimal recording Kysely builder: it captures the join conditions and the
 // OR-expression terms the helper emits so the participant-scope predicate can be
@@ -78,19 +84,19 @@ describe('applyMessageParticipantScope (#4133)', () => {
 })
 
 function compileDb() {
-  return new Kysely<any>({
+  return new Kysely<MessagesParticipantScopeDatabase>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
       createDriver: () => new DummyDriver(),
       createQueryCompiler: () => new PostgresQueryCompiler(),
-      createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
     },
   })
 }
 
-function compileScope(userId: string, predicate?: ((eb: any) => any) | null) {
+function compileScope(userId: string, predicate?: ChannelInboxPredicate | null) {
   const compiled = applyMessageParticipantScope(
-    compileDb().selectFrom('messages as m') as never,
+    compileDb().selectFrom('messages as m'),
     userId,
     predicate,
   )
@@ -100,7 +106,7 @@ function compileScope(userId: string, predicate?: ((eb: any) => any) | null) {
 }
 
 describe('applyMessageParticipantScope — channel-inbox widening (#6106)', () => {
-  const hubPredicate = () => sql`hub_predicate(m.id)`
+  const hubPredicate = () => sql<SqlBool>`hub_predicate(m.id)`
 
   it('keeps the participant-only rule when no predicate is given', () => {
     const { sql: text } = compileScope('user-1')
@@ -146,7 +152,7 @@ describe('applyMessageParticipantScope — channel-inbox widening (#6106)', () =
     const compiled = compileDb()
       .selectFrom('messages as m')
       .select('m.id')
-      .where((eb) => channelInboxWideningClause(eb as never, 'user-9', hubPredicate))
+      .where((eb) => channelInboxWideningClause(eb, 'user-9', hubPredicate))
       .compile()
 
     expect(compiled.sql).toContain('hub_predicate(m.id)')
