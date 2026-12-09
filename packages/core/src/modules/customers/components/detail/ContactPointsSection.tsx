@@ -51,7 +51,7 @@ export function ContactPointsSection({
   const columns = React.useMemo<DataTableProps<ContactPointItem>['columns']>(() => [
     { accessorKey: 'kind', header: t(prefix + 'fields.kind'), cell: ({ row }) => t(prefix + 'kinds.' + row.original.kind) },
     { accessorKey: 'type', header: t(prefix + 'fields.type'), cell: ({ row }) => row.original.typeEntry?.label ?? row.original.type },
-    { accessorKey: 'value', header: t(prefix + 'fields.value') },
+    { accessorKey: 'value', header: t(prefix + 'fields.value'), meta: { maxWidth: '320px' } },
     { id: 'primary', header: t(prefix + 'fields.isPrimary'), cell: ({ row }) => list?.primaries[row.original.kind]?.id === row.original.id
       ? <StatusBadge variant="info">{t(prefix + 'fields.isPrimary')}</StatusBadge> : null },
     { accessorKey: 'deliveryStatus', header: t(prefix + 'status'), cell: ({ row: { original } }) => <div className="flex flex-wrap gap-1">

@@ -36,7 +36,7 @@ type TableProps = {
   actions?: React.ReactNode
   data: ContactPointItem[]
   emptyState: React.ReactNode
-  columns: { id?: string; accessorKey?: keyof ContactPointItem; cell?: (args: { row: { original: ContactPointItem } }) => React.ReactNode }[]
+  columns: { id?: string; accessorKey?: keyof ContactPointItem; meta?: { maxWidth?: string }; cell?: (args: { row: { original: ContactPointItem } }) => React.ReactNode }[]
   rowActions?: (row: ContactPointItem) => React.ReactNode
   pagination: { page: number; totalPages: number; onPageChange: (page: number) => void }
 }
@@ -45,7 +45,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     {actions}
     <table aria-label={extensionTableId}><tbody>{data.map((row) =>
       <tr key={row.id}>{columns.map((column) =>
-        <td key={column.id ?? column.accessorKey}>{column.cell
+        <td key={column.id ?? column.accessorKey} data-max-width={column.meta?.maxWidth}>{column.cell
           ? column.cell({ row: { original: row } }) : String(row[column.accessorKey!])}</td>)}
         <td>{rowActions?.(row)}</td>
       </tr>)}</tbody></table>
@@ -163,6 +163,7 @@ it('shows dictionary labels, unknown tokens, primary and repair status, and mate
   expect(within(table).getByText('delivery.deliverable')).toBeInTheDocument()
   expect(within(table).getByText('delivery.bounced')).toBeInTheDocument()
   expect(within(table).getByText('repair')).toBeInTheDocument()
+  expect(within(table).getByText(primary.value).closest('td')).toHaveAttribute('data-max-width', '320px')
   expect(within(table).queryByText(/legacy switchboard/)).toBeNull()
   expect(screen.getByText('kinds.phone · legacy switchboard')).toBeInTheDocument()
   expect(screen.getByText('pendingHint')).toBeInTheDocument()
@@ -622,7 +623,7 @@ it.each([
 it.each([
   [409, 'optimistic_lock_conflict', 'conflict'],
   [409, 'record_lock_conflict', 'conflict'],
-  [409, 'CONTACT_POINT_DUPLICATE', 'errors.duplicate'],
+  [409, 'CONTACT_POINT_DUPLICATE', 'value · errors.duplicate'],
   [409, 'CONTACT_POINT_TARGET_MISMATCH', 'errors.targetMismatch'],
   [422, 'CONTACT_POINT_LIMIT', 'errors.limit'],
   [423, 'record_locked', 'flash'],

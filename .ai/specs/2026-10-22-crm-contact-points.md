@@ -858,6 +858,10 @@ The cross-spec permission/sender regression remains owned by the permission capa
   - **Restore:** company create redo and delete undo lock the company row before the restorability check, after the hierarchy lock when the snapshot has a parent.
   - **UI:** the pages pass their parent version to the section, which reloads when it moves (no false 409 after a profile save); a row-action conflict marks the list stale and refreshes only the section; a dialog conflict reloads and re-targets the edited row and is no longer surfaced again by the section; the section logic moved into `useContactPointsController` so both files stay under 300 lines; the dialog's unused notice prop is gone.
   - **Dictionaries:** dictionary replay conflicts use their own translated message and the dictionary 403 is translated.
+- 2026-12-09 (PR #12033 browser QA):
+  - **Edit dialog Type:** in edit mode Type is the first field, so `CrudForm` autofocuses it, and the shared `ComboboxInput` deliberately does not open its list on autofocus; a click on the already-focused field fired no focus event, so the list never opened. `ComboboxInput` now opens on a click when its list is closed, sharing the focus path (`packages/ui`), which fixes every autofocused combobox.
+  - **Duplicate value:** a duplicate is reported as a field error on Value, so it shows inline under the field instead of also as a toast. The "review and submit again" notice stays form-level and keeps the standard `CrudForm` surface for a rejected submit (inline plus toast), since it concerns no single field.
+  - **Value column:** the Value column is up to 320px wide before it truncates (tooltip unchanged).
 
 ## 📋 Implementation Plan
 

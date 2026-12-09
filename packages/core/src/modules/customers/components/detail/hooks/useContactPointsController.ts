@@ -117,6 +117,9 @@ export function useContactPointsController({
       return t('ui.forms.flash.recordModified')
     }
     if (problem.type === 'field-errors' && inForm) throw createCrudFormError(t('ui.forms.errors.highlighted'), problem.fieldErrors)
+    if (problem.type === 'duplicate' && inForm) {
+      throw createCrudFormError(t('ui.forms.errors.highlighted'), { value: contactPointProblemMessage(problem, failure, t) })
+    }
     const unreadable = problem.type === 'unreadable' || problem.type === 'unavailable'
     const message = unreadable ? readFailure(failure) : contactPointProblemMessage(problem, failure, t)
     if (inForm) throw createCrudFormError(message)
