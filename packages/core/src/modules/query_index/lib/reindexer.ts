@@ -1,10 +1,13 @@
 import { isDatabaseRuntimeEnabled, currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { runQueryIndexTenantContinuation } from './reindex-scopes'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
 import { DIRECTORY_ORGANIZATION_ENTITY_TYPE, resolveQueryIndexSourceTableMetadata, resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import { decryptIndexDocForSearch, encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { decryptIndexDocForTokens } from './decrypt-for-tokens'
+import type { DecryptStatus } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   upsertIndexBatch,
   assertIndexBatchWritesLanded,
@@ -283,7 +286,7 @@ export async function reindexEntity(
   // rows into the index, bypassing tenant scoping and entity-level encryption.
   const source = isDatabaseRuntimeEnabled() ? resolveQueryIndexSourceMetadata(em, entityType) : resolveQueryIndexSourceTableMetadata(em, entityType)
   const table = source?.table
-  if (!table || entityType === 'query_index:search_token' || table === 'search_tokens') {
+  if (!table || isReservedSystemEntityType(entityType) || table === 'search_tokens') {
     if (!table) {
       logger.warn('Refusing to reindex unregistered entity type', {
         entityType,
@@ -556,39 +559,10 @@ export async function reindexEntity(
   let jobFailed = false
   const writeTotals = createEmptyUpsertIndexBatchResult()
 
-  // Partitions run concurrently, so a scope-wide purge here would delete rows a sibling
-  // partition has already written and never rebuild them (the run still reports success
-  // because progress counts attempted writes). Each partition therefore purges only the
-  // slice it is about to rebuild, and every partition purges — restricting the purge to
-  // the coverage-resetting partition would otherwise leave the other slices' stale rows
-  // behind on a forced rebuild.
-  if (force && (resetCoverage || usingPartitions)) {
-    try {
-      let purgeQuery = db
-        .deleteFrom('entity_indexes' as any)
-        .where('entity_type' as any, '=', entityType)
-      if (projectionTenantId !== undefined) {
-        purgeQuery = purgeQuery.where(sql<boolean>`tenant_id is not distinct from ${projectionTenantId ?? null}`)
-      }
-      if (projectionOrganizationId !== undefined) {
-        purgeQuery = purgeQuery.where(sql<boolean>`organization_id is not distinct from ${projectionOrganizationId ?? null}`)
-      }
-      if (usingPartitions && partitionIndex !== null) {
-        purgeQuery = purgeQuery.where(
-          sql<boolean>`mod(abs(hashtext(entity_id::text)), ${partitionCountRaw}) = ${partitionIndex}`,
-        )
-      }
-      await purgeQuery.execute()
-    } catch (error) {
-      logger.warn('Failed to purge index rows before force reindex', {
-        entityType,
-        tenantId: tenantId ?? null,
-        organizationId: organizationId ?? null,
-        partitionIndex: usingPartitions ? partitionIndex : null,
-        error: error instanceof Error ? error.message : error,
-      })
-    }
-  }
+  // A forced rebuild deletes no index row before rewriting it. The `purgeOrphans` sweep after
+  // the write loop already removes every row of this slice that the run did not rewrite, and
+  // keeps the ones whose record failed to write. Deleting up front would lose those for good:
+  // under the `reject` policy a record whose tenant key is unavailable is never rewritten (D37).
 
   // The vector purge is scope-wide and cannot be partitioned — the queued job deletes every
   // vector for the scope. Emitting it from one partition while siblings are already queueing
@@ -664,6 +638,7 @@ export async function reindexEntity(
       const encryption = resolveTenantEncryptionService(em as any)
       const searchTokenGateQueryEngine = createSearchTokenGateQueryEngine(em)
       const dekKeyCache = new Map<string | null, string | null>()
+      let decryptStatus: DecryptStatus | undefined
       const encryptDoc = async (
         targetEntity: string,
         doc: Record<string, unknown>,
@@ -683,12 +658,15 @@ export async function reindexEntity(
       ) => {
         const tenantId = scope.tenantId ?? null
         if (dekKeyCache.get(tenantId) === null) dekKeyCache.delete(tenantId)
-        const result = await decryptIndexDocForSearch(
+        const status: DecryptStatus = {}
+        decryptStatus = status
+        const result = await decryptIndexDocForTokens(
           targetEntity,
           doc,
           { tenantId, organizationId: scope.organizationId ?? null },
           encryption,
           dekKeyCache,
+          status,
         )
         if (isSearchDebugEnabled()) {
           logger.debug('Reindex decrypt', buildReindexDecryptDebugPayload(targetEntity, result as Record<string, unknown>, scope))
@@ -700,8 +678,10 @@ export async function reindexEntity(
         deriveOrganizationId: deriveOrg,
         encryptDoc,
         decryptDoc,
+        encryptionService: encryption,
+        keyDeps: encryption ? { encryptionService: encryption } : undefined,
         searchTokenGateQueryEngine,
-        ciphertextGuard: () => resolveCiphertextGuard(encryption),
+        ciphertextGuard: () => resolveCiphertextGuard(encryption, decryptStatus),
       })
       mergeUpsertIndexBatchResults(writeTotals, batchResult)
 

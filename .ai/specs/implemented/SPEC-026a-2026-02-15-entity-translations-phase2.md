@@ -583,7 +583,9 @@ Unregistered types and submitted field keys return 400. Missing target access
 returns 403. A missing or invisible record returns 404.
 
 CRUD lists and view exports apply registered text translations and skip protected
-fields. The entity translation GET omits unregistered keys from older rows.
+fields. The entity translation GET and PUT responses omit unregistered and
+protected keys from older rows. Clients should consume only fields visible to
+the caller.
 Record-specific option labels from catalog templates and custom field
 definitions remain valid for translation storage. Callers of `applyLocalizedContent` supply the entity type
 as the fourth argument. A call without a registered entity type returns the base

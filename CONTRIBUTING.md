@@ -46,7 +46,9 @@ yarn setup
 
 ### Resume or reinstall a local environment
 
-Run `yarn setup` to resume an interrupted setup, set up a re-cloned checkout, or refresh your environment after pulling updates. It keeps initialized data in the selected database and seeds an empty database. If you reuse an existing data volume, keep the matching connection settings and encryption keys. Use `yarn dev` for day-to-day starts once the environment is set up.
+Run `yarn setup` to resume an interrupted setup, set up a re-cloned checkout, or refresh your environment after pulling updates. It keeps initialized data in the selected database and seeds an empty database. Use `yarn dev` for day-to-day starts once the environment is set up.
+
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep the generated key. If you reuse an existing data volume, restore its matching connection settings and original encryption keys so the app can read encrypted data.
 
 To deliberately wipe and reseed an existing monorepo database, stop the app, confirm that `DATABASE_URL` points to the intended disposable local database, and run `yarn reinstall` while its services are running. Then run `yarn setup` to bring the environment back up. The generated standalone app's reset command is `yarn setup --reinstall`.
 

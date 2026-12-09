@@ -153,6 +153,20 @@ describe('segment create atomic write (#2416)', () => {
     })
   }
 
+  test('refuses a segment create when the parent was frozen before the write lock', async () => {
+    mockFindOneWithDecryption.mockImplementation(async (_em, _cls, _where, opts) =>
+      makeEntry(opts?.lockMode ? { lockedReportId: 'report-id' } : {}))
+    mockParseScopedCommandInput.mockReturnValue({ timeEntryId: ENTRY_ID })
+
+    const { POST } = await import('../[id]/segments/route')
+    const response = await POST(request())
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'time_entry_locked' })
+    expect(mockEm.create).not.toHaveBeenCalled()
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
+
   test('creates the segment inside a transaction that locks the parent entry', async () => {
     mockFindOneWithDecryption.mockImplementation(async (_em, _cls, _where, opts) => {
       if (opts) findOneOptions.push(opts)
@@ -191,6 +205,20 @@ describe('segment edit atomic write (#2416)', () => {
       },
     )
   }
+
+  test('refuses a segment edit when the parent was frozen before the write lock', async () => {
+    const segment = { id: SEGMENT_ID, segmentType: 'work' }
+    mockFindOneWithDecryption.mockImplementation(async (_em, entity, _where, opts) =>
+      entity === StaffTimeEntry ? makeEntry(opts?.lockMode ? { lockedReportId: 'report-id' } : {}) : segment)
+
+    const { PATCH } = await import('../[id]/segments/[segmentId]/route')
+    const response = await PATCH(request())
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'time_entry_locked' })
+    expect(segment.segmentType).toBe('work')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+  })
 
   test('updates the segment inside a transaction that locks the parent entry', async () => {
     mockFindOneWithDecryption.mockImplementation(async (_em, cls, _where, opts) => {

@@ -254,6 +254,8 @@ On a fresh clone, you can run `node packages/starter/bin/om-start.mjs` in place 
 
 Setup creates missing environment files, selects or starts PostgreSQL with pgvector, Redis and Meilisearch, builds packages, generates registries, applies pending migrations and starts the dev runtime. The first run against an empty database seeds demo data and prints the login credentials. Open **http://localhost:3000/backend** when the runtime is ready. The startup splash is at **http://localhost:4000** by default. Press `d` to toggle raw logs.
 
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep that key to read the encrypted data on future runs.
+
 Run `yarn install-skills` from a second terminal only if you use an AI coding agent. See [Setup steps](./setup#setup-steps-recommended) for details.
 
 ### Use your own infrastructure

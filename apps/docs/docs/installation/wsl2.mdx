@@ -354,6 +354,8 @@ yarn setup
 
 On a fresh clone, you can run `node packages/starter/bin/om-start.mjs` instead to install dependencies and start setup in one step. If you already started and configured your own services, use `yarn setup --no-infra`. A Windows-hosted database reached through a non-loopback address also needs `--allow-remote-database=HOST:PORT/DATABASE` with its exact target.
 
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep that key to read the encrypted data on future runs.
+
 Run `yarn install-skills` from a second terminal only if you use an AI coding agent. See [Setup steps](./setup#setup-steps-recommended) for details.
 
 ---

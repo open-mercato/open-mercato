@@ -67,6 +67,8 @@ Setup creates missing environment files, selects or starts PostgreSQL, Redis and
 
 Run `yarn setup` again after an interrupted install, after re-cloning, or after pulling updates. It preserves initialized data in the selected database and seeds an empty database. Use `yarn dev` for routine starts once the checkout is configured. See the [monorepo guide](./monorepo#run-multiple-persistent-local-instances-against-the-same-postgresql-server) for multiple instances and [reinstalling a local environment](./monorepo#reinstalling-a-local-environment) for deliberate resets.
 
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep that key and restore the original encryption settings when reconnecting to an existing database.
+
 If you use an AI coding agent, run `yarn install-skills` from a second terminal. This step is intentionally manual because the installer downloads the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection and the repository's local-tier skills go into the same gitignored `.agents/skills/` directory. There is no `postinstall` hook for it. See [the skill tiers](https://github.com/open-mercato/open-mercato/blob/main/.ai/skills/README.md) and [Docker Wrapper Commands](#docker-wrapper-commands) for container-based development.
 
 ## Windows native local development
@@ -495,6 +497,11 @@ POSTGRES_USER=postgres
 POSTGRES_PASSWORD=postgres
 POSTGRES_DB=open-mercato
 DATABASE_URL=postgres://postgres:postgres@postgres:5432/open-mercato
+
+# Tenant encryption — required in production, where no key is generated.
+# Generate with `openssl rand -hex 32` (or configure VAULT_ADDR and VAULT_TOKEN).
+# Keep it: data encrypted with it is unreadable without it.
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=
 
 # Authentication — required. Generate with `openssl rand -hex 32`.
 # Compose reads this from the .env file next to the compose file, not apps/mercato/.env.

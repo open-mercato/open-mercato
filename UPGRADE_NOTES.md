@@ -1,5 +1,259 @@
 # Upgrade Notes
 
+## Compact keyed `search_tokens` storage and zero-downtime shadow cutover (#11831)
+
+**Database migration & Emergency Security Exception (§8, §13).** `search_tokens` moves from unkeyed `SHA-256` text hashes + raw `token` text (~66 GB at scale) to a compact per-tenant HKDF-keyed `HMAC-SHA256 → int8` schema (`token_hash bigint`, `entity_id uuid`, `field integer`, `entity_type smallint`, `key_version smallint`, covering `INCLUDE (entity_id)` index) backed by dictionary tables `search_token_entity_types`, `search_token_fields`, and resumable state table `search_token_backfill_state`. Spec: `.ai/specs/2026-12-07-search-tokens-compact-storage.md`.
+
+- **Breaking changes for custom modules & direct-SQL consumers (Emergency Security Exception):** Direct SQL against `search_tokens` breaks after cutover because surrogate `id` and raw `token` columns are removed, `token_hash` changes from `text` to signed `bigint`, `entity_id` changes from `text` to `uuid`, and `entity_type` (`smallint` → `search_token_entity_types.id`) / `field` (`integer` → `search_token_fields.id`) use dictionary FK IDs instead of text names (migrate custom queries to `findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources` or `QueryEngine`). **Observable tokenization policy changes:** plaintext low-cardinality `enumFields` and UI icon/color metadata are omitted from `search_tokens` (use structured filters or SQL `ILIKE` bypasses; encrypted columns always keep tokens), and `longTextFields` / multiline custom fields index whole words only unless `OM_SEARCH_LONG_TEXT_PARTIALS=true` is enabled.
+- **Fresh installs (`search_tokens` empty):** `yarn db:migrate` replaces `search_tokens` in place immediately into `compact_v2` with zero backfill needed.
+- **Existing populated deployments (online shadow cutover):**
+  1. Ensure every running environment with `OM_SEARCH_ENABLED=true` has a usable search-token key source (Vault/KMS, `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY`, `LOOKUP_HASH_PEPPER`, or `OM_SEARCH_TOKEN_INSTANCE_KEY`). **Deployments with `TENANT_DATA_ENCRYPTION=false` and `OM_SEARCH_ENABLED=true` MUST set `OM_SEARCH_TOKEN_INSTANCE_KEY` or `LOOKUP_HASH_PEPPER`** (or set `OM_SEARCH_ENABLED=false`) before upgrading — preflight/startup scripts (`dev-encryption-preflight.mjs`, `init-or-migrate.sh`) and `mercato init` fail fast (exit `78`) on populated databases when no key source is configured, and Next.js server `bootstrap()` throws `SearchTokenKeyConfigurationError` (failing `/api/healthz` with `503 degraded`).
+  2. Run `yarn db:migrate`. On a non-empty `search_tokens` table, the migration leaves `search_tokens` serving reads, creates `search_tokens_v2` (with only `search_tokens_v2_entity_idx (entity_type, entity_id)` so live dual-write deletes stay indexed while keeping bulk backfill fast), and enables `legacy_v1_with_shadow` dual-writes automatically.
+  3. Run `yarn mercato query_index search-tokens:backfill --batch 500` (defaults to `--partitions 1` for a single linear scan; safe to interrupt and re-run with `--resume`). To shard across parallel worker processes, pass `--partitions N --partition-index i` (`0 <= i < N`) on each worker and run `yarn mercato query_index search-tokens:build-indexes` once all partitions complete. Unscoped single-process runs automatically run `search-tokens:build-indexes` using `CREATE INDEX CONCURRENTLY` and mark `phase = 'ready_to_swap'`.
+  4. Verify progress with `yarn mercato query_index search-tokens:status` (confirm all 3 shadow indexes are valid and `phase = ready_to_swap`).
+  5. Cut over atomically with `yarn mercato query_index search-tokens:swap` (acquires brief `ACCESS EXCLUSIVE` lock with configurable `--lock-timeout-ms 5000 --retries 3`, renames legacy table/PK/indexes to `search_tokens_legacy*`, promotes `search_tokens_v2` → `search_tokens`, and live processes auto-flip to `compact_v2` without restart).
+  6. After validating search traffic, reclaim disk space with `yarn mercato query_index search-tokens:drop-legacy --yes` (or pass `--drop-legacy` to `search-tokens:swap`).
+- **Key rotation:** After tenant DEK rotation (`entities rotate-encryption-key`), continue running `yarn mercato query_index reindex --tenant <id> --force` (to re-encrypt `entity_indexes.doc` as well). For instance-key rotation (`OM_SEARCH_TOKEN_INSTANCE_KEY` + `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY`), run `yarn mercato query_index search-tokens:rekey --global` (or `--tenant <uuid>` for token-only tenant catch-up; defaults to `--partitions 1`, supports `--partitions N --partition-index i` for parallel worker sharding, and accepts `--resume=false` to ignore saved rekey checkpoints and rescan from the beginning). Before retiring `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY` or any old tenant DEK, run `yarn mercato query_index search-tokens:status` (or `--tenant <id>`) and verify both that `0` rows remain on the old `key_version` and that no `keyVersionCollisionWithOldKey` warning is reported (if the old and new keys collide on the 15-bit `key_version`, re-run `search-tokens:rekey` — which automatically forces a full rewrite — until it completes cleanly).
+- **Two-domain HKDF isolation (#11995):** `search_tokens` derives two separate HKDF-SHA256 domains per tenant — plaintext fields (`om-search-token-v1`) and encrypted PII base/custom fields (`om-search-token-encrypted-v1`) — closing intra-tenant known/chosen-plaintext correlation while sharing one `key_version`. Early pre-release staging databases migrated before #11995 should refresh compact tokens across all tenants and global records in place via `yarn mercato query_index search-tokens:backfill --force` (or rebuild projections and tokens via `yarn mercato query_index reindex --force`), or per scope via `yarn mercato query_index search-tokens:rekey --tenant <uuid> --force` / `yarn mercato query_index search-tokens:rekey --global --force`.
+- **Rollback before dropping legacy:** Stop application and worker traffic, including writes, and take a database backup. The legacy table stops receiving updates at cutover. In one transaction, rename the compact table to `search_tokens_v2` and rename its three indexes from `search_tokens_{covering_lookup,entity,presence}_idx` to `search_tokens_v2_*`. Restore `search_tokens_legacy` as `search_tokens`, rename its primary key constraint (`search_tokens_legacy_pkey` → `search_tokens_pkey`) and four non-primary indexes from `search_tokens_legacy_{lookup,entity,tenant_token_hash,presence}_idx` to `search_tokens_{lookup,entity,tenant_token_hash,presence}_idx`, reset the `__migration__` row to `phase = 'dual_write', completed_at = null, error_message = null`, and delete all non-`'__migration__'` state rows including stale backfill and `rekey:%` rows (`DELETE FROM search_token_backfill_state WHERE scope_key <> '__migration__'`). Clear the restored legacy tokens while traffic is stopped, then run `yarn mercato query_index reindex --force` with the rollback image, without tenant or entity filters, to rebuild from current records. On Enterprise RLS deployments booting the pre-PR-2 rollback image, also drop `search_tokens_v2` and `search_token_backfill_state` (or remain on the upgraded image in `legacy_v1_with_shadow` mode) so `assertTenantTableInventory` passes; if you dropped those tables, delete `'Migration20261208000000_query_index_compact_search_tokens'` from `mikro_orm_migrations_query_index` and re-run `yarn db:migrate` (idempotent) before starting a second cutover. Verify job completion and search parity before resuming traffic. Before a second cutover, stop writers again, clear `search_tokens_v2` to remove tokens for records deleted while the rollback image ran, and optionally drop `search_tokens_v2_{covering_lookup,presence}_idx` (keeping `search_tokens_v2_entity_idx` for live dual-write deletes) so the second backfill inserts without secondary-index maintenance overhead before `search-tokens:build-indexes` recreates them. Bring up only writers that support dual-write, run `search-tokens:backfill` (or `search-tokens:backfill --force`) with the upgraded image, and verify `ready_to_swap` again.
+- **Separated-role databases:** Separated-role installs without `ALTER DEFAULT PRIVILEGES` must ensure the runtime database role holds DML `GRANT`s (`SELECT, INSERT, UPDATE, DELETE`) on the new/recreated `search_tokens` tables (`search_tokens`, `search_tokens_v2`, `search_token_entity_types`, `search_token_fields`, and `search_token_backfill_state`) and `USAGE` on the dictionary identity sequences after migration or rollback.
+- **New env vars:** `OM_SEARCH_LONG_TEXT_PARTIALS` (default `false`), `OM_SEARCH_LONG_TEXT_FIELDS`, `OM_SEARCH_TOKEN_INSTANCE_KEY`, `OM_SEARCH_TOKEN_OLD_INSTANCE_KEY`, `OM_SEARCH_MAX_CROSS_TENANT_SCOPES` (default `500`). Refresh `scripts/dev-encryption-preflight.mjs` in standalone apps.
+- **Deprecations (`earliest-removal=0.13.0`):** `hashToken()` (`@open-mercato/shared/lib/search/tokenize`), `SearchConfig.hashAlgorithm` / `OM_SEARCH_HASH_ALGO`, `SearchConfig.storeRawTokens` / `OM_SEARCH_STORE_RAW_TOKENS` (ignored on `compact_v2`; raw tokens are never stored), `AGGREGATE_SEARCH_FIELD` / `attachAggregateSearchField` / `rebuildAggregateSearchField` (`query_index/lib/document`), and `buildAggregateSearchFilter()` (`sales/api/utils` — migrate to `buildFieldSearchFilter` with explicit `$or` `$ilike` fields).
+
+## Server-side authorization and execution checks
+
+No database migration. [Batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md).
+
+- Manual workflow transitions require `workflows.instances.advance`. Context changes also require `workflows.instances.update_context`. Continue to use the task and signal endpoints for the corresponding waits. Execution-changing edits must reauthorize retained grants. An ungranted workflow remains tied to its creator for unattended execution. Child workflows are limited to 16 levels and cannot revisit an ancestor.
+- Browser listeners for `workflows.instance.milestone_reached` receive milestone metadata without the `data` field. Update custom listeners before deploying to read details using an authorized workflow API. Review any downstream handling of previously streamed workflow data. Server subscribers still receive the full event.
+- CRUD filters outside the route projection now return 400, and an unavailable unmapped sort falls back to the configured default. Downstream routes can declare public filter-only fields in `list.advancedFilterFields`. Custom fields remain supported where enabled and registered in the request scope.
+- Search index recreation requires access to the whole tenant. Organization-scoped clear and purge require provider support for `clearOrganization`. Reindex cancellation uses the same organization as the queued job. Search settings withhold progress and totals outside the viewer's scope. Sales clients must send status entries belonging to the target organization.
+- A `409` from `POST /api/search/reindex` can omit the formerly required `lock` object when the running fulltext job is outside the caller's permitted organization scope. Clients must check that `response.lock` exists before reading `startedAt`, action, elapsed time or counts; otherwise display the generic conflict error without progress details. Deploy that client change before this backend change. Operators must audit custom progress consumers and previously retained cross-organization progress. Returning the old foreign-job progress during a bridge or rollback would restore the disclosure; no compatibility flag is provided. Authorized job progress and the `409` status are unchanged. The narrow API-response Emergency Security Exception still requires named core-team acknowledgment in `BACKWARD_COMPATIBILITY.md`; this disclosure does not grant it.
+- Message object data can be null when the viewer lacks the linked record type's permission. Declare a view feature or a record-aware preview for each custom linked record type. An access link alone does not grant linked-record permission. Staff reports require access to every linked project. Form submission tokens stop authorizing access when the invitation expires. If the owner extends an expired invitation, redeem it again.
+- Inbox Ops outbound replies share the Messages quota and can return 429. If the Messages quota provider is unavailable, the route returns 503. Enable Messages for these deployments before using outbound replies.
+
+## Encryption compatibility check: five-minute, configurable time budget (#11815)
+
+No database migration.
+
+- The check that runs before init, migrations and the role ACL sync no longer stops a query after 10 seconds (client 15 s, whole check 60 s). One budget of five minutes now applies, so large databases can start.
+- New optional `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` (milliseconds, 1000-3600000). An invalid value blocks setup with exit status 78.
+- **Behaviour change.** A genuinely stuck check (for example a held table lock) now reports after about five minutes instead of 10 seconds.
+- What the check verifies is unchanged. Existing standalone apps pick it up by refreshing `scripts/dev-encryption-preflight.mjs` (dev and setup) and rebuilding their image; copy the new line into custom Compose environment blocks to override it.
+
+## Customer group terms gain four Release 5 fields (#10005)
+
+**Additive, with an override note (`customer_groups`).** `customer_group_terms` gains four nullable columns (null = inherit from the parent group, then the tenant default; no backfill): `terms_currency_code` (ISO 4217, three uppercase letters; `eur` is refused with `400`), `approval_policy` (`buyer` \| `merchant` \| `both`), `allow_quote_requests` and `requires_po_number`. `customerGroupsService.resolveTerms` now also resolves `termsCurrencyCode` (`string | null`), `approvalPolicy` (default `'buyer'`), `allowQuoteRequests` and `requiresPoNumber` (default `false`), each with its `sources` entry. On the existing `ResolvedTerms` / `ResolvedTermsSources` types these four fields are optional, so code written against the previous shape keeps compiling; the new `NormalizedResolvedTerms` / `NormalizedResolvedTermsSources` types carry all of them as required. `resolveTerms` accepts an optional `organizationId`: when no group sets `terms_currency_code`, it returns the organization's base currency and sets `sources.termsCurrencyCode` to the sentinel `'base_currency'`, which is not a group id. Explain-terms returns rows for the four fields and an additive per-field `source` (`group` \| `tenant_default` \| `base_currency`). Nothing reads the four fields yet; cart, checkout and the approval service start using them in later Release 5 steps.
+
+`GET /api/customer_groups/customer-groups/{id}/terms` additionally returns `inherited`: per terms field, the value the group inherits when it leaves the field unset and its `source` (`group` with `sourceGroup`, `tenant_default` or `base_currency`).
+
+**Action:** run `yarn db:migrate`. An app that **overrides** `customerGroupsService` through `entry.overrides.di` keeps type-checking and may keep returning the pre-Release 5 shape; the module's own consumers fill the four missing fields with their tenant defaults through `normalizeResolvedTerms`, which returns a `NormalizedResolvedTerms`. Overrides should still return the four new fields and their `sources` entries, and honour `organizationId` for the base-currency fallback. Code outside the module that reads the four fields from a possibly overridden service should call `normalizeResolvedTerms` first. Code that resolves `sources` values as group ids must skip `'base_currency'`. Callers of the shipped service need no change.
+
+## Integration credentials that cannot be read: status fields, error code and replacement rule (#11585)
+
+No database migration.
+
+- `GET /api/integrations` and `GET /api/integrations/:id` add an optional `credentialsStatus`: `unreadable` (stored credentials that no key opens, or sealed while encryption is now off) or `unavailable` (the key is temporarily unavailable). `healthStatus` values are unchanged and stay `unconfigured` in both cases.
+- `GET /api/integrations/:id/credentials` adds an optional `storedCredentialsUnreadableReason`: `undecryptable` or `sealed-while-disabled`.
+- The `503` answers of the credentials routes, the integration health check and the S3 signed upload now carry `code: ENCRYPTION_UNAVAILABLE`. The English `error` text changed and is translated; match on `code`.
+- **Behaviour change.** `PUT /storage-providers/s3/signed-upload/:token` answers `409` (`CREDENTIALS_UNDECRYPTABLE` or `CREDENTIALS_SEALED_WHILE_DISABLED`) instead of `400` "not configured" when the stored credentials cannot be opened.
+- **Behaviour change.** `POST /api/integrations/:id/health` answers `409` with `code: CREDENTIALS_SEALED_WHILE_DISABLED` instead of `503` when the credentials were saved with encryption that is now turned off. Retrying does not help; the operator has to turn encryption back on.
+- **Behaviour change.** Replacing unreadable credentials: keys the integration's schema does not declare no longer count, and an integration with no required field but with a secret field (for example Expo) needs at least one secret.
+- `credentialsStatus: unavailable` and the matching banners need the credentials row itself to load. When the key store is down and nothing is cached, the integration list, detail and credentials requests answer the general `503 ENCRYPTION_UNAVAILABLE` and the admin pages show a load error.
+- Credentials already sealed with a Vault key cannot be replaced while that key is unavailable, even with a full set; the save answers `503`. To rotate a leaked secret, revoke it at the provider and save the new one after the key store recovers.
+- Autopay payer returns during a key outage, including one where the payment rows themselves cannot be read, show their own "temporarily unavailable" page (`503` with `Retry-After`). Unreadable credentials are reported to telemetry as `gateway_autopay.return_credentials_unavailable`, once per tenant and reason per process.
+
+## One credentials row per mailbox channel (#11702)
+
+Run `yarn db:migrate`. A user-owned channel (`communication_channels.user_id` set) now stores its credentials in its own `integration_credentials` row (new nullable column `credential_key`, the channel id) and reads and refreshes them only through `communication_channels.credentials_ref`. Before, all mailboxes of one user and provider shared one row, so connecting a second mailbox overwrote the first. Spec: `.ai/specs/2026-12-05-per-channel-mailbox-credentials.md`.
+
+**Users.** The migration clears missing or out-of-scope credential references. It also clears the references of channels belonging to a user who ever connected two distinct mailboxes for the same provider, including a mailbox that was later disconnected or deleted. Affected channels become inactive with status `requires_reauth` and `last_error = credentials_shared_reconnect_required`. Reconnect each affected mailbox. For channels without a mailbox address, such as Discord, distinct channel IDs count as distinct mailboxes. Undoing a disconnect requires reconnect if the saved credentials cannot be verified as belonging to that channel.
+
+**Operators.** Stop every web, worker and scheduler process of the previous version **before** `yarn db:migrate`; do not run a rolling upgrade. Previous code treats the new rows as duplicates of the user's shared row: a connect or token refresh there can write one mailbox's secrets into another mailbox's row and blank the rest.
+
+**Rollback.** Do not revert the code alone: previous code reads by user scope, so a channel with its own row would silently use another mailbox's shared secrets. With all processes stopped, first run the following (there is no CLI command for down migrations), then deploy the previous version and reconnect these mailboxes:
+
+```sql
+update communication_channels set status = 'requires_reauth', is_active = false, credentials_ref = null
+  where credentials_ref in (select id from integration_credentials where credential_key is not null);
+drop index integration_credentials_key_uq;
+drop index integration_credentials_user_lookup_idx;
+update integration_credentials set deleted_at = coalesce(deleted_at, now()), credentials = '{}' where credential_key is not null;
+create unique index integration_credentials_user_lookup_idx on integration_credentials (integration_id, organization_id, tenant_id, user_id) where user_id is not null and deleted_at is null;
+alter table integration_credentials drop column credential_key;
+delete from mikro_orm_migrations_integrations where name = 'Migration20261205120000_integrations';
+delete from mikro_orm_migrations_communication_channels where name = 'Migration20261205120100_communication_channels';
+```
+
+**Known limits.** If a second mailbox was rejected as already connected through another provider, its secrets may still have overwritten the shared row; the migration cannot detect this, so reconnect that channel if it reads the wrong mailbox.
+
+**Module authors.**
+- Channel providers that read a user-owned channel's credentials themselves must use `resolveChannelCredentials` (`communication_channels/lib/channel-credentials`).
+- `integrationCredentialsService.resolve/getRaw/save` no longer see instance rows, so they no longer return the credentials of a mailbox connected or reconnected after the upgrade. Read them with `resolveById(channel.credentialsRef, 'channel_<provider>', { tenantId, organizationId, userId })`.
+- DI replacements of `integrationCredentialsService` need `resolveById`, `saveById`, and `saveInstance` for user-owned channels, and `hasInstance` to verify saved credentials when undoing a disconnect.
+- Pass the new optional `credentialsRef` to `refreshCredentialsIfNeeded` for user-owned channels; without it refreshed tokens are not stored.
+- `buildCredentialsFilter` now also filters on `credentialKey: null`.
+- Tenant-wide channels (`user_id` null) are unchanged.
+
+## Optimistic locking: reserved version zero for records created on first save (#11705)
+
+Spec: `.ai/specs/2026-12-05-optimistic-lock-not-yet-saved-version.md`. No migration.
+
+- **New, additive:** `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` (`'1970-01-01T00:00:00.000Z'`) and `isNotYetSavedVersion` in `@open-mercato/shared/lib/crud/optimistic-lock-headers`, `optimisticLockConflictFromUniqueViolation` in `@open-mercato/shared/lib/crud/optimistic-lock-command`, and `buildUpsertOptimisticLockHeader` in `@open-mercato/ui/backend/utils/optimisticLock`. A settings/preference/override page sends the reserved version while no row exists, so a stale first save answers 409 instead of overwriting another admin's first save. `buildOptimisticLockHeader(null)` is unchanged: pages opt in one at a time.
+- **Deprecated (same value, kept until at least 0.13.0):** `TERMS_NOT_YET_CREATED_LOCK_TOKEN` (`@open-mercato/core/modules/customer_groups/components/CustomerGroupTermsSection`) and `GLOBAL_SEARCH_NOT_YET_SAVED_VERSION` (`@open-mercato/search/modules/search/lib/global-search-config`). Import `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION` instead.
+- **Behaviour change, `enforceRecordGoneIsConflict`:** a request whose expected version is exactly the reserved version no longer gets a 409 when the record is missing; the caller continues with its create (or its own 404). Any other version still answers 409. No first-party client sends the reserved version to these callers yet.
+- **Feature toggle overrides:** `PUT /api/feature_toggles/overrides` accepts the reserved version: it creates the override when none exists and answers the standard 409 when one does, including when another admin's insert wins the race. A reserved-version "inherit" (remove) against a missing override is a no-op. The response gains `updatedAt` (the override's version after the save, `null` after a removal). Requests without the header behave as before.
+
+## MCP reports unavailable encryption separately from an expired session (#11701)
+
+An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encryption is unavailable now returns `code: ENCRYPTION_UNAVAILABLE` (audit outcome `error`) instead of `SESSION_EXPIRED` (`denied`). The call is still refused. Expired and revoked sessions, and the `x-om-session-token` header (HTTP 401), behave as before. Clients that treat every non-`SESSION_EXPIRED` code as fatal should treat this one as retryable.
+
+`lookupSessionApiKeyWithSecret` is a new export of `api_keys/services/apiKeyService` that reports `ok`, `rejected` or `unavailable`. `findSessionApiKeyWithSecret` is unchanged. Code that mocks or wraps the old function to affect the MCP HTTP server must target the new one.
+
+## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
+
+`enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
+
+## Request-container memo flag compatibility (#2977)
+
+`OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.
+
+Registration definitions and audited infrastructure are reused across the process, including HTTP, CLI, workers and server-rendered pages. Every `createRequestContainer()` caller still receives its own EntityManager, query/data engines and command bus; caller-local registrations and units of work are never shared. Unmarked custom registrars, module DI overrides and custom event buses retain the complete legacy builder.
+
+This replaces the unsafe prototype that shared one initialized container per HTTP request. `createRequestContainer({ fresh: true })` remains accepted; every call now provides that isolation without the option. Prefer `OM_PROCESS_CONTAINER_ROOT` for new deployments. No database migration, route, event or DI-key change is required.
+
+<a id="kms-unavailable-phase3-vault-writes"></a>
+
+## Tenant data encryption: no writes with the env fallback key while Vault is configured
+
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration. Compatibility record: [KMS-Unavailable Policy Phase 3](#kms-unavailable-policy-phase-3-2026-12-06).
+
+**Behaviour change.** With Vault configured (a non-empty `VAULT_ADDR`) and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (or `TENANT_DATA_ENCRYPTION_KEY`) set, new values are sealed only with the tenant's Vault key. The key derived from the env fallback secret is now **read-only**: values sealed with it stay readable, but nothing new is sealed with it. Before, a write used the derived key whenever Vault was down, refused the token, or had no key for the tenant, and `OM_ENCRYPTION_UNAVAILABLE_POLICY` never engaged on these installs. Now:
+
+- **Vault down, tenant key not held by the process:** writes of encrypted fields follow the policy, as on Vault-only installs: 503 `ENCRYPTION_UNAVAILABLE` with `Retry-After` under `reject` (the default). A tenant whose Vault key the process already holds (cached in the process-wide key maps for up to 15 minutes) keeps reading and writing. Reads of a cold tenant answer 503 for any value still sealed with its Vault key, never ciphertext; values sealed with the derived key still open.
+- **Vault up, tenant has no Vault key yet** (every tenant that only ever wrote with the derived key, including tenants created between #11616 and the #11793 hotfix): the first write that sets an encrypted field creates the tenant's Vault key and re-seals every encrypted column of that row with it. A write that changes only unencrypted columns leaves derived-sealed values as they are.
+- **Public sign-in routes** (signup, onboarding start, staff password reset, portal login) answer their generic error during an outage for a cold tenant, the same for existing and unknown addresses. Before, they succeeded through the derived key.
+- **Vault recovers without a restart:** the first write after recovery is sealed with the Vault key. A process no longer keeps writing with a derived key it cached during the outage (#11704).
+
+**Who is affected.**
+- Vault + env fallback key installs (startup mode `vault+env-fallback`). They relied on the derived key to keep writing through a Vault outage; long outages now refuse writes for tenants whose key the process does not hold.
+- `VAULT_ADDR` set with an empty `VAULT_TOKEN`. Before, the runtime silently ran on the derived key (mode `env-key`) while `mercato init` refused the configuration. Now it fails closed: with a fallback key the mode is `vault+env-fallback`, derived-sealed rows stay readable and no write key exists (503 under `reject`, plaintext under `plaintext`); without one no key is available at all. No `Retry-After` is sent, because retrying cannot help. The startup line reports `Configuration error: VAULT_ADDR is set, VAULT_TOKEN is empty.` and names only the variables, never their values. Fix: set `VAULT_TOKEN`, or unset `VAULT_ADDR` to run on the env key alone, then restart.
+- Docker Compose (`docker-compose.fullapp.yml`, the starter and the create-app template copy) now refuses to start with `VAULT_ADDR` set and `VAULT_TOKEN` empty, under either policy: `VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR`. The default Compose setup (fallback key, no Vault variables) is unchanged.
+- Tokens without `create` on the tenant-key path. They never needed it before, because the derived key was always "found". Now every tenant without a Vault key answers 503 on its first encrypted write while Vault is healthy, until the token is fixed.
+- Expired, revoked or denied tokens (401/403), a `VAULT_KV_PATH` that points at no KV v2 route (`bad_route`), and rate limiting (429): Vault now counts each as unavailable. The KMS stops sending requests for `VAULT_RECOVERY_COOLDOWN_MS` (30 s by default), logs a distinct reason (`VAULT_READ_DENIED`, `VAULT_READ_BAD_ROUTE`, `VAULT_REQUEST_FAILED`), creates no key, and writes follow the policy. On Vault-only installs the KMS then reports unhealthy, so ops CLIs that abort on an unhealthy KMS also abort on a denied token. If you repair the policy for the same token, requests can resume after the cooldown. If you replace an expired or revoked token, update `VAULT_TOKEN` and restart the affected processes so their Vault clients load it. Before, a 403 counted as healthy, so a cold Vault-only read could return ciphertext and Vault + fallback writes ran on the derived key.
+- A tenant key that was deleted or destroyed in Vault (`key_deleted`): no new key is created, because a deleted key may be a deliberate crypto-shred, and writes follow the policy. The log says which case it is. For a soft-deleted version, `vault kv undelete` makes the key, and the data sealed with it, usable again. For a destroyed version, only the original key restored from an approved backup, if one exists, opens that data. Only a 404 that says the secret is absent creates a key.
+
+**Before upgrading (Vault + fallback installs).**
+1. Check that the token the app uses can read and create tenant keys. With the app's `VAULT_ADDR` and `VAULT_TOKEN` in your shell, run `vault token capabilities <VAULT_KV_PATH>/tenant_key_00000000-0000-0000-0000-000000000000` (for the default `VAULT_KV_PATH`: `secret/data/tenant_key_…`). The answer must include `create` and `read` (or `root`). If it does not, extend the token's policy on `<VAULT_KV_PATH>/tenant_key_*` first. `mercato init` already checks this on a fresh install, but an existing install never had to create keys at runtime.
+2. After the upgrade the web server logs the same capability check once at web server start, in the `vault+env-fallback` mode. It is a boot-time snapshot and refuses nothing. If it reports that Vault was unreachable, run the manual check from step 1.
+3. Decide on the policy. Under the default `reject`, a long Vault outage refuses writes for tenants whose key the process does not hold. Under `plaintext`, those writes are now stored **without encryption** (before, they were sealed with the derived key): plaintext means plaintext on every install. The startup line for `vault+env-fallback` under `plaintext` says so, and each such write logs a throttled warning. Switch to `reject`, or keep `plaintext` knowingly. Rows stored as plaintext stay plaintext until their next write with a key. They also get no lookup hash (for example `primary_email_hash`), so lookups by an encrypted field do not find them until that write.
+
+**After upgrading.**
+- Every Vault + fallback tenant without a Vault key gets one on its first encrypted write. This is safe: a key is created only after Vault answered that it is absent (never after a refusal, a missing route, a deleted key or a timeout), with check-and-set 0, so an existing key is never overwritten; when two processes create at once, both adopt the same key. Reads never create a key; a tenant without a Vault key is remembered as absent for one cooldown, so reads send at most one Vault request per cooldown per process. With Vault alone, a value still sealed for a tenant whose key the process does not hold answers 503, never the stored ciphertext, whether the key is deleted or absent (for example after the KV metadata was purged or `VAULT_KV_PATH` points at another mount), as before this release.
+- Derived-sealed data stays readable (dual-key read, Phase 1) and is re-sealed under the Vault key on its next write. There is no bulk repair command. `TENANT_DATA_ENCRYPTION_OLD_KEY=<fallback secret> yarn mercato entities rotate-encryption-key --tenant <tenantId>` (dry run first) re-seals the values it covers; a real run creates the missing Vault key when it re-seals the first value, and the dry run reports `no Vault key yet, created on the real run` or `no write key available (Vault unreachable or denied)`. It does not cover every store yet: it stops on some stock encryption maps, and integration credentials keep their inner blob on the old key, so re-enter credentials saved during an outage ([#11662](https://github.com/open-mercato/open-mercato/issues/11662)). Keep the fallback secret configured until no data needs it.
+- A key created by another process (a queue worker, the MCP sidecar, another replica) becomes readable in this process within one cooldown; until then such reads answer 503 with `Retry-After`.
+- During a Vault outage, integration credentials cannot be saved or replaced for a tenant whose key the process does not hold (503, stored credentials unchanged, [#11585](https://github.com/open-mercato/open-mercato/issues/11585)). The same applies to API-key creation and OAuth connect.
+- An MCP chat session opened during a Vault outage for such a tenant stores no session secret: its tool calls answer `ENCRYPTION_UNAVAILABLE`, and `SESSION_EXPIRED` after recovery. Reopen the chat after Vault recovers. When the tenant of the MCP server's own API key has no key in hand, every MCP call answers a transport-level 503 (`-32603`) until Vault recovers, also for sessions of other tenants.
+- The derived-key banner now reads `Env fallback tenant encryption key in use for reading only (Vault unavailable or has no key for a tenant)`, and the startup line for `vault+env-fallback` marks the env fallback key as read-only. Under `plaintext` it adds a line saying that encrypted fields are stored without encryption while Vault is unavailable.
+- Rolling deploy: replicas still on the previous release may keep writing with the derived key until their cached key expires (up to 15 minutes); the upgraded ones read those rows.
+
+**Rollback.** Reverting this release restores derived-key writes during Vault outages. Data written meanwhile stays readable, because dual-key read (Phase 1) remains. Vault keys created by this release stay in Vault and are preferred by the previous release's lookup. Rows stored as plaintext under `plaintext` stay plaintext until their next write with a key, under any version. The Compose refusal of `VAULT_ADDR` without `VAULT_TOKEN` goes away with the revert.
+
+**Module authors.**
+- Write through the DI encryption service using `requireWriteDek()` or `getWriteDek()`. Outside the app container, use `resolveWriteDek(kms, …)` with a KMS that implements the strict `resolveTenantWriteDek` contract below. The helper uses the legacy getters on custom clients that lack this method.
+- The deprecated key getters (`TenantDataEncryptionService.getDek()`/`createDek()`, `KmsService.getTenantDek()`/`createTenantDek()`) keep the legacy selection, Vault key else derived key, until their removal (not before 0.14.0). So do a subclass that overrides `getDek()` and a replacement `tenantEncryptionService` that implements only `getDek`/`createDek`: during a Vault outage they may still write with the derived key and do not get this guarantee until they migrate. When a legacy getter hands out the derived key while Vault is configured, the process logs one warning: `A deprecated tenant key getter returned the env fallback key while Vault is configured`.
+- `VaultKmsErrorCode` (`@open-mercato/kms-driver-vault`) gains `bad_route` and `key_deleted`; an exhaustive `switch` needs new cases or a default branch. `VaultKmsClient.resolveTenantWriteDek(tenantId, { createIfMissing })` is new. Under `OM_KMS_DRIVER=open-mercato/vault` a 404 for a missing route throws `bad_route` (503) instead of returning no key and attempting a write.
+- A custom `KmsService` that implements `resolveTenantWriteDek` switches the encryption service to strict write keys: it MUST NOT return the env-derived key, MUST throw for a refused or failed lookup, and returns `null` only when no key exists.
+- Pass the DI `tenantEncryptionService` to `createCredentialsService(em, encryptionService)` and `createSessionApiKey(…, { encryptionService })`, so saves use the process-wide key maps. Without it the credentials service resolves the service from the entity manager, and a session secret takes its key from the `kms` option or a KMS built for the call.
+- `isVaultAddressConfigured()` (`@open-mercato/shared/lib/encryption/kms`) is the shared "Vault configured" test (a non-empty `VAULT_ADDR`).
+
+<a id="kms-unavailable-phase2-policy"></a>
+
+## Tenant data encryption: no silent plaintext when no key is available
+
+Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration.
+
+**Behaviour change.** With tenant data encryption on and no usable tenant key (Vault unreachable, sealed or refusing the token, or no key configured), a write of an encrypted field used to store the value in plaintext. It is now refused: CRUD routes answer `503` with `code: ENCRYPTION_UNAVAILABLE` and, while Vault is configured but down, `Retry-After`. Commands are refused before their handler runs, so nothing is written. A tenant whose key is already cached keeps working during an outage. Reads with no cached key answer `503` instead of returning ciphertext, for any read that finds a value still sealed (detail routes and ORM loads included), under either policy; a signed-in staff session keeps working and each page shows its own error. Rows with no tenant and ops CLIs that already abort when the KMS is unhealthy are unchanged. Public sign-in routes keep a generic error: staff login, staff password reset, customer portal login and customer signup answer 500 `{ ok: false, error }` with the generic sign-in message and no `code` (never 503 `ENCRYPTION_UNAVAILABLE`); signup now uses that shared message instead of its own. Onboarding start keeps its own generic 500. Under a selected driver with a cold tenant key, staff login, portal login, staff reset and onboarding start still answer an existing account differently from an unknown one (documented residual). Search (`/api/search`, `/api/search/global`) answers 503 with no partial results when any strategy or visibility filter lacks a key. The action log, user e-mail resolution, the interactions list, the people and companies exclusion filters, the timesheets support filter and customer AI citations answer 503 instead of ciphertext or a silently changed result. A user-backed API key whose tenant key is unavailable gets the retryable 503 instead of 401. The index rebuild CLI keeps a record whose key is unavailable, indexes no search tokens for it and counts it in its summary.
+
+**Who is affected:** installs that run with encryption on but no key (they now fail at `mercato init` and refuse writes), Vault installs during an outage (writes for tenants with no cached key are refused instead of landing in plaintext), and installs that select a KMS driver (a driver outage now refuses reads with no cached key as well).
+
+**Operators.**
+- To keep the old behaviour temporarily, set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process (web, workers, scheduler, CLI). It does not apply to a selected `OM_KMS_DRIVER`. Compose files forward the variable.
+- `mercato init` now checks the key source before migrating (and before dropping with `--reinstall`): Vault health, token and the `read`/`create` capabilities on `<VAULT_KV_PATH>/tenant_key_*`, or a configured key. A failure exits 78 under `reject` and warns under `plaintext`. `init --skip-if-initialized` on an initialized database still exits 0.
+- Every process prints one startup line with the KMS mode (`vault`, `vault+env-fallback`, `env-key`, `none`, `driver:<id>`) and the policy.
+- Fresh installs: when `.env` was copied from `.env.example`, `mercato init`, `yarn setup` and `yarn dev` write a generated key into the empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line, but only outside production, with no Vault, no `OM_KMS_DRIVER`, no `ALLOW_DERIVED_KMS_FALLBACK=true`, and a database with no tenant. This is the one exception to "an existing `.env` is never modified". On a database that already holds data, set the key the data was written with.
+- A quoted empty key (`KEY=""` or `KEY=''`) is not filled; `init` exits 78 and asks for an unquoted empty line. A defined but blank `OM_KMS_DRIVER` blocks the fill and `init` exits 78 with the driver configuration error.
+- `yarn dev:greenfield` and standalone `yarn setup --reinstall` on a keyless database that holds tenant data stop at the encryption preflight with nothing written or dropped: set the key in the app `.env` and run again. `yarn reinstall` and `mercato init --reinstall` fill the key before the drop. The launchers re-read the app `.env` after every `initialize` stage, so a filled key reaches the server; a key already in the environment is never replaced.
+- Monorepo: `turbo.json` now passes `TENANT_DATA_ENCRYPTION*`, `VAULT_*`, `OM_KMS_*`, `OM_ENCRYPTION_*`, `ALLOW_DERIVED_KMS_FALLBACK` and `LOOKUP_HASH_PEPPER` to `initialize`, `reinstall` and `db:migrate`. If your shell or CI sets a key that differs from `apps/mercato/.env`, `init` now uses the shell value, the same one the server uses.
+- `yarn dev:ephemeral` uses a generated in-memory key when the developer `.env` has none and never writes that file. The devcontainer keeps `TENANT_DATA_ENCRYPTION_FALLBACK_KEY`, `TENANT_DATA_ENCRYPTION_KEY` and `LOOKUP_HASH_PEPPER` across rebuilds; set the key in `.env`, not `.env.local`.
+- Customer signup's `customer_accounts.user.created` subscribers run in a worker outside the write-key pin; during an outage under `reject` they fail after the 202 and follow the queue's retry.
+- Background jobs that write encrypted data in a process that does not hold the tenant's Vault key fail during an outage and follow the queue's retry; a short outage can exhaust it. With Vault+fallback this is new in Phase 3, because writes no longer fall back to the derived key. Channel outbound delivery is the exception (#11842): it retries a key outage every 60 s for up to an hour, then gives up and the message stays `pending`.
+- Custom API routes that let the error escape answer `503` with the untranslated message key and no `Retry-After` (the API dispatcher does not forward error headers).
+- Clearing an encrypted value (an empty string, `{}` or `[]`) needs no key, so erasing integration credentials or disconnecting OAuth still works during an outage.
+- First-tenant setup (`mercato init`, onboarding verification) provisions the tenant key before it writes anything. With no usable key under `reject` it throws `ENCRYPTION_UNAVAILABLE` and leaves no tenant, organization or user row; onboarding redirects to its error page as before and can be retried after the key store recovers.
+
+**Module authors.**
+- New encrypt paths MUST call `tenantEncryptionService.requireWriteDek(keyId)` instead of skipping on `isEnabled()`. It returns the key, `null` when the value may be stored as is (encryption off, or `plaintext` policy), or throws `EncryptionUnavailableError` (from `@open-mercato/shared/lib/encryption/encryptionUnavailableError`). A repository test fails on new `isEnabled()` gates in front of encrypt paths.
+- A replacement `tenantEncryptionService` registered in DI does not need the Phase 2 methods. Without `requireWriteDek`, `runWithPinnedWriteDek`, `resolveWriteDecision` and `sealWithWriteDecision`, writes go through the `serviceKeys.ts` bridge: it takes the key from `getWriteDek`/`getDek`, provisions with `createDek` when that returns nothing, counts a throw as no key, and then follows the policy (`reject` → 503, `plaintext` → stored with a warning; secrets and a selected KMS driver always refuse). Limitations of the bridge: no write-key pin, so an outage that starts inside an operation can leave it partly written; under `reject` with no key an edit of an unrelated column on a row with encrypted fields is refused; a replacement without `getEncryptedFieldNames` gets no subscriber pre-check. Reads of a `getDek`-only replacement follow the key cache like the built-in service. The bridge stays until `getDek` is removed (not before 0.14.0); implement the four methods to get the full behaviour.
+- `TenantDataEncryptionService` accepts an optional `strictProvider: true` constructor option. Only key rotation sets it (both `rotate-encryption-key` commands): a KMS error keeps its message and the service never writes plaintext under any policy. A service built with `opts.kms` alone follows the policy like any other.
+- Read paths that catch decrypt errors MUST rethrow `EncryptionUnavailableError` (`isEncryptionUnavailableError`) and keep their own handling only for other errors, so the request answers 503 instead of returning ciphertext or a silently changed result. This applies to catches around `findWithDecryption`, `decryptEntityPayload` and search `filterResults` hooks.
+- `KmsService` gains an optional `readKeyListingIsComplete` (set by the selected-driver host, forwarded by wrappers). Integration credentials that no key opens under a driver that lists read keys but has no key cache are now reported as `undecryptable` (re-enter them) instead of `no-dek`.
+- Commands run with `auth: null` (workers, subscribers, CLIs) should set `ctx.tenantId` (new, optional on `CommandRuntimeContext`) or `organizationScope.tenantId`, so the command takes and pins the tenant key; without either the bus warns once per command id. The audit entry of such a command is now written under that tenant instead of tenant-less.
+- Code that runs a command inside its own transaction lifetime must hold the write-key pin around it (`runWithPinnedWriteDek`).
+- `CrudHttpError` accepts an optional `headers` option; `makeCrudRoute` forwards them.
+
+<a id="kms-unavailable-phase1-dual-key-read"></a>
+
+## Tenant data encryption: every read key opens stored data; unreadable credentials raise instead of `{}`
+
+Phase 1 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No migration. With Vault and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` both configured, values sealed with the fallback-derived key during a Vault outage are readable again after recovery and are re-sealed under the current key on their next write. Write-key selection is unchanged in this release.
+
+**Integration credentials (behaviour change).** `IntegrationCredentialsService.getRaw`, `resolve` and `saveField` throw `CredentialsEncryptionUnavailableError` where they returned `{}` for a sealed blob no key opens. Reason `undecryptable`: the current key was available but does not open the blob (changed or wrong key). Reason `no-dek`: the current key is unavailable, for example during a Vault outage (503).
+
+- Admins: when the credentials form loads empty, re-enter every secret and save the full set. A save that is not a full replacement (a masked or unchanged secret, an empty payload, or a missing required field) answers `409 CREDENTIALS_UNDECRYPTABLE` and leaves the stored blob unchanged. `GET /api/integrations/:id/credentials` returns an additional boolean `storedCredentialsUnreadable`: true when credentials are stored but no available key opens them.
+- Adapter and module authors: catch `CredentialsEncryptionUnavailableError` (or `isCredentialsUndecryptableError`) where you treated `{}` as "not configured". Code that loops over several tenants must catch per tenant; the shipping-carrier and inbound webhook endpoints now skip and report such a tenant. The inbound webhook endpoint and the shipping-carrier webhook answer `503` with `Retry-After` when no config verifies and one was skipped because its key is unavailable (`no-dek`), so the sender retries after the outage.
+- Presets and setup code: use `inspectStoredCredentials(service, integrationId, scope, { via: 'getRaw' })` and write only when `state === 'absent'`. Presets that read before saving (`tillio`, `sync-shopify`) no longer overwrite unreadable credentials, also under `--force`; presets that save directly under `--force` still replace them.
+- Integration health checks record such an integration as `unhealthy` (the scheduled probe keeps checking the others; the manual check answers `503` during a key outage). `GET /api/payment_gateways/providers` and `/providers/{providerKey}` report a gateway whose credentials no key opens as `missing_credentials` and answer `503` (code `payment_gateway_credentials_unavailable`) during a key outage; `paymentGatewayDescriptorService.listResolved`/`getResolved` throw `CrudHttpError` 503 then. `GET /api/gateway_autopay/return` answers `503` with `Retry-After: 30` during a key outage; the S3 signed upload answers `503` and releases its quota reservation, so the client requests a new signed upload. The `storage-s3` upload, download, list, signed-url and delete routes answer `503` with `Retry-After: 30` during a key outage and `409` (code `CREDENTIALS_UNDECRYPTABLE`) when no key opens the credentials and `409` (code `CREDENTIALS_SEALED_WHILE_DISABLED`) when they were sealed while encryption was on and it is now off. Other consumers that now receive the error instead of `{}`: payment gateway and shipping services, system e-mail, data sync, the other `storage-s3` consumers and the `gus-regon` and `sync-akeneo` routes, webhook integration settings, the agent-orchestrator OTel export, the CRUD-form outbox, the Discord interactions worker and the `tillio` readers.
+
+**Other readers.** API-key session secrets, `mercato entities decrypt-database` (and `--check`) and the encryption preflight script try every read key. `findSessionApiKeyWithSecret` returns `null` instead of throwing when the key lookup throws. In Vault+fallback mode the query-index search guard now skips tokenizing the fields of a row that stay sealed, and the `search_text` aggregate together with any sealed field that feeds it (the tokens of the last healthy write are kept, also for a field no key ever opens, until that field is cleared or re-entered); run `yarn mercato query_index reindex` after an outage to restore search tokens for records written meanwhile.
+
+**Before enabling `OM_KMS_DRIVER` (operators).** Values sealed with the fallback-derived key during a Vault outage are readable only in Vault+fallback mode. The explicit driver (`OM_KMS_DRIVER=open-mercato/vault`) never reads the fallback key. Back up the database and keep writers paused. With the tenant's Vault key available and the driver still unset, inject the fallback secret as `TENANT_DATA_ENCRYPTION_OLD_KEY` and run `yarn mercato entities rotate-encryption-key --dry-run` first. Use `--tenant <tenantId>` for isolated tenant repairs, or pass `--include-system` on an unscoped run to also rotate declared system-scoped records alongside tenants that share the previous root. The command also covers both credential layers, standalone custom fields and tenant-scoped session and web-search secrets. Address reported missing maps before rerunning rotation. Use the printed reindex commands, and retain the previous key until you complete the checks under "Selecting a KMS driver explicitly".
+
+**Deprecated key getters (module authors).** `TenantDataEncryptionService.getDek()` and `createDek()` are `@deprecated`; the `KmsService.getTenantDek()`/`createTenantDek()` members are marked "do not call directly". All keep today's results until at least 0.14.0. Decrypt with `getReadDeks(keyId)` (or `resolveReadDeks(kms, keyId)`), trying each key in order; choose the key a write seals under with `getWriteDek(keyId)` (or `resolveWriteDek(kms, keyId, { createIfMissing })`). A custom `KmsService` may add the optional `getTenantReadDeks(tenantId)` to offer more read keys; without it only `getTenantDek` is used. A KMS that adds it should also implement `getCachedTenantDek(tenantId)`: integration credentials report a blob no key opens as `undecryptable` (re-enter in the form) only when that method returns the current key, and as `no-dek` (503) otherwise. `resolveTenantWriteDek` is consulted only by the `resolveWriteDek(kms, …)` helper in this release; `getWriteDek` keeps the legacy selection until the strict write resolver ships. New additive members: `TenantDataEncryptionService.getCurrentReadDek(keyId)` (the first read key, without listing the others), the `DecryptStatus` type and optional `status` arguments on `decryptEntityPayload`, `decryptIndexDocForSearch`, `decryptIndexDocCustomFields` and `DecryptCustomFieldOptions`. A replacement encryption service registered in DI should implement `getReadDeks` and `getWriteDek` (optionally `getCurrentReadDek`). One that only implements the deprecated `getDek()` keeps working until at least 0.14.0: custom-field, custom-entity, audit-log, contact-lookup, lookup-rehash and web-search secret paths fall back to that single key, so they cannot open values sealed under any other key. Saving web-search adapter settings fails when the enabled service has neither `getWriteDek` nor `getDek` (the secret was stored in plaintext before). A subclass that overrides `getDek()` is still used by entity-field encryption and decryption and by `getReadDeks()`, `getWriteDek()` and `getCurrentReadDek()`.
+
+<a id="fail-closed-read-scope-audit-logs"></a>
+
+## Audit-log reads take a required `ReadScope`; `list` / `count` deprecated
+
+The audit-log services gain scoped read methods that require a branded `ReadScope` (`@open-mercato/shared/lib/auth/readScope`). A missing or empty scope can no longer read as "no restriction". Spec: `.ai/specs/2026-11-23-fail-closed-service-read-scope.md`. No database migration or configuration change is required.
+
+- **New methods.** `ActionLogService.listScoped(scope, filters)`, `ActionLogService.countScoped(scope, filters)` and `AccessLogService.listScoped(scope, filters)`. The filter types `ActionLogScopedFilters` and `AccessLogScopedFilters` (exported from `@open-mercato/core/modules/audit_logs/data/validators`, together with `actionLogListQuerySchema`) no longer accept `tenantId`, `organizationId` or `organizationIds`. A `none` scope returns an empty page (or `0`) without querying.
+- **Deprecated.** `ActionLogService.list` / `count` and `AccessLogService.list` keep their signature and behavior; they are removed no earlier than 0.13.0.
+
+  ```ts
+  // Before
+  await actionLogService.list({ tenantId, organizationId, resourceKind: 'sales.order', resourceId })
+
+  // After: request handlers
+  import { resolveReadScope } from '@open-mercato/core/modules/directory/utils/readScope'
+  const { scope } = await resolveReadScope({ container, auth, request: req, requestedOrganizationId })
+  await actionLogService.listScoped(scope, { resourceKind: 'sales.order', resourceId })
+
+  // After: a read that follows a record you already authorized
+  import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(recordReadScope({ tenantId: order.tenantId, organizationId: order.organizationId }), { resourceKind: 'sales.order', resourceId: order.id })
+
+  // After: workers and CLI (no request principal)
+  import { systemScope } from '@open-mercato/shared/lib/auth/readScope'
+  await actionLogService.listScoped(systemScope({ tenantId }), { resourceKind: 'sales.order' })
+  ```
+
+- **Access log, explicitly empty organization scope (D2).** `GET /api/audit_logs/audit-logs/access` now answers `200` with an empty page (`items: []`, `total: 0`) for an unrestricted caller whose organization scope is explicitly empty: a user whose home organization no longer exists (it used to see rows of that organization, or of any organization named in `?organizationId=`), or a user with no home organization and a malformed organization cookie (it used to see rows of every organization of the tenant). `actions` and `actions/export` already answer `403` for both.
+  - Action for operators: give users whose home organization was deleted a live home organization (or repair the user record) so their audit reads work again.
+  - Action for integrators: an empty `access` page for such a principal is expected; do not treat it as an outage. Status codes, parameters and response fields are unchanged.
+- **Apps that replace the services in DI.** The three audit-log routes, the customers deal stage fallback and the warranty replacement-order undo check read through a bridge (`@open-mercato/core/modules/audit_logs/lib/readScopeBridge`). A registered `actionLogService` / `accessLogService` without `listScoped` keeps working: the bridge maps the scope onto the deprecated `list` (an empty page for `none`) and logs one warning per process. Add `listScoped` / `countScoped` before `list` is removed. Sales document history still calls the deprecated `list`.
+- **Apps that subclass the services.** A subclass that overrides `list` without overriding `listScoped` keeps its override: the bridge detects it, calls `list` and logs one warning per process. The same holds for an `ActionLogService` subclass that overrides only `count`: the deprecated `list` still takes its total from `this.count(...)`. `ActionLogService.listByCorrelationKeys` keeps calling `list` when `list` or `count` is overridden. Move that logic to `listScoped` / `countScoped` before the removal.
+
 ## Message attachment participant access control (#11545)
 
 Attachments owned by or assigned to `messages:message` now enforce the `messages.message-attachments` owner access resolver across all attachment routes (`/api/attachments/file/:id`, `/api/attachments/image/:id/...`, `/api/attachments`, `/api/attachments/library`, `/api/attachments/library/:id`, `/api/attachments/transfer`, `/api/attachments/structure/:id`) and direct readers (`ai_assistant`, `messages` link helpers). Previously, any authenticated same-organization user with an attachment UUID could download or inspect another user's private internal message attachment.
@@ -22,6 +276,30 @@ semantics; API keys use their own effective permissions rather than their owner�
 identity. No wire shape, schema or credential migration is required. Prior
 unauthorized decisions are not undone automatically; audit historical approvals
 and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+
+## Rate limiting fails closed (checkout pay links)
+
+**Behaviour change (`checkout`, Phase A pay links).** A checkout route whose rate
+limit is declared `fail-closed` now answers `503` when no `rateLimiterService` is
+registered, instead of logging an error and serving the request unthrottled. This
+affects `POST /api/checkout/pay/[slug]/submit` and
+`POST /api/checkout/pay/[slug]/verify-password`. Fail-open reads
+(`GET /api/checkout/pay/[slug]` and the transaction status read) keep skipping the
+check. A limiter that is registered but cannot decide already answered `503` under
+`fail-closed`; that is unchanged.
+
+The service is not registered when the `RATE_LIMIT_*` configuration is invalid, so a
+deployment with a broken rate-limit configuration now rejects pay-link payments and
+password checks until the configuration is fixed. The error log
+"Rate limiter service is not registered — check RATE_LIMIT_* configuration" names the
+cause. A deployment that disables rate limiting on purpose (`RATE_LIMIT_ENABLED=false`)
+keeps serving these routes, even when another `RATE_LIMIT_*` setting such as
+`RATE_LIMIT_STRATEGY` is invalid. `@open-mercato/shared/lib/ratelimit/config` gains
+`readRateLimitEnabled()`, which reads that switch without validating the rest.
+
+**Action:** before upgrading, check that the app boots with a valid `RATE_LIMIT_*`
+configuration and registers `rateLimiterService` (the default memory strategy needs
+no extra setup).
 
 <a id="ai-grounded-answer-sources"></a>
 
@@ -142,6 +420,18 @@ Message action history and CSV exports now apply Messages visibility to saved sn
 `ReferenceResolverScope` (`@open-mercato/shared/lib/ai/referenceResolver`) gains an optional `principal: { userId: string | null; apiKeyId?: string | null }`: the identity the agent run's tools read as. The agent orchestrator passes it to every `agentReferenceResolver:*` it calls for the `reference_exists` integrity rule. Existing resolvers keep compiling and working unchanged.
 
 If your resolver checks records that have per-user access rules, evaluate them for `scope.principal` and return `not_found`, with no version, for a record the principal cannot read. Otherwise the rule can tell an agent that a restricted record exists, and its version. When `principal` is absent, treat the lookup as a service call with no user. The shipped `attachments.document_section` resolver now does this: it applies the same attachment read check as the document-structure read path. No database migration or configuration change is required.
+
+## Encryption policies are read once per scope per request (#8990)
+
+`TenantDataEncryptionService` now loads all encryption-map rows of a scope (tenant plus organization, tenant-wide, or global) in one statement and resolves every entity's policy from them in memory, instead of one statement per entity and scope. The company list goes from 20–21 `encryption_maps` reads per request to 3, and a company update from 38–39 to 8. Policies, precedence, duplicate handling and invalidation are unchanged. A scope with more than 1,000 live map rows (a tenant-wide read on a tenant with very many organizations) falls back to one statement per entity.
+
+Tests that fake `encryption_maps` reads by position must handle the new statement: it has no `entity_id` filter, and its parameters are `[tenantId]` for a tenant-wide scope or `[tenantId, organizationId]`. Scope rows are shared only within an owned request while its policy memo is enabled. Transactions and calls outside that request memo keep their per-entity or batched lookup. Derived request policies expire with their scope rows. No database migration or configuration change is required.
+
+## Encryption policies stay cached across unrelated writes in a request (#8990)
+
+An owned request can reuse its bounded encryption-policy cache across unrelated flushes. A flush that changes an `encryption_maps` row, or lacks identifiable change sets, clears that cache. EntityManager and transaction caches still expire at each flush. Committing an explicit transaction also clears the request cache so a concurrent reader that saw the pre-commit policy cannot keep using it.
+
+Map writes through `upsertCanonicalEncryptionMap`, the encryption-map API, or `tenantEncryptionService.invalidateMap` behave as before. Custom code that changes `encryption_maps` with raw SQL and then encrypts or decrypts in the same request must call `forgetEncryptionPolicyMemo(em)` from `@open-mercato/shared/lib/encryption/policyMemo` (or `invalidateMap`) after the write, as the built-in writers do. No database migration or configuration change is required.
 
 ## Opt-in enterprise tenant RLS (#9424)
 
@@ -399,6 +689,8 @@ With tenant data encryption enabled, saving a non-null value to an encrypted ten
 
 Use earlier `Custom field configured as encrypted was stored as plaintext` warnings to find affected values, then re-save those values after restoring key access. Existing plaintext values remain readable. The explicit global encryption disable setting and clearing a custom field retain their existing behavior.
 
+Since Phase 2 of the KMS-unavailable policy ([details](#kms-unavailable-phase2-policy)) these writes follow `OM_ENCRYPTION_UNAVAILABLE_POLICY`: under the default `reject` the response is unchanged except for an added `Retry-After` during a Vault outage, a tenant with a cached key keeps saving, and `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` stores the value in plaintext again.
+
 ## run-object reports an off-schema model answer as 502 `structured_output_invalid` (#10637)
 
 When the model's answer does not match an object-mode agent's `output` schema, or a tool loop ends without a final answer, `POST /api/ai_assistant/ai/run-object` now returns HTTP 502 with `code: "structured_output_invalid"`. Previously it returned 500 `internal_error` with the AI SDK's message. The `error` text is now a localized message that never contains the model's answer, and the failure is logged as a warning without the answer. Every other error keeps its previous status.
@@ -541,6 +833,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 - **List cache partitions (#7579, #7529).** With `ENABLE_CRUD_API_CACHE=true`, the list cache key now includes the resolved translation-overlay locale (or a `none` sentinel), a before-interceptor query rewrite, and an optional route-owned scope. Translation writes and undos drop cached localized lists of the entity. New additive `list.cacheScope(query, ctx)` option on `makeCrudRoute`: return a string to partition the cache, `null` to bypass it for the request, `undefined` for the default key. Staff time-projects uses it to partition by the caller's resolved project access. Existing cache entries simply miss once after the upgrade.
 - **Customers write commands load targets in scope (#7598).** Update/delete commands for people, companies, deals, addresses, comments, tags, pipelines, interactions and todo links look up the target inside the caller's tenant and allowed organizations. An out-of-scope id now answers 404 instead of 403.
 - **WMS commands check features in-command (#7673).** Every WMS write command requires the same feature its HTTP route requires, so notification actions, workflows and AI tools dispatching through the command bus cannot bypass it. `wms.inventory.adjust` accepts `wms.adjust_inventory` or `wms.import`; `wms.putaway-tasks.complete` also requires `wms.adjust_inventory`, as its routes do. Actor-less server dispatches (`auth: null`) are unaffected. **Action:** custom roles that dispatch WMS commands outside the HTTP routes need the matching feature. Catalog product and variant writes with a recognized WMS profile intent require `wms.manage_inventory` before either record changes (#10486). Without the feature, the API returns 403. Catalog-only clients should omit the WMS profile intent header.
+- **WMS reservations stay in the caller's organization (#10020).** `wms.inventory.reserve` looks up the warehouse and its balances in the input organization only. A reserve sent with a parent organization selected and a warehouse of a child organization now returns `404 Warehouse not found`; before, it succeeded and stored the reservation under the parent while charging the child's stock. Reservations already stored that way can still be released or allocated by a user whose organization scope covers the child organization, and the child's reserved quantity is decremented. A user without access to the child organization gets `409 invalid_tracking_state` and nothing changes. **Action:** select the organization that owns the warehouse before reserving.
 - **Sortable columns (#9548).** List routes whose `sortFieldMap` lacked keys the backend tables send (WMS, deals, staff, resources, planner, catalog products, company/person pickers) map them now, so those columns sort on the server again under the sort-map boundary (#3827).
 - **Security exceptions.** See the [sort-map specification](.ai/specs/2026-11-07-crud-sort-map-boundary.md), [deleted-row access](#explicit-deleted-row-list-access-9154), and [relation labels and global query scope](#issue-9106) for the affected clients and migration steps.
 - **Empty `in` / `not in` (#7637).** Join-column, custom-field and index-doc filters with an empty list compile to never-match / match-all instead of invalid SQL.
@@ -967,7 +1260,9 @@ also require their existing translation feature and a live target in the
 effective tenant and organization. Unregistered entity types and unregistered
 PUT field keys return 400. Missing permissions return 403. Missing targets
 return 404. Stored keys outside the registration are omitted from reads, lists,
-and view exports.
+and view exports. PUT responses now also filter translations to fields visible
+to the caller. Clients should read only registered, permitted fields from the
+returned translations.
 
 **Clients** should register each translated text field in the module's `translations.ts`
 and regenerate the application. Request translation operations for existing
@@ -5053,7 +5348,7 @@ gained a new `legacyInjectionSpotId?: string` prop that dual-publishes a prior s
 field widgets alongside the primary one. Both dialogs pass
 `legacyInjectionSpotId={crudFormExtensionSpotId('customers.customer_entity')}` — the exact id `CrudForm`
 used to auto-derive here — so any widget still targeting it keeps rendering in both quick-create dialogs,
-unchanged. See [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md) §6 and
+unchanged. See the [bridge record](#customers-quick-create-injection-spot-bridge-2026-09-16) and
 [`.ai/specs/2026-09-16-customers-quick-create-injection-spot-bridge.md`](.ai/specs/2026-09-16-customers-quick-create-injection-spot-bridge.md)
 for the full contract analysis.
 
@@ -7880,3 +8175,383 @@ Internal business-rule/workflow calls now honor explicitly marked API-key authen
 New apps scaffolded with `create-mercato-app` get a `jest.config.cjs` that transforms `kysely` and ignores `__integration__/` specs. `kysely` ships as ESM only and is imported by `@mikro-orm/sql` and by framework modules such as notifications, so unit tests that load `@mikro-orm/postgresql` or those modules failed with `Must use import to load ES Module`. The Playwright specs under `__integration__/` were collected by Jest and failed.
 
 Existing apps own their copy of `jest.config.cjs`. To pick up the fix, add `kysely` next to `@mikro-orm` in `transformIgnorePatterns` and add `'/__integration__/'` to `testPathIgnorePatterns`. No database migration or runtime change is involved.
+
+<a id="compatibility-change-records"></a>
+
+## Compatibility change records
+
+Contract-surface records moved from `BACKWARD_COMPATIBILITY.md`, which keeps the rules and an index of these. They remain part of that contract; § numbers refer to its categories.
+
+<a id="per-user-integration-credentials-2026-05-26"></a>
+
+### Per-User Integration Credentials (2026-05-26)
+
+`.ai/specs/2026-05-21-email-integration-foundation.md` adds optional per-user credential rows for separate Gmail/IMAP mailboxes in one tenant. All changes are additive and pass contract checks in `BACKWARD_COMPATIBILITY.md`:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Type interface (`IntegrationScope`)|New **optional** field `userId?: string \|null`|✓ ADDITIVE (Type interface, optional field)|
+|Database schema|New nullable column `integration_credentials.user_id uuid` via additive migration `Migration20260526154136`, plus partial unique index `integration_credentials_user_lookup_idx` on `(integration_id, organization_id, tenant_id, user_id)` `WHERE user_id IS NOT NULL AND deleted_at IS NULL`|✓ ADDITIVE (NULL default; the partial index leaves existing tenant-wide rows untouched)|
+|`createCredentialsService` API|`getRaw` / `resolve` / `save` / `saveField` signatures unchanged; when `scope.userId` is falsy the lookup filter pins `user_id = NULL`, reproducing the prior tenant-wide behaviour exactly|✓ Behaviour-preserving for existing callers|
+
+**Migration path for existing tenants**: no action required. Existing integrations keep their single `user_id IS NULL` row and resolve exactly as before; only callers that pass `scope.userId` (the new per-user channels) read or write user-scoped rows.
+
+<a id="spec-c--provider-push-delivery-2026-05-27"></a>
+
+### Spec C — Provider Push Delivery (2026-05-27)
+
+`.ai/specs/implemented/2026-05-27-email-integration-inbound-reliability-and-threading.md` adds provider push delivery to communication channels. All changes are additive and pass contract checks in `BACKWARD_COMPATIBILITY.md`:
+
+> **Update (2026-06-02):** the Microsoft Graph push surfaces (the two `/webhooks/microsoft/*` routes, the `…-microsoft-delta-sync` / `…-microsoft-renew-subscriptions` queues, and `OM_MICROSOFT_WEBHOOK_BASE_URL` / `OM_PUSH_RENEWAL_MICROSOFT_LEAD_HOURS`) were removed together with the `@open-mercato/channel-microsoft` provider — they never shipped in a release, so the removal is not a breaking change. The rows below reflect the Gmail-only surfaces that remain. The `client_state_encrypted` column — proposed solely for Microsoft Graph's anti-tampering nonce — was dropped from scope together with the provider before this branch's migrations were finalized; it appears in no committed migration or snapshot, so there is no schema change to reconcile.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Adapter type interface (`ChannelAdapter`)|Three new **optional** methods: `registerPush?`, `unregisterPush?`, `applyPushNotification?`|✓ ADDITIVE (Type interface, optional fields)|
+|Adapter input/output types|New exported types: `PushRegistration`, `RegisterPushInput`, `UnregisterPushInput`, `ApplyPushNotificationInput`|✓ ADDITIVE (new types, no rename)|
+|Event IDs|Four new events: `communication_channels.push.{registered,failed,renewed,deactivated}`|✓ ADDITIVE (new event IDs)|
+|ACL feature IDs|One new feature: `communication_channels.channel.push.manage`|✓ ADDITIVE (new feature ID)|
+|API routes|Two new routes: `/webhooks/gmail`, `/channels/[id]/push/register`|✓ ADDITIVE (new routes)|
+|Database schema|No change. The `client_state_encrypted` column proposed for Microsoft Graph was removed from scope before the migrations were finalized — it is absent from every committed migration and the snapshot.|✓ No net schema change|
+|Queue names|Two new queues: `…-gmail-history-sync`, `…-gmail-renew-watch`|✓ ADDITIVE|
+|Env vars|New optional: `OM_GMAIL_PUBSUB_TOPIC`, `OM_GMAIL_PUBSUB_AUDIENCE`, `OM_GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL`, `OM_PUSH_RENEWAL_GMAIL_LEAD_HOURS`|✓ ADDITIVE|
+|Polling cadence|`pollIntervalSeconds` flips 60 → 1800 only when `pushStatus='active'` is persisted. Non-push channels unchanged.|✓ Behavior-preserving for existing channels|
+
+**Migration path for existing tenants**: no action required. Push is opt-in per channel — until an operator explicitly registers (via connect flow or `POST /push/register`), Gmail channels keep polling on the Spec B baseline. The new ACL feature `communication_channels.channel.push.manage` must be granted via `yarn mercato auth sync-role-acls` post-deploy for the "Re-register push" button to appear.
+
+<a id="command-interceptor-http-status-2026-08-06"></a>
+
+### Command Interceptor HTTP Status (2026-08-06)
+
+[Command interceptor HTTP status](.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
+
+- `CommandInterceptorBeforeResult` gains optional `status?: number` and `body?: Record<string, unknown>`. The error returned by `runCommandInterceptorsBefore` and `runCommandInterceptorsBeforeUndo` gains the same fields.
+- `CommandInterceptorError` accepts optional `options?: { status?, body?, cause? }`. The existing constructor call stays valid. `@open-mercato/shared/lib/commands` adds `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions` and `CommandInterceptorHttpRejection`.
+- `makeCrudRoute`, `POST /api/audit_logs/audit-logs/actions/undo` and the first-party direct `commandBus.execute` transports from [#5181](https://github.com/open-mercato/open-mercato/pull/5181) ([#5097](https://github.com/open-mercato/open-mercato/issues/5097)) honor the status. This covers core routes, enterprise profile/password, Discord AI auto-reply and six error mappers (`handleCheckoutRouteError`, `handleDocumentsRouteError`, `mapSudoError`, `mapMfaError`, `mapEnforcementError` and `mapSecurityUsersError`). Rejections without status, `CrudHttpError`, `ZodError` and optimistic-lock conflicts retain their prior responses. Without a status, CRUD keeps its generic `500` and undo its `400 Undo failed`. Tests and `packages/core/src/__tests__/command-interceptor-http-coverage.test.ts` enforce the mapping.
+- [#5435](https://github.com/open-mercato/open-mercato/issues/5435) tracks 17 routes without an applicable catch. The two EUDR batch routes (`plots/import` and `product-mappings/suggestions/apply`) retain HTTP 200 with `failed[]`. The coverage guard checks both exemption lists. Schema, event IDs, ACL, DI and CLI stay unchanged.
+
+Existing clients require no migration. Interceptors opt in by adding `status` and optional `body` to the `{ ok: false, message }` verdict. Third-party transports call `getCommandInterceptorHttpRejection(err)` after the `isCrudHttpError` branch, or first in a catch without that branch. The helper accepts integer statuses from 400 to 599.
+
+<a id="canonical-api-interceptor-route-identity-2026-10-04"></a>
+
+### Canonical API Interceptor Route Identity (2026-10-04)
+
+API dispatch and API-interceptor selection now share the same matched-route identity.
+This closes a policy bypass where a mixed-case or percent-encoded spelling dispatched
+to a handler but did not select its exact `before` interceptor.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Function signature (`findApiRouteManifestMatch`)|New optional fourth parameter `request?: Request`; existing three-argument callers keep the same return value and matching behavior|✓ ADDITIVE (optional parameter appended)|
+|API route URLs and handler context|No route is added, removed, or renamed; handler `params` and request query semantics are unchanged|✓ No contract change|
+|Interceptor selection|Static segments use the matched manifest spelling, while matched dynamic/catch-all values stay concrete. Alternate spellings that already reached a route now run the same exact/prefix interceptors as its normal spelling; malformed percent encoding reaches no handler|⚠️ Intentional security narrowing only (previous policy-bypass requests are denied or intercepted)|
+|Request cloning/reconstruction|Dispatcher identity survives `Request.clone()` and `new Request(request.url, request)`. Unknown, forged, or evicted internal continuity metadata fails closed; unbound direct handlers retain legacy URL-derived matching|✓ Behavior-preserving for valid dispatches; intentional security narrowing for forged metadata|
+|Handler ordering|Authorization and interceptor `before`/`after` positions are unchanged|✓ Behavior-preserving for normally spelled requests|
+
+**Migration**: none. Keep authored `targetRoute` values.
+Callers that dispatch through the framework catch-all receive canonical binding
+automatically; direct three-argument matcher consumers continue to work unchanged.
+Synthetic dispatchers should pass the exact request they invoke as argument four.
+Request wrappers should retain headers when reconstructing the request, or pass an
+authored route constant directly to the interceptor runner.
+
+<a id="crud-foreign-key-violations-answer-409-2026-09-07"></a>
+
+### CRUD Foreign-Key Violations Answer 409 (2026-09-07)
+
+Deleting a user who had customised their sidebar failed on the `user_sidebar_preferences` / `sidebar_variants` foreign keys and surfaced as a generic `500`. The fix clears those rows in `auth.users.delete`, gives both FKs `ON DELETE CASCADE`, and teaches `makeCrudRoute` to recognise a Postgres foreign-key violation (SQLSTATE 23503). **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Import path / exports (`@open-mercato/shared/lib/db/pg-errors`)|New exports `isForeignKeyViolation(err)` and `getForeignKeyViolationConstraint(err)`|✓ ADDITIVE (new exports, nothing removed or renamed)|
+|HTTP response shapes (`makeCrudRoute` handlers)|A handler that throws a Postgres foreign-key violation now answers `409 { error, code: 'FOREIGN_KEY_VIOLATION', requestId }` with an `x-request-id` header, where it previously answered the generic `500 { error, message, requestId }`. The constraint name is logged and reported to telemetry but never returned to the client. Every other error class keeps its byte-identical historical answer|⚠️ Behaviour change for one error class only. No retained response loses a field, but a client that treated the old `500` as retryable now receives a non-retryable `409`. Regression-tested in `crud-factory.test.ts`|
+|Database schema (`user_sidebar_preferences_user_id_foreign`, `sidebar_variants_user_id_foreign`)|Both constraints are dropped and recreated with `on update cascade on delete cascade` (`Migration20260907120000_auth`). No table or column is added, renamed, removed or retyped, and `down()` restores each constraint to its original definition|✓ ADDITIVE-ONLY compatible (delete behaviour widened, nothing narrowed)|
+|Command behaviour (`auth.users.delete`, `auth.users.create` undo)|The dependent-row cascade also clears `user_sidebar_preferences` and `sidebar_variants`. Those rows are not captured by `UserUndoSnapshot`, so undoing a user delete restores the user, roles, ACLs and custom fields but not the sidebar customisation. `user_consents` is deliberately left untouched|✓ Behaviour-preserving for every delete that succeeded before; deletes that previously failed with `500` now succeed|
+|Event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
+
+**Migration**: no action required. A client that branched on `5xx` for foreign-key failures should treat `409` with `code: 'FOREIGN_KEY_VIOLATION'` as the same condition; it was never retryable.
+
+<a id="crud-unique-constraint-violations-answer-409-2026-09-26"></a>
+
+### CRUD Unique-Constraint Violations Answer 409 (2026-09-26)
+
+Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM record that already had the same `external_message_id` hit the partial unique index `customer_interactions_email_dedupe_uq` and surfaced as a generic `500` ([#6467](https://github.com/open-mercato/open-mercato/issues/6467)). `makeCrudRoute` already mapped foreign-key violations (SQLSTATE 23503) to `409`; this extends the same mapping to unique violations (SQLSTATE 23505). **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+
+| Surface | Change | Classification |
+|---------|--------|----------------|
+| Import path / exports (`@open-mercato/shared/lib/db/pg-errors`) | `isUniqueViolation(err)` is hardened to walk the MikroORM `cause`/`previous` chain (previously checked only the top-level error). New export `getUniqueViolationConstraint(err)` | ✓ ADDITIVE (widened detection, new export; nothing removed or renamed) |
+| HTTP response shapes (`makeCrudRoute` handlers) | A handler that throws a Postgres unique-constraint violation now answers `409 { error, code: 'UNIQUE_VIOLATION', requestId }` with an `x-request-id` header, where it previously answered the generic `500 { error, message, requestId }`. The constraint name is logged and reported to telemetry but never returned to the client. The `error` message is now routed through `translate('errors.unique_violation', ...)` instead of a hardcoded string. Every other error class keeps its byte-identical historical answer | ⚠️ Behaviour change for one error class only. No retained response loses a field, but a client that treated the old `500` as retryable now receives a non-retryable `409`. Regression-tested in `crud-factory.test.ts` and `pg-errors.test.ts` |
+| Database schema, event IDs, ACL features, DI names, CLI commands | No change | ✓ n/a |
+
+**Migration path for existing modules**: no action required. A client that branched on `5xx` for unique-constraint failures should treat `409` with `code: 'UNIQUE_VIOLATION'` as the same condition; it was never retryable. The widened `isUniqueViolation`/`getUniqueViolationConstraint` exports are also consumed by `communication_channels` and `query_index`, which get the same chain-walking detection for free.
+
+<a id="encrypt-path-rejects-wrong-key-ciphertext-2026-09-11"></a>
+
+### Encrypt Path Rejects Wrong-Key Ciphertext (2026-09-11)
+
+`TenantDataEncryptionService.encryptFields` treats "already encrypted" as "decrypts under the current DEK" — a deliberate anti-forgery choice ([#2720](https://github.com/open-mercato/open-mercato/issues/2720)). Real ciphertext sealed under a *different* key failed that check too and was encrypted a second time, producing a nested envelope that no read path can undo, plus a lookup hash computed over ciphertext ([#5951](https://github.com/open-mercato/open-mercato/issues/5951)). That write is now rejected:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Import path / exports (`@open-mercato/shared/lib/encryption/aes`)|New export `isEncryptedPayloadShape(value)` — a key-free structural check (`<iv>:<ct>:<tag>:v1` with a 12-byte IV, 16-byte tag and non-empty ciphertext). Explicitly NOT an "is this encrypted" oracle; the shape is forgeable|✓ ADDITIVE (new export, nothing removed or renamed)|
+|Function behaviour (`encryptEntityPayload` / `encryptFields`)|A field holding a structurally well-formed envelope that does not decrypt under the current DEK now raises `TenantDataEncryptionError` with code `WRONG_KEY`, where it previously returned a payload containing a nested envelope. Signature, return type and every other input keep their byte-identical historical behaviour|⚠️ Behaviour change on one previously-corrupting path. `WRONG_KEY` was already declared in `TenantDataEncryptionErrorCode` and emitted nowhere, so no existing handler changes meaning. Regression-tested in `tenantDataEncryptionService.test.ts`|
+|Encryption-at-rest guarantee (#2720)|Unchanged. Nothing is ever stored verbatim: a forgery whose shape is not length-valid (the check is length-based, not content-based) still fails the structural check and is encrypted as ordinary plaintext, and a length-valid one is rejected rather than persisted|✓ Preserved (pinned by the retained `#2720` test cases)|
+|CLI behaviour (`mercato entities rotate-encryption-key`, `… backfill-system-encryption`)|A row whose ciphertext opens under neither `--old-key` nor the current tenant key is reported and skipped instead of rewritten; the backfill no longer passes already-encrypted columns to the encrypt path. Rows that rotated or backfilled successfully before are unaffected|✓ Behaviour-preserving for every row that succeeded before; a row that was previously corrupted is now skipped instead — `rotate-encryption-key --old-key` reports it in the run summary, while `backfill-system-encryption` and `rotate-encryption-key` without `--old-key` skip it silently (see UPGRADE_NOTES.md)|
+|DB schema, API routes, event IDs, ACL features, DI names|No change|✓ n/a|
+
+**Migration**: no action required. Operationally, a write touching a record whose encrypted field is sealed under a stale key now fails loudly until the rotation is finished (`mercato entities rotate-encryption-key --old-key …`) or the sealing DEK is restored — a deliberate trade of availability for integrity, since the previous outcome was silent, undetectable corruption. This change does not repair envelopes that were already nested before the upgrade.
+
+<a id="module-registry-registration-listeners-2026-08-12"></a>
+
+### Module Registry Registration Listeners (2026-08-12)
+
+[Registry listener spec](.ai/specs/2026-08-12-module-registry-registration-listeners.md) adds a public subscription to the module registry so a cache derived from the module list can drop what it built from an incomplete one ([#5103](https://github.com/open-mercato/open-mercato/issues/5103)). **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Function signatures|New export `onModulesRegistered(listener)` on `@open-mercato/shared/lib/modules/registry`|✓ ADDITIVE (new function)|
+|Type definitions|New export `ModulesRegisteredListener = (modules: Module[]) => void \|PromiseLike<void>`|✓ ADDITIVE (new type, no rename)|
+|`registerModules(modules)`|Signature, return type, and synchronous behavior unchanged; it now also notifies listeners after the reconciliation it already performed|✓ Behaviour-preserving for existing callers|
+|Import paths|None — both exports ship from the existing registry path|✓ No change|
+|Event IDs, API routes, DB schema, DI names, ACL features, notification IDs, CLI commands, generated files|No change|✓ n/a|
+
+**Contract commitments**: listeners are notified synchronously after `setGlobalModules()` (so `getModules()` is readable inside a listener) and only when the registered set actually changed, as decided by an immutable per-registration snapshot of module ids, top-level contract keys and array-valued contract elements. Accessor-declared contracts are never invoked by that snapshot and always count as changed. The contract is fail-soft on both paths: a synchronous throw and an asynchronous rejection are each observed and logged, and neither can fail `registerModules()`. Change detection MAY become more sensitive without a deprecation cycle (over-invalidation only drops a warm cache); it MUST NOT become less sensitive, since that direction serves a stale registry.
+
+**Migration**: no action required. Nothing subscribes unless a module opts in, and with no subscribers the notification iterates an empty set. Test suites that call `registerModules()` MUST clear `__openMercatoModulesRegistrySnapshot__` alongside the two pre-existing registry globals, because all three survive `jest.resetModules()`.
+
+<a id="data-sync-start-control-applicability-2026-09-02"></a>
+
+### Data Sync Start Control Applicability (2026-09-02)
+
+[Start-control spec](.ai/specs/2026-09-02-data-sync-adapter-start-controls.md) lets a `DataSyncAdapter` declare, per entity type, which of the Data Sync dashboard's manual-start controls apply, so the dashboard stops offering controls that cannot mean anything for the selected entity type. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Type definitions (§2)|New optional method `DataSyncAdapter.supportsStartControl?(control, entityType)`; new exported type `DataSyncStartControl = 'fullSync' \|'batchSize'`|✓ ADDITIVE (optional member, new type — same shape as the `persistsSharedCursor` and `runParameters` additions before it)|
+|Import paths (§4)|New module `data_sync/lib/start-controls.ts` exporting `resolveStartControlMap`, `applicableStartControls`, `StartControlMap`, `StartControlApplicability`, `DATA_SYNC_START_CONTROLS`|✓ ADDITIVE (new path; nothing moved or re-exported)|
+|API route URLs (§7)|`GET /api/data_sync/options` items gain a `startControls` object; `POST /api/data_sync/run` is unchanged and keeps honouring `fullSync` and `batchSize` whatever an adapter declares|✓ ADDITIVE (new optional response field, no request-shape change)|
+|Auto-discovery, function signatures, event IDs, widget spot IDs, DB schema, DI names, ACL features, notification IDs, CLI commands, generated files|No change|✓ n/a|
+
+**Contract commitments**: only an explicit `false` removes a control, so an adapter that declares nothing — or whose predicate returns anything else — renders the same form and sends the same request body as before. A predicate that throws is treated as *applies*, because `api/options.ts` resolves every registered adapter in one response and one broken predicate must not take the dashboard down for the rest. The `startControls` map is sparse and keyed only by the adapter's own `supportedEntities`; a missing entry means every control applies, so a client that ignores the field behaves exactly as today. The declaration governs what the dashboard **offers**, never what the run API **accepts** — that separation MUST hold for any future change here, or an API client posting `fullSync: true` would silently stop getting a full run.
+
+**Migration path for existing adapters**: none. The method is optional and defaults to prior behaviour.
+
+<a id="error-reporting-policy-2026-09-08"></a>
+
+### Error Reporting Policy (2026-09-08)
+
+Spec: [Error-reporting spec](.ai/specs/2026-09-08-error-reporting-policy.md). Every change is additive; no existing path emits less than it did before.
+
+|Surface|Change|Classification|
+|---|---|---|
+|`TelemetryProvider`|Optional `reportError?()` added, called in addition to the span/log/metric path. MUST stay optional — third parties implement this interface|✓ ADDITIVE|
+|`ReportErrorContext` / `TelemetryRuntime['reportError']` context|Optional `code?: string` fingerprint added|✓ ADDITIVE|
+|`data_sync.run.completed` payload|Optional `createdCount`, `updatedCount`, `skippedCount`, `failedCount` added; no existing field changed (§5 permits additive payload fields)|✓ ADDITIVE|
+|`integration_logs` rows at `level: 'error'`|Also reported to the active telemetry backend (message, `code`, ids — never `payload`). With telemetry off, one global lookup and no behaviour change|✓ ADDITIVE|
+|`queue` failure paths, `data_sync` engine|Existing `logger.error` lines keep their text and gain a `reportError` call with a `code`|✓ ADDITIVE|
+|`reportError`'s `code`|A value that is not shaped `module.reason` is dropped rather than published, so it cannot become an unbounded, unredacted metric label. No in-repo caller passes one; a caller that did reported exactly as one passing no `code`, which is the pre-PR behaviour|✓ ADDITIVE|
+|`integration_logs` message text for the payment status poller and the Stripe webhook processor|The failure cause moves from `payload` **into** the message (`Payment status polling failed: {cause}`), because the payload is deliberately never reported. `payload` keeps the same fields|✓ ADDITIVE (row content, no schema or field change)|
+|`integration_logs.code` for the payment status poller|Previously `null`, now `payment_gateways.status_poll_failed`, so it groups apart from the `integrations.log_error` catch-all. The column and its API field already existed|✓ ADDITIVE (a value where there was none)|
+|`IntegrationLogError` (`core:integrations`), `SyncRunPartialFailureError` (`core:data_sync`)|New exported error classes|✓ ADDITIVE|
+|API route URLs, response schemas, database schema, event IDs, ACL features, DI names, CLI commands, env vars|No change — the policy adds no configuration|✓ n/a|
+
+**Operator note — terminal queue failures.** Not a contract break, but visible in an alert rule: on the **local** strategy a job's final attempt previously emitted both `queue.job_failed` and `queue.job_exhausted`; it now emits only `queue.job_exhausted`, matching the `async` strategy. An alert thresholding on `queue.job_failed` alone stops seeing terminal failures — page on `queue.job_exhausted`.
+
+**Volume note for operators.** Reported error *volume* rises where errors were previously only recorded: an integration that writes 115 error rows now also reports 115 errors, grouped by `error.code` at the backend. This is deliberate — see the spec's §S3 — and the controls are the collector's filtering/sampling and the backend's own quotas, not a framework switch.
+
+<a id="data-sync-retry-resume-and-run-again-2026-09-16"></a>
+
+### Data Sync Retry, Resume and Run Again (2026-09-16)
+
+[Retry/resume spec](.ai/specs/2026-09-16-data-sync-retry-resume-actions.md) splits the Data Sync dashboard's single overloaded "Retry" button into three named operator actions — **Retry** (labelled **Resume** on a cancelled run), **Retry from the beginning**, and **Run again** — and states, on the run detail page, where a retry would resume. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+
+ADDITIVE (§2/§4): `data_sync/lib/resume-point.ts` exports `resolveResumePoint`, `isRetryableRunStatus`, `ResumePoint` (`none` / `noCommittedBatch` / `resumes`) and `ResumePointRun`. Nothing is renamed, moved or re-exported. All other contract categories are unchanged, including database schema, snapshots and the vestigial `paused` status.
+
+API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` retain their fields, statuses and errors. The UI now sends the already-supported `fromBeginning: true` and reads existing `cursor` / `initialCursor` / `batchesCompleted` fields, returned by list/detail GET routes since 2026-08-12.
+
+**Contract commitments:** `supportsStartControl('fullSync', entityType)` governs dashboard offers, never API acceptance ([existing contract](#data-sync-start-control-applicability-2026-09-02)). Retry's `fromBeginning: true` and run's `fullSync: true` both request a null start cursor and MUST behave identically. Adapter restrictions only hide the UI action; API clients retain the escape hatch. Tightening either endpoint requires §7 deprecation.
+
+`ResumePoint` deliberately has no `fromBeginning` variant: retry resolves `previous.cursor ?? resolveStartCursor(...)`, whose fallback reads shared `sync_cursors` state absent from the run row. Even a run without committed batches may resume from an earlier run's cursor. `noCommittedBatch` MUST mean only "this run committed nothing", never a retry position. Only a future additive `retryStartCursor` field could supply that position; it remains out of scope.
+
+**Migration path for existing adapters and clients**: none. The module is new, every endpoint is unchanged, and an adapter or API client that ignores all of this behaves exactly as before.
+
+<a id="customers-quick-create-injection-spot-bridge-2026-09-16"></a>
+
+### Customers Quick-Create Injection Spot Bridge (2026-09-16)
+
+[Quick-create spec](.ai/specs/2026-09-16-customers-quick-create-injection-spot-bridge.md) binds the sales document form's Person/Company quick-create dialogs to the customers module's declared `crud-form:customers.person` / `…company` hosts. The dialogs previously had no `injectionSpotId`, so `CrudForm` auto-derived `crud-form:customers.customer_entity` (§6, FROZEN) there instead.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Widget Injection Spot IDs (§6)|`CrudForm` gains an additive `legacyInjectionSpotId?: string` prop. When set, its header/body/field widgets are dual-published alongside the primary `injectionSpotId`'s — `crud-form:customers.customer_entity` stays live on these two dialogs via the bridge, so nothing that already targets it stops rendering|✓ ADDITIVE (bridge, not a removal — see Deprecation Protocol steps 1–3)|
+|Widget Injection Spot IDs (§6)|The two dialogs now also publish `crud-form:customers.person` / `…company` (previously published only by the person/company detail pages)|✓ ADDITIVE ("MAY add new spot IDs to new or existing pages")|
+|Context passed to widgets at `crud-form:customers.person` / `…company`|These hosts' widgets now also mount with `operation: 'create'` and no `recordId` on the two quick-create dialogs, for the first time — previously always `operation: 'update'` with a concrete `recordId`|Disclosed in [the quick-create upgrade note](#the-sales-document-quick-create-dialogs-publish-the-declared-customers-hosts-6017); not itself a contract surface change (§6 permits "new optional context fields", and `operation`/`recordId` were always part of the injection context shape)|
+|Type definitions (§2)|New optional `CrudForm` prop `legacyInjectionSpotId?: string`|✓ ADDITIVE|
+
+**Deprecation window.** `legacyInjectionSpotId` is scoped to these two call sites and intended for removal after at least one minor version (Deprecation Protocol step 1), tracked in the spec's Changelog and in `UPGRADE_NOTES.md`. No maintainer waiver was needed — nothing is removed by this change.
+
+<a id="atomic-auth-command-replay-2026-10-04"></a>
+
+### Atomic Auth Command Replay (2026-10-04)
+
+[Auth replay spec](.ai/specs/2026-07-28-protected-roles-and-audit-seam.md) closes the auth undo/redo transaction, authorization, and membership-phantom gaps without changing existing command handlers by default.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Type definitions (`CommandHandler`, `CommandRuntimeContext`, `CommandExecuteResult`)|New optional `atomicReplay?: boolean` and `stabilizeReplay(...)` handler capabilities, optional `replayTransactionGuard` request guard, optional caller-owned `transactionLifetime`, and optional `replaySourceFinalized?: boolean` result signal. `TransactionLifetime` plus its observation/completion-registration helpers are new exports; lifetime creation/completion remains owned by `withAtomicFlush`|✓ ADDITIVE (optional fields and exports; omitted handlers and contexts keep the prior flow)|
+|`ActionLogService` method signatures|`log`, `claimForUndo`, `releaseUndoClaim`, and `markUndone` accept an optional trailing transactional `EntityManager`; new `claimForRedo` method|✓ ADDITIVE (optional parameters appended and a new method; existing calls retain behavior)|
+|`RbacService`|New `loadAclWithEntityManager`, `userHasAllFeaturesWithEntityManager`, and `getGrantedFeaturesWithEntityManager` methods bypass caches and bind every query to the supplied transaction|✓ ADDITIVE (new methods; existing cache-backed methods are unchanged)|
+|Auth command replay behavior|Auth user/role handlers opt in so source-log state, domain changes, undo trace or new redo log, and redo source finalization commit or roll back together. Before the request guard or feature interceptors run, `stabilizeReplay` discovers and seals one actor/target/destination footprint and locks API keys, users, roles, tenant/organization hierarchy, and authorization children in a total order using the same transaction|⚠️ Intentional security hardening. A race that previously could deadlock or replay with stale authority is rejected with the existing domain `409`; successful, authorized replay keeps the same response shape|
+|Action-log actor persistence and self replay|`actor_user_id` remains a UUID; new entries also store the canonical user or `api_key:<uuid>` subject in `context.actorSubject`. API-key list ownership, undo/redo ownership, exact-EM RBAC, locks, and latest replay queries use the canonical subject. Canonical history is selected before the legacy bare-UUID fallback, which additionally requires a coherent live `isApiKey`/`keyId`/`sub` tuple|✓ Database-compatible additive context metadata; same-UUID user, malformed, or ambiguous ownership cannot shadow canonical key history and fails closed|
+|Auth authorization-state writers|First-party `UserRole`, `UserAcl`, and `RoleAcl` writers in commands, setup, CLI, execution principals, SSO, and agent orchestration now share the canonical parent-lock protocol; SSO membership and grant rows commit together|⚠️ Intentional concurrency hardening; no request, response, schema, import-path, event, feature, or CLI contract changes|
+|Non-auth command replay|Handlers that omit `atomicReplay` retain the existing undo claim/release compensation and route-level redo finalization|✓ Behavior-preserving|
+|API routes, response schemas, database schema, event IDs, ACL feature IDs, DI names, CLI commands, generated files|No shape or identifier change|✓ n/a|
+
+**Migration**: none. Third-party commands remain on the established replay lifecycle unless they explicitly set `atomicReplay: true`. An opting-in handler must perform all replay database work through `ctx.transactionalEm`; when authorization depends on mutable domain rows it may add `stabilizeReplay` to acquire its complete footprint before guards and interceptors. The command bus supplies and owns the transaction by default. A caller deliberately composing replay inside an already-active `ctx.transactionalEm` must open that outer transaction with `withAtomicFlush(..., { transaction: true })`, obtain its exact `TransactionLifetime` inside the phase, and pass it as `ctx.transactionLifetime`; otherwise replay fails before mutation. Commit-only hooks and redo-finalization reporting follow the true outer completion. The capability does not claim that legacy non-opted-in action-log and domain writes are transactionally atomic.
+
+<a id="organization-update-preserves-omitted-hierarchy-fields-2026-10-01"></a>
+
+### Organization Update Preserves Omitted Hierarchy Fields (2026-10-01)
+
+`directory.organizations.update` treated an omitted `parentId` as `null` and an omitted `childIds` as `[]`, so a partial update — notably `PUT /api/directory/organization-branding`, which sends only logo fields — detached the organization from its parent and orphaned its children. Omitted hierarchy fields are now preserved:
+
+|Surface|Change|Classification|
+|---|---|---|
+|Command behaviour (`directory.organizations.update`)|`parentId` is written and validated only when present in the input; children are reconciled only when `childIds` is present. Explicit `parentId: null` and `childIds: []` still clear. With `childIds` present and `parentId` omitted, listing the current parent answers `400 Child cannot equal parent` (it answered `400 Cannot assign ancestor as child`)|⚠️ Behaviour change on a previously-corrupting path. A caller that omitted the fields to clear the hierarchy must send the explicit values. Regression-tested in `updateOrganization.partial-hierarchy.test.ts` and `TC-DIR-018`|
+|API routes (`PUT /api/directory/organizations`, `PUT /api/directory/organization-branding`)|Same URLs, request schema (`organizationUpdateSchema` already declares both fields optional) and response shapes|✓ No shape change|
+|Database schema, event IDs, ACL features, DI names, CLI commands|No change|✓ n/a|
+
+**Migration**: send `parentId: null` / `childIds: []` where clearing is intended. Trees flattened before the upgrade are not repaired (see UPGRADE_NOTES.md).
+
+<a id="arbitrary-precision-money-and-fx-rates-2026-10-08"></a>
+
+### Arbitrary-Precision Money and FX Rates (2026-10-08)
+
+[`.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md`](.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md) makes money and exchange-rate columns unconstrained `numeric` and moves money math to exact decimals (`@open-mercato/shared/lib/decimal`). Every `number` amount kept in a public contract stays and is filled with a float copy of a new `<field>Exact` decimal string.
+
+| Surface | Change | Classification |
+|---------|--------|----------------|
+| Database schema | About 100 money columns (sales, catalog, checkout, cart, promotions, customers, customer_groups, payment_gateways, staff, warranty_claims) plus `exchange_rates.rate` and `sales_orders.exchange_rate` widen from `numeric(p,s)` to `numeric`; new nullable `exchange_rates.metadata jsonb`. These properties use the new `ExactDecimalType` (`@open-mercato/shared/lib/db/exactDecimalType`) so changes beyond float precision are detected | ✓ ADDITIVE (widening; no table rewrite, existing values unchanged) |
+| Type definitions (`sales/lib/types.ts`, `sales/lib/providers/types.ts`, `TaxCalculationService`, `shared/modules/payment_gateways/types.ts`, staff `CostEntry`/`CostProject`/`TimeRateResolver` and report types, checkout payloads) | Optional `<field>Exact` string siblings next to every money `number`; `SalesCalculationContext.amountDecimalPlaces`; `TimeRateResolver` gains an optional `resolveExact(ctx): string \| null` (`resolve` still returns `number \| null`) and `TimeRateContext` keeps `entry.rateOverrideAmount` / `project.hourlyRate` as `number \| null` with optional `rateOverrideAmountExact` / `hourlyRateExact` siblings; staff `CostEntry.rateOverrideAmount` / `CostProject.hourlyRate` (inputs to `applicableRate` / `entryAmount`) also accept a decimal string; staff report types (`ReportLine`, `ReportGroup`, `ReportTotals`, `ResolvedEntryValues`) gain optional `*Exact` fields, with new `Exact*` types for the computed results | ✓ ADDITIVE (optional fields, optional `resolveExact`, input-only widening) |
+| Calculation hooks (`sales.line.calculate.*`, `sales.document.calculate.*`, registered calculators, shipping/payment providers, `sales.tax.calculate.*`) | Engine computes on the exact fields; when a hook changes only a float field, the matching `<field>Exact` is re-derived from it and rounded to the amount precision, so number-only hooks keep working; amounts are paired by line/adjustment `id`, then object identity, then position for id-less lists of equal length | ✓ Behaviour-preserving for fiat (4 decimal internal precision unchanged), except that negative halves now round away from zero |
+| Exported helpers | `toNumericString` (sales, catalog) accepts strings and never emits exponent notation; `resolveCatalogPriceAmount`, `toSubmittedAmount`, `validateExchangeRateForm` (`rate`), `buildExchangeRatePayload` (input), `AdjustmentSubmitPayload` / `AdjustmentRowData` and the pay page `formatAmount` prop keep their `number` contracts, with new `resolveCatalogPriceAmountExact`, `toSubmittedAmountExact`, optional `rateExact` / `metadata`, optional `amountNetExact` / `amountGrossExact` and an optional third `exact` argument; `ConvertedSums.totalExact` and the `exact` of a valid `CatalogPriceAmountValidationResult` are optional (`ExactConvertedSums` / `ExactCatalogPriceAmountValidationResult` guarantee them); new `withExactListAmounts` (shared), `exactAmountString`, `deriveExactLineNetFromGross`, `resolveOrderPaymentTotals`, `entryAmountExact`, `sumAmountsExact`, `applicableRateExact`, `resolveTimeRateExact`, `resolveOrderAmountDueExact`, `fromCentsExact`. Existing `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` retain their fixed four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0. The gateway service uses separate `*Exact` helpers and `ExactCaptureAmounts` | ✓ ADDITIVE (legacy bridges retained) |
+| Zod validators | Parsed output types unchanged (amounts stay `number`), except the built-in provider settings schemas in `sales/lib/providers/defaultProviders.ts`, which now output decimal strings; commands read the exact digits from the raw request. Decimals with more than 1000 significant digits, more than 300 integer digits or an exponent beyond 1000 are rejected; exchange-rate `metadata` is limited to 16 KB. Payment gateway amounts and staff `rateOverrideAmount` additionally accept decimal strings; upper bounds that mirrored the old column precision (`catalog` 12/4 digits, staff 10/4 digits and `99_999_999`, customer group `numeric(16,2)`, warranty `999_999_999` on money fields, exchange rate 8 decimals) are removed. Payment gateway session/capture/refund routes now reject amounts with more decimals than the currency allows (400) | ✓ ADDITIVE (inputs widened); ⚠ currency precision errors return 400, while invalid gateway payloads (including oversized and positive-underflow amounts) return 422; these checks reject input that was accepted before |
+| API responses | Routes that return money as JSON numbers add `<field>Exact` strings (sales document lists, returns, payment order totals, gateway status/capture/refund, checkout templates/links/transactions, staff report sheet/preview totals, customer deal stats, summary and aggregate, customer group terms, warranty claim settings). Routes that return raw column strings keep them; new rows are stored without scale padding (`"40"` instead of `"40.0000"`), old rows keep their stored scale. Catalog history responses retain at least four decimal places and preserve any additional digits. OpenAPI money fields that really return strings are corrected from `number` to `string` | ✓ ADDITIVE; padding change is value-preserving |
+| Persisted payment operations | Capture and refund operations hash their amount as the JSON number the request carried before this change whenever the exact amount fits a number, so a retry recorded before the upgrade keeps its request hash, automatic operation id and provider idempotency key; only an amount with more digits than a number holds is hashed as its decimal string | ✓ Behaviour-preserving (replay compatible across the upgrade) |
+| Rounding | Division results round half-up to `max(4, currency.decimalPlaces)` in sales/catalog (fiat unchanged), to the currency's own decimals in staff (2 for fiat, unchanged), and FX math keeps 50 decimals; every division keeps at least 17 significant digits. Catalog prices keep the entered amount exact (only the derived side is rounded). Checkout link, template and transaction amounts round to the currency's own decimals (2 for fiat, as before) | ⚠ Intentional: exact values instead of float/2-decimal truncation |
+| Buyer pricing, cart, promotions | `ResolvedLinePrice` / `LinePriceTier` gain optional `amountNetExact` / `amountGrossExact`; `BuyerPricingContext` gains optional `currencyDecimalPlaces`; the cart next-tier view gains `unitAmountExact`. Promotion effect amounts keep their padded format; budget sums keep at least two decimals | ✓ ADDITIVE |
+| `currencies` | `decimalPlaces` cap raised from 8 to 50; new DI service `currencyPrecisionService`; exchange rates gain `metadata`; providers may return `metadata` (NBP stores its table number) | ✓ ADDITIVE |
+| UI | `CrudForm` gains builtin field type `'decimal'` (exact decimal string value); `formatCurrency` gains optional `decimalPlaces` and a `{ showAllDigits }` option, formats decimal strings exactly, rounds to the currency precision when it is known (fiat display unchanged) and shows every digit for codes without a known precision (e.g. ETH) | ✓ ADDITIVE for fiat; ⚠ amounts in non-ISO currencies now display all their digits |
+| Event IDs, ACL features, CLI commands, generated files | No change | ✓ n/a |
+
+**Migration path for existing modules**: none required. Code that only reads/writes the `number` fields keeps working with float precision; read or write the `<field>Exact` strings (and use `@open-mercato/shared/lib/decimal` for math) to support amounts beyond float precision. Clients comparing padded strings such as `"40.0000"` should compare numerically.
+
+<a id="staff-logout-runs-without-a-valid-access-token-2026-10-13"></a>
+
+### Staff Logout Runs Without A Valid Access Token (2026-10-13)
+
+`POST /api/auth/logout` answered `401` before its handler ran once the access token expired, so the remember-me session was never revoked ([#7225](https://github.com/open-mercato/open-mercato/issues/7225)). It now declares `requireAuth: false`, like the portal logout:
+
+|Surface|Change|Classification|
+|---|---|---|
+|API route gating|`requireAuth` `true` → `false`; the handler revokes only the sessions its own cookies identify|⚠️ Narrow relaxation: missing/unverifiable token or no cookie got `401`, now `307` (UPGRADE_NOTES.md)|
+|URL, method, response shape|Unchanged|✓ n/a|
+|`auth.logout` event|Emitted only for a verified staff `auth_token` (now incl. MFA-pending); `session_token`-only revocation emits none|✓ No ID or payload change|
+|Database schema, ACL features, DI names, CLI commands|No change|✓ n/a|
+
+**Migration**: none. A client that read a logout `401` as "already signed out" gets the redirect instead.
+
+<a id="oauth2-grant-lifecycle-core-2026-10-12"></a>
+
+### OAuth2 Grant Lifecycle Core (2026-10-12)
+
+[OAuth2 core spec](.ai/specs/2026-10-01-oauth2-grant-lifecycle-core.md) (parent: [OAuth2 app spec](.ai/specs/2026-09-27-app-spec-oauth2-grant-lifecycle.md) §10.1) adds a tenant-level OAuth2 grant core to `integrations` that no existing integration uses yet. **All changes are additive** except the reserved `__oauth_grant` suffix, an intentional security narrowing that no first-party integration or bundle id hits. Developer guide: `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx`.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Import paths (§4)|New `@open-mercato/shared/lib/db/advisoryLock` (explicit `exports` entry); `@open-mercato/core/modules/integrations/lib/oauth/{token-endpoint,pkce,authorization,redirect,resource-challenge,descriptor,grant-service,health}` and `…/lib/oauth/testing/fakeAuthorizationServer` — exactly these files, no directory index. Every path, plus `…/lib/credentials-service`, `…/lib/log-service` and the hub's `…/communication_channels/lib/oauth-state`, is verified against the built `dist` by `scripts/check-oauth-publish-shape.mjs` in CI|✓ ADDITIVE (new import paths)|
+|Type definitions (§2)|New `OAuthProviderDescriptor`, `OAuthGrantOwner`, `OAuthTokenEndpointResponse`, `OAuthClientAuthMethod`, the grant-service result and inspection types (the inspection carries no token), `AdvisoryLockOptions` (`waitDeadlineMs`, `maxConcurrentHolders`); the `FakeAuthorizationServer` handle with its options, `FakeInjection` and `FakeRotationMode`; error classes `OAuthGrantError`, `OAuthDescriptorError`, `AdvisoryLockUnavailableError` (`reason: AdvisoryLockUnavailableReason` = `'deadline' \|'transient_db' \|'commit_unknown'`); closed unions (`OAuthTokenFailure`, `OAuthConnectFailure`, `OAuthConnectionState`, `OAuthUnavailableReason`, …) that are additive-only, so consumers keep a default branch. `IntegrationOAuthGrantService` is a type to call, not to implement: adding a method is additive. Optional `IntegrationDetailPageConfig.connectTabId`. `CredentialsService`, `IntegrationLogService` and `IntegrationCredentialFieldOauth` are unchanged apart from `@internal` options|✓ ADDITIVE (new types; optional fields)|
+|Function signatures (§3)|New `withAdvisoryXactLock`, `createPkcePair`, `buildAuthorizationUrl`, `exchangeAuthorizationCode`, `resolveOAuthRedirectUri`, `classifyResourceChallenge`, `mapInspectionToHealth` with `OAUTH_HEALTH_CODES`, `startFakeAuthorizationServer` with the methods of the handle it returns (`issueAuthorizationCode`, `inject`, `revokeAuthorization`, `reset`, `counters`, `requests`, `issuedTokens`, `close`) and the `IntegrationOAuthGrantService` methods|✓ ADDITIVE (new functions)|
+|DI service names (§9)|New scoped `integrationOAuthGrantService`. Contract note: inside the grant lock the service builds its credentials and log services from the core factories, so DI overrides of `integrationCredentialsService` don't apply to grant rows|✓ ADDITIVE|
+|API routes (§7)|`GET /api/integrations/:id` gains the nullable `oauthGrant: { status: 'active' \|'invalidated' \|'unavailable' } \|null` (always present; `null` without a live grant) and returns `integration.detailPage.connectTabId`|✓ ADDITIVE (response fields)|
+|Widget injection context (§6)|Spot IDs unchanged; the `integrations.detail.v1` context gains the optional `detail.oauthGrant` and `integration.detailPage.connectTabId`|✓ ADDITIVE (context fields)|
+|Log and health codes|Log codes `integrations.oauth_*` and the `OAUTH_HEALTH_CODES` values with `OAuthHealthCode`|✓ ADDITIVE; STABLE once released, additive-only|
+|Persisted formats|The grant row id `<integrationId>__oauth_grant`; the blob `version`; the lock key `oauth_grant:<integrationId>:<tenantId>:<organizationId>:<userId or ->` and its mapping `pg_try_advisory_xact_lock(hashtextextended(key, 0))`; `resourceKind` `integrations.oauth_grant`; the `Symbol.for` brands `@open-mercato/shared:AdvisoryLockUnavailableError`, `@open-mercato/core:OAuthGrantError` and `@open-mercato/core:OAuthDescriptorError` that keep `instanceof` reliable across module copies. The codes `integrations.oauth_disconnected` and `integrations.oauth_revocation_{pending,confirmed,failed,unsupported,skipped_reconnected,skipped_invalidated}` with their `disconnectId` payload key are read back to derive `lastDisconnect`; the per-process holder-slot registry `globalThis.__openMercatoAdvisoryLockSlots__` is shared by every `@open-mercato/shared` instance|The lock key, its mapping and the brand keys FROZEN for every existing Grant Owner (processes of two versions must exclude each other during a rolling deploy); everything else ADDITIVE-ONLY|
+|External dependency|Provider routes import the hub-owned `@open-mercato/core/modules/communication_channels/lib/oauth-state`: `createOAuthState`, `verifyOAuthState`, `consumeOAuthStateOnce`, `OAuthStatePayload`, `OAuthStateConsumeStore` and `OAuthStateError` (its `code` values additive-only, `replay` included) are documented as STABLE; the path's other exports are not covered|✓ No change to the path (now a documented STABLE import)|
+|Testing contract|With `OM_ENABLE_TEST_OAUTH_GRANTS` on (or outside production), a descriptor may use `http:` endpoints on a loopback host (`localhost`, `127.0.0.1`, `[::1]`), so a provider's test seam can point its descriptor at an in-process fake; otherwise endpoints are `https:`|STABLE; the flag itself enables nothing else for providers|
+|API routes (§7): `GET` / `PUT /api/integrations/:id/credentials`|Answer 404 for any id ending in `__oauth_grant`, also when an integration with that id is registered (I4: grant secrets never reach the admin credentials API)|⚠️ Intentional security narrowing only (no first-party integration id ends in the suffix)|
+|Function behaviour (§3, §9): `resolve()` and `resolveUpdatedAt()` of `createCredentialsService` / DI `integrationCredentialsService`|Don't fall through to a `bundleId` ending in `__oauth_grant`, for every caller (integration list and detail GETs, the credentials route, the health service, data_sync); the grant service's Client Configuration read skips it too|⚠️ Intentional security narrowing only (I4, I7; no first-party bundle id ends in the suffix)|
+|Explicitly not covered (`@internal`)|`createIntegrationOAuthGrantService`, `IntegrationOAuthGrantServiceDeps`, `requestTokenEndpoint`, `revokeToken`, `OAuthTokenEndpointError` with `OAuthTokenEndpointErrorKind` and its brand, `OAUTH_RESPONSE_MAX_BYTES`, `OAuthClientCredentials`, `OAuthInvalidatedReason`, `oauthProviderDescriptorSchema`, `resolveOAuthProviderDescriptor`, `AdvisoryLockOptions.onWait` with `AdvisoryLockWaitResult`, `isTransientLockDbError` (`@open-mercato/shared/lib/db/pg-errors`), the third parameter `{ kms }` of `createCredentialsService`, `CredentialsWriteOptions.ensureEncryptionMap`, `eraseIntegrationCredentials`, `readCredentialRowLayered`, `LayeredCredentialRead`, `isReservedOAuthGrantId`, `bundleFallthroughId`, `findLatestIntegrationLogsByCodes`, and every export of `lib/oauth/{grant-blob,pin-tenant-dek,error-brand}`|Not a contract surface; may change without the deprecation protocol|
+|Not contracts|The test-only route `POST /api/integrations/test-oauth-grants`, its helper `@open-mercato/core/helpers/integration/oauthGrantTestRoute`, the flag `OM_ENABLE_TEST_OAUTH_GRANTS` (apart from the testing contract above) and the `test_oauth_grant` integration (like `test-seed`)|n/a|
+|Event IDs, database schema, ACL features, notification types, AI agent and tool IDs, CLI commands|No change|✓ n/a|
+
+**Migration**: none for first-party code. Third-party modules must not register an integration or bundle id that ends in `__oauth_grant` (see `UPGRADE_NOTES.md`).
+
+<a id="staff-logout-uses-postredirectget-2026-11-05"></a>
+
+### Staff Logout Uses Post/Redirect/Get (2026-11-05)
+
+`POST /api/auth/logout` returns 303 instead of 307, even without cookies ([#7383](https://github.com/open-mercato/open-mercato/issues/7383)). It supersedes the October entry. The shared helper defaults to 307.
+
+**Migration:** Accept 303 and follow `Location: /login` with GET. Revocation, cookie expiry, route URL/method, auth events and schema are unchanged. [Spec](.ai/specs/2026-11-05-logout-post-redirect.md#migration--backward-compatibility) · UPGRADE_NOTES.md.
+
+<a id="crud-enrichers-receive-the-record-organization-2026-12-04"></a>
+
+### CRUD Enrichers Receive the Record Organization (2026-12-04)
+
+`makeCrudRoute` list and detail reads with automatic tenant and organization scoping now pass each record's own organization to response enrichers ([#11046](https://github.com/open-mercato/open-mercato/issues/11046)). Before, an "All organizations" read handed every enricher `organizationId: ''`, so enrichers that filter by `context.organizationId` returned empty or zero values (for example `_pipeline.openActivitiesCount` on deals).
+
+|Surface|Change|Classification|
+|---|---|---|
+|Type interface (§2): `EnricherContext.organizationId`|On record-scoped CRUD reads it is the organization that owns the records in the batch, not the selected organization. `''` still means "no organization": either no single organization is in scope on a non-record-scoped route, or the record has no organization under an all-organizations scope|STABLE type, documented meaning narrowed (JSDoc)|
+|Function behaviour (§3): `ResponseEnricher.enrichMany`|A list is split into one batch per authorized record organization, so `enrichMany` may run several times in one request (at most 4 batches in parallel). `userFeatures` are resolved for each batch's organization. `_meta.enrichedBy` / `enricherErrors` are merged in enricher priority order|Behaviour change, no signature change|
+|Function behaviour (§3): record-scoped CRUD reads|Records whose organization cannot be confirmed inside the caller's tenant and organization scope, and every record read by a caller without a tenant (`auth.tenantId` null), are returned without enrichment (fail closed) instead of being enriched with `''`|⚠️ Intentional security narrowing|
+|Routes with `list.omitAutomaticTenantOrgScope`, custom routes, API interceptors|No change: they keep the request organization (or `''`)|✓ n/a|
+|API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
+
+**Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+
+<a id="kms-unavailable-policy-phase-2-2026-12-04"></a>
+
+### KMS-Unavailable Policy Phase 2 (2026-12-04)
+
+[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](#kms-unavailable-phase2-policy).
+
+|Surface|Change|Classification|
+|---|---|---|
+|API routes (§7)|With encryption on and no usable tenant key, writes of encrypted fields and reads that would return ciphertext answer 503 `code: ENCRYPTION_UNAVAILABLE` (with `Retry-After` while Vault is configured but down) instead of storing or returning plaintext/ciphertext. Search answers 503 with no partial results. Public sign-in routes answer their generic 500 without a `code`|STABLE behaviour change; bridge `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` (not for a selected KMS driver, secrets or reads)|
+|Function behaviour (§3)|`encryptEntityPayload`, custom-field and custom-entity encrypt helpers, `findWithDecryption` and the query engines throw `EncryptionUnavailableError` (a `CrudHttpError`, 503) where they used to write plaintext or return ciphertext|STABLE behaviour change; same bridge|
+|DI service (§9) `tenantEncryptionService`|Gains `requireWriteDek`, `resolveWriteDecision`, `sealWithWriteDecision`, `runWithPinnedWriteDek` and the optional constructor option `strictProvider`. A replacement without them keeps working through the `serviceKeys.ts` bridge, with the limitations in the guide; no replacement has to change before `getDek` is removed (not before 0.14.0)|✓ ADDITIVE, bridged|
+|Type interfaces (§2)|`KmsService.readKeyListingIsComplete?`, `CommandRuntimeContext.tenantId?`, `CrudHttpError` `headers` option, optional `ignoreRuntimeHealth` on `QueryEncryptionService` and `EncryptedFieldNameSource`|✓ ADDITIVE (optional members)|
+|New exports|`EncryptionUnavailableError`, `isEncryptionUnavailableError`, `resolveEncryptionUnavailablePolicy`|✓ ADDITIVE|
+|Env vars|New `OM_ENCRYPTION_UNAVAILABLE_POLICY` (`reject` default, `plaintext`); `turbo.json` passes the encryption variables to `initialize`, `reinstall` and `db:migrate`|✓ ADDITIVE; the default is the behaviour change above|
+|CLI (§13)|`mercato init` checks the key source and exits 78 when it fails under `reject`; on a fresh non-production install it writes a generated key into an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line of `.env` (the one exception to "an existing `.env` is never modified")|STABLE behaviour change, disclosed here|
+|Event IDs, database schema, ACL features, notification types, widget spots|No change|✓ n/a|
+
+**Migration**: follow the [guide](#kms-unavailable-phase2-policy). Installs that need the old write behaviour during the upgrade set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process.
+
+<a id="kms-unavailable-policy-phase-3-2026-12-06"></a>
+
+### KMS-Unavailable Policy Phase 3 (2026-12-06)
+
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` ([#11800](https://github.com/open-mercato/open-mercato/pull/11800) Vault response classification, [#11799](https://github.com/open-mercato/open-mercato/pull/11799) raw writers through the encryption service, [#11803](https://github.com/open-mercato/open-mercato/pull/11803) strict write resolver, and the release PR). While Vault is configured (a non-empty `VAULT_ADDR`) no write is sealed with the env-derived key. Not an Emergency Security Exception: the bridge for the write default stays `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`, which on Vault + fallback installs now stores plaintext during an outage instead of derived ciphertext (D63). Operator and module-author steps: [Tenant data encryption: no writes with the env fallback key while Vault is configured](#kms-unavailable-phase3-vault-writes).
+
+|Surface|Change|Classification|
+|---|---|---|
+|API routes (§7)|New 503 `ENCRYPTION_UNAVAILABLE` on Vault + fallback installs where the derived key used to seal or open: writes for a tenant whose Vault key the process does not hold during an outage, or when the token cannot create a missing key; cold reads of Vault-sealed values during an outage, also on Vault-only installs with a denied token; credentials save, API-key create, OAuth connect and MCP session secrets during an outage. Signup, onboarding start, staff reset and portal login answer their generic error instead of succeeding. No `Retry-After` for `VAULT_ADDR` without `VAULT_TOKEN`|STABLE behaviour change; bridge `plaintext` for writes (D63)|
+|Function behaviour (§3): `TenantDataEncryptionService.getWriteDek`, `requireWriteDek`, `encryptEntityPayload`|With a KMS that implements `resolveTenantWriteDek` they take only the Vault key: process-wide strict map, then the KMS cache, then one strict lookup that creates the key only after Vault answered `absent` (`requireWriteDek` with provisioning, `provisionFirst` included, D65). `absent` is remembered per key id for `VAULT_RECOVERY_COOLDOWN_MS`; a create bypasses it (D57, D66). Reads never start a strict lookup; a read-key list fetched without a current key expires after one cooldown (D71)|STABLE behaviour change; JSDoc updated|
+|Function behaviour (§3): `createKmsService()`|A non-empty `VAULT_ADDR` means Vault mode whatever the token: with an empty `VAULT_TOKEN` it returns `FallbackKmsService` around the unusable primary (fallback key read-only, no write key, mode `vault+env-fallback` instead of `env-key`) or `NoopKmsService` without a fallback key, and logs one warning per process (D64)|STABLE behaviour change; fix: set the token or unset `VAULT_ADDR`|
+|Function behaviour (§3): `resolveEncryptionRetryAfterSeconds`|Also requires a non-empty `VAULT_TOKEN` when keying on `VAULT_ADDR` (D69). The integrations credentials and health routes answer a credentials outage with the same 503 body and `Retry-After`|Behaviour change|
+|Function behaviour (§3): `createKmsService()` instance lifetime ([#11821](https://github.com/open-mercato/open-mercato/issues/11821))|Without `OM_KMS_DRIVER` it returns one instance per process and configuration instead of a new one per call (D75): every caller shares the Vault key cache and circuit breaker, so after a failure no Vault request is sent until `VAULT_RECOVERY_COOLDOWN_MS` ends; a call that sees other settings gets a new instance. `retryWithFreshKms` on the session-key lookups does not retry when the supplied `kms` is that instance, so it sends no Vault read while it cools down. With Vault and an env fallback key, the legacy `getTenantDek`/`createTenantDek` of the returned instance hand out the derived key for every tenant while the shared breaker is open (one cooldown after any tenant's failure); use `resolveWriteDek`/`resolveReadDeks`, which refuse or try every read key. Do not `close()` the returned instance (the next call would build a new one and drop its key cache); construct `HashicorpVaultKmsService` for a client of your own. Tests that need a cold instance call the new `resetKmsServiceForTests()`|STABLE behaviour change (signature unchanged); ADDITIVE export|
+|Function behaviour (§3): `VaultKmsClient` key reads ([#11821](https://github.com/open-mercato/open-mercato/issues/11821))|Concurrent `getTenantDek` and non-creating `resolveTenantWriteDek` calls for one tenant share one Vault read and its outcome (D76); creating calls keep their own read|Behaviour change (fewer requests, same results)|
+|Function behaviour (§3): `HashicorpVaultKmsService` / `VaultKmsClient` reads|404 bodies are classified: `absent` (the only case that creates a key), `bad_route`, `key_deleted`. 401, 403, `bad_route`, 429, other 4xx and 5xx open the breaker, so `isHealthy()`, `resolveEncryptionMode()` and `TenantDataEncryptionService.isEnabled()` report unavailable on Vault-only installs; `key_deleted` keeps it closed. `createTenantDek` creates only after `absent`. Under `OM_KMS_DRIVER=open-mercato/vault` a misrouted 404 throws `bad_route` (503) instead of returning `null`. `probe()` unchanged (D21, D73, D74)|STABLE behaviour change|
+|Deprecated key getters (§3, §9)|`getDek`/`createDek` and `KmsService.getTenantDek`/`createTenantDek` keep the legacy selection (Vault key, else derived key), and so do a subclass overriding `getDek` and a `getDek`-only replacement `tenantEncryptionService` (D54). One warning per process when they hand out the derived key while Vault is configured. Removal not before 0.14.0|✓ Bridged, deprecated|
+|Type interfaces (§2)|`VaultKmsErrorCode` (`@open-mercato/kms-driver-vault`) gains `bad_route` and `key_deleted`. `KmsService.resolveTenantWriteDek?` now has an implementation contract: never the env-derived key, throws on refusal or failure, `null` only when no key exists. `SessionSecretOptions` gains optional `encryptionService` (`WriteKeyService`, so a `getDek`/`createDek`-only replacement works through the `serviceKeys.ts` bridge). `CredentialsEncryptionService` (the widened second parameter of `createCredentialsService`: `EncryptionMapCacheInvalidator` plus optional `requireWriteDek` and the optional, `@internal` `getHeldCurrentDek`) is new. `KmsService.isConfigured?` (`false` for Vault without its token) is new|✓ ADDITIVE (an exhaustive `switch` on the error code needs new cases)|
+|New exports|`VaultKmsClient.resolveTenantWriteDek(tenantId, { createIfMissing })` (D72), `isVaultAddressConfigured()`, the D68 boot-time capability check (`startVaultCapabilityCheck`, `shouldRunVaultCapabilityCheck`, `logVaultCapabilityCheckResult`, type `VaultCapabilityCheckOptions`; `resetVaultCapabilityCheckForTests` is a test seam); optional `mode` parameter of `buildDerivedKeyFallbackBannerLines`. `TenantDataEncryptionService.getHeldCurrentDek`, `withHeldCurrentDek` and `resetLegacyDerivedKeyWarningForTests` are `@internal` or test seams, not contracts|✓ ADDITIVE|
+|Raw-KMS writers|Integration credentials, OAuth grant saves and API-key session secrets take their write key from the DI `tenantEncryptionService` (`requireWriteDek(tenantId, { secret: true })`, through the `serviceKeys.ts` bridge for a replacement without it, D42, D55, D56); a service throw maps to `CredentialsEncryptionUnavailableError` (`no-dek`). The raw `resolveWriteDek(kms, …)` stays outside an app container|Behaviour change, signatures widened additively|
+|CLI (§13)|`entities rotate-encryption-key --dry-run` prints `no Vault key yet, created on the real run` or `no write key available (Vault unreachable or denied)`; a real rotation run creates the missing Vault tenant key through its encrypt path, and stops for a tenant on `denied`, `bad_route` or an outage with no derived write (D67)|STABLE behaviour change, disclosed here|
+|Compose (`docker-compose.fullapp.yml`, starter, create-app template)|The preflight refuses `VAULT_ADDR` without `VAULT_TOKEN` under either policy (D70)|Behaviour change; the default setup is unchanged|
+|Startup output|The derived-key banner reads "in use for reading only" in `vault+env-fallback`; the startup line reports the missing `VAULT_TOKEN` as a configuration error, names variables only, never values (D69)|Not a contract|
+|Surfaces Phase 2 shipped without a record|`KmsService.describeMode?`, `KmsMode`, `describeKmsMode`, `buildKmsBootBannerLines`, `writeKmsBootBanner`, `VaultKmsClient.isConfigured`/`preflight` with `VaultPreflightResult`, `runWithSealedReadsKept`, `isReadKeyUnavailable`, `RequireWriteDekOptions.provisionFirst` (#11793)|✓ ADDITIVE, recorded here|
+|Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
+
+**Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.

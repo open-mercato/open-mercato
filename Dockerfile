@@ -122,6 +122,11 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
+COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
+COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
+COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
+COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
@@ -277,6 +282,11 @@ COPY packages/core/package.json ./packages/core/
 COPY packages/create-app/package.json ./packages/create-app/
 COPY packages/documents/package.json ./packages/documents/
 COPY packages/enterprise/package.json ./packages/enterprise/
+COPY packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
+COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
+COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
+COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
+COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
@@ -482,6 +492,11 @@ COPY --from=builder /app/packages/core/package.json ./packages/core/
 COPY --from=builder /app/packages/create-app/package.json ./packages/create-app/
 COPY --from=builder /app/packages/documents/package.json ./packages/documents/
 COPY --from=builder /app/packages/enterprise/package.json ./packages/enterprise/
+COPY --from=builder /app/packages/enterprise-backup-storage-azure-blob/package.json ./packages/enterprise-backup-storage-azure-blob/
+COPY --from=builder /app/packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/enterprise-backup-storage-cloudflare-r2/
+COPY --from=builder /app/packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
+COPY --from=builder /app/packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
+COPY --from=builder /app/packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
 COPY --from=builder /app/packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY --from=builder /app/packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY --from=builder /app/packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
@@ -558,7 +573,12 @@ RUN mkdir -p /app/apps/mercato/storage
 
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
+# The server writes its start lock into .mercato and optimized images into
+# .mercato/next/cache. Keep these chowns non-recursive: a recursive one would
+# copy the whole build cache into a new layer.
 RUN adduser -D -u 1001 omuser \
+ && mkdir -p /app/apps/mercato/.mercato/next/cache \
+ && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
