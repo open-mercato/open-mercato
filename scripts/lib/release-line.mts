@@ -405,3 +405,19 @@ export function stampUpgradeWindow(
   })
   return { text: lines.join('\n'), matches }
 }
+
+export function stampUpgradeIndexDate(
+  index: string,
+  from: string,
+  to: string,
+  date: string,
+): string {
+  return index
+    .split('\n')
+    .map((line) => {
+      const match = /^(\|\s*`([^`]+)`\s*\|\s*)`[^`]+`(\s*\|.*)$/.exec(line)
+      if (!match || match[2] !== `${from} → ${to}`) return line
+      return `${match[1]}\`${date}\`${match[3]}`
+    })
+    .join('\n')
+}

@@ -44,7 +44,7 @@ Contract-surface records moved from `BACKWARD_COMPATIBILITY.md`, which keeps the
 
 ### Command Interceptor HTTP Status (2026-08-06)
 
-[Command interceptor HTTP status](.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
+[Command interceptor HTTP status](../../.ai/specs/2026-08-06-command-interceptor-http-status.md) lets a deliberate rejection carry its HTTP status and body.
 
 - `CommandInterceptorBeforeResult` gains optional `status?: number` and `body?: Record<string, unknown>`. The error returned by `runCommandInterceptorsBefore` and `runCommandInterceptorsBeforeUndo` gains the same fields.
 - `CommandInterceptorError` accepts optional `options?: { status?, body?, cause? }`. The existing constructor call stays valid. `@open-mercato/shared/lib/commands` adds `isCommandInterceptorError`, `getCommandInterceptorHttpRejection`, `CommandInterceptorErrorOptions` and `CommandInterceptorHttpRejection`.
@@ -126,7 +126,7 @@ Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM re
 
 ### Module Registry Registration Listeners (2026-08-12)
 
-[Registry listener spec](.ai/specs/2026-08-12-module-registry-registration-listeners.md) adds a public subscription to the module registry so a cache derived from the module list can drop what it built from an incomplete one ([#5103](https://github.com/open-mercato/open-mercato/issues/5103)). **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+[Registry listener spec](../../.ai/specs/2026-08-12-module-registry-registration-listeners.md) adds a public subscription to the module registry so a cache derived from the module list can drop what it built from an incomplete one ([#5103](https://github.com/open-mercato/open-mercato/issues/5103)). **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -144,7 +144,7 @@ Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM re
 
 ### Data Sync Start Control Applicability (2026-09-02)
 
-[Start-control spec](.ai/specs/2026-09-02-data-sync-adapter-start-controls.md) lets a `DataSyncAdapter` declare, per entity type, which of the Data Sync dashboard's manual-start controls apply, so the dashboard stops offering controls that cannot mean anything for the selected entity type. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+[Start-control spec](../../.ai/specs/2026-09-02-data-sync-adapter-start-controls.md) lets a `DataSyncAdapter` declare, per entity type, which of the Data Sync dashboard's manual-start controls apply, so the dashboard stops offering controls that cannot mean anything for the selected entity type. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -161,7 +161,7 @@ Relinking an email interaction (`PUT /api/customers/interactions`) onto a CRM re
 
 ### Error Reporting Policy (2026-09-08)
 
-Spec: [Error-reporting spec](.ai/specs/2026-09-08-error-reporting-policy.md). Every change is additive; no existing path emits less than it did before.
+Spec: [Error-reporting spec](../../.ai/specs/2026-09-08-error-reporting-policy.md). Every change is additive; no existing path emits less than it did before.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -184,7 +184,7 @@ Spec: [Error-reporting spec](.ai/specs/2026-09-08-error-reporting-policy.md). Ev
 
 ### Data Sync Retry, Resume and Run Again (2026-09-16)
 
-[Retry/resume spec](.ai/specs/2026-09-16-data-sync-retry-resume-actions.md) splits the Data Sync dashboard's single overloaded "Retry" button into three named operator actions — **Retry** (labelled **Resume** on a cancelled run), **Retry from the beginning**, and **Run again** — and states, on the run detail page, where a retry would resume. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
+[Retry/resume spec](../../.ai/specs/2026-09-16-data-sync-retry-resume-actions.md) splits the Data Sync dashboard's single overloaded "Retry" button into three named operator actions — **Retry** (labelled **Resume** on a cancelled run), **Retry from the beginning**, and **Run again** — and states, on the run detail page, where a retry would resume. **All changes are additive** and pass the contract-surface checks in `BACKWARD_COMPATIBILITY.md`:
 
 ADDITIVE (§2/§4): `data_sync/lib/resume-point.ts` exports `resolveResumePoint`, `isRetryableRunStatus`, `ResumePoint` (`none` / `noCommittedBatch` / `resumes`) and `ResumePointRun`. Nothing is renamed, moved or re-exported. All other contract categories are unchanged, including database schema, snapshots and the vestigial `paused` status.
 
@@ -200,13 +200,13 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### Customers Quick-Create Injection Spot Bridge (2026-09-16)
 
-[Quick-create spec](.ai/specs/2026-09-16-customers-quick-create-injection-spot-bridge.md) binds the sales document form's Person/Company quick-create dialogs to the customers module's declared `crud-form:customers.person` / `…company` hosts. The dialogs previously had no `injectionSpotId`, so `CrudForm` auto-derived `crud-form:customers.customer_entity` (§6, FROZEN) there instead.
+[Quick-create spec](../../.ai/specs/2026-09-16-customers-quick-create-injection-spot-bridge.md) binds the sales document form's Person/Company quick-create dialogs to the customers module's declared `crud-form:customers.person` / `…company` hosts. The dialogs previously had no `injectionSpotId`, so `CrudForm` auto-derived `crud-form:customers.customer_entity` (§6, FROZEN) there instead.
 
 |Surface|Change|Classification|
 |---|---|---|
 |Widget Injection Spot IDs (§6)|`CrudForm` gains an additive `legacyInjectionSpotId?: string` prop. When set, its header/body/field widgets are dual-published alongside the primary `injectionSpotId`'s — `crud-form:customers.customer_entity` stays live on these two dialogs via the bridge, so nothing that already targets it stops rendering|✓ ADDITIVE (bridge, not a removal — see Deprecation Protocol steps 1–3)|
 |Widget Injection Spot IDs (§6)|The two dialogs now also publish `crud-form:customers.person` / `…company` (previously published only by the person/company detail pages)|✓ ADDITIVE ("MAY add new spot IDs to new or existing pages")|
-|Context passed to widgets at `crud-form:customers.person` / `…company`|These hosts' widgets now also mount with `operation: 'create'` and no `recordId` on the two quick-create dialogs, for the first time — previously always `operation: 'update'` with a concrete `recordId`|Disclosed in [the quick-create upgrade note](#the-sales-document-quick-create-dialogs-publish-the-declared-customers-hosts-6017); not itself a contract surface change (§6 permits "new optional context fields", and `operation`/`recordId` were always part of the injection context shape)|
+|Context passed to widgets at `crud-form:customers.person` / `…company`|These hosts' widgets now also mount with `operation: 'create'` and no `recordId` on the two quick-create dialogs, for the first time — previously always `operation: 'update'` with a concrete `recordId`|Disclosed in [the quick-create upgrade note](../versions/0.7.0-to-0.8.0.md#the-sales-document-quick-create-dialogs-publish-the-declared-customers-hosts-6017); not itself a contract surface change (§6 permits "new optional context fields", and `operation`/`recordId` were always part of the injection context shape)|
 |Type definitions (§2)|New optional `CrudForm` prop `legacyInjectionSpotId?: string`|✓ ADDITIVE|
 
 **Deprecation window.** `legacyInjectionSpotId` is scoped to these two call sites and intended for removal after at least one minor version (Deprecation Protocol step 1), tracked in the spec's Changelog and in `UPGRADE_NOTES.md`. No maintainer waiver was needed — nothing is removed by this change.
@@ -215,7 +215,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### Atomic Auth Command Replay (2026-10-04)
 
-[Auth replay spec](.ai/specs/2026-07-28-protected-roles-and-audit-seam.md) closes the auth undo/redo transaction, authorization, and membership-phantom gaps without changing existing command handlers by default.
+[Auth replay spec](../../.ai/specs/2026-07-28-protected-roles-and-audit-seam.md) closes the auth undo/redo transaction, authorization, and membership-phantom gaps without changing existing command handlers by default.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -248,7 +248,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### Arbitrary-Precision Money and FX Rates (2026-10-08)
 
-[`.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md`](.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md) makes money and exchange-rate columns unconstrained `numeric` and moves money math to exact decimals (`@open-mercato/shared/lib/decimal`). Every `number` amount kept in a public contract stays and is filled with a float copy of a new `<field>Exact` decimal string.
+[`.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md`](../../.ai/specs/2026-10-08-arbitrary-precision-money-and-fx.md) makes money and exchange-rate columns unconstrained `numeric` and moves money math to exact decimals (`@open-mercato/shared/lib/decimal`). Every `number` amount kept in a public contract stays and is filled with a float copy of a new `<field>Exact` decimal string.
 
 | Surface | Change | Classification |
 |---------|--------|----------------|
@@ -286,7 +286,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 ### OAuth2 Grant Lifecycle Core (2026-10-12)
 
-[OAuth2 core spec](.ai/specs/2026-10-01-oauth2-grant-lifecycle-core.md) (parent: [OAuth2 app spec](.ai/specs/2026-09-27-app-spec-oauth2-grant-lifecycle.md) §10.1) adds a tenant-level OAuth2 grant core to `integrations` that no existing integration uses yet. **All changes are additive** except the reserved `__oauth_grant` suffix, an intentional security narrowing that no first-party integration or bundle id hits. Developer guide: `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx`.
+[OAuth2 core spec](../../.ai/specs/2026-10-01-oauth2-grant-lifecycle-core.md) (parent: [OAuth2 app spec](../../.ai/specs/2026-09-27-app-spec-oauth2-grant-lifecycle.md) §10.1) adds a tenant-level OAuth2 grant core to `integrations` that no existing integration uses yet. **All changes are additive** except the reserved `__oauth_grant` suffix, an intentional security narrowing that no first-party integration or bundle id hits. Developer guide: `apps/docs/docs/framework/modules/integrations-oauth-grants.mdx`.
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -314,7 +314,7 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 
 `POST /api/auth/logout` returns 303 instead of 307, even without cookies ([#7383](https://github.com/open-mercato/open-mercato/issues/7383)). It supersedes the October entry. The shared helper defaults to 307.
 
-**Migration:** Accept 303 and follow `Location: /login` with GET. Revocation, cookie expiry, route URL/method, auth events and schema are unchanged. [Spec](.ai/specs/2026-11-05-logout-post-redirect.md#migration--backward-compatibility) · UPGRADE_NOTES.md.
+**Migration:** Accept 303 and follow `Location: /login` with GET. Revocation, cookie expiry, route URL/method, auth events and schema are unchanged. [Spec](../../.ai/specs/2026-11-05-logout-post-redirect.md#migration--backward-compatibility) · UPGRADE_NOTES.md.
 
 <a id="crud-enrichers-receive-the-record-organization-2026-12-04"></a>
 
@@ -330,13 +330,13 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 |Routes with `list.omitAutomaticTenantOrgScope`, custom routes, API interceptors|No change: they keep the request organization (or `''`)|✓ n/a|
 |API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
 
-**Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
+**Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](../../.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.
 
 <a id="kms-unavailable-policy-phase-2-2026-12-04"></a>
 
 ### KMS-Unavailable Policy Phase 2 (2026-12-04)
 
-[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](#kms-unavailable-phase2-policy).
+[#11616](https://github.com/open-mercato/open-mercato/pull/11616) implements Phase 2 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. It supersedes the classification of the 2026-11-25 "Encrypted custom field writes" entry in `BACKWARD_COMPATIBILITY.md`. Operator and module-author steps: [Tenant data encryption: no silent plaintext when no key is available](../unreleased/0000-bootstrap-from-0.10.0.md#kms-unavailable-phase2-policy).
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -349,13 +349,13 @@ API (§7): `POST /api/data_sync/runs/[id]/retry` and `POST /api/data_sync/run` r
 |CLI (§13)|`mercato init` checks the key source and exits 78 when it fails under `reject`; on a fresh non-production install it writes a generated key into an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` line of `.env` (the one exception to "an existing `.env` is never modified")|STABLE behaviour change, disclosed here|
 |Event IDs, database schema, ACL features, notification types, widget spots|No change|✓ n/a|
 
-**Migration**: follow the [guide](#kms-unavailable-phase2-policy). Installs that need the old write behaviour during the upgrade set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process.
+**Migration**: follow the [guide](../unreleased/0000-bootstrap-from-0.10.0.md#kms-unavailable-phase2-policy). Installs that need the old write behaviour during the upgrade set `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` on every process.
 
 <a id="kms-unavailable-policy-phase-3-2026-12-06"></a>
 
 ### KMS-Unavailable Policy Phase 3 (2026-12-06)
 
-Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` ([#11800](https://github.com/open-mercato/open-mercato/pull/11800) Vault response classification, [#11799](https://github.com/open-mercato/open-mercato/pull/11799) raw writers through the encryption service, [#11803](https://github.com/open-mercato/open-mercato/pull/11803) strict write resolver, and the release PR). While Vault is configured (a non-empty `VAULT_ADDR`) no write is sealed with the env-derived key. Not an Emergency Security Exception: the bridge for the write default stays `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`, which on Vault + fallback installs now stores plaintext during an outage instead of derived ciphertext (D63). Operator and module-author steps: [Tenant data encryption: no writes with the env fallback key while Vault is configured](#kms-unavailable-phase3-vault-writes).
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md` ([#11800](https://github.com/open-mercato/open-mercato/pull/11800) Vault response classification, [#11799](https://github.com/open-mercato/open-mercato/pull/11799) raw writers through the encryption service, [#11803](https://github.com/open-mercato/open-mercato/pull/11803) strict write resolver, and the release PR). While Vault is configured (a non-empty `VAULT_ADDR`) no write is sealed with the env-derived key. Not an Emergency Security Exception: the bridge for the write default stays `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext`, which on Vault + fallback installs now stores plaintext during an outage instead of derived ciphertext (D63). Operator and module-author steps: [Tenant data encryption: no writes with the env fallback key while Vault is configured](../unreleased/0000-bootstrap-from-0.10.0.md#kms-unavailable-phase3-vault-writes).
 
 |Surface|Change|Classification|
 |---|---|---|
@@ -376,4 +376,4 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Surfaces Phase 2 shipped without a record|`KmsService.describeMode?`, `KmsMode`, `describeKmsMode`, `buildKmsBootBannerLines`, `writeKmsBootBanner`, `VaultKmsClient.isConfigured`/`preflight` with `VaultPreflightResult`, `runWithSealedReadsKept`, `isReadKeyUnavailable`, `RequireWriteDekOptions.provisionFirst` (#11793)|✓ ADDITIVE, recorded here|
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
-**Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+**Migration**: follow the [guide](../unreleased/0000-bootstrap-from-0.10.0.md#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.

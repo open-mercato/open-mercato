@@ -11,7 +11,7 @@ Every listed surface is a **public contract**. Changes MUST follow the deprecati
 1. **Never remove or rename** a public contract surface in a single release.
 2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
 3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
-4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
+4. **Document in `upgrade-notes/unreleased/`**: every deprecation and every removal must be listed with migration instructions.
 5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
@@ -22,11 +22,11 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 1. **The qualifying condition is argued, not asserted.** The PR names the surface, the vulnerability, and why a bridge release would keep it reachable.
 2. **Remove only what closes the hole.** No unrelated tightening, and **no vulnerable branch retained** through a partial bridge, flag, config toggle or opt-in.
-3. **Steps 4 and 5 still apply in full.** An `UPGRADE_NOTES.md` entry with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
+3. **Steps 4 and 5 still apply in full.** An `upgrade-notes/unreleased/` fragment with both client *and* operator migration instructions, and a spec under `.ai/specs/` or `.ai/specs/enterprise/` with a "Migration & Backward Compatibility" section.
 4. **A dated entry is added at the end of this document**, recording the surface, its classification, the qualifying argument, and the migration path.
 5. **A core team member signs off by name.** The PR carries the `security` label and that member's own comment or review acknowledging the waiver; no agent or automated review can supply it.
 
-`UPGRADE_NOTES.md` MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
+The upgrade note MUST plainly state what stops working, for whom, and how to migrate, including stored credentials or data becoming unusable or newly suspect. Disclosure compensates downstream authors for the absent bridge.
 
 ---
 
@@ -356,7 +356,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Change Records
 
-These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [UPGRADE_NOTES.md](upgrade-notes/compatibility-records/0000-legacy-records.md#compatibility-change-records). If you are reading this guide in a standalone app, see the [upstream compatibility change records](https://github.com/open-mercato/open-mercato/blob/main/upgrade-notes/compatibility-records/0000-legacy-records.md#compatibility-change-records). For a new record, add a file under `upgrade-notes/compatibility-records/`, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
+These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [compatibility records](upgrade-notes/compatibility-records/0000-legacy-records.md#compatibility-change-records). If you are reading this guide in a standalone app, see the [upstream compatibility change records](https://github.com/open-mercato/open-mercato/blob/main/upgrade-notes/compatibility-records/0000-legacy-records.md#compatibility-change-records). For a new record, add a file under `upgrade-notes/compatibility-records/`, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
 
 - [Per-User Integration Credentials (2026-05-26)](upgrade-notes/compatibility-records/0000-legacy-records.md#per-user-integration-credentials-2026-05-26)
 - [Spec C — Provider Push Delivery (2026-05-27)](upgrade-notes/compatibility-records/0000-legacy-records.md#spec-c--provider-push-delivery-2026-05-27)
@@ -629,4 +629,4 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 
 ## 2026-12-08 — #11831
 
-ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
+ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration](upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#compact-keyed-search_tokens-storage-and-zero-downtime-shadow-cutover-11831).

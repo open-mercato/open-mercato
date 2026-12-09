@@ -48,6 +48,7 @@ import {
   resolveStableDistTag,
   splitUnreleased,
   stampManifestVersion,
+  stampUpgradeIndexDate,
   stampUpgradeWindow,
   upgradeCompanionSkill,
   upgradeNotesVersionPath,
@@ -356,6 +357,11 @@ function stampMinorUpgradeWindow(version: string, tags: readonly string[], date:
     )
   }
   write(versionFile, stamped.text)
+  if (existsSync(abs('UPGRADE_NOTES.md'))) {
+    const index = readText('UPGRADE_NOTES.md')
+    const stampedIndex = stampUpgradeIndexDate(index, from, version, date)
+    if (stampedIndex !== index) write('UPGRADE_NOTES.md', stampedIndex)
+  }
   log(`upgrade window ${window} dated ${date}`)
 }
 
@@ -476,6 +482,9 @@ async function announce() {
     const trunkNotes = await gh.readFile(versionFile, trunkSha)
     const stamped = stampUpgradeWindow(trunkNotes, from, version, releaseDate)
     if (stamped.text !== trunkNotes) changed.set(versionFile, stamped.text)
+    const trunkIndex = await gh.readFile('UPGRADE_NOTES.md', trunkSha)
+    const stampedIndex = stampUpgradeIndexDate(trunkIndex, from, version, releaseDate)
+    if (stampedIndex !== trunkIndex) changed.set('UPGRADE_NOTES.md', stampedIndex)
   }
   let changelogPr = ''
   if (changed.size > 0) {

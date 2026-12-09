@@ -18,6 +18,7 @@ const DEFAULT_ROOT = path.resolve(SCRIPT_DIR, '..')
 const UNRELEASED_FILE_RE = /^(?:\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md|0000-bootstrap-from-[0-9.]+\.md)$/
 const COMPAT_FILE_RE = /^(?:\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md|0000-legacy-records\.md)$/
 const TRUSTED_RELEASE_ACTORS = new Set(['open-mercato-assistant[bot]', 'open-mercato-maintenance[bot]'])
+const BOT_RELEASE_BRANCH_RE = /^(?:release\/prepare-v\d+\.\d+\.0|chore\/changelog-v\d+\.\d+\.\d+)$/
 
 export function parseArgs(argv) {
   const options = {
@@ -128,21 +129,25 @@ function isProtectedTarget(filePath) {
 }
 
 function hasFragmentLayoutAtBase(root, base) {
-  try {
-    const entries = execFileSync('git', ['ls-tree', '-d', '--name-only', base, '--', 'upgrade-notes/versions'], {
-      cwd: root,
-      encoding: 'utf8',
-    })
-    return entries.trim().length > 0
-  } catch {
-    return false
-  }
+  const entries = execFileSync('git', ['ls-tree', '-d', '--name-only', base, '--', 'upgrade-notes/versions'], {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  return entries.trim().length > 0
 }
 
 export function checkDiff(root, base, head, allowRelease) {
   if (allowRelease) return []
-  if (!hasFragmentLayoutAtBase(root, base)) return []
-  const output = execFileSync('git', ['diff', '--name-only', base, head], {
+  let hasLayout
+  try {
+    hasLayout = hasFragmentLayoutAtBase(root, base)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return [`Cannot inspect base ref "${base}" for upgrade-notes layout: ${message}`]
+  }
+  if (!hasLayout) return []
+  const output = execFileSync('git', ['diff', '--no-renames', '--name-only', base, head], {
     cwd: root,
     encoding: 'utf8',
   })
@@ -159,16 +164,20 @@ export function checkDiff(root, base, head, allowRelease) {
 }
 
 function resolveCiBase(root, explicitBase) {
-  if (explicitBase) return explicitBase
-  if (process.env.GITHUB_EVENT_NAME !== 'pull_request') return null
+  if (explicitBase) return { base: explicitBase, error: null }
+  if (process.env.GITHUB_EVENT_NAME !== 'pull_request') return { base: null, error: null }
   try {
     execFileSync('git', ['rev-parse', '--quiet', '--verify', 'HEAD^1^{commit}'], {
       cwd: root,
       stdio: 'ignore',
     })
-    return 'HEAD^1'
+    return { base: 'HEAD^1', error: null }
   } catch {
-    return null
+    return {
+      base: null,
+      error:
+        'Cannot resolve PR base commit HEAD^1 in pull_request CI context (ensure actions/checkout uses fetch-depth: 2 or pass --base).',
+    }
   }
 }
 
@@ -178,16 +187,28 @@ function isTrustedReleaseContext(root, base, explicitAllow) {
   const { pull_request: pullRequest } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
   if (!pullRequest) return false
 
-  const author = pullRequest.user?.login
-  if (pullRequest.user?.type === 'Bot' && TRUSTED_RELEASE_ACTORS.has(author)) return true
   const repository = pullRequest.base?.repo?.full_name
   if (!repository || pullRequest.head?.repo?.full_name !== repository) return false
-  if (pullRequest.base.ref.startsWith('release/v')) return true
+
+  const baseRef = typeof pullRequest.base?.ref === 'string' ? pullRequest.base.ref : ''
+  const headRef = typeof pullRequest.head?.ref === 'string' ? pullRequest.head.ref : ''
+  if (baseRef.startsWith('release/v')) return true
+
+  const author = pullRequest.user?.login
   if (
-    pullRequest.base.ref !== 'main' ||
+    pullRequest.user?.type === 'Bot' &&
+    TRUSTED_RELEASE_ACTORS.has(author) &&
+    baseRef === 'main' &&
+    BOT_RELEASE_BRANCH_RE.test(headRef)
+  ) {
+    return true
+  }
+
+  if (
+    baseRef !== 'main' ||
     pullRequest.user?.type !== 'User' ||
     typeof author !== 'string' ||
-    !/^release\/prepare-v\d+\.\d+\.0$/.test(pullRequest.head.ref)
+    !/^release\/prepare-v\d+\.\d+\.0$/.test(headRef)
   ) return false
 
   const policyPath = `${base}:.github/core-team.json`
@@ -202,8 +223,10 @@ export function run(argv = process.argv.slice(2)) {
   const options = parseArgs(argv)
   const errors = [...validateFragmentDirectory(options.root)]
 
-  const base = resolveCiBase(options.root, options.base)
-  if (base) {
+  const { base, error: baseError } = resolveCiBase(options.root, options.base)
+  if (baseError) {
+    errors.push(baseError)
+  } else if (base) {
     const allowRelease = isTrustedReleaseContext(options.root, base, options.allowRelease)
     errors.push(...checkDiff(options.root, base, options.head, allowRelease))
   }

@@ -25,7 +25,7 @@ note: Bootstrap window for unreleased entries accumulated after 0.10.0
 
 ## Server-side authorization and execution checks
 
-No database migration. [Batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md).
+No database migration. [Batch specification](../../.ai/specs/2026-12-07-server-side-security-boundaries.md).
 
 - Manual workflow transitions require `workflows.instances.advance`. Context changes also require `workflows.instances.update_context`. Continue to use the task and signal endpoints for the corresponding waits. Execution-changing edits must reauthorize retained grants. An ungranted workflow remains tied to its creator for unattended execution. Child workflows are limited to 16 levels and cannot revisit an ancestor.
 - Browser listeners for `workflows.instance.milestone_reached` receive milestone metadata without the `data` field. Update custom listeners before deploying to read details using an authorized workflow API. Review any downstream handling of previously streamed workflow data. Server subscribers still receive the full event.
@@ -129,7 +129,7 @@ This replaces the unsafe prototype that shared one initialized container per HTT
 
 ## Tenant data encryption: no writes with the env fallback key while Vault is configured
 
-Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration. Compatibility record: [KMS-Unavailable Policy Phase 3](#kms-unavailable-policy-phase-3-2026-12-06).
+Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`. No database migration. Compatibility record: [KMS-Unavailable Policy Phase 3](../compatibility-records/0000-legacy-records.md#kms-unavailable-policy-phase-3-2026-12-06).
 
 **Behaviour change.** With Vault configured (a non-empty `VAULT_ADDR`) and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (or `TENANT_DATA_ENCRYPTION_KEY`) set, new values are sealed only with the tenant's Vault key. The key derived from the env fallback secret is now **read-only**: values sealed with it stay readable, but nothing new is sealed with it. Before, a write used the derived key whenever Vault was down, refused the token, or had no key for the tenant, and `OM_ENCRYPTION_UNAVAILABLE_POLICY` never engaged on these installs. Now:
 
@@ -265,7 +265,7 @@ Attachments owned by or assigned to `messages:message` now enforce the `messages
 - **Who loses access:** Same-organization non-participants (including users with `attachments.view`, `attachments.manage`, `messages.manage`, or superadmin status) now receive `404` on direct file/detail requests and no longer see others' message attachments in library or record listings.
 - **Client & operator action:** Run database migrations (`yarn db:migrate`) so `Migration20261202120000_attachments` backfills durable `access_resolver_requirements` on existing partitions holding message attachments, and regenerate registrations (`yarn build:packages && yarn generate`). Clients that pre-upload files before calling `POST /api/messages` should upload under `entityId: "attachments:library"` (matching the message composer) rather than a synthetic nonexistent `messages:message` record ID.
 
-See [Message Attachment Participant Access Control](.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
+See [Message Attachment Participant Access Control](../../.ai/specs/2026-12-02-messages-attachment-access-control.md#migration--backward-compatibility).
 
 ## Staff message leave decisions enforce native permissions (#8884)
 
@@ -278,7 +278,7 @@ intended decision makers. Custom roles and wildcard managers retain native RBAC
 semantics; API keys use their own effective permissions rather than their owner’s
 identity. No wire shape, schema or credential migration is required. Prior
 unauthorized decisions are not undone automatically; audit historical approvals
-and rejections as appropriate. See the [compatibility spec](.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
+and rejections as appropriate. See the [compatibility spec](../../.ai/specs/2026-11-06-staff-message-decision-authorization-8884.md).
 
 ## Rate limiting fails closed (checkout pay links)
 
@@ -440,7 +440,7 @@ Map writes through `upsertCanonicalEncryptionMap`, the encryption-map API, or `t
 
 Enterprise `tenant_boundaries` adds an optional database boundary. Existing installations
 remain unchanged with `OM_TENANT_RLS` absent or off. Before enabling it, follow the
-[operator rollout and rollback guide](packages/enterprise/README.md#tenant-rls-operations).
+[operator rollout and rollback guide](../../packages/enterprise/README.md#tenant-rls-operations).
 The initial enforced table is `customer_entities`; other declared tables retain their
 existing application scoping. This is not automatic protection for every tenant table.
 
@@ -455,7 +455,7 @@ FORCE policies remain installed: roll back the exact policy migration under main
 authority first, after draining traffic. See the guide for the security tradeoff.
 
 The pool-40 before/after acceptance comparison passed isolation but measured a slowdown;
-review [the analysis](packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
+review [the analysis](../../packages/enterprise/tests/rls/pool40-analysis.md) before rollout.
 
 ## Re-seeding sales status dictionaries keeps tenant-set colors and icons
 
@@ -492,7 +492,7 @@ Apply the Agent Orchestrator migration, upgrade all consumers of `agent-process-
 then deploy the updated producers. Run at least one `yarn mercato queue worker --all`
 against the same queue backend so it can recover pending starts without client traffic.
 For older running processes without a workflow link, check the queue and workflow audit
-before restarting them. [Agent Orchestration Scaling](apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
+before restarting them. [Agent Orchestration Scaling](../../apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
 
 ## Workflow event trigger exclusions (#11094)
 
@@ -512,7 +512,7 @@ Add `--org <organization-uuid>` to restrict the cleanup to one organization. Wit
 
 After reviewing the scope and cutoff, add `--apply` to expire that batch and remove its command-backed buttons. `--limit` accepts 1–100 and defaults to 100. Repeat with the same scope and cutoff, then confirm zero matches in preview mode. An apply run can skip rows temporarily locked by another transaction. Link-only buttons and other metadata are preserved. The script skips actions that have already been claimed or executed. Dismissed rows are included because they can be restored, and restoring a cleaned notification cannot restore its removed commands. Legitimate and API-created command buttons are indistinguishable, so this intentionally removes both kinds of historical commands in the selected scope.
 
-The script is optional and has no undo. Take a deployment backup before applying it. It runs only when invoked explicitly. Use the query in the [security specification](.ai/specs/2026-10-20-notification-action-command-authorization.md) to inspect pending historical rows before applying cleanup.
+The script is optional and has no undo. Take a deployment backup before applying it. It runs only when invoked explicitly. Use the query in the [security specification](../../.ai/specs/2026-10-20-notification-action-command-authorization.md) to inspect pending historical rows before applying cleanup.
 
 ## Sales line validators accept snapshot `null`s; quotes take external references (eCommerce Release 5, SA1)
 
@@ -559,7 +559,7 @@ After a channel provider accepts a send, the outbound worker retries only persis
 
 ## Enterprise maintenance mode and protected key rotation
 
-The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODULES=true` ([guide](apps/docs/docs/enterprise/maintenance-mode.mdx), [specification](.ai/specs/enterprise/2026-11-13-maintenance-mode.md)). There is no database migration.
+The new Enterprise `maintenance` module turns on with `OM_ENABLE_ENTERPRISE_MODULES=true` ([guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx), [specification](../../.ai/specs/enterprise/2026-11-13-maintenance-mode.md)). There is no database migration.
 
 - **OSS seams (additive, no-op without a registered gate).**
   - `@open-mercato/shared/lib/runtime/request-gate`: evaluated by the API dispatcher, `api/auth/login` and `proxy.ts`.
@@ -625,7 +625,7 @@ People, companies and deals now record and expose immutable, read-only creator a
 
 During a rolling upgrade, clients must treat an absent `created_by_user_id` in a list payload as `null`. Operators using the opt-in `ENABLE_CRUD_API_CACHE=true` with a persistent store should purge the customers people, companies and deals list cache once the last instance running the previous version has stopped serving requests. Cached list payloads created before the upgrade have no TTL and can omit the new key until the next write invalidates them.
 
-See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
+See [CRM record creation provenance](../../.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
@@ -710,7 +710,7 @@ Role grants cover an organization and its descendants. A user-level ACL or an or
 
 Action for operators and integrators: a user or API key whose `view_tenant` role is limited to some organizations must name one of them in `?organizationId=` to list or export other actors' rows. To read every organization in one request, grant `audit_logs.view_tenant` through a role without an organization restriction. No database migration or configuration change is required.
 
-[Compatibility spec](.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md).
+[Compatibility spec](../../.ai/specs/2026-07-28-audit-log-read-tenant-scope-fail-closed.md).
 
 ## An empty organization scope is stopped at the feature guard (#10503)
 
@@ -750,7 +750,7 @@ Changing a staff account's sign-in email or password via `PUT /api/auth/profile`
 
 New staff passwords default to a minimum of 12 characters and accept at most 72 UTF-8 bytes. Existing passwords still work. Align `OM_PASSWORD_MIN_LENGTH` and `NEXT_PUBLIC_OM_PASSWORD_MIN_LENGTH` if you customize the minimum. Consumers that exhaustively match `PasswordRequirementId` should handle `maxBytes`. Keep staff login forms within 16 KiB and handle HTTP 413 if the form exceeds this limit.
 
-See [Staff identity boundaries](.ai/specs/2026-11-24-staff-identity-boundaries.md) for compatibility and rollout details.
+See [Staff identity boundaries](../../.ai/specs/2026-11-24-staff-identity-boundaries.md) for compatibility and rollout details.
 
 ## Scoped resource administration and execution limits
 
@@ -806,7 +806,7 @@ module's recovery procedure and check for an archived row before reseeding. This
 release does not repair prior changes or require a database migration. The
 security exception requires named maintainer approval for a backport that
 introduces the restriction. See the
-[dictionary key specification](.ai/specs/2026-09-18-dictionary-key-namespaces.md#system-dictionary-preservation-10341).
+[dictionary key specification](../../.ai/specs/2026-09-18-dictionary-key-namespaces.md#system-dictionary-preservation-10341).
 
 ## Production fullapp LocalStack binds to loopback (#10342)
 
@@ -823,7 +823,7 @@ Each trace-ingest adapter now needs a signing key provisioned for its tenant and
 
 Operators should pause trace delivery during the server and adapter cutover, replace the old signing keys, and retry queued deliveries with fresh timestamps and signatures. Previously issued tenant-wide signatures return HTTP 401. The webhook no longer establishes workflow attribution. Use the external run ID of the workflow-created agent invocation or send a standalone trace under its own run ID. Review previously ingested workflow links that lack a server-recorded invocation before relying on their process rollups. There is no schema migration.
 
-[Implementation spec](.ai/specs/enterprise/agent-orchestrator/2026-11-24-trace-ingest-scope.md)
+[Implementation spec](../../.ai/specs/enterprise/agent-orchestrator/2026-11-24-trace-ingest-scope.md)
 
 ## CRUD factory security and query correctness bundle
 
@@ -838,7 +838,7 @@ These changes close row-level leaks and wrong results in the shared CRUD factory
 - **WMS commands check features in-command (#7673).** Every WMS write command requires the same feature its HTTP route requires, so notification actions, workflows and AI tools dispatching through the command bus cannot bypass it. `wms.inventory.adjust` accepts `wms.adjust_inventory` or `wms.import`; `wms.putaway-tasks.complete` also requires `wms.adjust_inventory`, as its routes do. Actor-less server dispatches (`auth: null`) are unaffected. **Action:** custom roles that dispatch WMS commands outside the HTTP routes need the matching feature. Catalog product and variant writes with a recognized WMS profile intent require `wms.manage_inventory` before either record changes (#10486). Without the feature, the API returns 403. Catalog-only clients should omit the WMS profile intent header.
 - **WMS reservations stay in the caller's organization (#10020).** `wms.inventory.reserve` looks up the warehouse and its balances in the input organization only. A reserve sent with a parent organization selected and a warehouse of a child organization now returns `404 Warehouse not found`; before, it succeeded and stored the reservation under the parent while charging the child's stock. Reservations already stored that way can still be released or allocated by a user whose organization scope covers the child organization, and the child's reserved quantity is decremented. A user without access to the child organization gets `409 invalid_tracking_state` and nothing changes. **Action:** select the organization that owns the warehouse before reserving.
 - **Sortable columns (#9548).** List routes whose `sortFieldMap` lacked keys the backend tables send (WMS, deals, staff, resources, planner, catalog products, company/person pickers) map them now, so those columns sort on the server again under the sort-map boundary (#3827).
-- **Security exceptions.** See the [sort-map specification](.ai/specs/2026-11-07-crud-sort-map-boundary.md), [deleted-row access](#explicit-deleted-row-list-access-9154), and [relation labels and global query scope](#issue-9106) for the affected clients and migration steps.
+- **Security exceptions.** See the [sort-map specification](../../.ai/specs/2026-11-07-crud-sort-map-boundary.md), [deleted-row access](#explicit-deleted-row-list-access-9154), and [relation labels and global query scope](#issue-9106) for the affected clients and migration steps.
 - **Empty `in` / `not in` (#7637).** Join-column, custom-field and index-doc filters with an empty list compile to never-match / match-all instead of invalid SQL.
 - **Search on plaintext columns (#5803).** With `OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS` off (default), a search-token match on a column the encryption map reports as plaintext must also contain each search word (case- and accent-folded), so `?search=2026-08` no longer returns `2026-01`. Encrypted columns are unchanged. The folding uses Postgres `normalize()`, which requires a UTF8 database (PostgreSQL 13+).
 
@@ -852,7 +852,7 @@ Relation-option lookups now require the target entity's existing read authority,
 
 For stored relation fields, edit the field configuration and remove the `labelField` query parameter from the existing `optionsUrl` to use the target’s default label. Keep the other query parameters. If the field needs a specific label, use a label declared by the owning module or the custom entity definition.
 
-Module authors querying a table with neither `tenant_id` nor `organization_id` must explicitly use the existing trusted `omitAutomaticTenantOrgScope: true` option and enforce their own visibility filters. Never bind that option to a request parameter. Operators should review metadata-only roles that relied on excessive access and audit unintended secret or cross-tenant reads. No persisted data, migrations, startup options or configuration formats change. The security exception needs named human-maintainer acknowledgment before merge; automation does not supply it. [Specification](.ai/specs/2026-11-16-relation-options-query-scope.md).
+Module authors querying a table with neither `tenant_id` nor `organization_id` must explicitly use the existing trusted `omitAutomaticTenantOrgScope: true` option and enforce their own visibility filters. Never bind that option to a request parameter. Operators should review metadata-only roles that relied on excessive access and audit unintended secret or cross-tenant reads. No persisted data, migrations, startup options or configuration formats change. The security exception needs named human-maintainer acknowledgment before merge; automation does not supply it. [Specification](../../.ai/specs/2026-11-16-relation-options-query-scope.md).
 
 ## Explicit deleted-row list access (#9154)
 
@@ -883,7 +883,7 @@ use `{ id: { $in: [] } }` to match nothing. Replace unsupported operators with
 supported `FilterOp` values. Absent filters, `{}`, `[]`, and `{ $and: [] }` retain
 their existing unconstrained meaning. Operators: audit custom modules and saved
 filter presets before upgrading. No database migration or configuration change
-is required. See the [filter specification](.ai/specs/implemented/2026-04-03-advanced-datatable-ux.md#migration--backward-compatibility).
+is required. See the [filter specification](../../.ai/specs/implemented/2026-04-03-advanced-datatable-ux.md#migration--backward-compatibility).
 
 ### Advanced-filter all-of and staff role filters (PR #7996)
 
@@ -961,7 +961,7 @@ A missing CRM email decryption policy or unavailable tenant key leaves the affec
 
 Full-app Compose publishes LocalStack on loopback. Recreate the container to apply the binding, and use the internal service endpoint for Compose consumers. Set one strong random `OPENCODE_PASSWORD` for the OpenCode service and its callers, then rebuild and recreate both sides. The hybrid starter provisions this local credential automatically.
 
-Production installs seed sample portal accounts only when provided a private `OM_INIT_PORTAL_DEMO_PASSWORD`. Deactivate or reset older sample identities and revoke their active portal sessions. Restrict access to shared development registries and reprovision any registry that previously accepted anonymous writes. Existing external Verdaccio publishers should use a token issued for the provisioned publisher account. The bundled Traefik HTTPS routers now send a host-scoped HSTS policy. See the [deployment migration instructions](docker/README.md#updating-existing-deployments) and [registry authentication notes](config/verdaccio/README.md).
+Production installs seed sample portal accounts only when provided a private `OM_INIT_PORTAL_DEMO_PASSWORD`. Deactivate or reset older sample identities and revoke their active portal sessions. Restrict access to shared development registries and reprovision any registry that previously accepted anonymous writes. Existing external Verdaccio publishers should use a token issued for the provisioned publisher account. The bundled Traefik HTTPS routers now send a host-scoped HSTS policy. See the [deployment migration instructions](../../docker/README.md#updating-existing-deployments) and [registry authentication notes](../../config/verdaccio/README.md).
 
 ## `ecommerce` treats `customer_groups` and `customer_accounts` as optional peers (#9196)
 
@@ -973,7 +973,7 @@ A store domain binding that sets `domainMappingId` still returns a 400 validatio
 configuration. Behavior is unchanged when both optional modules are enabled. Previously,
 `yarn generate` required both modules in the enabled module list. Keep them enabled in
 `src/modules.ts` if your app uses their features. See
-[module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
+[module dependencies](../../apps/docs/docs/architecture/module-dependencies.mdx).
 
 ## Fullapp development agent authentication (#9116)
 
@@ -999,7 +999,7 @@ mercato ai_assistant mcp:serve --tenant <id> --user <id>
 
 `mcp:serve --allow-unauthenticated-superadmin` also exists, but it is **DEV/TEST ONLY** — it runs with no per-user ACL and must never be used in production.
 
-No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [`BACKWARD_COMPATIBILITY.md`](BACKWARD_COMPATIBILITY.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
+No database, event-id, route, or ACL-feature change. No stored credential or data becomes unusable — this only changes which auth path an HTTP tool call is allowed to take. See [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md#mcp-http-session-token-no-fallback-2026-11-14-5173) and spec [`2026-11-14-mcp-http-session-required-no-fallback.md`](../../.ai/specs/2026-11-14-mcp-http-session-required-no-fallback.md).
 
 ## Customer profiles and accounts use fulltext and token search (#8135)
 
@@ -1146,7 +1146,7 @@ existing incident process. Rolling back restores the authorization bypass.
 Maintainer @pkarw explicitly acknowledged the steps 1–3 security exception on
 2026-11-13 in the task conversation; [the acknowledgment is recorded on the PR](https://github.com/open-mercato/open-mercato/pull/9127#issuecomment-6852864115).
 QA sign-off remains separate. See the
-[migration and compatibility specification](.ai/specs/enterprise/agent-orchestrator/next/2026-06-26-agent-attachments-and-artifacts.md#migration--backward-compatibility).
+[migration and compatibility specification](../../.ai/specs/enterprise/agent-orchestrator/next/2026-06-26-agent-attachments-and-artifacts.md#migration--backward-compatibility).
 
 ## Optional process DI root (#8989)
 
@@ -1316,7 +1316,7 @@ accept it from request bodies. Legacy acceptance cannot be bridged safely becaus
 it retains the escalation path. A named human maintainer must approve the
 emergency compatibility waiver before merge; automated review cannot grant it.
 
-[Specification](.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
+[Specification](../../.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md).
 
 
 ## `sync_akeneo` no longer requires `sales` (#9211)
@@ -1329,7 +1329,7 @@ previously enabled transitively through `sales` → `customers`. Apps that pass
 `yarn generate` today are not newly rejected, and no action is needed unless your app
 relied on `sync_akeneo` to force `sales` (and its `customers` chain) on. No API, schema
 or configuration change. See
-[module dependencies](apps/docs/docs/architecture/module-dependencies.mdx).
+[module dependencies](../../apps/docs/docs/architecture/module-dependencies.mdx).
 
 ## MFA removal audit history (#9144)
 
@@ -1363,7 +1363,7 @@ The encrypted-history selector assumes the default audit map leaves
 maps and audit producers: encrypting that resource kind prevents selection,
 while another encrypted command sharing it has its JSONB/undo data scrubbed.
 Such deployments need an adapted, key-aware cleanup before audit access resumes.
-See the [migration specification](.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
+See the [migration specification](../../.ai/specs/enterprise/implemented/SPEC-ENT-001-2026-02-17-security-module-enterprise-mfa.md#mfa-removal-audit-hardening-9144).
 
 ## Deal detail header inputs and `CollapsibleGroup.fieldCount` deprecated (#8552)
 
@@ -1576,7 +1576,7 @@ a fresh configured event. Repeated retry, editing metadata or replaying an old
 queue message as a user is not a repair. Historical effects are not undone.
 No schema migration or automatic data rewrite is performed.
 
-[Rollout, inventory predicate and coverage](.ai/specs/2026-11-16-workflow-event-identity-rollout.md).
+[Rollout, inventory predicate and coverage](../../.ai/specs/2026-11-16-workflow-event-identity-rollout.md).
 
 ## EUDR update undo conflicts (#9128)
 
@@ -1597,7 +1597,7 @@ create/delete undos and forward commands are unchanged. No database migration,
 configuration change, route, event or response-field migration is needed for this
 fix. Restart application and worker processes together when deploying.
 
-[Specification and coverage](.ai/specs/2026-07-06-eudr-compliance-module.md#migration--backward-compatibility).
+[Specification and coverage](../../.ai/specs/2026-07-06-eudr-compliance-module.md#migration--backward-compatibility).
 
 ## Production Compose tenant encryption key (#7231)
 
@@ -1643,8 +1643,8 @@ remote HTTP Vault must move to trusted HTTPS while retaining its existing DEKs. 
 runtime API, crypto format, KMS interface or schema changes are required. Do not bypass the
 preflight when starting servers. A missing/unsafe configuration now prevents startup.
 
-[Migration and rollback runbook](starters/docker/encryption-migration.md) ·
-[Specification](.ai/specs/2026-11-01-7231-compose-encryption-key.md).
+[Migration and rollback runbook](../../starters/docker/encryption-migration.md) ·
+[Specification](../../.ai/specs/2026-11-01-7231-compose-encryption-key.md).
 This narrow security removal requires a named human maintainer's emergency
 compatibility waiver before merge; automated review cannot grant it.
 
@@ -1748,7 +1748,7 @@ deployment boundary before an unavoidable rollback.
 
 This intentional security tightening requires named human maintainer approval of
 the Emergency Security Exception before merge; automated review cannot grant it.
-[Policy and migration specification](.ai/specs/2026-11-05-private-attachment-read-permission.md).
+[Policy and migration specification](../../.ai/specs/2026-11-05-private-attachment-read-permission.md).
 
 ## Search writes honor entity strategy pins (#5930)
 
@@ -1770,7 +1770,7 @@ the target directory is created, so a rejected archive leaves nothing behind. Me
 the limits (`ready-app-oss-prm`: 19.1 MB, 392 entries), and links were never part of the ready-app snapshot
 contract. An app that hits a limit must be trimmed or have its links replaced by files; there is no override.
 
-[Implementation specification](.ai/specs/2026-11-04-create-app-template-flag.md).
+[Implementation specification](../../.ai/specs/2026-11-04-create-app-template-flag.md).
 
 ## Agent search answers honor domain policy (#7234)
 
@@ -1825,7 +1825,7 @@ Inline style **attributes** remain enabled through `style-src-attr` for React,
 Radix positioning and charts. Inline style **elements** require a nonce. Image
 and font permissions, route/DB contracts and the attachment sandbox are unchanged.
 
-[Implementation specification](.ai/specs/2026-10-29-production-content-security-policy.md).
+[Implementation specification](../../.ai/specs/2026-10-29-production-content-security-policy.md).
 
 ## Undoing entity translation changes (#9099)
 
@@ -1845,7 +1845,7 @@ Supplied plaintext setup passwords, explicit derived-account environment overrid
 
 The isolated integration runner retains its historical disposable fixture credentials. It uses an explicit fixture password policy only in its database-initialization subprocess; the app and test subprocesses retain the configured runtime policy. This does not relax production credential validation or change existing hashes/login behavior.
 
-Client applications must send compliant passwords for customer signup, invitation acceptance, reset confirmation, password change, administrator creation and administrator reset, and handle validation failures without retrying the rejected value. Operators and direct setup-service callers must supply policy-compliant plaintext passwords and explicit derived-account overrides; production bootstrap scripts must stop relying on all four skip aliases and handle primary validation exit code 2. Review credentials created under the former bypass and rotate them through authorized flows when appropriate; this update does not rotate stored credentials. Piotr Karwatka (@pkarw) approved the scoped direct-setup/customer security exception on 2026-11-13; see [migration and compatibility scope](.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
+Client applications must send compliant passwords for customer signup, invitation acceptance, reset confirmation, password change, administrator creation and administrator reset, and handle validation failures without retrying the rejected value. Operators and direct setup-service callers must supply policy-compliant plaintext passwords and explicit derived-account overrides; production bootstrap scripts must stop relying on all four skip aliases and handle primary validation exit code 2. Review credentials created under the former bypass and rotate them through authorized flows when appropriate; this update does not rotate stored credentials. Piotr Karwatka (@pkarw) approved the scoped direct-setup/customer security exception on 2026-11-13; see [migration and compatibility scope](../../.ai/specs/2026-11-12-credential-policy-enforcement.md#migration--backward-compatibility).
 
 ### Access-log overload admission
 
@@ -1879,7 +1879,7 @@ password and matching URLs. Full-Docker deployment bindings are unchanged.
 
 `POST /api/auth/logout` now returns `303 See Other` with the same login Location, so browsers navigate with GET and reloading the login page does not resubmit a form. This supersedes the 307 status in the earlier logout notes, including refresh-cookie-only and cookieless requests.
 
-**Action for integrators:** accept 303 instead of asserting 307 and follow Location with GET. Operators need no configuration or database migration. Session revocation, cookie expiry and events retain their current behavior, and other users of the shared redirect helper still default to 307. See [spec](.ai/specs/2026-11-05-logout-post-redirect.md).
+**Action for integrators:** accept 303 instead of asserting 307 and follow Location with GET. Operators need no configuration or database migration. Session revocation, cookie expiry and events retain their current behavior, and other users of the shared redirect helper still default to 307. See [spec](../../.ai/specs/2026-11-05-logout-post-redirect.md).
 
 ## Production bootstrap superadmin credentials (#7809)
 
@@ -1887,7 +1887,7 @@ With `NODE_ENV=production`, `mercato init` now rejects missing, blank, or built-
 
 Operators using starter or generated-app full-app Compose deployments must set a unique `OM_INIT_SUPERADMIN_PASSWORD` securely before first initialization or reinstall; the Compose `password` fallback is only usable outside production. Existing initialized databases still support `--skip-if-initialized` without bootstrap credentials. Bootstrap scripts must supply the secret via environment or `--password` and handle initialization failures. Do not store secrets in source control or logs.
 
-This does not rotate existing credentials. If a deployment previously initialized with a predictable password, rotate the superadmin credential and review account access separately. No schema migration is needed. See [the specification](.ai/specs/2026-11-06-production-bootstrap-credentials.md#migration--backward-compatibility). Maintainer @pkarw approved the production-only emergency security exception on 2026-11-06; see the specification for the approval record. QA and validation remain required.
+This does not rotate existing credentials. If a deployment previously initialized with a predictable password, rotate the superadmin credential and review account access separately. No schema migration is needed. See [the specification](../../.ai/specs/2026-11-06-production-bootstrap-credentials.md#migration--backward-compatibility). Maintainer @pkarw approved the production-only emergency security exception on 2026-11-06; see the specification for the approval record. QA and validation remain required.
 
 ### Explicit acknowledgment for unprotected key rotation
 
@@ -1933,13 +1933,13 @@ Customer-comment body edits preserve the persisted author when `authorUserId` is
 
 **Operator migration:** no database or startup changes are needed. Existing authors and audit history are not rewritten; review earlier attribution changes against independent evidence because prior unrestricted edits may have made stored attribution unreliable. API keys remain usable for ordinary edits but cannot perform attribution corrections.
 
-**Compatibility:** Piotr Karwatka (@pkarw) explicitly approved the Emergency Security Exception on 2026-11-12, waiving deprecation steps 1–3 for this STABLE API/command narrowing; the dated ledger records the approval. No bridge can retain the old unrestricted assignment safely. See [the focused spec](.ai/specs/2026-11-05-customer-comment-author-attribution.md).
+**Compatibility:** Piotr Karwatka (@pkarw) explicitly approved the Emergency Security Exception on 2026-11-12, waiving deprecation steps 1–3 for this STABLE API/command narrowing; the dated ledger records the approval. No bridge can retain the old unrestricted assignment safely. See [the focused spec](../../.ai/specs/2026-11-05-customer-comment-author-attribution.md).
 
 ### MFA method encryption (#3854)
 
 With tenant encryption enabled, Security now encrypts MFA method secrets and provider metadata, including legacy TOTP seeds. Apply the additive `secret_hash` migration before deploying the new writes; regenerate module registries. In-flight plaintext pending setups remain compatible and new setups use the lookup hash. The MFA methods list returns public provider metadata without the private legacy TOTP seed. Do not roll back to code that cannot decrypt these fields.
 
-The SQL migration registers existing enabled scopes; it cannot encrypt historical seeds. During the established encryption maintenance window, preview `mercato entities rotate-encryption-key --tenant <tenant UUID> --dry-run`, then run without `--dry-run` and without an old key for every affected tenant, following the existing maintenance safety gates. Restart replicas and verify no plaintext remains. Disabled encryption/maps remain unchanged. This does not erase old backups or log snapshots; suspected exposure requires re-enrollment. See [the rollout spec](.ai/specs/enterprise/2026-11-07-mfa-secret-encryption.md).
+The SQL migration registers existing enabled scopes; it cannot encrypt historical seeds. During the established encryption maintenance window, preview `mercato entities rotate-encryption-key --tenant <tenant UUID> --dry-run`, then run without `--dry-run` and without an old key for every affected tenant, following the existing maintenance safety gates. Restart replicas and verify no plaintext remains. Disabled encryption/maps remain unchanged. This does not erase old backups or log snapshots; suspected exposure requires re-enrollment. See [the rollout spec](../../.ai/specs/enterprise/2026-11-07-mfa-secret-encryption.md).
 
 ## Workflow event emission requires module opt-in (#9134)
 
@@ -1966,7 +1966,7 @@ Staff and portal task completion (`POST /api/workflows/tasks/:id/complete`, `POS
 
 Integrations that call these endpoints must send only fields declared in the task's `formSchema` (either the JSON Schema `properties` shape or the Studio `fields` shape) and submit a decision through `decisionId`, never `formData.__decision`. To pass a value into the run, declare it as a form field on the USER_TASK step. This includes steps rendered by a custom `registerTaskFormRenderer` renderer (`userTaskConfig.formKey`): every key the renderer emits must be declared in the step's `formSchema`, and a renderer step with no `formSchema` now accepts only empty `formData`. A task copies its schema when it is created, so editing a definition does not change tasks that are already pending; review pending tasks before rollout. No database migration, environment variable or configuration change is required. Existing run context is not rewritten; review suspicious past completions separately.
 
-**Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
+**Compatibility:** this change invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](../../.ai/specs/2026-11-26-issue-9142-task-completion-field-allowlist.md).
 
 ## Signal payloads (#10609)
 
@@ -1974,7 +1974,7 @@ The HTTP signal routes (`POST /api/workflows/instances/:id/signal`, `POST /api/w
 
 Integrations must send ordinary business keys only. Agent dispositions go through the agent_orchestrator proposal dispose API, and sub-workflow parents resume when the child completes. In-process callers of `sendSignal` are unaffected; the new optional `origin: 'external'` option opts a caller into these checks. No database migration, environment variable or configuration change is required.
 
-**Compatibility:** this narrows STABLE API behaviour and invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](.ai/specs/2026-12-02-issue-10609-signal-reserved-keys.md).
+**Compatibility:** this narrows STABLE API behaviour and invokes the emergency security exception (deprecation steps 1–3 waived); named maintainer approval is pending on the PR. See [the spec](../../.ai/specs/2026-12-02-issue-10609-signal-reserved-keys.md).
 
 ## Bounded Work Inbox pagination (#8165)
 
@@ -1982,7 +1982,7 @@ Integrations must send ordinary business keys only. Agent dispositions go throug
 
 Third-party Work Inbox sources should implement the new optional `bounded` capability on `WorkInboxSourceProvider` (`prepare(query, context)` returning a key relation — entity, scoped `where`, and the `id`/`priority`/`dueAt`/`createdAt` properties — plus `hydrate(ids, context)` loading only those ids). A source that still only implements `list` is reported in `meta.degradedKinds` and `meta.sourceIssues` as `bounded-pagination-unsupported`; for one minor release it is still read through `list` (asked for the `offset + limit` prefix, as before) and merged into the page, after which list-only sources stop being queried. While such a source is admitted, the bounded sources are read as the same prefix, so deep pages lose the bounded cost guarantee until every source implements `bounded`. `list` remains part of the type and is `@deprecated`. No database migration, environment variable or configuration change is required.
 
-**Compatibility:** response changes are additive; excluding list-only providers and page-scoped diagnostics are behaviour changes recorded in [the spec](.ai/specs/2026-11-22-bounded-work-inbox-pagination.md) and pending maintainer confirmation.
+**Compatibility:** response changes are additive; excluding list-only providers and page-scoped diagnostics are behaviour changes recorded in [the spec](../../.ai/specs/2026-11-22-bounded-work-inbox-pagination.md) and pending maintainer confirmation.
 
 ## Vector-index entity authorization (#10693)
 
@@ -2001,7 +2001,7 @@ Clients should handle HTTP 403 by directing the request to an authorized
 administrator. Operators should review the target's current role and direct
 grants before delegating these administrative changes. No schema migration is
 required. These checks also apply to self-edits of user ACL overrides.
-See the [grant ceiling specification](.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
+See the [grant ceiling specification](../../.ai/specs/2026-11-26-auth-current-grant-ceilings.md)
 and [@kmrosiek’s waiver decision](https://github.com/open-mercato/open-mercato/pull/10828#issuecomment-7258656190).
 
 ## Apps can narrow the shipped locale set (#10954)
@@ -2018,7 +2018,7 @@ Every consumer of the supported set follows it: `detectLocale()` and `resolveTra
 
 Without a `restrictLocales` call nothing changes. Two related call sites now read the runtime set instead of the raw `locales` constant: onboarding (start route and ready email), which accepts a locale only when it is both shipped and served, and `GET /api/translations/locales`, whose default selection is the shipped locales the app still serves. The promotions benefit labels editor now reads the served set from the i18n context (`useSupportedLocales()`), so a tenant's locale selection narrows its locale picker too.
 
-See [Narrow the Supported Locale Set](.ai/specs/2026-11-30-narrow-supported-locales.md).
+See [Narrow the Supported Locale Set](../../.ai/specs/2026-11-30-narrow-supported-locales.md).
 
 ## API-key cost 12 and verification throttling (#3811, carry-forward of #8376)
 
