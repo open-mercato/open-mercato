@@ -148,6 +148,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/privacy-table-coverage.test.ts',
         scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
       },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
     ],
   },
   {
