@@ -11,10 +11,14 @@ type SelfEmailChange = {
   email: string
 }
 
+function isSameUserId(candidateId: unknown, actorUserId: string): boolean {
+  return typeof candidateId === 'string' && candidateId.toLowerCase() === actorUserId.toLowerCase()
+}
+
 function readSelfEmailChange(input: unknown, actorUserId: string | null | undefined): SelfEmailChange | null {
   if (!actorUserId || !input || typeof input !== 'object') return null
   const candidate = input as { id?: unknown; email?: unknown }
-  if (candidate.id !== actorUserId || typeof candidate.email !== 'string') return null
+  if (!isSameUserId(candidate.id, actorUserId) || typeof candidate.email !== 'string') return null
   return { userId: actorUserId, email: candidate.email }
 }
 
@@ -70,6 +74,7 @@ export const interceptors: CommandInterceptor[] = [
       const domain = readEmailDomain(change.email)
       if (!domain) return
 
+      // Forked so the guard's reads stay out of the unit of work the update command flushes.
       const em = (context.container.resolve('em') as EntityManager).fork()
       const actorTenantId = readScopeId(auth.actorTenantId) ?? auth.tenantId ?? null
       const actorOrganizationId = readScopeId(auth.actorOrgId) ?? auth.orgId ?? null

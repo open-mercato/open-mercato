@@ -30,7 +30,7 @@ import { interceptors } from '../interceptors'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
-const USER_ID = '33333333-3333-4333-8333-333333333333'
+const USER_ID = 'a3b3c3d3-3333-4333-8333-33333333abcd'
 const OTHER_USER_ID = '44444444-4444-4444-8444-444444444444'
 const BLOCKED_MESSAGE = 'translated:sso.errors.profileEmailDomainManaged'
 
@@ -155,6 +155,19 @@ describe('sso.block-self-email-change-into-sso-domain', () => {
     expect(result).toBeUndefined()
     expect(mockFindUser).not.toHaveBeenCalled()
     expect(mockFindConfigs).not.toHaveBeenCalled()
+  })
+
+  it('treats the caller’s own id written in another letter case as a self change', async () => {
+    const result = await guard.beforeExecute!({ id: USER_ID.toUpperCase(), email: 'cfo@corp.example' }, buildContext())
+
+    expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(mockFindUser).toHaveBeenCalledWith(
+      forkedEm,
+      expect.anything(),
+      { id: USER_ID, deletedAt: null },
+      undefined,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
   })
 
   it('leaves edits of another user to the admin user-management rules', async () => {
