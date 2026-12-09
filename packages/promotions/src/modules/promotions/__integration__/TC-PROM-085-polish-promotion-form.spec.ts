@@ -202,4 +202,106 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       expect(deleted.ok(), 'remove the persisted-date fixture').toBeTruthy();
     }
   });
+
+  test('keeps tier controls reachable and persists mobile edits in Polish', async ({ page, request }) => {
+    const token = await getAuthToken(request, 'admin');
+    let promotionId: string | null = null;
+    let currencyId: string | null = null;
+
+    try {
+      const options = await apiRequest(request, 'GET', `${currenciesPath}/options?limit=100`, { token });
+      expect(options.ok()).toBeTruthy();
+      const currencyOptions = await readJsonSafe<{ items: { value: string }[] }>(options);
+      if (!currencyOptions?.items.some(({ value }) => value === 'USD')) {
+        currencyId = await createCurrencyFixture(request, token, { code: 'USD', name: 'US Dollar' });
+      }
+
+      const fixture = await createPromotionFixture(request, token, { eligibleCurrencies: ['USD'] });
+      promotionId = fixture.id;
+      const treePath = promotionTreePath(promotionId);
+      const seeded = await apiRequest(request, 'PUT', treePath, {
+        token,
+        data: {
+          updatedAt: fixture.updatedAt,
+          root: {
+            id: fixture.rootGroupId,
+            operator: 'and',
+            sortOrder: 0,
+            rules: [],
+            benefits: [{
+              benefitType: 'tiered_discount',
+              appliesTo: 'order',
+              config: {
+                tiers: [
+                  { threshold: '1500.50', discountType: 'percentage', value: '10.50' },
+                  { threshold: '2000.00', discountType: 'fixed', value: '2.50' },
+                ],
+                labels: { pl: 'Progi QA' },
+              },
+            }],
+            children: [],
+          },
+        },
+      });
+      expect(seeded.status(), 'create independent tiered-discount fixture').toBe(200);
+
+      await page.setViewportSize({ width: 375, height: 812 });
+      await loginInPolish(page);
+      await page.goto(`/backend/promotions/${promotionId}`);
+      const thresholds = page.getByRole('textbox', { name: 'Próg (netto)', exact: true });
+      const values = page.getByRole('textbox', { name: 'Wartość', exact: true });
+      const discountTypes = page.locator('label').filter({ hasText: /^Typ rabatu/ }).getByRole('combobox');
+      const removeTier = page.getByRole('button', { name: 'Usuń poziom', exact: true });
+      for (const controls of [thresholds, values, discountTypes, removeTier]) {
+        await expect(controls).toHaveCount(2);
+        for (const control of await controls.all()) {
+          await expect(control).toBeVisible();
+          const bounds = await control.boundingBox();
+          expect(bounds?.x, 'tier control starts inside the mobile viewport').toBeGreaterThanOrEqual(0);
+          expect(bounds && bounds.x + bounds.width, 'tier control ends inside the mobile viewport').toBeLessThanOrEqual(375);
+        }
+      }
+      await expect(thresholds.first()).toHaveValue('1500,50');
+      await expect(values.first()).toHaveValue('10,50');
+      await thresholds.first().fill('1600,25');
+      await values.first().fill('12,50');
+      await discountTypes.first().click();
+      await page.getByRole('option', { name: 'Kwota stała', exact: true }).click();
+      await expect(discountTypes.first()).toContainText('Kwota stała');
+      await removeTier.last().click();
+      await expect(thresholds).toHaveCount(1);
+      await expect(removeTier).toBeDisabled();
+
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname === treePath && response.request().method() === 'PUT'),
+        page.getByRole('button', { name: 'Zapisz reguły', exact: true }).click(),
+      ]);
+      expect(saved.status(), 'save mobile tier edits').toBe(200);
+      await page.reload();
+      await expect(thresholds).toHaveCount(1);
+      await expect(thresholds).toHaveValue('1600,25');
+      await expect(values).toHaveValue('12,50');
+      await expect(discountTypes).toContainText('Kwota stała');
+      await expect(removeTier).toBeDisabled();
+      const detail = await getPromotionDetail(request, token, promotionId);
+      expect(detail.ruleGroupTree?.benefits).toHaveLength(1);
+      expect(detail.ruleGroupTree?.benefits[0].config.tiers).toEqual([
+        { threshold: '1600.25', discountType: 'fixed', value: '12.50' },
+      ]);
+    } finally {
+      try {
+        if (promotionId) {
+          const detail = await getPromotionDetail(request, token, promotionId);
+          const deleted = await apiRequest(request, 'DELETE', `${PROMOTIONS_PATH}?id=${promotionId}`, {
+            token,
+            headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: detail.updatedAt },
+          });
+          expect(deleted.ok(), 'remove the mobile-tier fixture').toBeTruthy();
+        }
+      } finally {
+        await deleteCurrenciesEntityIfExists(request, token, currenciesPath, currencyId);
+      }
+    }
+  });
 });

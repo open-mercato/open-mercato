@@ -204,8 +204,8 @@ function TiersEditor({
       <span className="text-xs text-muted-foreground">{t('promotions.fields.tiers', 'Tiers')}</span>
       <p className="text-xs text-muted-foreground">{t('promotions.fields.netAmountHint', 'Compared with the net amount, before tax.')}</p>
       {tiers.map((tier, index) => (
-        <div key={index} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-2">
-          <label className="flex flex-col gap-1 text-xs">
+        <div key={index} className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="flex min-w-0 flex-col gap-1 text-xs sm:flex-1">
             <span className="text-muted-foreground">{t('promotions.fields.tierThreshold', 'Threshold (net)')}</span>
             <PromotionDecimalInput
               value={tier.threshold}
@@ -217,7 +217,7 @@ function TiersEditor({
               }}
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs">
+          <label className="flex min-w-0 flex-col gap-1 text-xs sm:flex-1">
             <span className="text-muted-foreground">{t('promotions.fields.tierDiscountType', 'Discount type')}</span>
             <Select
               value={tier.discountType}
@@ -240,7 +240,7 @@ function TiersEditor({
               </SelectContent>
             </Select>
           </label>
-          <label className="flex flex-col gap-1 text-xs">
+          <label className="flex min-w-0 flex-col gap-1 text-xs sm:flex-1">
             <span className="text-muted-foreground">{t('promotions.fields.tierValue', 'Value')}</span>
             <PromotionDecimalInput
               value={tier.value}
@@ -256,6 +256,7 @@ function TiersEditor({
             type="button"
             variant="destructive"
             size="sm"
+            className="shrink-0 self-end"
             aria-label={t('promotions.fields.removeTier', 'Remove tier')}
             disabled={disabled || tiers.length <= 1}
             onClick={() => onChange(tiers.filter((_, idx) => idx !== index))}
