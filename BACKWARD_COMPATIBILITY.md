@@ -633,6 +633,4 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 
 ## Onboarding status authorization (2026-12-09, #10621)
 
-STABLE API behavior (§7). `GET /api/onboarding/onboarding/status` requires the signed status cookie issued by a successful verification redirect to the preparation page. Accepting the tenant routing cookie alone during a bridge release would keep onboarding state and retry actions available without verification. Named core-team acknowledgment of the Emergency Security Exception is pending.
-
-Clients must retain the verification response cookie before polling. Operators should deploy the two routes together and direct users with existing preparation tabs to their verification link or workspace-ready email. [Upgrade notes](UPGRADE_NOTES.md#onboarding-status-authorization) · [Spec](.ai/specs/implemented/SPEC-014-2026-01-28-onboarding-activation-login.md#migration--backward-compatibility).
+STABLE API (§7). `GET /api/onboarding/onboarding/status` needs the signed status cookie from verification. A routing-cookie bridge would preserve unverified access. Keep that cookie and deploy both handlers together. [Migration](UPGRADE_NOTES.md#onboarding-status-authorization). Named core-team waiver pending.
