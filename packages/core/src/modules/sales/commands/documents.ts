@@ -19,7 +19,7 @@ import type { EntityManager } from "@mikro-orm/postgresql";
 import { deferAfterTransactionCommit } from "@open-mercato/shared/lib/db/afterCommit";
 import type { EventBus } from "@open-mercato/events";
 import type { DataEngine } from "@open-mercato/shared/lib/data/engine";
-import { CrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
+import { badRequest, CrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
 import {
   deriveResourceFromCommandId,
   invalidateCrudCache,
@@ -10927,14 +10927,12 @@ const updateInvoiceCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOne(SalesInvoice, { id: before.invoice.id });
+    const scope = { tenantId: before.invoice.tenantId, organizationId: before.invoice.organizationId };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const invoice = await findOneWithDecryption(em, SalesInvoice, { id: before.invoice.id, ...scope }, {}, scope);
     if (!invoice) return;
-    ensureOrganizationScope(ctx, invoice.organizationId);
-    ensureTenantScope(ctx, invoice.tenantId);
     invoice.invoiceNumber = before.invoice.invoiceNumber;
-    invoice.order = before.invoice.orderId
-      ? em.getReference(SalesOrder, before.invoice.orderId)
-      : null;
     invoice.statusEntryId = before.invoice.statusEntryId;
     invoice.status = before.invoice.status;
     invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
@@ -11049,25 +11047,24 @@ const deleteInvoiceCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    ensureOrganizationScope(ctx, before.invoice.organizationId);
-    ensureTenantScope(ctx, before.invoice.tenantId);
-    const identifiers = {
-      id: before.invoice.id,
-      organizationId: before.invoice.organizationId,
-      tenantId: before.invoice.tenantId,
-    };
-    // Delete leaves the invoice graph in place; restore visibility without reinserting its rows.
-    const restored = await em.findOneOrFail(SalesInvoice, {
-      ...identifiers,
-      deletedAt: { $ne: null },
-    });
+    const scope = { tenantId: before.invoice.tenantId, organizationId: before.invoice.organizationId };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const identifiers = { id: before.invoice.id, ...scope };
+    const restored = await findOneWithDecryption(
+      em, SalesInvoice, { ...identifiers, deletedAt: { $ne: null } }, {}, scope,
+    );
+    if (!restored) {
+      const { translate } = await resolveTranslations();
+      throw badRequest(translate("sales.documents.detail.notFound", "Document not found."));
+    }
     restored.deletedAt = null;
     restored.updatedAt = new Date();
     await em.flush();
 
     await emitCrudUndoSideEffects({
       dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
-      action: "updated",
+      action: "created",
       entity: restored,
       identifiers,
       indexer: { entityType: E.sales.sales_invoice },

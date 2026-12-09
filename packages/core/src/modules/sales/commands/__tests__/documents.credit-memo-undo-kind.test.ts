@@ -9,6 +9,8 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { SalesInvoice } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -148,8 +150,8 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
       lines: [{ ...legacyLine, kind: 'product' }],
     }
 
-    const retained = { ...before.invoice, deletedAt: new Date(), lines: [{ ...legacyLine, serviceId: null }] }
-    em.findOneOrFail = jest.fn().mockResolvedValue(retained)
+    const retained = { ...before.invoice, deletedAt: new Date(), lines: [{ ...before.lines[0], serviceId: null }] }
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(retained)
 
     await handler!.undo!({
       input: { id: before.invoice.id, organizationId: ORG_ID, tenantId: TENANT_ID },
@@ -157,14 +159,14 @@ describe('credit memo and invoice delete undo with legacy line snapshots', () =>
       logEntry: { commandPayload: { undo: { before } } },
     })
 
-    expect(em.findOneOrFail).toHaveBeenCalledWith(expect.anything(), {
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, SalesInvoice, {
       id: before.invoice.id,
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       deletedAt: { $ne: null },
-    })
+    }, {}, { tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(retained.deletedAt).toBeNull()
-    expect(retained.lines).toEqual([{ ...legacyLine, serviceId: null }])
+    expect(retained.lines).toEqual([{ ...legacyLine, kind: 'product', serviceId: null }])
     expect(created).toHaveLength(0)
     expect(em.flush).toHaveBeenCalled()
   })

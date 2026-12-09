@@ -31,7 +31,8 @@ async function readJson(response: APIResponse): Promise<JsonRecord> {
 }
 
 function listItems(body: JsonRecord): JsonRecord[] {
-  return Array.isArray(body.items) ? (body.items as JsonRecord[]) : []
+  expect(body.items).toEqual(expect.any(Array))
+  return body.items as JsonRecord[]
 }
 
 function num(value: unknown): number {
@@ -70,7 +71,16 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
 
       const createResponse = await apiRequest(request, 'POST', '/api/sales/invoices', {
         token,
-        data: { orderId, currencyCode: 'USD', grandTotalNetAmount: 100, grandTotalGrossAmount: 100 },
+        data: {
+          orderId,
+          currencyCode: 'USD',
+          grandTotalNetAmount: 100,
+          grandTotalGrossAmount: 100,
+          lines: [{
+            currencyCode: 'USD', quantity: 1, name: 'Invoice line',
+            unitPriceNet: 100, unitPriceGross: 100, totalNetAmount: 100, totalGrossAmount: 100,
+          }],
+        },
       })
       expect(createResponse.status(), 'POST /api/sales/invoices should be 201').toBe(201)
       invoiceId = (await readJson(createResponse)).invoiceId as string
@@ -80,6 +90,7 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
       ).find((row) => row.id === invoiceId) ?? {}
       expect(created.id).toBe(invoiceId)
+      expect(created.created_at).toEqual(expect.any(String))
       expect(created.currency_code).toBe('USD')
       expect(typeof created.invoice_number).toBe('string')
       expect((created.invoice_number as string).length).toBeGreaterThan(0)
@@ -110,9 +121,9 @@ test.describe('TC-SALES-032 invoice create/read/update/delete + totals', () => {
         { token },
       )
       expect(deleteResponse.status(), 'DELETE /api/sales/invoices should be 200').toBe(200)
-      const afterDelete = listItems(
-        await readJson(await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })),
-      )
+      const deleted = await apiRequest(request, 'GET', `/api/sales/invoices?id=${encodeURIComponent(invoiceId)}`, { token })
+      expect(deleted.status()).toBe(200)
+      const afterDelete = listItems(await readJson(deleted))
       expect(afterDelete.some((row) => row.id === invoiceId)).toBeFalsy()
       const operation = expectOperation(deleteResponse, 'invoice deletion')
       expect(operation.commandId).toBe('sales.invoices.delete')
