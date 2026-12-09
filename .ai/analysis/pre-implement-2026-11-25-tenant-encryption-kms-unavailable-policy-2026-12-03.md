@@ -2,7 +2,7 @@
 
 **Readiness for Phase 1: go.** As audited, the spec was a no-go: three statements would have produced wrong code (two of them a data-exposure or first-write regression). All three are fixed in the spec on this branch, and the four decisions the audit raised were taken by the spec owner on 2026-12-03 (D22–D25, plus D26). No open question is left for Phase 1.
 
-- Spec: `.ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
+- Spec: `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md`
   - audited at `d95c48830c` (the four local commits on top of merged PR #11519);
   - revised at `b1d661ee10` (this audit's fixes) and in the commits after it (decisions D22–D26).
 - Code baseline: `main` @ `67e6432c32` (2026-12-03).
