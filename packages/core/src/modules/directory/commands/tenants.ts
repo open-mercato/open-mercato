@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { requireServiceWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
+import { provisionNewScopeWriteDek, type WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -67,7 +67,7 @@ async function provisionTenantDek(container: AwilixContainer, tenantId: string):
     }
     throw new EncryptionUnavailableError()
   }
-  const dek = await requireServiceWriteDek(service, tenantId, { provisionFirst: true })
+  const dek = await provisionNewScopeWriteDek(service, tenantId)
   if (dek) logger.info('Created tenant DEK', { tenantId })
 }
 type SerializedTenant = ReturnType<typeof serializeTenant>

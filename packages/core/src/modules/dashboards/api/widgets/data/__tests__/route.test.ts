@@ -52,6 +52,8 @@ import {
   WidgetDataValidationError,
 } from '../../../../services/widgetDataService'
 import { MAX_SET_FILTER_VALUES } from '../schema'
+import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { ANALYTICS_WIDGET_SCOPE_FILTER } from '@open-mercato/shared/modules/analytics'
 import { buildOpenApiDocument } from '@open-mercato/shared/lib/openapi'
 import type { Module } from '@open-mercato/shared/modules/registry'
 
@@ -202,6 +204,45 @@ describe('widget data set filter bound (#4852)', () => {
     expect(response.status).toBe(200)
     expect(fetchWidgetData).toHaveBeenCalledTimes(1)
     expect(fetchWidgetData.mock.calls[0][0].filters[0].value).toHaveLength(MAX_SET_FILTER_VALUES)
+  })
+
+  test('applies server authorization filters separately from the public set-filter limit', async () => {
+    const authorizedIds = Array.from({ length: MAX_SET_FILTER_VALUES + 1 }, (_, index) =>
+      `00000000-0000-4000-8000-${index.toString().padStart(12, '0')}`,
+    )
+    const authorizationFilter = { field: 'id', operator: 'in', value: authorizedIds }
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async ({ request }) => ({
+      ok: true,
+      request,
+      metadataByInterceptor: { permittedRows: { [ANALYTICS_WIDGET_SCOPE_FILTER]: authorizationFilter } },
+    }))
+
+    const response = await POST(buildSetFilterRequest(2))
+
+    expect(response.status).toBe(200)
+    expect(fetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({ filters: [expect.anything(), authorizationFilter] }))
+  })
+
+  test('accepts a bound server predicate without exposing raw predicates to clients', async () => {
+    const predicate = { sql: 'organization_id = ?', params: [organizationId] }
+    jest.mocked(runApiInterceptorsBefore).mockImplementationOnce(async ({ request }) => ({
+      ok: true,
+      request,
+      metadataByInterceptor: { permittedRows: { [ANALYTICS_WIDGET_SCOPE_FILTER]: predicate } },
+    }))
+
+    expect((await POST(buildSetFilterRequest(2))).status).toBe(200)
+    expect(fetchWidgetData).toHaveBeenLastCalledWith(expect.objectContaining({
+      authorizationPredicate: { sql: '(organization_id = ?)', params: [organizationId] },
+    }))
+
+    fetchWidgetData.mockClear()
+    expect((await POST(buildRequest({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      authorizationPredicate: { sql: 'TRUE', params: [] },
+    }))).status).toBe(200)
+    expect(fetchWidgetData.mock.calls[0][0]).not.toHaveProperty('authorizationPredicate')
   })
 
   test('publishes the bound in the generated OpenAPI schema so integrators can discover it', () => {

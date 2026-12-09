@@ -162,6 +162,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
     }
     const completed = new Set<string>()
     let settings: z.infer<typeof settingsSchema>
+    let kmsCustody: Manifest['kmsCustody']
     if (options.resume) {
       settings = settingsSchema.parse(JSON.parse((await decryptBytes(await readBoundedFile(join(partial, 'prepare.age'), maximumIndexBytes + 65536), [runIdentity], maximumIndexBytes)).toString()))
       if (settings.backupId !== backupId || settings.index.backupId !== backupId) throw new BackupError('BACKUP_RESUME_BINDING_MISMATCH', 3)
@@ -183,8 +184,9 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
       for (const chunk of settings.index.chunks) await checkRetainedChunk(chunk, 'BACKUP_RETAINED_CHUNK_INTEGRITY_FAILED')
     } else {
       snapshot = await options.source.open()
+      kmsCustody = await snapshot.kmsCustody?.() ?? undefined
       if (options.labels) snapshot.entities = snapshot.entities.map((entity) => ({ ...entity, label: options.labels?.[`${entity.schema}.${entity.table}`] ?? entity.label }))
-      settings = { backupId, startedAt: new Date().toISOString(), recipients: options.recipients, encryption: !options.noEncryption, chunkSizeBytes, index: {
+      settings = { backupId, startedAt: new Date().toISOString(), recipients: options.recipients, encryption: !options.noEncryption, chunkSizeBytes, kmsCustodyDigest: kmsCustody?.inventoryDigest, index: {
         schemaVersion: 1, backupId, identity: snapshot.identity, migrationFingerprint: snapshot.migrationFingerprint, entities: snapshot.entities, chunks: [], catalogDigest: snapshot.catalogDigest,
         evidence: snapshot.evidence, epochs: 1, consistency: options.quiesced ? 'quiesced' : 'single-snapshot', sequences: [], foreignKeys: snapshot.foreignKeys,
       } }
@@ -197,9 +199,13 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
     }
     if (!snapshot) {
       snapshot = await options.source.open()
+      kmsCustody = await snapshot.kmsCustody?.() ?? undefined
       if (options.labels) snapshot.entities = snapshot.entities.map((entity) => ({ ...entity, label: options.labels?.[`${entity.schema}.${entity.table}`] ?? entity.label }))
       if (settings.index.identity.clusterIncarnation !== snapshot.identity.clusterIncarnation || settings.index.identity.databaseOid !== snapshot.identity.databaseOid) throw new BackupError('BACKUP_RESUME_DATABASE_MISMATCH', 3)
       const consistency = classifyBoundary(settings.index, snapshot, settings.index.consistency)
+      if (settings.kmsCustodyDigest !== kmsCustody?.inventoryDigest || (kmsCustody && consistency === 'multi-snapshot')) {
+        throw new BackupError('BACKUP_KMS_CUSTODY_SNAPSHOT_REQUIRED', 3)
+      }
       if (options.quiesced && consistency !== 'quiesced') throw new BackupError('BACKUP_QUIESCENCE_NOT_PROVEN', 3)
       const oldChunks = settings.index.chunks
       const reset = snapshot.catalogDigest !== settings.index.catalogDigest
@@ -213,6 +219,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
       }
     }
     const index = settings.index
+    if (kmsCustody && !settings.encryption) throw new BackupError('BACKUP_UNENCRYPTED_REFUSED', 3)
     let indexBudget = Buffer.byteLength(JSON.stringify(index))
     let cipherBytes = index.chunks.reduce((sum, chunk) => sum + Number(chunk.cipherBytes), 0)
     let allocatedOutputBytes = cipherBytes
@@ -343,7 +350,7 @@ export async function createBackup(options: CreateBackupOptions): Promise<Backup
     if (options.maxOutputBytes !== undefined && allocatedOutputBytes + encodedIndex.byteLength > options.maxOutputBytes) throw new BackupError('BACKUP_OUTPUT_LIMIT',5,true)
     const indexRecord = await atomicStream(join(partial, indexPath), bytes(encodedIndex))
     const sourceIdentityDigest = hash(JSON.stringify(validatedIndex.identity))
-    const manifest: Manifest = manifestSchema.parse({ schemaVersion: 1, state: 'complete', backupId, startedAt: settings.startedAt, completedAt: new Date().toISOString(), kind: 'postgresql-logical-chunked', scope: 'whole-database', encryption: { mode: settings.encryption ? 'age-v1' : 'none', recipientSetFingerprint: settings.encryption ? recipientFingerprint(settings.recipients) : undefined }, compression: 'gzip', consistency: { mode: index.consistency, epochs: index.epochs }, sourceIdentityDigest, serverMajor: index.identity.serverMajor, encoding: index.identity.encoding, collation: index.identity.collation, index: { path: indexPath, sizeBytes: String(indexRecord.bytes), sha256: indexRecord.sha256 }, chunkCount: index.chunks.length, totalCipherBytes: String(cipherBytes), exclusions: ['external-files', 'object-stores', 'vault', 'redis', 'cluster-globals', 'wal'] })
+    const manifest: Manifest = manifestSchema.parse({ schemaVersion: 1, state: 'complete', backupId, startedAt: settings.startedAt, completedAt: new Date().toISOString(), kind: 'postgresql-logical-chunked', scope: 'whole-database', encryption: { mode: settings.encryption ? 'age-v1' : 'none', recipientSetFingerprint: settings.encryption ? recipientFingerprint(settings.recipients) : undefined }, compression: 'gzip', consistency: { mode: index.consistency, epochs: index.epochs }, sourceIdentityDigest, serverMajor: index.identity.serverMajor, encoding: index.identity.encoding, collation: index.identity.collation, index: { path: indexPath, sizeBytes: String(indexRecord.bytes), sha256: indexRecord.sha256 }, chunkCount: index.chunks.length, totalCipherBytes: String(cipherBytes), exclusions: ['external-files', 'object-stores', 'vault', 'redis', 'cluster-globals', 'wal'], ...(kmsCustody ? { kmsCustody } : {}) })
     const manifestBytes = Buffer.from(JSON.stringify(manifest))
     if (options.maxOutputBytes !== undefined && allocatedOutputBytes + indexRecord.bytes + manifestBytes.byteLength > options.maxOutputBytes) throw new BackupError('BACKUP_OUTPUT_LIMIT',5,true)
     await removeIfExists(join(partial, 'seal.age'))

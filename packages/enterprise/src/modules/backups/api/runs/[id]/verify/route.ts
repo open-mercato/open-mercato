@@ -12,6 +12,7 @@ import {
   runBackupsMutationGuards,
 } from '../../../../lib/authorization'
 import { resolveBackupConfig } from '../../../../lib/config'
+import { backupTargetFingerprint } from '../../../../lib/storageTarget'
 import { withBackupRunUpdateLock } from '../../../../lib/archiveLock'
 import { enqueueBackupVerify } from '../../../../lib/runService'
 import { hasLiveBackupVerification, reserveBackupVerification } from '../../../../lib/verifyAttempt'
@@ -48,12 +49,17 @@ export async function POST(
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
 
+  const activeFingerprint = backupTargetFingerprint(config.target)
+
   const claim = await withBackupRunUpdateLock(ctx.em, parsedId.data.id, async (tx, run) => {
     if (!run) {
       return { kind: 'not_found' as const }
     }
     if (run.status !== 'completed' || run.deletionClaim || !run.manifestSha256 || !run.storagePrefix) {
       return { kind: 'cannot_verify' as const }
+    }
+    if (run.storageTargetFingerprint && run.storageTargetFingerprint !== activeFingerprint) {
+      return { kind: 'target_unavailable' as const }
     }
     const now = new Date()
     if (hasLiveBackupVerification(run, config.heartbeatStaleMs, now)) {
@@ -70,6 +76,9 @@ export async function POST(
   }
   if (claim.kind === 'cannot_verify') {
     return backupsApiError('cannot_verify', 409)
+  }
+  if (claim.kind === 'target_unavailable') {
+    return backupsApiError('target_unavailable', 409)
   }
   if (claim.kind === 'already_running') {
     return backupsApiError('verify_already_running', 409)

@@ -15,7 +15,8 @@ import type { ByteStream } from './engine/types'
 import { verifyBackup } from './engine/verify'
 import type { BackupVerifyJobPayload } from './runService'
 import { reserveBackupVerification } from './verifyAttempt'
-import { createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
+import { createBackupArtifactStorage, isRemoteBackupStorage, type BackupArtifactStorage } from './storage'
+import { backupTargetFingerprint } from './storageTarget'
 
 const logger = createLogger('backups').child({ component: 'verifyService' })
 
@@ -35,8 +36,12 @@ export async function executeBackupVerify(
 ): Promise<{ status: 'passed' | 'failed' | 'skipped'; runId: string; errorCode?: string }> {
   const em = container.resolve<EntityManager>('em')
   const config = await resolveBackupConfig(overrides.env ?? process.env)
+  const activeFingerprint = config.target ? backupTargetFingerprint(config.target) : null
   const claim = await withBackupRunUpdateLock(em, payload.runId, async (tx, run) => {
     if (!run || run.status !== 'completed' || run.deletionClaim || !run.manifestSha256 || !run.storagePrefix) return null
+    if (!overrides.storage && activeFingerprint && run.storageTargetFingerprint && run.storageTargetFingerprint !== activeFingerprint) {
+      return null
+    }
 
     const now = new Date()
     let attemptId = run.verifyAttemptId
@@ -101,7 +106,7 @@ export async function executeBackupVerify(
     }
 
     let artifactPath: string
-    if (storage.kind === 's3') {
+    if (isRemoteBackupStorage(storage)) {
       if (!workspaceRoot) {
         throw new BackupError('BACKUP_WORKSPACE_UNCONFIGURED', 3)
       }

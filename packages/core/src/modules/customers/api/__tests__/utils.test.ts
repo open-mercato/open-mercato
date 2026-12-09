@@ -14,11 +14,16 @@ import {
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
 
 const postgresCompiler = new Kysely<any>({
   dialect: {
@@ -56,6 +61,7 @@ type FakeDbOptions = {
 }
 
 function createFakeDb(options: FakeDbOptions) {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const {
     customFieldDefs = [],
     unionRows = [],
@@ -333,14 +339,26 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
       },
     }
     const db = attachSqlExecutor(rawDb, (compiled) => {
+      const KNOWN_FIELD_NAMES = new Set([
+        'display_name',
+        'primary_email',
+        'primary_phone',
+        'first_name',
+        'last_name',
+        'preferred_name',
+        'legal_name',
+        'brand_name',
+        'search_text',
+      ])
       const orgArrayParam = compiled.parameters.find(
         (param): param is string[] =>
           Array.isArray(param) &&
           param.length > 0 &&
           param.every((item) => typeof item === 'string' && !item.includes(':') && !/^[a-f0-9]{16,}$/i.test(item)) &&
-          !param.includes('search_text'),
+          !param.some((item) => KNOWN_FIELD_NAMES.has(item)),
       )
-      const hasOrgPredicate = compiled.sql.includes('st.organization_id')
+      const hasOrgPredicate =
+        compiled.sql.includes('"st"."organization_id"') || compiled.sql.includes('st.organization_id')
       const scopedOrgs = hasOrgPredicate ? (orgArrayParam ?? null) : null
       lookups.push(scopedOrgs ?? undefined)
       if (compiled.sql.includes('join "customer_people"')) {
@@ -639,7 +657,7 @@ describe('customers api utils - search organization scope (#9007)', () => {
     expect(new Set(result as string[])).toEqual(new Set(['record-in-child', 'person-in-child']))
     expect(executedUnionQueries).toHaveLength(1)
     const compiled = executedUnionQueries[0]
-    expect(compiled.sql).toContain('st.organization_id = any(')
+    expect(compiled.sql).toContain('"st"."organization_id" = any(')
     expect(compiled.sql).toContain('"m"."organization_id" = any(')
     const orgParams = compiled.parameters.filter(
       (param) => Array.isArray(param) && param.length === 2 && param[0] === 'org-parent' && param[1] === 'org-child',

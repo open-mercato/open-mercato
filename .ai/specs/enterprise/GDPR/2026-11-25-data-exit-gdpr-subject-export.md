@@ -143,9 +143,11 @@ Under `/api/data-exit/subjects`, `requireFeatures: ['data_exit.subject_export']`
 | Method & path | Request → Response |
 |---|---|
 | `GET /api/data-exit/subjects/identifier-kinds` | → `[{ kind, label, subjectKind?, modules: string[] }]` (only kinds some enabled class declares) |
-| `POST /api/data-exit/subjects/resolve` | `{ organizationId?, identifiers: [{ kind, value }] (1–10) }` → `{ subjects: [{ kind, id, maskedLabel, matchedBy: [{ kind, moduleId }] }], unmatchedKinds: string[] }` |
+| `POST /api/data-exit/subjects/resolve` | `{ organizationId?, identifiers: [{ kind, value }] (1–10) }` → `{ subjects: [{ kind, id, maskedLabel, matchedBy: [{ kind, moduleId }] }], unmatchedKinds: string[], scanIncomplete: boolean, lookupFailures?: [{ classId, moduleId }] }` |
 | `POST /api/data-exit/subjects/estimate` | `{ organizationId?, subjects: [{kind,id}] (1–20), identifiers? }` → `{ classes: [{ classId, moduleId, sections: [{key, records}], files, bytes?, method: 'count' \| 'full_read', status }], totals, notCovered }` |
-| `POST /api/data-exit/runs` (`kind: 'subject'`) | `{ organizationId?, subjects, identifiers?, partSizeBytes? }` → `202 { runId }`. Gate: `data_exit.subject_export` only. Subject runs are always plain; they are **exempt from `data_exit.export_plain`** because they contain one person's data for an Art. 15 answer, not a tenant dump. Granting `subject_export` is therefore a plaintext-PII grant, and the ACL docs say so. |
+| `POST /api/data-exit/runs` (`kind: 'subject'`) | `{ organizationId?, subjects, identifiers?, includeFiles?, partSizeBytes? }` → `202 { runId }`. Gate: `data_exit.subject_export` only. Subject runs are always plain; they are **exempt from `data_exit.export_plain`** because they contain one person's data for an Art. 15 answer, not a tenant dump. Granting `subject_export` is therefore a plaintext-PII grant, and the ACL docs say so. |
+
+The subject-run mutation guard receives authorized scope and lookup metadata. Guards can adjust attachment inclusion and part size. The server validates those settings and preserves the authorized scope and selected identities.
 
 Download, progress, cancel, expiry: as in [Data Exit Kit](../2026-11-25-data-exit-kit.md#api-contracts).
 
@@ -155,8 +157,8 @@ Page **Settings → Data & compliance → GDPR subject export** (`/backend/confi
 
 1. Identifier kind select (from `identifier-kinds`), value input (validated per kind; email format, E.164 phone), organization select.
 2. **Dry run** → matched-people table with checkboxes (masked labels, "matched by" per module; an unexpected match such as a staff user with the same email is unchecked by default) and per-module table (sections, records, files, method), totals and `notCovered` modules.
-3. **Export N people** → queued run; progress and download on the Data exit list/detail.
-4. Empty state "No enabled module holds data for this identifier" (the request is still logged so the controller can answer).
+3. **Export N people** → guarded submission with retry support; progress and download on the Data exit list/detail.
+4. A complete lookup with no matches shows the empty state. A partial lookup prompts the operator to retry and shows any confirmed matches. Both outcomes are audited.
 
 | Screen | Image |
 |---|---|
@@ -170,7 +172,9 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 |---|---|
 | Identifier matches several people | All listed, admin selects; nothing exported implicitly (`related` subjects stay separate requests). |
 | Identifier kind declared by no enabled module | Kind not offered; API 422 `unknown_identifier_kind`. |
-| A class's `exportSubject` throws | Class `failed`, run `incomplete`; `subject.json` names it; others continue. |
+| A declared handler is unavailable or a class's `exportSubject` throws | Class `failed`, run `incomplete`; `subject.json` names it; others continue. |
+| A class's `findSubjects` throws | Resolve returns `scanIncomplete: true`, the affected class in `lookupFailures`, and any matches found. |
+| A worker resumes after sealing completed class data | The encrypted run state restores the attachment and related-subject manifest entries already collected. |
 | `countSubject` missing and class exceeds 10 000 records | Estimate shows "≥ 10 000"; export streams `.jsonl` for that section. |
 | Decrypting scan for `national_id` on a large tenant | Bounded to fields flagged `privacyIdentifierKind`, keyset batches, 30 s budget in resolve; beyond budget returns partial with `scanIncomplete: true` and suggests the CLI. |
 | Open case (pending payment) | Export is read-only; open cases are exported normally. |
@@ -231,6 +235,9 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#subj
 - Open: Q1, Q2 need maintainer confirmation (#8593 program split).
 
 ## Changelog
+
+### 2026-12-08
+- Documented guarded export, partial lookups, and manifest recovery after worker restart.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

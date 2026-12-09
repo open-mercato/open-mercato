@@ -358,10 +358,10 @@ function mergeSectionGroupsWithInjected(
     const mergedItems = mergeMenuItems(
       section.items.map((item) => ({ id: item.id, item })),
       sectionItems,
-    ).flatMap((item) => {
+    ).flatMap((item, index) => {
       if (item.source === 'built-in') {
         const original = section.items.find((entry) => entry.id === item.id)
-        return original ? [original] : []
+        return original ? [{ ...original, order: index }] : []
       }
       if (!item.href) return []
       const label = resolveInjectedMenuLabel(item, t)
@@ -370,6 +370,7 @@ function mergeSectionGroupsWithInjected(
         label,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     return {
@@ -385,7 +386,7 @@ function mergeSectionGroupsWithInjected(
     const label = first.groupLabelKey
       ? t(first.groupLabelKey, first.groupLabel ?? sectionId)
       : (first.groupLabel ?? sectionId)
-    const items = sectionItems.flatMap((item) => {
+    const items = sectionItems.flatMap((item, index) => {
       if (!item.href) return []
       const itemLabel = resolveInjectedMenuLabel(item, t)
       return [{
@@ -393,10 +394,11 @@ function mergeSectionGroupsWithInjected(
         label: itemLabel,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     if (items.length === 0) continue
-    nextSections.push({ id: sectionId, label, items })
+    nextSections.push({ id: sectionId, label, order: 999, items })
   }
 
   return nextSections
@@ -785,8 +787,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
   const isOnSettingsPath = React.useMemo(() => {
     if (!pathname) return false
     if (pathname === '/backend/settings') return true
-    return resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))
-  }, [pathname, resolvedSettingsPathPrefixes])
+    if (resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))) return true
+    return settingsSidebarInjectedMenuItems.some(
+      (item) => typeof item.href === 'string' && item.href.length > 0 && (pathname === item.href || pathname.startsWith(`${item.href}/`)),
+    )
+  }, [pathname, resolvedSettingsPathPrefixes, settingsSidebarInjectedMenuItems])
 
   const isOnProfilePath = React.useMemo(() => {
     if (!pathname) return false
@@ -976,10 +981,19 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
             const renderSectionItem = (item: (typeof section.items)[number], depth = 0): React.ReactNode => {
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               const childItems = sortSectionItems(filterChildren(item.children))
-              const isOnItemBranch = !!pathname && (
-                pathname === item.href ||
-                pathname.startsWith(`${item.href}/`)
-              )
+              const hasMoreSpecificSibling =
+                depth === 0 &&
+                !!pathname &&
+                sortedItems.some(
+                  (sibling) =>
+                    sibling.id !== item.id &&
+                    sibling.href.length > item.href.length &&
+                    (pathname === sibling.href || pathname.startsWith(`${sibling.href}/`)),
+                )
+              const isOnItemBranch =
+                !!pathname &&
+                !hasMoreSpecificSibling &&
+                (pathname === item.href || pathname.startsWith(`${item.href}/`))
               const hasActiveChild = !!(pathname && childItems.some((child) => (
                 pathname === child.href ||
                 pathname.startsWith(`${child.href}/`)
@@ -1098,18 +1112,20 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
       )
     }
 
-    if (!forceMainOnly && sidebarMode === 'settings' && resolvedSettingsSections && resolvedSettingsSections.length > 0) {
+    if (!forceMainOnly && sidebarMode === 'settings') {
       const mergedSettingsSections = mergeSectionGroupsWithInjected(
-        resolvedSettingsSections,
+        resolvedSettingsSections ?? [],
         settingsSidebarInjectedMenuItems,
         t,
       )
-      return renderSectionSidebar(
-        mergedSettingsSections,
-        settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
-        compact,
-        hideHeader
-      )
+      if (mergedSettingsSections.length > 0) {
+        return renderSectionSidebar(
+          mergedSettingsSections,
+          settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
+          compact,
+          hideHeader
+        )
+      }
     }
 
     if (!forceMainOnly && sidebarMode === 'profile' && resolvedProfileSections && resolvedProfileSections.length > 0) {

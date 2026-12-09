@@ -10,6 +10,7 @@ import {
   runBackupsMutationGuards,
 } from '../../../lib/authorization'
 import { resolveBackupConfig } from '../../../lib/config'
+import { backupTargetFingerprint, getBackupTargetProviderId } from '../../../lib/storageTarget'
 import { claimBackupDeletion, executeBackupDeletion, reportBackupDeletionError } from '../../../lib/deletionService'
 import {
   enqueueBackupRun,
@@ -62,6 +63,8 @@ export async function GET(
     run: serializeBackupRun(run, {
       canResume: workspace.available,
       isNewestCompleted: newestCompleted?.id === run.id,
+      activeTargetFingerprint: config.target ? backupTargetFingerprint(config.target) : null,
+      activeProviderId: getBackupTargetProviderId(config.target),
     }),
   })
 }

@@ -24,7 +24,7 @@ import {
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { consumeAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
+import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
@@ -282,8 +282,36 @@ function expandPipelineStageAliases(values: string[]): string[] {
   })))
 }
 
+const dealListFields = [
+  'id',
+  'title',
+  'description',
+  'status',
+  'pipeline_stage',
+  'pipeline_id',
+  'pipeline_stage_id',
+  'value_amount',
+  'value_currency',
+  'probability',
+  'expected_close_at',
+  'owner_user_id',
+  'created_by_user_id',
+  'source',
+  'closure_outcome',
+  'loss_reason_id',
+  'loss_notes',
+  'organization_id',
+  'tenant_id',
+  'created_at',
+  'updated_at',
+]
+const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
+  dealListFields, undefined,
+  { allowCustomFields: true },
+)
+
 export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
-  const advancedFilterTree = consumeAdvancedFilterState(query)
+  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
   if (advancedFilterTree) {
     const walk = (node: FilterGroup | FilterRule): void => {
       if (node.type === 'rule' && (node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {
@@ -522,29 +550,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   list: {
     schema: dealListQuerySchema,
     entityId: E.customers.customer_deal,
-    fields: [
-      'id',
-      'title',
-      'description',
-      'status',
-      'pipeline_stage',
-      'pipeline_id',
-      'pipeline_stage_id',
-      'value_amount',
-      'value_currency',
-      'probability',
-      'expected_close_at',
-      'owner_user_id',
-      'created_by_user_id',
-      'source',
-      'closure_outcome',
-      'loss_reason_id',
-      'loss_notes',
-      'organization_id',
-      'tenant_id',
-      'created_at',
-      'updated_at',
-    ],
+    fields: dealListFields,
     decorateCustomFields: {
       entityIds: E.customers.customer_deal,
     },

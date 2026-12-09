@@ -62,8 +62,10 @@ Tests delete keys per namespace (all keys of a namespace live on one hash slot).
 |---|---|
 | `unavailable` — "not activated" | Enterprise flag missing in that process |
 | `unavailable` — "could not obtain a credential from Google Application Default Credentials" | No ADC on the host |
-| `WRONGPASS`/`NOAUTH` in redacted warnings | Missing connect permission on the instance |
+| `unavailable` — "failed to initialize", with `ClusterAllFailedError` in the connection warning | Missing connect permission on the instance (check first); otherwise network path to the discovery endpoint, server CA or TLS name. The warning is the same for all of them |
 | `timeout` / `CLUSTERDOWN` | Network path to a shard, TLS name mismatch, or resharding in progress |
+
+Redacted warnings carry only the error name, never the server reply (`WRONGPASS`/`NOAUTH`). To confirm an authentication rejection, run the live profile (section 3) and read the evidence reason code.
 
 ## 8. Known risks
 

@@ -14,6 +14,7 @@ import {
   compileIndexDocFilterExists,
 } from '../lib/index-doc-filter'
 import { TokenSearchStrategy } from '../strategies/token.strategy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { VectorSearchStrategy } from '../strategies/vector.strategy'
 import { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { SearchService } from '../service'
@@ -112,6 +113,14 @@ describe('index-doc filter compilation', () => {
 })
 
 describe('TokenSearchStrategy with an index-doc filter', () => {
+  beforeEach(() => {
+    setSearchTokenStorageModeForTests('legacy_v1')
+  })
+
+  afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
+  })
+
   it('ranks and filters in one query: the exists clause precedes grouping, ordering and the limit', async () => {
     const captured: CompiledQuery[] = []
     const strategy = new TokenSearchStrategy(createCompileDb(captured) as never)

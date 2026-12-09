@@ -61,6 +61,7 @@ import {
   withReportReferenceRetry,
 } from '../lib/timesheets-reports/reportReference'
 import { loadClosedReportFreezes, loadReportData } from '../lib/timesheets-reports/loadReportData'
+import { assertReportProjectAccess } from '../lib/timesheets-reports/reportProjectAccess'
 import { reportSheetLabels } from '../lib/timesheets-reports/reportLabels'
 import {
   computeReportTotals,
@@ -75,6 +76,7 @@ import {
   commandInputScope,
   ensureOrganizationScope,
   ensureTenantScope,
+  explicitStaffCommandScope,
   extractUndoPayload,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
@@ -198,6 +200,16 @@ export async function loadReportProjectIds(
 ): Promise<string[]> {
   const rows = await em.find(StaffTimeReportProject, { reportId, ...snapshotScopeWhere(scope) })
   return rows.map((row) => row.timeProjectId)
+}
+
+async function assertReportCommandProjectAccess(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string },
+  projectIds: readonly string[],
+  translate: Translate,
+): Promise<void> {
+  if (ctx.systemActor === true) return
+  await assertReportProjectAccess(ctx.container, actorUserId(ctx), scope, projectIds, translate)
 }
 
 function toSnapshot(report: StaffTimeReport, timeProjectIds: string[]): ReportSnapshot {
@@ -419,9 +431,17 @@ async function replaceReportProjects(
   report: StaffTimeReport,
   projects: readonly StaffTimeProject[],
 ): Promise<void> {
-  const existing = await em.find(StaffTimeReportProject, { reportId: report.id })
-  for (const row of existing) em.remove(row)
+  const existing = await em.find(StaffTimeReportProject, {
+    reportId: report.id,
+    tenantId: report.tenantId,
+    organizationId: report.organizationId,
+  })
+  const projectIdsToAdd = new Set(projects.map((project) => project.id))
+  for (const row of existing) {
+    if (!projectIdsToAdd.delete(row.timeProjectId)) em.remove(row)
+  }
   for (const project of projects) {
+    if (!projectIdsToAdd.delete(project.id)) continue
     em.persist(
       em.create(StaffTimeReportProject, {
         tenantId: report.tenantId,
@@ -486,6 +506,8 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
           em,
           [
             async () => {
+              const reportScope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+              await assertReportCommandProjectAccess(ctx, reportScope, parsed.timeProjectIds, translate)
               const resolved = await resolveReportProjects(
                 em,
                 parsed.timeProjectIds,
@@ -586,6 +608,10 @@ const createReportCommand: CommandHandler<StaffTimeReportCreateInput, { reportId
       scopedStaffSnapshotWhere(after.id, staffSnapshotScopeFromSnapshot(after)),
     )
     if (!report) return
+    const { translate } = await resolveTranslations()
+    const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
+    const existingIds = await loadReportProjectIds(em, report.id, reportScope)
+    await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
     // A report that has since been closed froze entries; undoing its creation
     // would strand those locks, so the undo declines rather than half-unwinding.
     if (report.status === 'closed') return
@@ -620,27 +646,41 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const report = await em.findOne(
+    const reportForScope = await em.findOne(
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
     )
-    if (!report) throw reportNotFoundError(translate)
+    if (!reportForScope) throw reportNotFoundError(translate)
+    let report = reportForScope
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    if (report.status === 'closed') throw reportClosedError(translate, report.reference)
-
-    const targetCustomerId = parsed.customerId ?? report.customerId
+    const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     let resolved: ResolvedReportProjects | null = null
 
     await withAtomicFlush(
       em,
       [
         async () => {
+          const lockedReport = await em.findOne(
+            StaffTimeReport,
+            { id: report.id, ...reportScope, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+          )
+          if (!lockedReport) throw reportNotFoundError(translate)
+          report = lockedReport
+          const existingIds = await loadReportProjectIds(em, report.id, reportScope)
+          await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
+          if (report.status === 'closed') throw reportClosedError(translate, report.reference)
+
           const needsProjectCheck =
             parsed.timeProjectIds !== undefined || (parsed.customerId !== undefined && parsed.customerId !== report.customerId)
           if (!needsProjectCheck) return
-          const ids = parsed.timeProjectIds ?? (await loadReportProjectIds(em, report.id, scope))
-          resolved = await resolveReportProjects(em, ids, targetCustomerId, scope, translate)
+          const ids = parsed.timeProjectIds ?? existingIds
+          if (parsed.timeProjectIds) await assertReportCommandProjectAccess(ctx, reportScope, ids, translate)
+          resolved = await resolveReportProjects(
+            em, ids, parsed.customerId ?? report.customerId,
+            explicitStaffCommandScope(report.tenantId, report.organizationId), translate,
+          )
         },
         () => {
           const now = new Date()
@@ -713,7 +753,12 @@ const updateReportCommand: CommandHandler<StaffTimeReportUpdateInput, { reportId
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
     )
     if (!report) return
+    const { translate } = await resolveTranslations()
+    const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
+    const existingIds = await loadReportProjectIds(em, report.id, reportScope)
+    await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
     if (report.status === 'closed') return
+    await assertReportCommandProjectAccess(ctx, reportScope, before.timeProjectIds, translate)
 
     const projects = await em.find(StaffTimeProject, {
       id: { $in: before.timeProjectIds },
@@ -777,21 +822,31 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const report = await em.findOne(
+    const reportForScope = await em.findOne(
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id, deletedAt: null }, scope),
     )
-    if (!report) throw reportNotFoundError(translate)
+    if (!reportForScope) throw reportNotFoundError(translate)
+    let report = reportForScope
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    // Deleting a closed report would strand every entry it froze: their
-    // `locked_report_id` would point at a row nothing can unlock.
-    if (report.status === 'closed') throw reportClosedError(translate, report.reference)
+    const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
+    await withAtomicFlush(em, [async () => {
+      const lockedReport = await em.findOne(
+        StaffTimeReport,
+        { id, ...reportScope, deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!lockedReport) throw reportNotFoundError(translate)
+      report = lockedReport
+      const projectIds = await loadReportProjectIds(em, report.id, reportScope)
+      await assertReportCommandProjectAccess(ctx, reportScope, projectIds, translate)
+      if (report.status === 'closed') throw reportClosedError(translate, report.reference)
 
-    const now = new Date()
-    report.deletedAt = now
-    report.updatedAt = now
-    await em.flush()
+      const now = new Date()
+      report.deletedAt = now
+      report.updatedAt = now
+    }], { transaction: true, label: staffTimeReportCommandIds.delete })
 
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine'),
@@ -828,6 +883,10 @@ const deleteReportCommand: CommandHandler<{ id?: string }, { reportId: string }>
       scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
     )
     if (!report) return
+    const { translate } = await resolveTranslations()
+    const reportScope = { tenantId: report.tenantId, organizationId: report.organizationId }
+    const existingIds = await loadReportProjectIds(em, report.id, reportScope)
+    await assertReportCommandProjectAccess(ctx, reportScope, existingIds, translate)
     report.deletedAt = null
     report.updatedAt = new Date()
     await em.flush()
@@ -917,15 +976,14 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
 
-    const report = await em.findOne(
+    const reportForScope = await em.findOne(
       StaffTimeReport,
       applyScopeToWhere<StaffTimeReport>({ id: parsed.id, deletedAt: null }, scope),
     )
-    if (!report) throw reportNotFoundError(translate)
+    if (!reportForScope) throw reportNotFoundError(translate)
+    let report = reportForScope
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    if (report.status === 'closed') throw reportClosedError(translate, report.reference)
-
     const dataScope = { tenantId: report.tenantId, organizationId: report.organizationId }
     const rounding = await readRoundingSnapshot(ctx, report.tenantId)
     const actorId = actorUserId(ctx)
@@ -952,7 +1010,16 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
       em,
       [
         async () => {
+          const lockedReport = await em.findOne(
+            StaffTimeReport,
+            { id: report.id, ...dataScope, deletedAt: null },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+          )
+          if (!lockedReport) throw reportNotFoundError(translate)
+          report = lockedReport
           const timeProjectIds = await loadReportProjectIds(em, report.id, dataScope)
+          await assertReportCommandProjectAccess(ctx, dataScope, timeProjectIds, translate)
+          if (report.status === 'closed') throw reportClosedError(translate, report.reference)
           const data = await loadReportData({
             em,
             scope: dataScope,
@@ -960,6 +1027,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
             periodFrom: report.periodFrom,
             periodTo: report.periodTo,
             currentReportId: report.id,
+            lockEntries: true,
           })
           const options = {
             grouping: report.grouping,
@@ -1218,8 +1286,6 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
     if (!report) throw reportNotFoundError(translate)
     ensureTenantScope(ctx, report.tenantId)
     ensureOrganizationScope(ctx, report.organizationId)
-    if (report.status !== 'closed') throw reportNotClosedError(translate)
-
     const actorId = actorUserId(ctx)
     let unlockedEntryCount = 0
     let transferredLockCount = 0
@@ -1236,21 +1302,22 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
       em,
       [
         async () => {
-          // The status was checked before the transaction opened; a concurrent
-          // unlock of this same report may have won since.
-          const stillClosed = await em.find(
+          const matchingReports = await em.find(
             StaffTimeReport,
             {
               id: report.id,
               tenantId: report.tenantId,
               organizationId: report.organizationId,
-              status: 'closed',
               deletedAt: null,
             },
-            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
           )
-          const [lockedReport] = stillClosed
-          if (!lockedReport) throw reportNotClosedError(translate)
+          const [lockedReport] = matchingReports
+          if (!lockedReport) throw reportNotFoundError(translate)
+          const reportScope = { tenantId: lockedReport.tenantId, organizationId: lockedReport.organizationId }
+          const projectIds = await loadReportProjectIds(em, report.id, reportScope)
+          await assertReportCommandProjectAccess(ctx, reportScope, projectIds, translate)
+          if (lockedReport.status !== 'closed') throw reportNotClosedError(translate)
           // Read under the row lock, copied before the report goes back to draft.
           frozenTotals = {
             totalAmount: lockedReport.totalAmount ?? null,

@@ -135,6 +135,72 @@ To make Vault (or another installed driver) authoritative with no fallback:
 
 With an explicit driver a key-store outage fails protected writes instead of using the derived fallback key. Changing key custody (switching to a different driver for an existing database) is a separate maintenance operation: keep a recoverable backup and the old keys, pause writers, and follow the target driver's adoption procedure.
 
+### Opt-in OpenBao driver (`open-mercato/openbao`)
+
+`@open-mercato/kms-driver-openbao` is an OSS driver backed by OpenBao Transit (`aes256-gcm96`, non-exportable) and KV v2 (`cas: 0` create-only wrapped DEK slots). Only Transit ciphertext (`vault:vN:...`) is stored in OpenBao KV v2, authenticated with a versioned scope context (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`).
+
+For the full step-by-step setup (OpenBao Transit + KV v2 provisioning, least-privilege ACL policy, Docker Compose replacement for Vault, token-file rotation, KEK rotation, Vault-to-OpenBao migration, and live QA scripts), see [Running OpenBao instead of Vault](./encryption-openbao.mdx).
+
+1. Install the package and add its registration to `src/providers/kms.ts`:
+
+```ts
+import openBaoPackageMetadata from '@open-mercato/kms-driver-openbao/package.json'
+import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
+
+export const kmsDrivers = [
+  // keep default Vault registration, then append:
+  defineKmsDriverRegistration({
+    packageMetadata: openBaoPackageMetadata,
+    load: () => import('@open-mercato/kms-driver-openbao').then(({ kmsDriver }) => kmsDriver),
+    settings: () => ({
+      openBaoAddr: process.env.OPENBAO_ADDR,
+      openBaoToken: process.env.OPENBAO_TOKEN,
+      openBaoTokenFile: process.env.OPENBAO_TOKEN_FILE,
+      openBaoNamespace: process.env.OPENBAO_NAMESPACE,
+      deploymentNamespace: process.env.OPENBAO_DEPLOYMENT_NAMESPACE,
+      transitMount: process.env.OPENBAO_TRANSIT_MOUNT,
+      transitKeyName: process.env.OPENBAO_TRANSIT_KEY_NAME,
+      kvMount: process.env.OPENBAO_KV_MOUNT,
+      kvPrefix: process.env.OPENBAO_KV_PREFIX,
+    }),
+  }),
+]
+```
+
+2. Run `yarn generate`, rebuild, and configure the same settings on web, workers, scheduler, and CLI:
+   - `TENANT_DATA_ENCRYPTION=true`
+   - `OM_KMS_DRIVER=open-mercato/openbao`
+   - `OPENBAO_ADDR=https://openbao.internal:8200` (HTTPS is required for non-loopback hosts)
+   - `OPENBAO_TOKEN_FILE=/var/run/secrets/openbao/token` (or `OPENBAO_TOKEN` injected from a secret manager)
+   - `OPENBAO_DEPLOYMENT_NAMESPACE`, `OPENBAO_TRANSIT_KEY_NAME`, and optional `OPENBAO_TRANSIT_MOUNT` / `OPENBAO_KV_MOUNT` / `OPENBAO_KV_PREFIX`
+3. Grant the runtime token least-privilege capabilities (`update` on `transit/encrypt/<key>` and `transit/decrypt/<key>`, `create` + `read` on `secret/data/<prefix>/<namespace>/*`; no key creation, export, or deletion). Back up both Transit key history and KV v2 storage together.
+4. To verify locally with Docker Testcontainers:
+
+```bash
+yarn workspace @open-mercato/kms-driver-openbao test:qa
+```
+
+### Enterprise cloud KMS drivers (AWS KMS, Google Cloud KMS, Azure Key Vault)
+
+Open Mercato Enterprise (`OM_ENABLE_ENTERPRISE_MODULES=true`) includes the `encryption_keys` PostgreSQL envelope key store (`enterprise_kms_bindings`, `enterprise_kms_scopes`, `enterprise_kms_dek_envelopes`, `enterprise_kms_maintenance_checkpoints`) and three optional commercial driver packages that authenticate via cloud-native workload or managed identity (no static credentials required):
+
+| Package | `OM_KMS_DRIVER` ID | Key reference & integrity | Workload identity |
+|---|---|---|---|
+| `@open-mercato/enterprise-kms-driver-aws` | `open-mercato/aws-kms` | Canonical symmetric key ARN (`arn:aws:kms:...`), opaque SHA-256 `EncryptionContext` | AWS SDK v3 default chain (IRSA, EKS Pod Identity, ECS Task Role, IMDSv2) |
+| `@open-mercato/enterprise-kms-driver-gcp` | `open-mercato/gcp-kms` | Symmetric `ENCRYPT_DECRYPT` `CryptoKey` + recorded `CryptoKeyVersion`, canonical AAD, CRC32C checks | Google Cloud ADC / Workload Identity Federation |
+| `@open-mercato/enterprise-kms-driver-azure` | `open-mercato/azure-key-vault` | Versioned RSA (≥ 2048-bit) Key Vault URI + allowlisted vault origins, forced remote `RSA-OAEP-256` over a 72-byte context-bound frame | Microsoft Entra Workload Identity / Managed Identity |
+
+To adopt or switch providers on an existing deployment:
+
+1. Take a verified encrypted backup (`mercato backups create`) and confirm source custody before stopping serving writers.
+2. Register the driver(s) in `kmsDrivers` and declare explicit named `kmsMaintenanceProfiles` in `src/providers/kms.ts`, then run `yarn generate`.
+3. Preview without mutating state:
+   - `yarn mercato encryption_keys rewrap --source-profile <source> --target-profile <target> --dry-run`
+4. Pause writers and apply the staged rewrap with fresh target read-back verification:
+   - `yarn mercato encryption_keys rewrap --source-profile <source> --target-profile <target> --ack-offline-fence`
+5. Inspect or resume a checkpoint with `yarn mercato encryption_keys status <run-id>` / `--resume <run-id>`, then update `OM_KMS_DRIVER` across every process and restart.
+6. For protected DEK rotation (`mercato entities rotate-encryption-key`), set `OM_ROTATION_SOURCE_PROVIDER` and `OM_ROTATION_TARGET_PROVIDER` to exact registered maintenance profile names (or legacy `derived` / `vault`). Restored backups remain quarantined until source key custody and authenticated reads pass verification.
+
 ## Define encryption maps in code
 
 - Each owning module can declare default maps in a root `encryption.ts` file by exporting `defaultEncryptionMaps`:

@@ -211,6 +211,27 @@ describe('encrypted recovery artifacts', () => {
     await expect(exerciseBackup({...shared,target:absent,canaryKeysFile:undefined})).rejects.toThrow('CANARY_CUSTODY_REQUIRED')
     expect(absent.initialize).not.toHaveBeenCalled()
   })
+  test('restore and exercise hand the verified manifest to the recovery hook and record its KMS custody evidence in the report', async () => {
+    const result=await createBackup(options())
+    const checksFile=join(root,'custody-checks.json')
+    await writeFile(checksFile,JSON.stringify([{type:'migration-fingerprint'}]),{mode:0o600})
+    const drain=async(stream:AsyncIterable<Uint8Array>)=>{for await(const value of stream){void value}}
+    const target=():RestoreTarget=>({
+      async identity(){return {...identity,clusterIncarnation:'target-cluster',databaseOid:'200'}},async challenge(){return 'CONFIRM'},async initialize(){},async hasStep(){return false},
+      async schema(_section,stream){await drain(stream)},async chunk(_entity,stream){await drain(stream)},async sequences(){},async foreignKeys(){},async countRows(){return '2'},async finish(){},async close(){},async migrationFingerprint(){return catalogDigest},
+    })
+    const custody={status:'passed' as const,verifiedScopes:3,verifiedEnvelopes:4}
+    const seenBackupIds:string[]=[]
+    const hook=jest.fn(async(_target:RestoreTarget,context:{manifest:{backupId:string}})=>{seenBackupIds.push(context.manifest.backupId);return {kmsCustody:custody}})
+    const common={schemaInspector:fixtureSchemaInspector,artifact:result.artifactPath,trustedManifestSha256:result.manifestSha256,identities:[escrow],confirmation:'CONFIRM',afterDataVerified:hook}
+    const restored=await restoreBackup({...common,workspace:join(root,'custody-restore'),target:target()})
+    expect(JSON.parse(await readFile(restored.reportPath,'utf8'))).toMatchObject({quarantined:true,promotionReady:false,kmsCustody:custody})
+    const exercised=await exerciseBackup({...common,workspace:join(root,'custody-exercise'),target:target(),checksFile})
+    expect(JSON.parse(await readFile(exercised.reportPath,'utf8'))).toMatchObject({kmsCustody:custody,checks:[expect.objectContaining({type:'migration-fingerprint',status:'passed'})]})
+    expect(seenBackupIds).toEqual([result.backupId,result.backupId])
+    const plain=await restoreBackup({...common,afterDataVerified:undefined,workspace:join(root,'custody-plain'),target:target()})
+    expect(JSON.parse(await readFile(plain.reportPath,'utf8'))).not.toHaveProperty('kmsCustody')
+  })
   test('bound resume skips loaded artifact chunks and reports exact cumulative restored progress',async()=>{
     const result=await createBackup(options())
     await unlink(join(result.artifactPath,'data/e0001/0.chunk'))

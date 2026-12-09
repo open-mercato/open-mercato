@@ -14,6 +14,7 @@ import {
   runBackupsMutationGuards,
 } from '../../lib/authorization'
 import { resolveBackupConfig } from '../../lib/config'
+import { backupTargetFingerprint, getBackupTargetProviderId } from '../../lib/storageTarget'
 import {
   enqueueBackupRun,
   getResumeWorkspaceHint,
@@ -104,6 +105,8 @@ export async function GET(req: Request) {
       ? encodeCursor(pageItems[pageItems.length - 1].createdAt, pageItems[pageItems.length - 1].id)
       : null
 
+  const activeTargetFingerprint = config.target ? backupTargetFingerprint(config.target) : null
+  const activeProviderId = getBackupTargetProviderId(config.target)
   const serialized = await Promise.all(
     pageItems.map(async (row) => {
       const workspace = row.resumable
@@ -112,6 +115,8 @@ export async function GET(req: Request) {
       return serializeBackupRun(row, {
         canResume: workspace.available,
         isNewestCompleted: newestCompleted?.id === row.id,
+        activeTargetFingerprint,
+        activeProviderId,
       })
     }),
   )
@@ -168,6 +173,7 @@ export async function POST(req: Request) {
       label,
       progressJobId: null,
       recipientSetFingerprint: config.recipientSetFingerprint,
+      storageProviderId: getBackupTargetProviderId(config.target),
       resumable: false,
       verifyStatus: 'none',
     })

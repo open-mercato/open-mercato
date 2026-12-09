@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
+import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
+import { projectClientEventPayload } from './client-event-payload'
 import type { EmitOptions, EventPayload } from './types'
 
 const BRIDGE_CHANNEL = 'om_event_bridge'
@@ -223,9 +224,20 @@ export async function publishCrossProcessEvent(
     ? { ...options, tenantId: null }
     : options
 
+  const definition = getDeclaredEvent(event)
+  const clientPayloadFields = definition?.clientPayloadFields
+  const browserOnly = definition?.clientBroadcast === true
+    && definition.portalBroadcast !== true
+    && definition.crossProcessBroadcast !== true
+  const bridgePayload = browserOnly && clientPayloadFields
+    ? projectClientEventPayload((payload ?? {}) as Record<string, unknown>, [
+      ...clientPayloadFields, ...TRUNCATED_AUDIENCE_SCALAR_KEYS, ...TRUNCATED_AUDIENCE_LIST_KEYS,
+    ])
+    : payload
+
   const envelope: BridgeEnvelope = {
     event,
-    payload,
+    payload: bridgePayload,
     options: bridgeOptions,
     originPid: process.pid,
     originInstanceId: CROSS_PROCESS_EVENT_INSTANCE_ID,

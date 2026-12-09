@@ -17,6 +17,7 @@ import {
   resetRbacFallbackCache,
 } from '@open-mercato/core/modules/auth/services/rbacDefaultCache'
 import { DefaultAuthPrincipalService } from './services/principalService'
+import { createAuthPrivacyHandler } from './lib/privacy'
 
 export { resetRbacFallbackCache }
 
@@ -67,6 +68,7 @@ export function register(container: AppContainer) {
   // Register or override core auth service
   container.register({
     authService: asClass(AuthService).scoped(),
+    authPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createAuthPrivacyHandler(em)).scoped().proxy(),
     [databaseUsageRetentionProviderKey('auth')]: asValue(createAuthRetentionProvider()),
   })
   // Password hashing (OM_PASSWORD_HASH). Resolves the process-wide hasher on every

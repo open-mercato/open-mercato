@@ -205,7 +205,7 @@
   "entities.rotation.mapCoverageMissing": "Some stored encrypted values lack a tenant encryption map. Review the listed fields and restore their maps before rotating. No rows were changed.",
   "entities.rotation.previewProtected": "Dry run: a rotation protection service is registered; its recovery prerequisites will be verified before a mutating run.",
   "entities.rotation.previewUnprotected": "Dry run: Enterprise rotation protection is unavailable. No risk acknowledgment is required for this read-only preview.",
-  "entities.rotation.reindex": "After rotation, rebuild entity index documents with \"{queryIndexCommand}\". If vector search is enabled, run \"{vectorCommand}\" and wait for its vector jobs before retiring the previous key.",
+  "entities.rotation.reindex": "After rotation, rebuild entity index documents with \"{queryIndexCommand}\" and verify compact search token key versions with \"{searchTokensStatusCommand}\". If vector search is enabled, run \"{vectorCommand}\" and wait for its vector jobs before retiring the previous key.",
   "entities.rotation.skipCustomerSession": "Skipping {entityId}: the session table has no tenant column. Historical session metadata is outside this rotation.",
   "entities.rotation.skipVectorProjection": "Skipping {entityId}: search projection outside the ORM. Rebuild it after rotation.",
   "entities.rotation.unmappedRotated": "{count} rows with standalone encrypted values matched the rotation scope.",

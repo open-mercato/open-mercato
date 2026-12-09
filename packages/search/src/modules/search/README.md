@@ -4,7 +4,7 @@ The search module provides unified search capabilities across all entities in Op
 
 ## Features
 
-- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and token matching
+- **Multi-strategy search**: Combines full-text search (Meilisearch), vector-based semantic search, and compact keyed `HMAC-SHA256 → int8` token matching (`search_tokens` with declarative `tokenParentSource` merging)
 - **Automatic indexing**: Subscribes to entity events for real-time index updates
 - **Queue-based processing**: Supports async batch processing via Redis/BullMQ for high-volume indexing
 - **Topbar progress integration**: Fulltext and vector reindex operations create `progress_jobs` entries and stream updates to the global progress bar
@@ -458,9 +458,9 @@ yarn mercato search worker fulltext-indexing --concurrency=5
 | `OM_SEARCH_DEBUG` | Enable debug logging for search module | `false` |
 | `OM_SEARCH_MIN_LEN` | Minimum token length for the Postgres `search_tokens` index; also the floor of prefix expansion (token strategy only) | `3` |
 | `OM_SEARCH_ENABLE_PARTIAL` | Prefix/partial expansion for `search_tokens` (indexing "john" stores hashes for `joh`,`john`). Token/Postgres only — Meilisearch unaffected. Increases `search_tokens` size ~5–6× | `true` |
-| `OM_SEARCH_HASH_ALGO` | Hash algorithm for `search_tokens` tokens (`sha256`/`sha1`/`md5`); token strategy only | `sha256` |
-| `OM_SEARCH_STORE_RAW_TOKENS` | Store plaintext token alongside the hash in `search_tokens` — **security-sensitive** (retains plaintext of otherwise-hashed values); token strategy only | `false` |
-| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated field-name substrings excluded from per-field tokens and aggregate `search_text` (merged with built-in `password,token,secret,hash`); prefix an entry with `entityType@` to scope it to one entity and reindex affected entities after changes; token strategy only | - |
+| `OM_SEARCH_HASH_ALGO` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy hash algorithm (`sha256`/`sha1`/`md5`); token strategy only | `sha256` |
+| `OM_SEARCH_STORE_RAW_TOKENS` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug flag (`compact_v2` never stores raw tokens); token strategy only | `false` |
+| `OM_SEARCH_FIELD_BLOCKLIST` | Comma-separated field-name substrings excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential`); prefix an entry with `entityType@` to scope it to one entity and reindex affected entities after changes; token strategy only | - |
 | `OM_SEARCH_MAX_FIELD_CHARS` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit; token strategy only | `20000` |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | Maximum distinct token rows across all values of one field; `0` disables the limit; token strategy only | `5000` |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | Maximum token rows across all fields in one indexed record; `0` disables the limit; token strategy only | `20000` |

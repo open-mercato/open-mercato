@@ -1,4 +1,5 @@
 import { isDatabaseRuntimeEnabled, currentDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { runQueryIndexTenantContinuation } from './reindex-scopes'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
@@ -285,7 +286,7 @@ export async function reindexEntity(
   // rows into the index, bypassing tenant scoping and entity-level encryption.
   const source = isDatabaseRuntimeEnabled() ? resolveQueryIndexSourceMetadata(em, entityType) : resolveQueryIndexSourceTableMetadata(em, entityType)
   const table = source?.table
-  if (!table || entityType === 'query_index:search_token' || table === 'search_tokens') {
+  if (!table || isReservedSystemEntityType(entityType) || table === 'search_tokens') {
     if (!table) {
       logger.warn('Refusing to reindex unregistered entity type', {
         entityType,
@@ -677,6 +678,8 @@ export async function reindexEntity(
         deriveOrganizationId: deriveOrg,
         encryptDoc,
         decryptDoc,
+        encryptionService: encryption,
+        keyDeps: encryption ? { encryptionService: encryption } : undefined,
         searchTokenGateQueryEngine,
         ciphertextGuard: () => resolveCiphertextGuard(encryption, decryptStatus),
       })

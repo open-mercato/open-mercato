@@ -296,7 +296,11 @@ export class OtlpProvider implements TelemetryProvider {
         new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
       ],
       metricReaders: this.options.metricReaders ?? [
-        new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+        new PeriodicExportingMetricReader({
+          exporter: new OTLPMetricExporter(),
+          exportIntervalMillis: env.metricExportIntervalMs,
+          exportTimeoutMillis: env.metricExportTimeoutMs,
+        }),
       ],
       instrumentations: this.options.instrumentations ?? [
         new PgInstrumentation(PG_INSTRUMENTATION_OPTIONS),

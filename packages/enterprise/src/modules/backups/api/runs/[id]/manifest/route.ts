@@ -12,6 +12,7 @@ import {
 import { resolveBackupConfig } from '../../../../lib/config'
 import { manifestSchema } from '../../../../lib/engine/schemas'
 import { createBackupArtifactStorage } from '../../../../lib/storage'
+import { backupTargetFingerprint } from '../../../../lib/storageTarget'
 
 const logger = createLogger('backups').child({ component: 'api.runs.manifest' })
 
@@ -43,6 +44,9 @@ export async function GET(
   if (!config.target) {
     return backupsApiError('backup_not_configured', 412, { missing: config.missing })
   }
+  if (run.storageTargetFingerprint && run.storageTargetFingerprint !== backupTargetFingerprint(config.target)) {
+    return backupsApiError('target_unavailable', 409)
+  }
 
   const storage = createBackupArtifactStorage(config.target)
   let manifest
@@ -56,6 +60,8 @@ export async function GET(
       attributes: { runId: run.id },
     })
     return backupsApiError('manifest_read_failed', 502)
+  } finally {
+    await storage.close?.().catch(() => undefined)
   }
   if (!manifest) {
     return backupsApiError('manifest_not_found', 404)
@@ -63,6 +69,7 @@ export async function GET(
 
   // Re-validate strictly through manifestSchema so no unexpected or secret fields can ever leak
   const sanitized = manifestSchema.parse(manifest)
+  delete sanitized.kmsCustody
   const url = new URL(req.url)
   const download = url.searchParams.get('download') === '1'
 

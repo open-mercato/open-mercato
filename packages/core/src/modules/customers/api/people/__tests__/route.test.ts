@@ -28,6 +28,19 @@ describe('customers people route afterList hook', () => {
     mockFindWithDecryption.mockReset()
   })
 
+  it('rejects advanced predicates on hidden lookup metadata before running a query', async () => {
+    const query = {
+      'filter[conditions][0][field]': 'cf:primaryEmailHash',
+      'filter[conditions][0][op]': 'equals',
+      'filter[conditions][0][value]': 'fixture',
+    }
+    await expect(capturedCrudOptions?.list?.buildFilters(query, {})).rejects.toMatchObject({
+      status: 400,
+      body: { code: 'invalid_advanced_filter' },
+    })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
   it('overlays decrypted customer entity fields onto raw list rows', async () => {
     const nextInteractionAt = new Date('2026-04-13T12:34:56.000Z')
     mockFindWithDecryption

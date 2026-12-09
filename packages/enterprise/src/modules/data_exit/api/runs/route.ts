@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DataExitRun } from '../../data/entities'
@@ -10,6 +11,7 @@ import { buildRunListFilter } from '../../lib/access'
 import {
   apiError,
   authorizeScope,
+  authorizeSubjectScope,
   hasScopeFeatures,
   resolveDataExitScopeAccess,
   resolveDataExitRequest,
@@ -20,6 +22,8 @@ import { emitRunEvent } from '../../lib/runHooks'
 import { enqueueDataExitRun } from '../../lib/runService'
 import { createRunRecord } from '../../lib/runStore'
 import { serializeRun } from '../../lib/serialize'
+import { recordSubjectDsrAction } from '../../lib/subjectAudit'
+import { maskEmail, maskGeneric } from '../../lib/subjectMasking'
 import { runDispatchSweep } from '../../lib/sweepService'
 import { DataExitError } from '../../lib/tableJsonExporter'
 import { hasDataExitScheduler } from '../../setup'
@@ -53,12 +57,20 @@ export async function GET(req: Request) {
     const allowedOrganizationIds = tenantWide ? null : [...visibleOrganizationIds]
     accessFilter = buildRunListFilter({ ...ctx.access, allowedOrganizationIds }, organizationIds)
   }
-  const { page, pageSize, status, createdAfter } = parsed.data
+  const { page, pageSize, status, kind, createdAfter } = parsed.data
   if (!accessFilter) return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0, schedulerAvailable })
-  const [runs, total] = await ctx.em.findAndCount(
+  const [runs, total] = await findAndCountWithDecryption(
+    ctx.em,
     DataExitRun,
-    { ...accessFilter, deletedAt: null, ...(status ? { status } : {}), ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}) },
+    {
+      ...accessFilter,
+      deletedAt: null,
+      ...(status ? { status } : {}),
+      ...(kind ? { kind } : {}),
+      ...(createdAfter ? { createdAt: { $gte: createdAfter } } : {}),
+    },
     { orderBy: { createdAt: 'desc' }, limit: pageSize, offset: (page - 1) * pageSize },
+    { tenantId: ctx.access.isSuperAdmin ? undefined : (ctx.access.tenantId ?? undefined) },
   )
   const now = new Date()
   return NextResponse.json({
@@ -77,19 +89,52 @@ export async function POST(req: Request) {
   const { ctx } = resolved
   const parsed = dataExitCreateRunSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) return apiError('validation_failed', 400, { fieldErrors: parsed.error.flatten().fieldErrors })
-  const authorized = await authorizeScope(ctx, parsed.data)
+  const isSubjectRun = parsed.data.kind === 'subject'
+  const authorized = isSubjectRun
+    ? await authorizeSubjectScope(ctx, parsed.data)
+    : await authorizeScope(ctx, parsed.data)
   if (!authorized.ok) return authorized.response
+  const archivePassword = parsed.data.archivePassword ?? null
+  const archiveEncrypted = Boolean(archivePassword)
+  const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data
+  void _omittedArchivePassword
+  const guardPayload = isSubjectRun
+    ? {
+        kind: 'subject',
+        tenantId: authorized.scope.tenantId,
+        organizationId: authorized.scope.organizationId,
+        includeFiles: parsed.data.includeFiles,
+        archiveEncrypted,
+        partSizeBytes: parsed.data.partSizeBytes,
+        subjectCount: parsed.data.subjects?.length ?? 0,
+        identifierKinds: Array.from(new Set((parsed.data.identifiers ?? []).map((entry) => entry.kind))),
+      }
+    : ({ ...parsedWithoutPassword, archiveEncrypted, ...authorized.scope } as Record<string, unknown>)
   const guarded = await runDataExitGuards(ctx, req, {
     resourceId: 'new',
     operation: 'create',
     tenantId: authorized.scope.tenantId,
     organizationId: authorized.scope.organizationId,
-    payload: { ...parsed.data, ...authorized.scope } as Record<string, unknown>,
+    payload: guardPayload,
   })
   if (!guarded.ok) return guarded.response
-  const input = dataExitCreateRunSchema.parse({ ...parsed.data, ...guarded.payload, ...authorized.scope })
-  if (input.mode === 'plain' && parsed.data.mode !== 'plain'
-    && !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))) {
+  const { includeFiles = parsed.data.includeFiles, partSizeBytes = parsed.data.partSizeBytes } = guarded.payload
+  const { archivePassword: _ignoredGuardPassword, ...sanitizedGuardPayload } = guarded.payload
+  void _ignoredGuardPassword
+  const guardedInput = dataExitCreateRunSchema.safeParse({
+    ...parsed.data,
+    ...(isSubjectRun ? { includeFiles, partSizeBytes } : sanitizedGuardPayload),
+    archivePassword,
+    ...authorized.scope,
+  })
+  if (!guardedInput.success) return apiError('validation_failed', 400, { fieldErrors: guardedInput.error.flatten().fieldErrors })
+  const input = guardedInput.data
+  if (
+    !isSubjectRun &&
+    input.mode === 'plain' &&
+    parsed.data.mode !== 'plain' &&
+    !(await hasScopeFeatures(ctx, authorized.scope, ['data_exit.export_plain']))
+  ) {
     return apiError('plain_forbidden', 403)
   }
   let run: DataExitRun
@@ -97,16 +142,44 @@ export async function POST(req: Request) {
     run = await createRunRecord(ctx.em, {
       tenantId: authorized.scope.tenantId,
       organizationId: authorized.scope.organizationId,
-      mode: input.mode,
+      kind: isSubjectRun ? 'subject' : 'scope',
+      subjectRequest: isSubjectRun
+        ? {
+            subjects: (input.subjects ?? []).map((entry) => {
+              if (!entry.maskedLabel) return { kind: entry.kind, id: entry.id }
+              const redactedEmails = entry.maskedLabel.replace(
+                /[^\s@()<>]+@[^\s@()<>]+\.[^\s@()<>]+/g,
+                (match) => (match.includes('*') ? match : maskEmail(match)),
+              )
+              const safeLabel = redactedEmails.includes('*') ? redactedEmails : maskGeneric(redactedEmails)
+              return { kind: entry.kind, id: entry.id, maskedLabel: safeLabel }
+            }),
+            ...(input.identifiers && input.identifiers.length > 0 ? { identifiers: input.identifiers } : {}),
+          }
+        : null,
+      mode: isSubjectRun ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
+      archivePassword,
       partSizeBytes: input.partSizeBytes,
-      moduleIds: input.moduleIds ?? null,
-      scheduledFor: input.scheduledFor ?? null,
+      moduleIds: isSubjectRun ? null : (input.moduleIds ?? null),
+      scheduledFor: isSubjectRun ? null : (input.scheduledFor ?? null),
       requestedByUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
     })
   } catch (error) {
     if (error instanceof DataExitError && error.code === 'run_limit') return apiError('run_limit', 409)
     throw error
+  }
+  if (isSubjectRun) {
+    await recordSubjectDsrAction(ctx.container, {
+      action: 'export',
+      tenantId: authorized.scope.tenantId,
+      organizationId: authorized.scope.organizationId,
+      actorUserId: ctx.auth.isApiKey ? null : ctx.auth.sub,
+      resourceId: run.id,
+      identifierKinds: (input.identifiers ?? []).map((entry) => entry.kind),
+      subjectCount: input.subjects?.length ?? 0,
+      archiveEncrypted,
+    })
   }
   if (run.status === 'queued') {
     await enqueueDataExitRun(run.id)

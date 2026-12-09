@@ -10,6 +10,7 @@ import { buildIndex, buildManifest, buildReadme, chunkPath, type DataExitManifes
 import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
 import { DataExitError, readTableBatch, toJsonValue, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
 import { ZipPartSet, type PartEntry, type SealedPart } from './zipPartWriter'
+import type { DataExitSubjectRequest } from '../data/entities'
 
 const logger = createLogger('data_exit').child({ component: 'executor' })
 
@@ -38,6 +39,7 @@ export type ExecutorCheckpoint = {
   failedFiles: Array<{ attachmentId: string; reason: string }>
   parts: ManifestPartRef[]
   startedAt: string
+  subjectRequest?: DataExitSubjectRequest
 }
 
 export type ExecutorProgress = {
@@ -69,6 +71,7 @@ export type ExecutorInput = {
   partSizeBytes: number
   plan: DataExitPlan
   workspaceDir: string
+  archivePassword?: string | null
   excludedTenantShared?: Record<string, number>
   resume?: ExecutorCheckpoint | null
 }
@@ -146,12 +149,14 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
     currentItem: states.find((state) => state.status === 'running')?.strategyId ?? null,
   })
 
+  const archiveEncrypted = Boolean(input.archivePassword && input.archivePassword.length > 0)
   const partSet = new ZipPartSet({
     workspaceDir: input.workspaceDir,
     partSizeBytes: input.partSizeBytes,
     startSeq: (input.resume?.partSeq ?? 0) + 1,
     filePrefix: input.runId,
-    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: input.mode, seq }),
+    archivePassword: input.archivePassword,
+    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: input.mode, seq, archiveEncrypted }),
     onSeal: async (part) => {
       for (const id of part.attachmentIds) sealedWritten.add(id)
       parts.push({ seq: part.seq, file: part.fileName, sizeBytes: part.sizeBytes, sha256: part.sha256, oversize: part.oversize })

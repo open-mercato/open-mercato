@@ -12,6 +12,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 const mockInjectionSpot = jest.fn()
 let mockPathname = '/backend/users'
 let mockInjectionSpotRendersNothing = false
+let mockInjectedMenuItemsBySurface: Record<string, unknown[]> = {}
 
 jest.mock('next/link', () => {
   const React = require('react')
@@ -48,8 +49,8 @@ jest.mock('../injection/InjectionSpot', () => ({
 }))
 
 jest.mock('../injection/useInjectedMenuItems', () => ({
-  useInjectedMenuItems: () => ({
-    items: [],
+  useInjectedMenuItems: (surfaceId: string) => ({
+    items: mockInjectedMenuItemsBySurface[surfaceId] ?? [],
     isLoading: false,
   }),
 }))
@@ -1229,6 +1230,59 @@ describe('AppShell', () => {
       global.fetch = previousFetch
       window.fetch = previousWindowFetch
       ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = previousOriginalFetch
+    }
+  })
+
+  it('keeps placement order for injected settings sidebar siblings and highlights only the most specific active sibling', () => {
+    const previousPathname = mockPathname
+    mockPathname = '/backend/config/data-exit/subject'
+    mockInjectedMenuItemsBySurface = {
+      'menu:sidebar:settings': [
+        {
+          id: 'backend-config-data-exit-subject',
+          label: 'GDPR subject export',
+          href: '/backend/config/data-exit/subject',
+          groupId: 'data_exit.settings.section',
+          placement: { position: 'after', relativeTo: 'backend-config-data-exit' },
+        },
+      ],
+    }
+
+    try {
+      renderWithProviders(
+        <AppShell
+          email="demo@example.com"
+          groups={groups}
+          settingsPathPrefixes={['/backend/config/data-exit']}
+          settingsSections={[
+            {
+              id: 'data_exit.settings.section',
+              label: 'Data & compliance',
+              order: 999,
+              items: [
+                {
+                  id: 'backend-config-data-exit',
+                  label: 'Data exit',
+                  href: '/backend/config/data-exit',
+                  order: 900,
+                },
+              ],
+            },
+          ]}
+        >
+          <div>GDPR workbench</div>
+        </AppShell>,
+        { dict },
+      )
+
+      const dataExitLink = screen.getByRole('link', { name: 'Data exit' })
+      const subjectLink = screen.getByRole('link', { name: 'GDPR subject export' })
+      expect(dataExitLink.compareDocumentPosition(subjectLink) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(subjectLink.className).toContain('bg-muted')
+      expect(dataExitLink.className).not.toContain('bg-muted text-foreground')
+    } finally {
+      mockPathname = previousPathname
+      mockInjectedMenuItemsBySurface = {}
     }
   })
 })

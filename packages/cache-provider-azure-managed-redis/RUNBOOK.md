@@ -67,6 +67,8 @@ Tests remove their keys by namespace. If a run aborts, delete keys matching `om:
 |---|---|
 | `unavailable` — "not activated" | One of the Enterprise flags is missing in that process |
 | `unavailable` — "could not obtain a credential from Microsoft Entra (…)" | Identity not available on the host or not federated |
-| `WRONGPASS`/auth errors in redacted warnings | Data access assignment missing or wrong `objectId` |
-| `timeout` at initialization | Network path/private endpoint/DNS or TLS name mismatch |
+| `unavailable` — "failed to initialize", with `ReplyError` in the connection warning | Data access assignment missing or wrong `objectId` |
+| `timeout`, or `unavailable` "failed to initialize" with an `Error` or no connection warning | Network path/private endpoint/DNS or TLS name mismatch |
 | `invalid_settings` with field paths | Schema rejected a key (e.g. unsupported clustering policy) |
+
+Redacted warnings carry only the error name, never the server reply (`WRONGPASS`). `ReplyError` means the server rejected a command, which during initialization points at authentication or permissions; the live profile (section 3) records the exact `auth:*` code.

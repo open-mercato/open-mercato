@@ -64,6 +64,14 @@ export function createMeilisearchDriver(
     return value.replace(/["\\]/g, '\\$&')
   }
 
+  async function deleteByFilter(tenantId: string, filter: string): Promise<void> {
+    try {
+      await getClient().index(buildIndexName(tenantId)).deleteDocuments({ filter })
+    } catch (error: unknown) {
+      if ((error as { code?: string }).code !== 'index_not_found') throw error
+    }
+  }
+
   function buildFilters(options: FullTextSearchQuery): string[] {
     const filters: string[] = []
 
@@ -298,27 +306,16 @@ export function createMeilisearchDriver(
     },
 
     async purge(entityId: EntityId, tenantId: string, organizationId?: string | null): Promise<void> {
-      const meiliClient = getClient()
-      const indexName = buildIndexName(tenantId)
-      const normalizedOrganizationId =
-        typeof organizationId === 'string' && organizationId.trim().length > 0 ? organizationId.trim() : null
-      const filter =
-        normalizedOrganizationId !== null
-          ? `_entityId = "${escapeFilterValue(entityId)}" AND _organizationId = "${escapeFilterValue(normalizedOrganizationId)}"`
-          : `_entityId = "${escapeFilterValue(entityId)}"`
+      const orgId = organizationId?.trim()
+      const entityFilter = `_entityId = "${escapeFilterValue(entityId)}"`
+      const filter = orgId ? `${entityFilter} AND _organizationId = "${escapeFilterValue(orgId)}"` : entityFilter
+      await deleteByFilter(tenantId, filter)
+    },
 
-      try {
-        const index = meiliClient.index(indexName)
-        await index.deleteDocuments({
-          filter,
-        })
-      } catch (error: unknown) {
-        const meilisearchError = error as { code?: string }
-        if (meilisearchError.code === 'index_not_found') {
-          return
-        }
-        throw error
-      }
+    async clearOrganization(tenantId: string, organizationId: string, entityId?: EntityId): Promise<void> {
+      const orgFilter = `_organizationId = "${escapeFilterValue(organizationId)}"`
+      const filter = entityId ? `${orgFilter} AND _entityId = "${escapeFilterValue(entityId)}"` : orgFilter
+      await deleteByFilter(tenantId, filter)
     },
 
     async clearIndex(tenantId: string): Promise<void> {
