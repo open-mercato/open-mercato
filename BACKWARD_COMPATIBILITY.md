@@ -631,6 +631,6 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 
 ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
 
-## #6490
+## 2026-11-26 — #6490
 
 FROZEN `section:customers.{companies,people}.detailHeader.avatar`: `data:CompanyOverview/PersonOverview`, `displayName:string`.

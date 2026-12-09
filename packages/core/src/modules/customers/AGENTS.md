@@ -126,6 +126,7 @@ Target these sections from `widgets/components.ts`. The avatar props types are e
 | `section:customers.companies.detailTabs` | `CompanyDetailTabsProps` |
 | `section:customers.people.detailTabs` | `PersonDetailTabsProps` |
 | `section:customers.deals.detailTabs` | `DealDetailTabsProps` |
+| `section:customers.deals.pipelineCard` | `DealCardProps` |
 | `section:customers.deals.viewTabs` | `ViewTabsRowProps` |
 | `section:customers.calendar-event-editor.type-panel` | `CalendarEventTypePanelProps` |
 
