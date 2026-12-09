@@ -1024,6 +1024,7 @@
   "customers.config.dictionaries.error.delete": "Wörterbucheintrag konnte nicht gelöscht werden.",
   "customers.config.dictionaries.error.load": "Wörterbucheinträge konnten nicht geladen werden.",
   "customers.config.dictionaries.error.save": "Wörterbucheintrag konnte nicht gespeichert werden.",
+  "customers.config.dictionaries.errors.contactTypesChanged": "Die Kontaktarten haben sich seit dieser Aktion geändert. Laden Sie die Seite erneut, um sie zu prüfen.",
   "customers.config.dictionaries.errors.duplicate": "Ein Eintrag mit diesem Wert existiert bereits.",
   "customers.config.dictionaries.errors.invalidColor": "Die Farbe muss ein gültiger Hex-Wert wie #3366ff sein.",
   "customers.config.dictionaries.errors.invalidIcon": "Das Icon muss ein kurzer Name oder ein Emoji sein.",

@@ -7,7 +7,6 @@ import { useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
-import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Switch } from '@open-mercato/ui/primitives/switch'
@@ -16,7 +15,6 @@ import { listContactPointTypeOptions, type ContactPointItem, type ContactPointVa
 type ContactPointDialogProps = {
   entityId: string
   row: ContactPointItem | null
-  notice: string | null
   onClose: () => void
   onSubmit: (values: ContactPointValues) => Promise<void>
   t: TranslateWithFallbackFn
@@ -34,7 +32,7 @@ function typeOptionsForSearch(pages: TypeOptionsPage[], search: string) {
   })))
 }
 
-export function ContactPointDialog({ entityId, row, notice, onClose, onSubmit, t }: ContactPointDialogProps) {
+export function ContactPointDialog({ entityId, row, onClose, onSubmit, t }: ContactPointDialogProps) {
   const demotionHintId = React.useId()
   const scopeVersion = useOrganizationScopeVersion()
   const locale = useLocale()
@@ -153,7 +151,6 @@ export function ContactPointDialog({ entityId, row, notice, onClose, onSubmit, t
               : t('customers.contactPoints.actions.add', 'Add contact point')}
           </DialogTitle>
         </DialogHeader>
-        {notice && <Alert status="warning"><AlertDescription>{notice}</AlertDescription></Alert>}
         <CrudForm<ContactPointValues>
           embedded
           density="compact"

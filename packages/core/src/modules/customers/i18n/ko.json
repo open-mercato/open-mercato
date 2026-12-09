@@ -1024,6 +1024,7 @@
   "customers.config.dictionaries.error.delete": "사전 항목을 삭제하지 못했습니다.",
   "customers.config.dictionaries.error.load": "사전 항목을 불러오지 못했습니다.",
   "customers.config.dictionaries.error.save": "사전 항목을 저장하지 못했습니다.",
+  "customers.config.dictionaries.errors.contactTypesChanged": "이 작업 이후 연락처 유형이 변경되었습니다. 페이지를 다시 불러와 확인하세요.",
   "customers.config.dictionaries.errors.duplicate": "이미 동일한 값의 항목이 존재합니다.",
   "customers.config.dictionaries.errors.invalidColor": "색상은 #3366ff와 같은 올바른 16진수 값이어야 합니다.",
   "customers.config.dictionaries.errors.invalidIcon": "아이콘은 짧은 이름 또는 이모지여야 합니다.",

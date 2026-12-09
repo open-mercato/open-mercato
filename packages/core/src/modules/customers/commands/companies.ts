@@ -628,7 +628,8 @@ function countChildCompanies(em: EntityManager, company: CustomerEntity): Promis
 async function restoreCompanyRows(em: EntityManager, snapshot: CompanySnapshot, rows: readonly ContactPointSnapshot[]) {
   const { id, tenantId, organizationId, createdByUserId, ...entityFields } = snapshot.entity
   const scope = { tenantId, organizationId }
-  const existing = await findOneWithDecryption(em, CustomerEntity, { id, ...scope, kind: 'company' }, undefined, scope)
+  const hierarchyLocked = typeof snapshot.profile.parentCompanyId === 'string'
+  const existing = await lockCompanyForProjection(em, { id, ...scope }, hierarchyLocked, true)
   await assertParentRestorable(existing, rows)
   const existingProfile = existing
     ? await findOneWithDecryption(em, CustomerCompanyProfile, { entity: existing, ...scope }, undefined, scope)
@@ -638,7 +639,7 @@ async function restoreCompanyRows(em: EntityManager, snapshot: CompanySnapshot, 
   })
   const { id: profileId, parentCompanyId, ...profileFields } = snapshot.profile
   const profile = existingProfile ?? em.create(CustomerCompanyProfile, { id: profileId, entity, ...scope, ...profileFields })
-  await applyCompanyParent(em, profile, entity, parentCompanyId, true)
+  await applyCompanyParent(em, profile, entity, parentCompanyId, true, hierarchyLocked)
   Object.assign(entity, entityFields, { deletedAt: null })
   Object.assign(profile, profileFields)
   em.persist(entity)

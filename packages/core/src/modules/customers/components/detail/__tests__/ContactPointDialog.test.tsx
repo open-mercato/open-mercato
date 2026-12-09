@@ -29,7 +29,7 @@ const row: ContactPointItem = {
 const t = (key: string, fallback?: string) => fallback ?? key
 
 function renderDialog(overrides: Partial<React.ComponentProps<typeof ContactPointDialog>> = {}) {
-  const props = { entityId: row.entityId, row: null, notice: null, onSubmit: jest.fn(), onClose: jest.fn(), t, ...overrides }
+  const props = { entityId: row.entityId, row: null, onSubmit: jest.fn(), onClose: jest.fn(), t, ...overrides }
   const view = renderWithProviders(<ContactPointDialog {...props} />)
   return { ...view, ...props }
 }
@@ -117,7 +117,7 @@ describe('contact point dialog', () => {
     ])
   })
 
-  it('shows the 422 errors at their fields and preserves the draft across a reconciliation notice', async () => {
+  it('shows the 422 errors at their fields and preserves the draft across a parent rerender', async () => {
     const onSubmit = jest.fn().mockRejectedValue(createCrudFormError('Invalid fields', {
       value: 'Invalid address', type: 'Unavailable type',
     }, { status: 422 }))
@@ -131,8 +131,7 @@ describe('contact point dialog', () => {
     fireEvent.click(save)
     await waitFor(() => expect(value).toHaveAccessibleDescription('Invalid address'))
     expect(screen.getByRole('combobox', { name: 'Type' })).toHaveAccessibleDescription('Unavailable type')
-    rerender(<ContactPointDialog entityId={row.entityId} row={row} notice="Review the new primary." onSubmit={onSubmit} onClose={onClose} t={t} />)
-    expect(screen.getByText('Review the new primary.')).toBeVisible()
+    rerender(<ContactPointDialog entityId={row.entityId} row={row} onSubmit={onSubmit} onClose={onClose} t={t} />)
     expect(value).toHaveValue('my draft')
     expect(onClose).not.toHaveBeenCalled()
   })

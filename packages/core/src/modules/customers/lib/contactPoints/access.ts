@@ -139,7 +139,7 @@ export async function resolveContactPointParent(
   let allowed = false
   try {
     const rbac = container.resolve<RbacService>('rbacService', { allowUnregistered: true })
-    allowed = !!await rbac?.userHasAllFeaturesWithEntityManager(em, auth.sub, mode === 'read' ? [view] : [view, manage], {
+    allowed = !!await rbac?.userHasAllFeatures(auth.sub, mode === 'read' ? [view] : [view, manage], {
       tenantId: auth.tenantId, organizationId: identity.organizationId,
     })
   } catch (error) {

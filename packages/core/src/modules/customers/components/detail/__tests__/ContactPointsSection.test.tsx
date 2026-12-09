@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { apiCall, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -56,7 +56,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
 
 const mockFormRejected = jest.fn()
 jest.mock('../ContactPointDialog', () => ({
-  ContactPointDialog: function Dialog({ row, onSubmit, notice }: React.ComponentProps<typeof ContactPointDialog>) {
+  ContactPointDialog: function Dialog({ row, onSubmit }: React.ComponentProps<typeof ContactPointDialog>) {
     const [values, setValues] = React.useState<ContactPointValues>(row ?? { kind: 'email', type: null, value: '', isPrimary: false })
     const [failure, setFailure] = React.useState<{ message: string; fieldErrors?: Record<string, string> } | null>(null)
     return <div role="dialog">
@@ -70,7 +70,6 @@ jest.mock('../ContactPointDialog', () => ({
         setFailure(null)
         void onSubmit(values).catch((error) => { mockFormRejected(error); setFailure(error) })
       }}>Save</button>
-      {notice && <p>{notice}</p>}
       {failure && <p>{failure.message}</p>}
       {Object.entries(failure?.fieldErrors ?? {}).map(([field, message]) => <p key={field}>{field} · {message}</p>)}
     </div>
@@ -489,6 +488,66 @@ it('keeps an edit draft when a late reconciliation demotes the edited row and re
   expect(surfaceRecordConflict).not.toHaveBeenCalled()
 })
 
+it('reloads when the page reports a newer parent version, so a later write carries it instead of meeting a false conflict', async () => {
+  const section = (parentVersion: string) => <ContactPointsSection entityId={entityId} parentKind="company" canManage parentVersion={parentVersion}
+    onParentVersionChanged={onParentVersionChanged} runGuardedMutation={runGuardedMutation} t={t} />
+  const reads = () => requests.filter(({ method }) => method === 'GET')
+  reply(list())
+  const { rerender } = render(section(v1))
+  await screen.findByText(secondary.value)
+  reply(list({ entityUpdatedAt: v2 }))
+  rerender(section(v2))
+  await waitFor(() => expect(reads()).toHaveLength(2))
+  reply(write)
+  reply(list({ entityUpdatedAt: v3 }))
+  await click('make-primary')
+  await waitFor(() => expect(onParentVersionChanged).toHaveBeenCalledWith(expect.objectContaining({ entityUpdatedAt: v3 })))
+  rerender(section(v3))
+  await act(async () => {})
+  expect(writes()).toEqual([{ method: 'PUT', path: endpoint, query: {}, body: { id: secondary.id, isPrimary: true, entityUpdatedAt: v2 }, lock: rowVersion }])
+  expect(reads()).toHaveLength(3)
+})
+
+it('offers a section-only refresh for a row-action conflict, and the retry writes with the reloaded versions', async () => {
+  reply(list())
+  mount()
+  reply({ code: 'optimistic_lock_conflict', error: 'Conflict' }, 409)
+  await click('make-primary')
+  await waitFor(() => expect(surfaceRecordConflict).toHaveBeenCalledTimes(1))
+  const [failure, translate, options] = jest.mocked(surfaceRecordConflict).mock.calls[0]
+  expect(failure).toMatchObject({ status: 409 })
+  expect(translate).toBe(t)
+  reply(list({ entityUpdatedAt: v2, items: [primary, { ...secondary, updatedAt: v2 }] }))
+  act(() => options!.onRefresh!())
+  await waitFor(() => expect(requests.filter(({ method }) => method === 'GET')).toHaveLength(2))
+  reply(write)
+  reply(list({ entityUpdatedAt: v3 }))
+  await click('make-primary')
+  await waitFor(() => expect(writes()).toHaveLength(2))
+  expect(writes()[1]).toEqual({ method: 'PUT', path: endpoint, query: {}, body: { id: secondary.id, isPrimary: true, entityUpdatedAt: v2 }, lock: v2 })
+})
+
+it('reloads and re-targets an open edit after a conflict so resubmitting the draft uses the current versions', async () => {
+  reply(list({ items: [primary], total: 1 }))
+  mount()
+  await click('edit')
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'edited@example.com' } })
+  reply({ code: 'optimistic_lock_conflict', error: 'Conflict' }, 409)
+  reply(list({ items: [{ ...primary, updatedAt: v2 }], total: 1, entityUpdatedAt: v2 }))
+  await click('Save')
+  await waitFor(() => expect(mockFormRejected).toHaveBeenCalledWith(expect.objectContaining({ status: 409 })))
+  expect(surfaceRecordConflict).not.toHaveBeenCalled()
+  expect(screen.getByRole('textbox')).toHaveValue('edited@example.com')
+  reply({ ...write, item: { ...primary, value: 'edited@example.com', updatedAt: v3 } })
+  reply(list({ entityUpdatedAt: v3, items: [{ ...primary, value: 'edited@example.com', updatedAt: v3 }], total: 1 }))
+  await click('Save')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(writes()).toEqual([
+    { method: 'PUT', path: endpoint, query: {}, body: { id: primary.id, entityUpdatedAt: v1, value: 'edited@example.com' }, lock: rowVersion },
+    { method: 'PUT', path: endpoint, query: {}, body: { id: primary.id, entityUpdatedAt: v2, value: 'edited@example.com' }, lock: v2 },
+  ])
+})
+
 it('keeps a late primary change unreviewed when the off-page edit target lookup fails and presents it before the next PUT', async () => {
   const replacement: ContactPointItem = { ...primary, id: 'alternate', value: 'alternate@example.com', normalizedValue: 'alternate@example.com' }
   const moved = list({ entityUpdatedAt: v2, items: [replacement], primaries: { email: stored(replacement), phone: null } })
@@ -578,8 +637,8 @@ it.each([
   reply({ code, error: 'Guard rejected this update', ...(code === 'field-errors' && { fieldErrors: { value: 'Invalid address' } }) }, status)
   await click('Save')
   if (surface === 'conflict') {
-    await waitFor(() => expect(surfaceRecordConflict).toHaveBeenCalledWith(expect.objectContaining({ status, body: expect.objectContaining({ code }) }), t))
-    expect(mockFormRejected).toHaveBeenCalledWith(expect.objectContaining({ status, body: expect.objectContaining({ code }) }))
+    await waitFor(() => expect(mockFormRejected).toHaveBeenCalledWith(expect.objectContaining({ status, body: expect.objectContaining({ code }) })))
+    expect(surfaceRecordConflict).not.toHaveBeenCalled()
     expect(flash).not.toHaveBeenCalled()
   } else if (surface === 'flash') {
     await screen.findByText('Guard rejected this update')

@@ -1024,6 +1024,7 @@
   "customers.config.dictionaries.error.delete": "Failed to delete dictionary entry.",
   "customers.config.dictionaries.error.load": "Failed to load dictionary entries.",
   "customers.config.dictionaries.error.save": "Failed to save dictionary entry.",
+  "customers.config.dictionaries.errors.contactTypesChanged": "Contact types have changed since this action. Reload the page to review them.",
   "customers.config.dictionaries.errors.duplicate": "An entry with this value already exists.",
   "customers.config.dictionaries.errors.invalidColor": "Color must be a valid hex value like #3366ff.",
   "customers.config.dictionaries.errors.invalidIcon": "Icon must be a short name or emoji.",

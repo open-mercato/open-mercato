@@ -20,6 +20,7 @@ import {
 } from '../../lib/contactPoints/responseSchemas'
 import {
   bindContactPointTarget, contactPointGuardAuth, contactPointResponse, executeInRouteTransaction, withContactPointRoute,
+  type ContactPointHandlerContext,
 } from '../../lib/contactPoints/routeExecution'
 import { runContactPointGuardPass, type ContactPointOperation } from '../../lib/contactPoints/routeGuards'
 import { serializeContactPointItem } from '../../lib/contactPoints/serialize'
@@ -78,14 +79,14 @@ async function listContactPoints(
   }
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request, handlerContext?: ContactPointHandlerContext) {
   return withContactPointRoute(req, contactPointListQuerySchema, async (query, { container, em, auth, filterIds }) => {
     const result = await em.transactional(async (snapshot) => {
       const parent = await resolveContactPointParent(snapshot, container, { auth, filterIds, entityId: query.entityId, mode: 'read' })
       return listContactPoints(snapshot, container, parent, query)
     }, { isolationLevel: IsolationLevel.REPEATABLE_READ, readOnly: true })
     return contactPointResponse(contactPointListResponseSchema, result)
-  })
+  }, handlerContext)
 }
 
 const requestSchemas = { create: contactPointCreateRequestSchema, update: contactPointUpdateRequestSchema, delete: contactPointDeleteQuerySchema }
@@ -93,7 +94,7 @@ const responseSchemas = { create: contactPointCreateResponseSchema, update: cont
 
 type MutationRequest = ReturnType<(typeof requestSchemas)[ContactPointOperation]['parse']>
 
-function mutate(req: Request, operation: ContactPointOperation) {
+function mutate(req: Request, operation: ContactPointOperation, handlerContext?: ContactPointHandlerContext) {
   const schema = requestSchemas[operation]
   return withContactPointRoute<MutationRequest>(req, schema, async (payload, context) => {
     const { em, container, auth, filterIds, scope } = context
@@ -126,12 +127,12 @@ function mutate(req: Request, operation: ContactPointOperation) {
       }))
     }
     return response
-  })
+  }, handlerContext)
 }
 
-export function POST(req: Request) { return mutate(req, 'create') }
-export function PUT(req: Request) { return mutate(req, 'update') }
-export function DELETE(req: Request) { return mutate(req, 'delete') }
+export function POST(req: Request, handlerContext?: ContactPointHandlerContext) { return mutate(req, 'create', handlerContext) }
+export function PUT(req: Request, handlerContext?: ContactPointHandlerContext) { return mutate(req, 'update', handlerContext) }
+export function DELETE(req: Request, handlerContext?: ContactPointHandlerContext) { return mutate(req, 'delete', handlerContext) }
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Customers', summary: 'CRM contact points', methods: {

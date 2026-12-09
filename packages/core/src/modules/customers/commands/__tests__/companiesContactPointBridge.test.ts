@@ -469,6 +469,26 @@ it('takes the hierarchy lock before the row lock on update undo that restores a 
   expect(store.profile!.parentCompanyId).toBe(parentId)
 })
 
+it('locks the company row before the restorability check on delete undo, after the hierarchy lock only when the snapshot has a parent', async () => {
+  const lockedRestore = async (parentCompanyId?: string) => {
+    const { create, store, update, remove, undo } = fixture()
+    await create({ primaryEmail: original })
+    if (parentCompanyId) await update({ parentCompanyId })
+    const { logEntry } = await remove()
+    jest.mocked(lockCompanyHierarchy).mockClear()
+    store.findOne.mockClear()
+    await undo('delete', logEntry)
+    const companyReads = store.findOne.mock.calls.flatMap(([model, , options], index) => model === CustomerEntity ? [{ options, index }] : [])
+    expect(companyReads[0]?.options).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(store.entity).toMatchObject({ deletedAt: null })
+    return { hierarchy: jest.mocked(lockCompanyHierarchy).mock.invocationCallOrder, rowLock: store.findOne.mock.invocationCallOrder[companyReads[0]!.index] }
+  }
+  const withParent = await lockedRestore(randomUUID())
+  expect(withParent.hierarchy).toHaveLength(1)
+  expect(withParent.hierarchy[0]).toBeLessThan(withParent.rowLock)
+  expect((await lockedRestore()).hierarchy).toHaveLength(0)
+})
+
 it('refuses update undo onto a deleted company when the edit logged contact rows, but restores one from a historical log', async () => {
   const { create, store, update, undo } = fixture()
   await create({ primaryEmail: original })

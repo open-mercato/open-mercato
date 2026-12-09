@@ -16,6 +16,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContain
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({ resolveFeatureCheckContext: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ locale: 'en', translate: (key: string, fallback?: string) => fallback ?? key }),
+  loadDictionary: async () => ({}),
 }))
 jest.mock('../../../lib/contactPoints/typeOptions', () => {
   const actual = jest.requireActual<typeof import('../../../lib/contactPoints/typeOptions')>('../../../lib/contactPoints/typeOptions')

@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { asFunction, asValue, createContainer } from 'awilix'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry } from '../../../data/entities'
+import { localizeCustomerDictionaryEntries } from '../../dictionaryLabels'
 import { COMPANY_CONTACT_TYPE_DICTIONARY_KIND, PERSON_CONTACT_TYPE_DICTIONARY_KIND } from '../constants'
 import {
   assertContactPointType,
@@ -12,6 +13,7 @@ import {
 } from '../typeOptions'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
+jest.mock('../../dictionaryLabels', () => ({ localizeCustomerDictionaryEntries: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ locale: 'de', translate: (key: string, fallback?: string) => fallback ? `DE ${fallback}` : key }),
 }))
@@ -30,6 +32,7 @@ const container = createContainer().register({
   organizationHierarchyService: asFunction(({ em: inputEm }: { em: EntityManager }) => hierarchy(inputEm)).scoped(),
 })
 const find = jest.mocked(findWithDecryption)
+const localize = jest.mocked(localizeCustomerDictionaryEntries)
 const invalidType = {
   status: 422,
   body: { error: 'customers.contactPoints.errors.invalidType', fieldErrors: { type: 'customers.contactPoints.errors.invalidType' } },
@@ -56,6 +59,7 @@ beforeEach(() => {
   resolveAncestorIds.mockResolvedValue(['root', 'middle'])
   find.mockResolvedValue([])
   count.mockResolvedValue(0)
+  localize.mockImplementation(async (entries) => entries)
 })
 
 describe('contact type chain', () => {
@@ -187,6 +191,22 @@ describe('type options', () => {
     await assertContactPointType(em, container, { ...parent, token: 'removed', storedToken: 'removed' })
     expect(find).not.toHaveBeenCalled()
     expect(resolveAncestorIds).not.toHaveBeenCalled()
+  })
+
+  it('localizes stored labels through the dictionary translation overlay for options and row types, but not for write validation', async () => {
+    localize.mockImplementation(async (entries) => entries.map((item) => ({ ...item, label: `Overlay ${item.label}` })))
+    stored(Object.assign(entry('desk', 'Desk'), { id: 'desk-id' }), Object.assign(entry('night', 'Night', 'root'), { id: 'night-id' }))
+    expect((await listContactPointTypeOptions(em, container, parent)).items.map(({ label }) => label)).toEqual(['Overlay Desk', 'Overlay Night'])
+    expect(localize).toHaveBeenLastCalledWith([
+      expect.objectContaining({ id: 'desk-id', value: 'desk', organizationId }),
+      expect.objectContaining({ id: 'night-id', value: 'night', organizationId: 'root' }),
+    ], { kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND, locale: 'de', tenantId, container })
+    expect(await resolveTypeEntries(em, container, { ...parent, tokens: ['desk'] }))
+      .toEqual(new Map([['desk', { label: 'Overlay Desk', icon: null, color: null }]]))
+    expect(localize).toHaveBeenLastCalledWith([expect.objectContaining({ id: 'desk-id' })], expect.objectContaining({ locale: 'de' }))
+    localize.mockClear()
+    await assertContactPointType(em, container, { ...parent, token: 'desk' })
+    expect(localize).not.toHaveBeenCalled()
   })
 
   it('validates writes against exact scoped entries or matching virtual defaults only on an empty chain', async () => {

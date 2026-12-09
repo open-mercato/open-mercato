@@ -715,6 +715,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                       entityId={companyId}
                       parentKind="company"
                       canManage={canManageContactPoints}
+                      parentVersion={formVersion ?? null}
                       runGuardedMutation={runMutationWithContext}
                       onParentVersionChanged={handleContactPointParentChange}
                       t={detailTranslator}

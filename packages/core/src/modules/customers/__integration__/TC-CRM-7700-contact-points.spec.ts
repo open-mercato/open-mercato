@@ -10,7 +10,6 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { extractOperation, undoByToken, skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 import { isResourceLockEnabled, parseOptimisticLockEnv } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
 import {
   contactPointReadErrors,
   contactPointUpdateResponseSchema, contactPointWriteResponses,
@@ -1148,17 +1147,10 @@ test('7700 Storage — the migrated contact-point encryption map is active for t
   expect(rows.length).toBeGreaterThan(0)
 })
 
-async function freshIndexValue(tenantId: string) {
-  for (let attempt = 0; attempt < 30; attempt++) {
-    const value = uniqueMailToken()
-    const { hashes } = tokenizeText(value)
-    expect(hashes.length).toBeGreaterThan(0)
-    const { rowCount } = await withClient((db) => db.query(
-      'select 1 from search_tokens where tenant_id = $1 and token_hash = any($2::text[]) limit 1', [tenantId, hashes],
-    ))
-    if (rowCount === 0) return value
-  }
-  throw new Error('[internal] Could not allocate a unique search token for the secondary-only fixture')
+async function searchHits(cp: ContactFixtures, kind: ParentKind, search: string) {
+  const response = await cp.call('GET', parentPath(kind) + '?' + new URLSearchParams({ search }))
+  const { items } = z.object({ items: z.array(z.object({ id: z.string().uuid() })) }).parse(await statusBody(response, 200))
+  return items.map((item) => item.id)
 }
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', '..', '..')
@@ -1178,12 +1170,13 @@ test('7700 Storage — a completed full reindex omits secondary-only values, del
   const org = await cp.organization()
   const actor = cp.as((await cp.user(['customers.*', 'query_index.reindex'], org, [org])).token)
   const tenant = actor.scope.tenantId
-  const fixtures: { value: string; source: string; valueParent: string }[] = []
+  const fixtures: { kind: ParentKind; primary: string; value: string; source: string; valueParent: string }[] = []
   for (const kind of parentKinds) {
-    const valueParent = await actor.parent(kind)
+    const primary = uniqueMailToken()
+    const valueParent = await actor.parent(kind, { primaryEmail: primary })
     const sourceParent = await actor.parent(kind)
-    const value = await freshIndexValue(tenant)
-    const source = await freshIndexValue(tenant)
+    const value = uniqueMailToken()
+    const source = uniqueMailToken()
     await actor.add(valueParent, value)
     const tagged = (await actor.add(sourceParent, email())).item
     const carrier = (await actor.add(sourceParent, source)).item
@@ -1191,7 +1184,7 @@ test('7700 Storage — a completed full reindex omits secondary-only values, del
       await db.query('update customer_contact_points dest set delivery_source = src.value from customer_contact_points src where dest.id = $1 and src.id = $2', [tagged.id, carrier.id])
       await db.query('delete from customer_contact_points where id = $1', [carrier.id])
     })
-    fixtures.push({ value, source, valueParent })
+    fixtures.push({ kind, primary, value, source, valueParent })
   }
 
   const types = ['customers:customer_entity', 'customers:customer_person_profile', 'customers:customer_company_profile', 'customers:customer_contact_point']
@@ -1230,19 +1223,25 @@ test('7700 Storage — a completed full reindex omits secondary-only values, del
       [tenant, fixtures.map((fixture) => fixture.valueParent)],
     )
     expect(parentRows.rows.length).toBe(fixtures.length)
-    for (const table of ['entity_indexes', 'search_tokens'] as const) {
-      const result = await db.query(`select 1 from ${table} where tenant_id = $1 and entity_type = $2 limit 1`, [tenant, types[3]])
-      expect(result.rows).toEqual([])
-    }
+    const indexed = await db.query('select 1 from entity_indexes where tenant_id = $1 and entity_type = $2 limit 1', [tenant, types[3]])
+    expect(indexed.rows).toEqual([])
+    const tokens = await db.query(
+      `select 1 from search_tokens st join search_token_entity_types et on et.id = st.entity_type
+        where st.tenant_id = $1 and et.name = $2 limit 1`,
+      [tenant, types[3]],
+    )
+    expect(tokens.rows).toEqual([])
     for (const { value, source } of fixtures) {
       for (const needle of [value, source]) {
         const docs = await db.query('select entity_id from entity_indexes where tenant_id = $1 and strpos(lower(doc::text), lower($2)) > 0 limit 1', [tenant, needle])
         expect(docs.rows).toEqual([])
-        const tokens = await db.query('select entity_id from search_tokens where tenant_id = $1 and token_hash = any($2::text[]) limit 1', [tenant, tokenizeText(needle).hashes])
-        expect(tokens.rows).toEqual([])
       }
     }
   })
+  for (const { kind, primary, value, source, valueParent } of fixtures) {
+    await expect.poll(() => searchHits(actor, kind, primary), { timeout: 20_000 }).toEqual([valueParent])
+    for (const needle of [value, source]) expect(await searchHits(actor, kind, needle)).toEqual([])
+  }
 })
 
 function auditStringPaths(input: unknown, needle: string, path = ''): string[] {

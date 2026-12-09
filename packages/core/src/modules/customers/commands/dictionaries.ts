@@ -4,7 +4,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -12,7 +12,6 @@ import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { builtInContactTypeOptions, loadContactTypeChain } from '../lib/contactPoints/typeOptions'
-import { contactPointReplayConflict } from '../lib/contactPoints/errors'
 import {
   COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
   PERSON_CONTACT_TYPE_DICTIONARY_KIND,
@@ -73,7 +72,15 @@ async function requireContactTypeManagement(em: EntityManager, ctx: CommandRunti
   const rbac = ctx.container.resolve<RbacService>('rbacService', { allowUnregistered: true })
   if (!actorId || !rbac || !await rbac.userHasAllFeaturesWithEntityManager(em, actorId, ['customers.settings.manage'], {
     tenantId: scope.tenantId, organizationId: scope.organizationId,
-  })) throw forbidden()
+  })) throw forbidden((await resolveTranslations()).translate('customers.errors.access_denied', 'Access denied'))
+}
+
+async function contactTypeReplayConflict() {
+  const { translate } = await resolveTranslations()
+  return conflict(translate(
+    'customers.config.dictionaries.errors.contactTypesChanged',
+    'Contact types have changed since this action. Reload the page to review them.',
+  ))
 }
 
 async function withDictionaryWrite<Result>(
@@ -448,14 +455,14 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       const defaults = undo.materializedDefaults
       if (defaults?.length) {
         const { tenantId, organizationId, kind } = after
-        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactPointReplayConflict()
+        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
         const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
         const expected = new Map([after, ...defaults].map((row) => [row.id, row]))
         const rows = await findWithDecryption(em, CustomerDictionaryEntry, {
           tenantId, kind, organizationId: { $in: chain.organizationIds },
         }, { refresh: true }, { tenantId, organizationId })
         if (rows.length !== expected.size || rows.some((entry) => !isDeepStrictEqual(toSnapshot(entry), expected.get(entry.id)))) {
-          throw await contactPointReplayConflict()
+          throw await contactTypeReplayConflict()
         }
         em.remove(rows)
         await em.flush()
@@ -482,18 +489,18 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       let entry: CustomerDictionaryEntry
       let defaults: CustomerDictionaryEntry[] = []
       if (undo?.materializedDefaults?.length) {
-        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactPointReplayConflict()
+        if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
         const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
         if (chain.entries.length || undo.materializedDefaults.some((row) =>
           row.tenantId !== tenantId || row.organizationId !== organizationId || row.kind !== kind)) {
-          throw await contactPointReplayConflict()
+          throw await contactTypeReplayConflict()
         }
         entry = insertSnapshot(em, after)
         defaults = undo.materializedDefaults.map((snapshot) => insertSnapshot(em, snapshot))
         try {
           await em.flush()
         } catch (error) {
-          if (isUniqueViolation(error)) throw await contactPointReplayConflict()
+          if (isUniqueViolation(error)) throw await contactTypeReplayConflict()
           throw error
         }
       } else {

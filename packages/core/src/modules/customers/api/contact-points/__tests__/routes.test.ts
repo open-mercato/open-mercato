@@ -139,6 +139,16 @@ describe.each(allRoutes)('%s access sequence', (route) => {
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
+  it('uses the auth the dispatcher already resolved instead of authenticating the request again', async () => {
+    const { state } = fixture()
+    jest.mocked(getAuthFromRequest).mockClear()
+    expect((await cases[route].run(request(route), { auth: null })).status).toBe(401)
+    state.grants = []
+    expect((await cases[route].run(request(route), { auth: actor })).status).toBe(403)
+    expect(resolveFeatureCheckContext).toHaveBeenCalledWith(expect.objectContaining({ auth: actor }))
+    expect(getAuthFromRequest).not.toHaveBeenCalled()
+  })
+
   it('uses the same 404 for wrong kind permissions, missing or foreign records and empty selection', async () => {
     const { state, parent, target, scope, execute } = fixture()
     state.grants = ['customers.people.*']

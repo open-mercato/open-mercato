@@ -1024,6 +1024,7 @@
   "customers.config.dictionaries.error.delete": "Nie udało się usunąć pozycji słownika.",
   "customers.config.dictionaries.error.load": "Nie udało się załadować pozycji słownika.",
   "customers.config.dictionaries.error.save": "Nie udało się zapisać pozycji słownika.",
+  "customers.config.dictionaries.errors.contactTypesChanged": "Typy kontaktu zmieniły się od czasu tej operacji. Wczytaj stronę ponownie, aby je sprawdzić.",
   "customers.config.dictionaries.errors.duplicate": "Pozycja o tej wartości już istnieje.",
   "customers.config.dictionaries.errors.invalidColor": "Kolor musi być poprawną wartością szesnastkową, np. #3366ff.",
   "customers.config.dictionaries.errors.invalidIcon": "Ikona musi być krótką nazwą lub emoji.",

@@ -1024,6 +1024,7 @@
   "customers.config.dictionaries.error.delete": "No se pudo eliminar la entrada del diccionario.",
   "customers.config.dictionaries.error.load": "No se pudieron cargar las entradas del diccionario.",
   "customers.config.dictionaries.error.save": "No se pudo guardar la entrada del diccionario.",
+  "customers.config.dictionaries.errors.contactTypesChanged": "Los tipos de contacto han cambiado desde esta acción. Vuelve a cargar la página para revisarlos.",
   "customers.config.dictionaries.errors.duplicate": "Ya existe una entrada con este valor.",
   "customers.config.dictionaries.errors.invalidColor": "El color debe ser un valor hexadecimal válido como #3366ff.",
   "customers.config.dictionaries.errors.invalidIcon": "El ícono debe ser un nombre corto o un emoji.",

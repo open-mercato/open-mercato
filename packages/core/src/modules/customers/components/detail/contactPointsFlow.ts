@@ -1,5 +1,7 @@
 import { OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { RECORD_LOCK_CONFLICT_CODE } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { contactPointIdentityKey, projectionIdentityKey } from '../../lib/contactPoints/canonical'
 import {
   CONTACT_POINT_DUPLICATE_CODE,
@@ -15,6 +17,10 @@ import type { ContactPointKind, PrimaryEntry, ReconcileResponse } from './contac
 export function effectivePrimaryKey(kind: ContactPointKind, entry: PrimaryEntry | null): string | null {
   if (!entry) return null
   return entry.pending ? projectionIdentityKey(kind, entry.value) : contactPointIdentityKey(entry)
+}
+
+export class ContactPointReview extends Error {
+  constructor(message: string, readonly kind: ContactPointKind, readonly primaryKey: string | null) { super(message) }
 }
 
 type ContactPointError =
@@ -54,6 +60,19 @@ export function classifyContactPointError(error: unknown): ContactPointError {
   if (status === 500 && body.code === CONTACT_POINT_UNREADABLE_CODE) return { type: 'unreadable' }
   if (status === 503) return { type: 'unavailable' }
   return { type: status >= 400 && status < 500 ? 'guard' : 'unknown' }
+}
+
+export function contactPointProblemMessage(problem: ContactPointError, failure: unknown, t: TranslateWithFallbackFn): string {
+  const prefix = 'customers.contactPoints.'
+  switch (problem.type) {
+    case 'duplicate': case 'limit': return t(prefix + 'errors.' + problem.type)
+    case 'target-mismatch': return t(prefix + 'errors.targetMismatch')
+    case 'not-found': return t(prefix + 'errors.notFound')
+    case 'reconciliation-required': return t(prefix + 'errors.reconciliationRequired')
+    case 'field-errors': return Object.values(problem.fieldErrors).join(' ')
+    case 'guard': return normalizeCrudServerError(failure).message ?? t(prefix + 'saveError')
+    default: return t(prefix + 'saveError')
+  }
 }
 
 type DraftSnapshot = {

@@ -24,8 +24,10 @@ const req = new Request('https://localhost/api/customers/contact-points')
 const denied = { status: 404, body: { error: 'customers.contactPoints.errors.notFound' } }
 const checkFeatures = jest.fn()
 const gateFeatures = jest.fn()
-const resolve = jest.fn(() => ({ userHasAllFeaturesWithEntityManager: checkFeatures, userHasAllFeatures: gateFeatures }))
+const uncachedFeatures = jest.fn()
+const resolve = jest.fn(() => ({ userHasAllFeatures: checkFeatures, userHasAllFeaturesWithEntityManager: uncachedFeatures }))
 const container = { resolve } as unknown as AwilixContainer
+const gateContainer = { resolve: jest.fn(() => ({ userHasAllFeatures: gateFeatures })) } as unknown as AwilixContainer
 const read = jest.mocked(findOneWithDecryption)
 const resolveContext = jest.mocked(resolveFeatureCheckContext)
 const scope = { tenantId: 'tenant', filterIds: ['A', 'B'], allowedIds: ['A', 'B'], selectedId: 'A' }
@@ -53,8 +55,8 @@ it('requires either complete feature pair on writes and either view grant on rea
 
 it('keeps the resolved filter and original request on the command while allowing a record in another visible organization', async () => {
   featureContext(scope)
-  expect(await resolveContactPointRequestScope(container, auth, req, 'write')).toEqual({ scope, filterIds: scope.filterIds })
-  expect(resolveContext).toHaveBeenCalledWith({ auth, container, request: req })
+  expect(await resolveContactPointRequestScope(gateContainer, auth, req, 'write')).toEqual({ scope, filterIds: scope.filterIds })
+  expect(resolveContext).toHaveBeenCalledWith({ auth, container: gateContainer, request: req })
   expect(gateFeatures).toHaveBeenCalledWith(auth.sub, ['customers.people.view', 'customers.people.manage'], { tenantId: 'tenant', organizationId: 'A' })
   expect(buildContactPointCommandContext(req, auth, container, scope)).toEqual({
     request: req, container, auth, selectedOrganizationId: 'A', organizationIds: ['A', 'B'], organizationScope: scope,
@@ -64,9 +66,10 @@ it('keeps the resolved filter and original request on the command while allowing
   expect(read.mock.calls[0]).toEqual([em, CustomerEntity, expect.objectContaining({
     tenantId: 'tenant', organizationId: { $in: ['A', 'B'] }, id: parent.id, deletedAt: null,
   }), { fields: ['id', 'tenantId', 'organizationId', 'kind', 'deletedAt'] }, { tenantId: 'tenant', organizationId: null }])
-  expect(checkFeatures).toHaveBeenCalledWith(em, auth.sub, ['customers.companies.view', 'customers.companies.manage'], {
+  expect(checkFeatures).toHaveBeenCalledWith(auth.sub, ['customers.companies.view', 'customers.companies.manage'], {
     tenantId: 'tenant', organizationId: 'B',
   })
+  expect(uncachedFeatures).not.toHaveBeenCalled()
   expect(read.mock.calls[1]).toEqual([em, CustomerEntity, { tenantId: 'tenant', organizationId: 'B', id: parent.id, kind: 'company', deletedAt: null },
     expect.objectContaining({ refresh: true }), { tenantId: 'tenant', organizationId: 'B' }])
   expect(checkFeatures.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[1])
@@ -74,11 +77,11 @@ it('keeps the resolved filter and original request on the command while allowing
 
 it('permits a tenant-wide scope and restricts a single selected organization', async () => {
   featureContext({ ...scope, filterIds: null, allowedIds: null })
-  expect((await resolveContactPointRequestScope(container, auth, req, 'read')).filterIds).toBeNull()
+  expect((await resolveContactPointRequestScope(gateContainer, auth, req, 'read')).filterIds).toBeNull()
   read.mockResolvedValueOnce(parent).mockResolvedValueOnce(parent)
   await resolveContactPointParent(em, container, { ...lookup, filterIds: null, mode: 'read' })
   expect(read.mock.calls[0][2]).not.toHaveProperty('organizationId')
-  expect(checkFeatures).toHaveBeenCalledWith(em, auth.sub, ['customers.companies.view'], { tenantId: 'tenant', organizationId: 'B' })
+  expect(checkFeatures).toHaveBeenCalledWith(auth.sub, ['customers.companies.view'], { tenantId: 'tenant', organizationId: 'B' })
   read.mockResolvedValueOnce(parent)
   await expect(resolveContactPointParent(em, container, { ...lookup, filterIds: ['A'] })).rejects.toMatchObject(denied)
 })
@@ -86,7 +89,7 @@ it('permits a tenant-wide scope and restricts a single selected organization', a
 it('denies both explicitly empty scopes and a foreign tenant before any record lookup', async () => {
   for (const value of [{ ...scope, filterIds: [] }, { ...scope, allowedIds: [] }, { ...scope, tenantId: 'foreign' }]) {
     featureContext(value)
-    await expect(resolveContactPointRequestScope(container, auth, req, 'read')).rejects.toMatchObject(denied)
+    await expect(resolveContactPointRequestScope(gateContainer, auth, req, 'read')).rejects.toMatchObject(denied)
   }
   await expect(resolveContactPointParent(em, container, { ...lookup, filterIds: [] })).rejects.toMatchObject(denied)
   expect(read).not.toHaveBeenCalled()
@@ -94,11 +97,11 @@ it('denies both explicitly empty scopes and a foreign tenant before any record l
 
 it('checks features in the organization resolved for feature checks, before the scope decides 404', async () => {
   featureContext({ ...scope, filterIds: ['B'], allowedIds: ['B'], selectedId: null }, 'B')
-  expect((await resolveContactPointRequestScope(container, auth, req, 'read')).filterIds).toEqual(['B'])
+  expect((await resolveContactPointRequestScope(gateContainer, auth, req, 'read')).filterIds).toEqual(['B'])
   expect(gateFeatures).toHaveBeenCalledWith(auth.sub, ['customers.people.view'], { tenantId: 'tenant', organizationId: 'B' })
   gateFeatures.mockResolvedValue(false)
   featureContext({ ...scope, filterIds: [], allowedIds: [] }, null)
-  await expect(resolveContactPointRequestScope(container, auth, req, 'read')).rejects.toMatchObject({ status: 403 })
+  await expect(resolveContactPointRequestScope(gateContainer, auth, req, 'read')).rejects.toMatchObject({ status: 403 })
   expect(read).not.toHaveBeenCalled()
 })
 

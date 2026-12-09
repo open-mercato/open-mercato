@@ -5,12 +5,13 @@ import { buildContactPointCommandContext, resolveContactPointParent } from '../.
 import { contactPointReconcileResponseSchema, contactPointWriteResponses } from '../../../lib/contactPoints/responseSchemas'
 import {
   bindReconcileTarget, contactPointGuardAuth, contactPointResponse, executeInRouteTransaction, withContactPointRoute,
+  type ContactPointHandlerContext,
 } from '../../../lib/contactPoints/routeExecution'
 import { runReconcileGuardPass } from '../../../lib/contactPoints/routeGuards'
 
 export const metadata = { POST: { requireAuth: true } }
 
-export function POST(req: Request) {
+export function POST(req: Request, handlerContext?: ContactPointHandlerContext) {
   return withContactPointRoute(req, contactPointReconcileRequestSchema, async ({ entityId, kinds }, context) => {
     const { em, container, auth, filterIds, scope } = context
     const parent = await resolveContactPointParent(em, container, { auth, filterIds, entityId, mode: 'write' })
@@ -26,7 +27,7 @@ export function POST(req: Request) {
     })
     await pass.runAfterSuccess(parent.id)
     return contactPointResponse(contactPointReconcileResponseSchema, result)
-  })
+  }, handlerContext)
 }
 
 export const openApi: OpenApiRouteDoc = {

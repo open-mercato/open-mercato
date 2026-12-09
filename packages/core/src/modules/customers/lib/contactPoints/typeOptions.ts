@@ -6,6 +6,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerDictionaryEntry, type CustomerEntityKind } from '../../data/entities'
 import { COMPANY_CONTACT_TYPE_DICTIONARY_DEFAULTS, PERSON_CONTACT_TYPE_DICTIONARY_DEFAULTS } from '../dictionaryDefaults'
+import { localizeCustomerDictionaryEntries } from '../dictionaryLabels'
 import { contactTypeDefaultLabelKey, contactTypeDictionaryKindForParent } from './constants'
 import { contactPointInvalidType, contactPointNotFound } from './errors'
 
@@ -60,16 +61,29 @@ export function builtInContactTypeOptions(parentKind: CustomerEntityKind, transl
   }))
 }
 
+async function localizedContactTypeEntries(
+  container: AwilixContainer,
+  input: ParentScope,
+  entries: readonly CustomerDictionaryEntry[],
+  locale: string,
+) {
+  const plain = entries.map(({ id, value, label, icon, color, organizationId }) => ({
+    id, value, label, organizationId, icon: icon ?? null, color: color ?? null,
+  }))
+  return localizeCustomerDictionaryEntries(plain, {
+    kind: contactTypeDictionaryKindForParent(input.parentKind), locale, tenantId: input.tenantId, container,
+  })
+}
+
 async function contactPointTypeOptions(em: EntityManager, container: AwilixContainer, input: ParentScope): Promise<TypeOption[]> {
   const { entries } = await loadContactTypeChain(em, container, {
     ...input, storedKind: contactTypeDictionaryKindForParent(input.parentKind),
   })
-  if (entries.length) {
-    return entries.map(({ value, label, icon, color }) => ({
-      value, label, icon: icon ?? null, color: color ?? null, isDefault: false,
-    }))
-  }
   const { translate, locale } = await resolveTranslations()
+  if (entries.length) {
+    const localized = await localizedContactTypeEntries(container, input, entries, locale)
+    return localized.map(({ value, label, icon, color }) => ({ value, label, icon, color, isDefault: false }))
+  }
   return builtInContactTypeOptions(input.parentKind, translate)
     .sort((left, right) => left.label.localeCompare(right.label, locale) || left.value.localeCompare(right.value, locale))
 }
@@ -90,7 +104,7 @@ export async function listContactPointTypeOptions(
 export async function resolveTypeEntries(
   em: EntityManager,
   container: AwilixContainer,
-  input: ParentScope & { tokens: Iterable<string | null | undefined> },
+  input: ParentScope & { tokens: Iterable<string | null | undefined>; localize?: boolean },
 ): Promise<Map<string, TypeEntry | null>> {
   const result = new Map<string, TypeEntry | null>()
   for (const token of input.tokens) {
@@ -100,7 +114,11 @@ export async function resolveTypeEntries(
 
   const storedKind = contactTypeDictionaryKindForParent(input.parentKind)
   const { entries } = await loadContactTypeChain(em, container, { ...input, storedKind })
-  const options = entries.length ? entries : builtInContactTypeOptions(input.parentKind, (await resolveTranslations()).translate)
+  const { translate, locale } = await resolveTranslations()
+  const requested = entries.filter(({ value }) => result.has(value))
+  const options = entries.length
+    ? input.localize === false ? requested : await localizedContactTypeEntries(container, input, requested, locale)
+    : builtInContactTypeOptions(input.parentKind, translate)
   for (const { value, label, icon, color } of options) {
     if (result.has(value)) result.set(value, { label, icon: icon ?? null, color: color ?? null })
   }
@@ -114,6 +132,6 @@ export async function assertContactPointType(
 ): Promise<void> {
   const { token, storedToken } = input
   if (token == null || token === storedToken) return
-  const entries = await resolveTypeEntries(em, container, { ...input, tokens: [token] })
+  const entries = await resolveTypeEntries(em, container, { ...input, tokens: [token], localize: false })
   if (!entries.get(token)) throw await contactPointInvalidType()
 }

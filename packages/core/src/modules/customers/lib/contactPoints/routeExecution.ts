@@ -111,13 +111,16 @@ export function contactPointResponse(schema: z.ZodType, result: unknown, status 
   return Response.json(parsed.data, { status })
 }
 
+export type ContactPointHandlerContext = { auth?: AuthContext | null }
+
 export async function withContactPointRoute<TInput>(
   req: Request,
   schema: z.ZodType<TInput>,
   run: (input: TInput, ctx: RouteContext) => Promise<Response>,
+  handlerContext?: ContactPointHandlerContext,
 ): Promise<Response> {
   try {
-    const auth = await getAuthFromRequest(req)
+    const auth = handlerContext ? handlerContext.auth ?? null : await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       const { translate } = await resolveTranslations()
       return Response.json({ error: translate('customers.errors.unauthorized', 'Unauthorized') }, { status: 401 })

@@ -47,6 +47,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
 import { AGGREGATE_SEARCH_FIELD } from './document'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
@@ -79,7 +80,9 @@ export async function runReadCommittedTransaction<T>(
 }
 
 export function isTokenExcludedEntityType(entityType: string): boolean {
-  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType)
+    || isReservedSystemEntityType(entityType)
+    || isQueryIndexExcludedEntityType(entityType)
 }
 
 const warnedNonUuidEntityTypes = new Set<string>()

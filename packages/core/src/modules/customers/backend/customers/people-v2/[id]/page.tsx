@@ -758,6 +758,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                           entityId={personId}
                           parentKind="person"
                           canManage={canManageContactPoints}
+                          parentVersion={formVersion ?? null}
                           runGuardedMutation={runMutationWithContext}
                           onParentVersionChanged={handleContactPointParentChange}
                           t={detailTranslator}

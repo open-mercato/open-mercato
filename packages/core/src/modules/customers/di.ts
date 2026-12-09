@@ -8,7 +8,7 @@ import type { OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { E } from '#generated/entities.ids.generated'
-import { registerQueryIndexExcludedEntityTypes } from '@open-mercato/core/modules/query_index/lib/excluded-entity-types'
+import { registerQueryIndexExcludedEntityTypes } from '@open-mercato/shared/lib/entities/query-index-exclusions'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'

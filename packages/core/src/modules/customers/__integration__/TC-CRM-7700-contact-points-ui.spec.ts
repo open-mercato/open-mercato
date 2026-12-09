@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { Locator, Page, Request, Response } from '@playwright/test'
+import { z } from 'zod'
+import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
-import { expectId, getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
@@ -9,14 +11,19 @@ import {
   contactPointDeleteResponseSchema, contactPointReconcileResponseSchema, contactPointTypeOptionsResponseSchema,
 } from '../lib/contactPoints/responseSchemas'
 import {
-  contactPath, copyEmail, email, expect, legacyOnly, parentPath, test, type ParentKind,
+  contactPath, copyEmail, email, expect, legacyOnly, parentPath, test, type ContactFixtures, type ParentKind,
 } from './helpers/contactPoints'
 
-export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory', 'audit_logs'] }
+export const integrationMeta = {
+  dependsOnModules: ['customers', 'auth', 'directory', 'audit_logs'],
+  optionalModules: ['record_locks'],
+}
 
 const reconcilePath = contactPath + '/reconcile'
 const pendingHint = 'Stored on the record; added to this list when you next change contact points.'
 const projectionNotice = 'The primary contact changed while you were editing this profile.'
+const recordLockSettingsPath = '/api/record_locks/settings'
+const recordLockSettingsSchema = z.object({ settings: z.object({ enabled: z.boolean() }).passthrough() })
 const dictionaryHint = 'Built-in types are used while this list is empty. Adding a type saves them to this organization.'
 
 async function session(page: Page, baseURL: string | undefined, token: string, selectedOrg?: string) {
@@ -110,6 +117,24 @@ async function expectConflict(page: Page, response: Response) {
   expect(response.status()).toBe(409)
   expect((await response.json()).code).toMatch(/^(optimistic_lock_conflict|record_lock_conflict)$/)
   await expect(page.getByTestId('record-conflict-banner').or(page.getByTestId('record-lock-conflict-dialog')).first()).toBeVisible()
+}
+
+async function recordLocks(cp: ContactFixtures, enabled: boolean) {
+  const token = cp.superToken
+  const response = await apiRequest(cp.request, 'GET', recordLockSettingsPath, { token })
+  if (response.status() === 404) return false
+  expect(response.status()).toBe(200)
+  const { settings } = recordLockSettingsSchema.parse(await readJsonSafe(response))
+  cp.defer(async () => {
+    const restored = await apiRequest(cp.request, 'POST', recordLockSettingsPath, { token, data: settings })
+    expect(restored.status()).toBe(200)
+  })
+  const data = enabled
+    ? { ...settings, enabled: true, strategy: 'optimistic', allowIncomingOverride: true, enabledResources: ['customers.contact_point'] }
+    : { ...settings, enabled: false }
+  const changed = await apiRequest(cp.request, 'POST', recordLockSettingsPath, { token, data })
+  expect(changed.status()).toBe(200)
+  return true
 }
 
 async function changeFirstName(page: Page) {
@@ -387,7 +412,7 @@ for (const requiredAtOpen of [false, true]) {
   })
 }
 
-test('a stale row edit surfaces a shared conflict and retains the unsaved value', async ({ cp, page }) => {
+async function staleRowEdit(cp: ContactFixtures, page: Page) {
   const entityId = await cp.parent('company')
   const original = email('original')
   const { item } = await cp.add(entityId, original)
@@ -398,11 +423,46 @@ test('a stale row edit surfaces a shared conflict and retains the unsaved value'
   await valueField(dialog).fill(draft)
   const winner = email('winner')
   await cp.edit(item.id, { value: winner }, item.updatedAt)
+  return { entityId, item, dialog, draft, winner }
+}
+
+test('a stale row edit surfaces a shared conflict and retains the unsaved value', async ({ cp, page }) => {
+  await recordLocks(cp, false)
+  const { entityId, item, dialog, draft, winner } = await staleRowEdit(cp, page)
   const [stale] = await Promise.all([responseFor(page, 'PUT', contactPath, 'issued'), save(dialog)])
   expect(stale.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(item.updatedAt)
   await expectConflict(page, stale)
+  await expect(page.getByTestId('record-conflict-banner')).toBeVisible()
   await expect(valueField(dialog)).toHaveValue(draft)
   expect((await cp.list(entityId)).items[0].value).toBe(winner)
+})
+
+test('with record locks a stale row edit asks first, keeps the draft and saves it on Keep my changes', async ({ cp, page }) => {
+  test.skip(!await recordLocks(cp, true), `Record locks module is not enabled: GET ${recordLockSettingsPath} returned 404`)
+  const { entityId, dialog, draft, winner } = await staleRowEdit(cp, page)
+  const writes: Request[] = []
+  page.on('request', (outgoing) => {
+    if (outgoing.method() === 'PUT' && new URL(outgoing.url()).pathname === contactPath) writes.push(outgoing)
+  })
+  const conflict = page.getByRole('dialog', { name: 'Conflict detected', exact: true })
+  await save(dialog)
+  await expect(conflict).toBeVisible()
+  await conflict.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(conflict).toBeHidden()
+  await expect(valueField(dialog)).toHaveValue(draft)
+  expect(writes).toHaveLength(0)
+  expect((await cp.list(entityId)).items[0].value).toBe(winner)
+  await save(dialog)
+  await expect(conflict).toBeVisible()
+  const [resolved] = await Promise.all([
+    responseFor(page, 'PUT', contactPath, 'issued'),
+    conflict.getByRole('button', { name: 'Keep my changes' }).click(),
+  ])
+  expect(resolved.status()).toBe(200)
+  expect(await resolved.request().headerValue('x-om-record-lock-resolution')).toBe('accept_mine')
+  await expect(dialog).toBeHidden()
+  expect(writes).toHaveLength(1)
+  expect((await cp.list(entityId)).items[0].value).toBe(draft)
 })
 
 test('two tabs promoting different rows from the same parent version produce one winner', async ({ page, cp }) => {
@@ -447,6 +507,33 @@ test('a dirty profile keeps its draft and stale version after a promotion change
   expect(profile.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(promotion.request().postDataJSON().entityUpdatedAt)
   await expectConflict(page, profile)
   await expect(firstName).toHaveValue(draft)
+  expect((await cp.list(entityId)).primaries.email?.value).toBe(secondary)
+})
+
+test('saving the profile refreshes the contact-point version so a following promotion does not conflict', async ({ cp, page }) => {
+  const old = email('original')
+  const secondary = email('secondary')
+  const entityId = await cp.parent('person', { primaryEmail: old })
+  await cp.add(entityId, secondary)
+  await pointsTab(page, 'person', entityId)
+  const { firstName, draft } = await changeFirstName(page)
+  const [profile, reload] = await Promise.all([
+    responseFor(page, 'PUT', parentPath('person')),
+    page.waitForResponse((candidate) => {
+      const url = new URL(candidate.url())
+      return candidate.request().method() === 'GET' && url.pathname === contactPath && url.searchParams.get('entityId') === entityId
+    }),
+    page.getByRole('button', { name: 'Save', exact: true }).click(),
+  ])
+  expect(profile.ok()).toBe(true)
+  const saved = (await profile.json()).updatedAt
+  expect(contactPointListResponseSchema.parse(await reload.json()).entityUpdatedAt).toBe(saved)
+  await expect(firstName).toHaveValue(draft)
+  const confirm = await makePrimary(page, old, secondary)
+  const [promotion] = await Promise.all([responseFor(page, 'PUT', contactPath, 'issued'), confirm.click()])
+  expect(promotion.ok()).toBe(true)
+  expect(promotion.request().postDataJSON().entityUpdatedAt).toBe(saved)
+  await expect(page.getByTestId('record-conflict-banner')).toHaveCount(0)
   expect((await cp.list(entityId)).primaries.email?.value).toBe(secondary)
 })
 
