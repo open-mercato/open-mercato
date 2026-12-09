@@ -63,6 +63,32 @@ describe('RunActionsCard', () => {
     )
   })
 
+  it('uses the authorized deal title and user label when available', async () => {
+    const dealId = '44444444-4444-4444-8444-444444444444'
+    const actorUserId = '55555555-5555-4555-8555-555555555555'
+    mockedApiCall.mockImplementation(async (path) => {
+      const items = path.startsWith('/api/auth/users?')
+        ? [{ id: actorUserId, name: 'Case reviewer' }]
+        : path.startsWith('/api/customers/deals?')
+          ? [{ id: dealId, title: 'Calibration update' }]
+          : [{
+              id: 'action-1',
+              commandId: 'customers.deals.update',
+              resourceKind: 'customers.deal',
+              resourceId: dealId,
+              actorUserId,
+              correlation: {},
+              createdAt: '2026-10-28T10:00:00.000Z',
+            }]
+      return { ok: true, status: 200, result: { items, total: items.length } } as Awaited<ReturnType<typeof apiCall>>
+    })
+
+    renderWithProviders(<RunActionsCard runId={RUN_ID} />, { dict })
+
+    expect((await screen.findByText('Case reviewer')).getAttribute('title')).toBe(actorUserId)
+    expect(screen.getByText('customers.deal · Calibration update')).toBeTruthy()
+  })
+
   it('opts out of the global forbidden flash so a missing audit permission stays silent', async () => {
     respond(403, { error: 'Forbidden', requiredFeatures: ['audit_logs.view_tenant'] })
 

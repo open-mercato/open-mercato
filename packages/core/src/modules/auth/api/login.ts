@@ -21,6 +21,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 
 const logger = createLogger('auth.api')
 
@@ -184,8 +185,8 @@ async function handleLoginRequest(req: Request) {
     // guidance is delivered out-of-band via the activation/login link.
     user = users.length === 1 ? users[0] : null
   }
-  // Always verify the password — verifyPassword runs a constant-time bcrypt
-  // comparison even when the user is missing or has no hash — so unknown-email,
+  // Always verify the password — verifyPassword runs a password-hash
+  // verification even when the user is missing or has no hash — so unknown-email,
   // wrong-password, and multi-tenant cases return an identical 401 with
   // identical latency.
   const proof = user ? capturePasswordSessionProof(user) : null
@@ -213,6 +214,11 @@ async function handleLoginRequest(req: Request) {
     }
   }
   await auth.updateLastLoginAt(user)
+  // Upgrade an outdated password hash (OM_PASSWORD_HASH) while the plaintext is at hand; never
+  // fails the login. Guarded because apps may override `authService` with a class that predates it.
+  if (typeof auth.rehashPasswordIfNeeded === 'function') {
+    await auth.rehashPasswordIfNeeded(user, parsed.data.password)
+  }
   // Reset rate limit counter on successful login so legitimate users aren't penalized for prior typos
   if (rateLimitCompoundKey) {
     await resetAuthRateLimit(rateLimitCompoundKey, loginRateLimitConfig)
@@ -241,12 +247,13 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
+  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),
     tenantId: resolvedTenantId,
     orgId: user.organizationId ? String(user.organizationId) : null,
-    email: user.email,
+    email: sessionEmail,
     roles: userRoleNames
   })
   const responseData: { ok: true; token: string; redirect: string; refreshToken?: string } = {
@@ -308,7 +315,7 @@ async function handleLoginRequest(req: Request) {
       { status: interceptedResponse.statusCode },
     )
   }
-  void emitAuthEvent('auth.login.success', { id: String(user.id), email: user.email, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
+  void emitAuthEvent('auth.login.success', { id: String(user.id), email: sessionEmail, tenantId: resolvedTenantId, organizationId: user.organizationId ? String(user.organizationId) : null }).catch(() => undefined)
 
   const interceptedBody = interceptedResponse.body
   const authTokenForCookie = typeof interceptedBody.token === 'string' && interceptedBody.token.length > 0
@@ -385,6 +392,7 @@ const loginMethodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'User lacks required role, or the request was submitted cross-site', schema: loginErrorSchema },
     { status: 413, description: 'Login payload is too large', schema: loginErrorSchema },
     { status: 429, description: 'Too many login attempts', schema: rateLimitErrorSchema },
+    { status: 503, description: 'Password hashing capacity temporarily exhausted; retry after the Retry-After interval', schema: loginErrorSchema },
   ],
 }
 
