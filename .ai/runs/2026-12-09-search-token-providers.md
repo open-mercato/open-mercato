@@ -60,6 +60,8 @@
 
 ## Progress
 
+PR: #12074
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Server Contract, Package Scaffold & Monorepo Wiring
@@ -88,5 +90,5 @@
 
 ### Phase 5: Documentation, Backward Compatibility & Delta Archive
 
-- [ ] 5.1 Update infrastructure-providers docs, source-link inventory, UPGRADE_NOTES, and BACKWARD_COMPATIBILITY
-- [ ] 5.2 Archive spec Delta into capabilities/search-token-providers.md
+- [x] 5.1 Update infrastructure-providers docs, source-link inventory, UPGRADE_NOTES, and BACKWARD_COMPATIBILITY — 2c8d407e89
+- [x] 5.2 Archive spec Delta into capabilities/search-token-providers.md — c4a78fbc56
