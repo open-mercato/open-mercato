@@ -11,22 +11,12 @@ import {
   awsKmsDriverSettingsSchema,
   createAwsKmsEnvelopeAdapter,
 } from '../src/index'
-
-const SENSITIVE_PATTERN = /\b\d{12}\b|arn:aws[-a-z]*:/i
-
-function assertNoSensitiveLeak(text: string, label: string): void {
-  if (SENSITIVE_PATTERN.test(text)) {
-    throw new Error(`[live-smoke] Sensitive AWS identifier leaked in ${label}.`)
-  }
-}
-
-function redactErrorSummary(error: unknown): string {
-  if (error instanceof EnterpriseKmsError) {
-    return `EnterpriseKmsError(${error.code}): ${error.message.replace(SENSITIVE_PATTERN, '<redacted>')}`
-  }
-  const msg = error instanceof Error ? error.message : String(error)
-  return msg.replace(SENSITIVE_PATTERN, '<redacted>')
-}
+import {
+  assertNoSensitiveLeak,
+  parseLiveSmokeMode,
+  readonlyRecoveryFixtureSchema,
+  redactErrorSummary,
+} from './live-smoke-helpers'
 
 async function runStage(name: string, fn: () => Promise<string | void>): Promise<void> {
   const started = Date.now()
@@ -49,79 +39,18 @@ async function main(): Promise<void> {
     throw new Error('Live KMS smoke requires OM_ENABLE_ENTERPRISE_MODULES=true.')
   }
 
-  const keyArn = process.env.OM_AWS_KMS_KEY_ARN?.trim()
-  if (!keyArn) {
-    throw new Error('OM_AWS_KMS_KEY_ARN is required.')
-  }
-  const secondaryKeyArn = process.env.OM_AWS_KMS_SECONDARY_KEY_ARN?.trim()
-  const aliasArn = process.env.OM_AWS_KMS_ALIAS_ARN?.trim()
-  const deploymentNamespace = process.env.OM_KMS_DEPLOYMENT_NAMESPACE?.trim() || 'om-kms-live-qa'
-  const mode = (process.env.OM_KMS_LIVE_MODE?.trim() || 'full') as 'full' | 'readonly-recovery' | 'denied'
-
-  const parsed = awsKmsDriverSettingsSchema.safeParse({
-    keyArn,
-    region: process.env.OM_AWS_KMS_REGION?.trim() || undefined,
-    deploymentNamespace,
-    profileId: process.env.OM_KMS_PROFILE_ID?.trim() || 'aws-live-qa',
-    allowedHistoricalKeyArns: secondaryKeyArn ? [secondaryKeyArn] : undefined,
-  })
-  if (!parsed.success) {
-    throw new Error('Invalid AWS KMS driver settings for live smoke.')
-  }
-  const settings = parsed.data
-
-  if (mode === 'denied') {
-    const adapter = createAwsKmsEnvelopeAdapter(settings)
-    try {
-      await runStage('denied: probe() fails closed without leaking ARN/account', async () => {
-        await assert.rejects(
-          () => adapter.probe({ signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
-          (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
-            assert.equal(err.code, 'unavailable')
-            assertNoSensitiveLeak(err.message, 'probe() error message')
-            return true
-          },
-        )
-      })
-      await runStage('denied: wrap() fails closed without leaking ARN/account', async () => {
-        const dekBytes = crypto.randomBytes(32)
-        const context = buildCanonicalEnvelopeContext({
-          deploymentNamespace,
-          scopeKind: 'tenant',
-          logicalKeyId: 'qa-denied-tenant',
-          generation: 1,
-          driverId: AWS_KMS_DRIVER_ID,
-          kekIdentity: settings.keyArn,
-        })
-        await assert.rejects(
-          () => adapter.wrap({ dekBytes, context, signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
-          (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
-            assert.equal(err.code, 'wrap_failed')
-            assertNoSensitiveLeak(err.message, 'wrap() error message')
-            return true
-          },
-        )
-      })
-    } finally {
-      await adapter.close?.()
-    }
-    return
-  }
+  const mode = parseLiveSmokeMode(process.env.OM_KMS_LIVE_MODE)
 
   if (mode === 'readonly-recovery') {
     const blobFile = process.env.OM_AWS_KMS_LIVE_BLOB_FILE?.trim()
     if (!blobFile) {
       throw new Error('OM_AWS_KMS_LIVE_BLOB_FILE is required in readonly-recovery mode.')
     }
-    const fixture = JSON.parse(fs.readFileSync(blobFile, 'utf8')) as {
-      wrappedBlobBase64: string
-      kekRef: string
-      expectedDekSha256: string
-      logicalKeyId: string
-      deploymentNamespace: string
+    const fixtureParsed = readonlyRecoveryFixtureSchema.safeParse(JSON.parse(fs.readFileSync(blobFile, 'utf8')))
+    if (!fixtureParsed.success) {
+      throw new Error('Invalid readonly-recovery fixture JSON.')
     }
+    const fixture = fixtureParsed.data
     const roParsed = awsKmsDriverSettingsSchema.safeParse({
       keyArn: fixture.kekRef,
       deploymentNamespace: fixture.deploymentNamespace,
@@ -182,6 +111,66 @@ async function main(): Promise<void> {
             assert(err instanceof EnterpriseKmsError)
             assert.equal(err.code, 'unavailable')
             assertNoSensitiveLeak(err.message, 'readonly probe() error message')
+            return true
+          },
+        )
+      })
+    } finally {
+      await adapter.close?.()
+    }
+    return
+  }
+
+  const keyArn = process.env.OM_AWS_KMS_KEY_ARN?.trim()
+  if (!keyArn) {
+    throw new Error('OM_AWS_KMS_KEY_ARN is required.')
+  }
+  const secondaryKeyArn = process.env.OM_AWS_KMS_SECONDARY_KEY_ARN?.trim()
+  const aliasArn = process.env.OM_AWS_KMS_ALIAS_ARN?.trim()
+  const deploymentNamespace = process.env.OM_KMS_DEPLOYMENT_NAMESPACE?.trim() || 'om-kms-live-qa'
+
+  const parsed = awsKmsDriverSettingsSchema.safeParse({
+    keyArn,
+    region: process.env.OM_AWS_KMS_REGION?.trim() || undefined,
+    deploymentNamespace,
+    profileId: process.env.OM_KMS_PROFILE_ID?.trim() || 'aws-live-qa',
+    allowedHistoricalKeyArns: secondaryKeyArn ? [secondaryKeyArn] : undefined,
+  })
+  if (!parsed.success) {
+    throw new Error('Invalid AWS KMS driver settings for live smoke.')
+  }
+  const settings = parsed.data
+
+  if (mode === 'denied') {
+    const adapter = createAwsKmsEnvelopeAdapter(settings)
+    try {
+      await runStage('denied: probe() fails closed without leaking ARN/account', async () => {
+        await assert.rejects(
+          () => adapter.probe({ signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
+          (err: unknown) => {
+            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
+            assert.equal(err.code, 'unavailable')
+            assertNoSensitiveLeak(err.message, 'probe() error message')
+            return true
+          },
+        )
+      })
+      await runStage('denied: wrap() fails closed without leaking ARN/account', async () => {
+        const dekBytes = crypto.randomBytes(32)
+        const context = buildCanonicalEnvelopeContext({
+          deploymentNamespace,
+          scopeKind: 'tenant',
+          logicalKeyId: 'qa-denied-tenant',
+          generation: 1,
+          driverId: AWS_KMS_DRIVER_ID,
+          kekIdentity: settings.keyArn,
+        })
+        await assert.rejects(
+          () => adapter.wrap({ dekBytes, context, signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
+          (err: unknown) => {
+            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
+            assert.equal(err.code, 'wrap_failed')
+            assertNoSensitiveLeak(err.message, 'wrap() error message')
             return true
           },
         )
