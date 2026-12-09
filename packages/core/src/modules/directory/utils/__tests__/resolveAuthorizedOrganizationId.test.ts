@@ -6,11 +6,15 @@ import { RbacService } from '@open-mercato/core/modules/auth/services/rbacServic
 import { RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError, type CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   resolveAuthorizedOrganizationIdForRequest,
   resolveFeatureCheckContext,
 } from '../organizationScope'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (key: string) => `translated:${key}` })),
+}))
 
 const ORG_A_ID = '00000000-0000-4000-8000-0000000000a1'
 const ORG_B_ID = '00000000-0000-4000-8000-0000000000b2'
@@ -39,8 +43,9 @@ function createAuth(overrides: Partial<AuthContext> & { sub: string }): AuthCont
   } as AuthContext
 }
 
-function requestSelecting(organizationId: string | null) {
+function requestSelecting(organizationId: string | null, method = 'GET') {
   return {
+    method,
     headers: {
       get: (name: string) => (name === 'cookie' && organizationId ? `om_selected_org=${organizationId}` : null),
     },
@@ -103,7 +108,7 @@ describe('resolveAuthorizedOrganizationIdForRequest', () => {
     })).resolves.toBe(ORG_A_ID)
   })
 
-  it('rejects a selection the caller cannot use with 403 instead of falling back', async () => {
+  it('rejects a selection the caller cannot use with 422 and clears the stale cookie on reads', async () => {
     const { container } = createAclContainer([ORG_A_ID])
     const auth = createAuth({ sub: 'user-rejected' })
 
@@ -114,7 +119,29 @@ describe('resolveAuthorizedOrganizationIdForRequest', () => {
     }))
 
     expect(isCrudHttpError(error)).toBe(true)
-    expect((error as { status: number }).status).toBe(403)
+    expect(error).toMatchObject({
+      status: 422,
+      body: {
+        code: 'organization_selection_invalid',
+        error: 'translated:directory.errors.organizationSelectionInvalid',
+      },
+    })
+    expect(new Headers((error as CrudHttpError).headers).get('set-cookie'))
+      .toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+  })
+
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('requires valid reselection without clearing the stale cookie on %s', async (method) => {
+    const { container } = createAclContainer([ORG_A_ID])
+    const auth = createAuth({ sub: `user-rejected-${method}` })
+
+    const error = await captureError(resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: requestSelecting(DEAD_ORG_ID, method),
+    }))
+
+    expect(error).toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
+    expect(new Headers((error as CrudHttpError).headers).get('set-cookie')).toBeNull()
   })
 
   it('rejects an explicitly empty organization scope with 403', async () => {

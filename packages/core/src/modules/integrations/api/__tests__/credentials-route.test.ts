@@ -31,7 +31,10 @@ jest.mock('@open-mercato/shared/modules/integrations/types', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ t: (key: string) => key })),
+  resolveTranslations: jest.fn(async () => ({
+    t: (key: string) => key,
+    translate: (key: string, fallback?: string) => fallback ?? key,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -969,11 +972,11 @@ describe('integrations credentials route — organization the route acts in (#12
     )
   })
 
-  it('refuses with 403 and writes nothing when the selected organization is not accessible', async () => {
+  it('refuses with 422 and writes nothing when the selected organization is not accessible', async () => {
     useScopedContainer([ORG_B_ID])
 
     await expect(PUT(scopedPutRequest(HOME_ORG_ID), { params: { id: 'sync_akeneo' } }))
-      .rejects.toMatchObject({ status: 403 })
+      .rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
     expect(runIntegrationMutationGuards).not.toHaveBeenCalled()
     expect(saveMock).not.toHaveBeenCalled()
   })

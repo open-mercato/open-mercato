@@ -84,7 +84,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ items, page, pageSize, total })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     logger.error('catalog.ai_categorization.category_suggestions.GET Unexpected error', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'catalog',

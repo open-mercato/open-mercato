@@ -1,3 +1,4 @@
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
@@ -26,7 +27,7 @@ type ReadRouteContext = {
     sub?: string | null
     features?: unknown
   }
-  organizationId: string
+  organizationId?: string
   container: AwilixContainer
 }
 
@@ -67,7 +68,7 @@ function mergeAdditiveBody(
 
 function getEnricherContext(input: ReadRouteContext) {
   return {
-    organizationId: input.organizationId,
+    organizationId: (input.organizationId ?? resolveActiveOrganizationId(input.auth)) as string,
     tenantId: input.auth.tenantId as string,
     userId: input.auth.sub ?? '',
     em: input.container.resolve('em') as EntityManager,

@@ -13,7 +13,8 @@ import {
   isExplicitlyEmptyOrganizationScope,
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
-import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
@@ -685,9 +686,10 @@ export async function resolveFeatureCheckContext({
  * Superadmins keep their existing resolution, because their `auth.orgId` already
  * follows the selected organization: `resolveActiveOrganizationId(auth)` by default,
  * or `auth.orgId` itself (`null` under "All organizations") when the route serves a
- * tenant-wide view and passes `allowAllOrganizations: true`. Throws a 403
- * `CrudHttpError` when the requested organization selection was rejected or the
- * scope resolved to no organization. Returns `null` when no organization resolves.
+ * tenant-wide view and passes `allowAllOrganizations: true`. Rejects an explicitly
+ * empty scope with 403 and an unavailable selection with 422. Rejected GET requests
+ * expire the stale selection cookie; writes require an explicit valid reselection.
+ * Returns `null` when no organization resolves.
  */
 export async function resolveAuthorizedOrganizationIdForRequest({
   container,
@@ -708,7 +710,20 @@ export async function resolveAuthorizedOrganizationIdForRequest({
     return allowAllOrganizations ? auth.orgId ?? null : resolveActiveOrganizationId(auth)
   }
   const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request })
-  if (scope.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) throw forbidden()
+  if (isExplicitlyEmptyOrganizationScope(scope)) throw forbidden()
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = 'method' in request && request.method === 'GET'
+      ? { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' }
+      : undefined
+    throw new CrudHttpError(422, {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    }, { headers })
+  }
   return organizationId
 }
 

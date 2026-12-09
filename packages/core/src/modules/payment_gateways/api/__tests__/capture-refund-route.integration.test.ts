@@ -174,10 +174,10 @@ describe('refund route organization scope (#12014)', () => {
     expect(resolveCredentials).not.toHaveBeenCalled()
   })
 
-  it('refuses with 403 before any lookup when the selected organization is not accessible', async () => {
+  it('refuses with 422 before any lookup when the selected organization is not accessible', async () => {
     useScopedContainer([ORG_B_ID])
 
-    await expect(refundPayment(refundRequest(HOME_ORG_ID))).rejects.toMatchObject({ status: 403 })
+    await expect(refundPayment(refundRequest(HOME_ORG_ID))).rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
     expect(findOneMock).not.toHaveBeenCalled()
   })
 })

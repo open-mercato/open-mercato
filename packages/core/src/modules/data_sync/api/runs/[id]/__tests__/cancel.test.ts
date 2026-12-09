@@ -204,11 +204,11 @@ describe('data_sync cancel run route', () => {
       expect(mockSyncRunService.getRun).toHaveBeenCalledWith(RUN_ID, { organizationId: ORG_B_ID, tenantId: 'tenant-1' })
     })
 
-    it('refuses with 403 and touches no run when the selected organization is not accessible', async () => {
+    it('refuses with 422 and touches no run when the selected organization is not accessible', async () => {
       useScopedContainer([ORG_B_ID])
 
       await expect(postHandler(cancelRequest(HOME_ORG_ID), { params: { id: RUN_ID } }))
-        .rejects.toMatchObject({ status: 403 })
+        .rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
       expect(mockSyncRunService.getRun).not.toHaveBeenCalled()
       expect(mockSyncRunService.markStatus).not.toHaveBeenCalled()
       expect(mockProgressService.markCancelled).not.toHaveBeenCalled()

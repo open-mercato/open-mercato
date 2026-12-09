@@ -92,7 +92,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     }
     logger.error('Failed to get counts', { err })
     return NextResponse.json({ error: 'Failed to get counts' }, { status: 500 })

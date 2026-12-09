@@ -182,10 +182,10 @@ describe('payment_gateways transactions list route organization scope (#12014)',
     expect(qb.where).toHaveBeenCalledWith({ tenantId: 'tenant-1', organizationId: ORG_B_ID, deletedAt: null })
   })
 
-  it('refuses with 403 before querying when the selected organization is not accessible', async () => {
+  it('refuses with 422 before querying when the selected organization is not accessible', async () => {
     useScopedContainer([ORG_B_ID])
 
-    await expect(GET(scopedListRequest(HOME_ORG_ID))).rejects.toMatchObject({ status: 403 })
+    await expect(GET(scopedListRequest(HOME_ORG_ID))).rejects.toMatchObject({ status: 422, body: { code: 'organization_selection_invalid' } })
     expect(qb.where).not.toHaveBeenCalled()
   })
 })
