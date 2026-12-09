@@ -6,6 +6,7 @@ import type {
   RawBuilder,
   Transaction,
 } from 'kysely'
+import { createPostgresSearchTokenProvider } from '@open-mercato/search-token-provider-postgres'
 import { parseBooleanToken } from '../boolean'
 import {
   EncryptionUnavailableError,
@@ -557,7 +558,7 @@ function getRegistryState(): GlobalSearchTokenProviderState {
       preparedError: null,
       preparedPromise: null,
       defaultProvider: null,
-      defaultFactory: null,
+      defaultFactory: (host) => createPostgresSearchTokenProvider(host),
     }
     g[SEARCH_TOKEN_PROVIDER_REGISTRY_KEY] = state
   }

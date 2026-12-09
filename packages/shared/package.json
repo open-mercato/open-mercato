@@ -185,6 +185,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@open-mercato/cache": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
+    "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.1",
