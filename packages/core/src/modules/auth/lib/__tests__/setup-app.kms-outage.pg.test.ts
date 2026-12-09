@@ -2,7 +2,7 @@
 import { MikroORM, type EntityManager, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createDerivedKeyKmsService, createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { Module } from '@open-mercato/shared/modules/registry'
@@ -57,6 +57,7 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
 
   afterEach(() => {
     vault?.setMode('up')
+    resetKmsServiceForTests()
     delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
     delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   })
@@ -157,6 +158,7 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
       setup: {
         onTenantCreated: async ({ tenantId }: { tenantId: string }) => {
           vault?.setMode('5xx')
+          resetKmsServiceForTests()
           const coldService = new TenantDataEncryptionService(orm!.em.fork(), { kms: createKmsService(), isolatedKeyCache: true })
           const dek = await coldService.requireWriteDek(tenantId)
           seen.push(dek?.key ?? null)

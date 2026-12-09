@@ -10,8 +10,10 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../../data/entities'
 import { staffTimeEntrySegmentUpdateSchema } from '../../../../../../data/validators'
+import { assertTimeEntryUnlocked } from '../../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../../lib/staffMemberResolver'
 import { emitStaffEvent } from '../../../../../../events'
 import { runTimesheetInterceptors } from '../../../../_shared/withTimesheetInterceptors'
@@ -131,13 +133,14 @@ export async function PATCH(req: Request) {
   // concurrent segment edits / timer-stop recomputes on the same entry serialize
   // instead of racing on a shared in-memory snapshot (issue #2416).
   let updatedSegment: StaffTimeEntrySegment
+  const { translate } = await resolveTranslations()
   try {
     updatedSegment = await em.transactional(async (trx) => {
       const lockedEntry = await findOneWithDecryption(
         trx,
         StaffTimeEntry,
         { id: ids.entryId, tenantId, organizationId, deletedAt: null },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         scopeCtx,
       )
       if (!lockedEntry) {
@@ -154,6 +157,8 @@ export async function PATCH(req: Request) {
       if (!lockedSegment) {
         throw new CrudHttpError(404, { error: 'Segment not found' })
       }
+
+      assertTimeEntryUnlocked(lockedEntry, translate)
 
       if (parsed.data.startedAt !== undefined) {
         lockedSegment.startedAt = parsed.data.startedAt
