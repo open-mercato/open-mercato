@@ -79,11 +79,7 @@ function instructionFor(target: string, modules: IndexedModule[]): string {
 function readMovedCoreModules(resolver: PackageResolver): { entries: ModuleEntry[]; redirects: MovedCoreModuleRedirect[] } {
   const configPath = resolver.getModulesConfigPath()
   if (!fs.existsSync(configPath)) return { entries: [], redirects: [] }
-  try {
-    return resolveMovedCoreModuleEntries(readEnabledModulesFromConfig(configPath), resolver)
-  } catch {
-    return { entries: [], redirects: [] }
-  }
+  return resolveMovedCoreModuleEntries(readEnabledModulesFromConfig(configPath), resolver)
 }
 
 function movedModuleFindings(redirects: MovedCoreModuleRedirect[]): Finding[] {
