@@ -152,6 +152,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
         scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
       },
+      {
+        path: 'src/__tests__/search-token-sql-boundary.test.ts',
+        scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
+      },
     ],
   },
   {
