@@ -104,6 +104,8 @@ COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlit
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -127,6 +129,9 @@ COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/en
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
+COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
+COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
@@ -264,6 +269,8 @@ COPY packages/cache-provider-sqlite/package.json ./packages/cache-provider-sqlit
 COPY packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY packages/channel-apns/package.json ./packages/channel-apns/
 COPY packages/channel-discord/package.json ./packages/channel-discord/
@@ -287,6 +294,9 @@ COPY packages/enterprise-backup-storage-cloudflare-r2/package.json ./packages/en
 COPY packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
+COPY packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
+COPY packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
@@ -392,6 +402,7 @@ COPY --from=dev-build /app/packages/cache-provider-memory/dist /opt/prebuilt/dis
 COPY --from=dev-build /app/packages/cache-provider-redis-legacy/dist /opt/prebuilt/dist/cache-provider-redis-legacy
 COPY --from=dev-build /app/packages/cache-provider-sqlite/dist /opt/prebuilt/dist/cache-provider-sqlite
 COPY --from=dev-build /app/packages/kms-driver-vault/dist /opt/prebuilt/dist/kms-driver-vault
+COPY --from=dev-build /app/packages/search-token-provider-postgres/dist /opt/prebuilt/dist/search-token-provider-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events
@@ -474,6 +485,8 @@ COPY --from=builder /app/packages/cache-provider-sqlite/package.json ./packages/
 COPY --from=builder /app/packages/cache-provider-valkey/package.json ./packages/cache-provider-valkey/
 COPY --from=builder /app/packages/cache-redis-protocol/package.json ./packages/cache-redis-protocol/
 COPY --from=builder /app/packages/kms-driver-vault/package.json ./packages/kms-driver-vault/
+COPY --from=builder /app/packages/kms-driver-openbao/package.json ./packages/kms-driver-openbao/
+COPY --from=builder /app/packages/search-token-provider-postgres/package.json ./packages/search-token-provider-postgres/
 COPY --from=builder /app/packages/carrier-inpost/package.json ./packages/carrier-inpost/
 COPY --from=builder /app/packages/channel-apns/package.json ./packages/channel-apns/
 COPY --from=builder /app/packages/channel-discord/package.json ./packages/channel-discord/
@@ -497,6 +510,9 @@ COPY --from=builder /app/packages/enterprise-backup-storage-cloudflare-r2/packag
 COPY --from=builder /app/packages/enterprise-backup-storage-gcs/package.json ./packages/enterprise-backup-storage-gcs/
 COPY --from=builder /app/packages/enterprise-backup-storage-kit/package.json ./packages/enterprise-backup-storage-kit/
 COPY --from=builder /app/packages/enterprise-backup-storage-ssh/package.json ./packages/enterprise-backup-storage-ssh/
+COPY --from=builder /app/packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
+COPY --from=builder /app/packages/enterprise-kms-driver-azure/package.json ./packages/enterprise-kms-driver-azure/
+COPY --from=builder /app/packages/enterprise-kms-driver-gcp/package.json ./packages/enterprise-kms-driver-gcp/
 COPY --from=builder /app/packages/enterprise-queue-azure-storage/package.json ./packages/enterprise-queue-azure-storage/
 COPY --from=builder /app/packages/enterprise-queue-gcp-pubsub/package.json ./packages/enterprise-queue-gcp-pubsub/
 COPY --from=builder /app/packages/enterprise-queue-kit/package.json ./packages/enterprise-queue-kit/
