@@ -20,6 +20,7 @@ import { DndContext } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { BenefitCard } from '../BenefitCard'
+import polish from '../../i18n/pl.json'
 import { createEmptyBenefit, BENEFIT_TYPE_OPTIONS, type BenefitTypeId, type LocalBenefitNode } from '../ruleTreeTypes'
 
 const SERVED_LOCALES = ['en', 'pl', 'es']
@@ -208,5 +209,18 @@ describe('BenefitCard tiered discount', () => {
 
     expect(screen.getByText('Threshold (net)')).toBeInTheDocument()
     expect(screen.getByText('Compared with the net amount, before tax.')).toBeInTheDocument()
+  })
+})
+
+describe('BenefitCard localized echo', () => {
+  it('passes the application locale to the percentage and cap echo without mutating config', () => {
+    const benefit = createEmptyBenefit(0, 'cart_discount')
+    benefit.config = { discountType: 'percentage', value: '10.5', maxDiscount: '2.50' }
+    const onConfigChange = jest.fn()
+    renderWithProviders(<Harness initialBenefit={benefit} onConfigChange={onConfigChange} />, { locale: 'pl', dict: polish })
+
+    expect(screen.getByText('Rabat 10,5% — całe zamówienie, maks. 2,50')).toBeInTheDocument()
+    expect(onConfigChange).not.toHaveBeenCalled()
+    expect(benefit.config).toEqual({ discountType: 'percentage', value: '10.5', maxDiscount: '2.50' })
   })
 })

@@ -11,6 +11,7 @@
 // (e.g. `customers.changelog.showing`).
 
 import type { AppliesToId, DiscountTypeId, LocalBenefitNode, TierRow } from './ruleTreeTypes'
+import { formatPromotionDecimal } from './promotionDecimal'
 
 type EchoNoun = 'piece' | 'pieces' | 'line' | 'lines'
 
@@ -126,27 +127,32 @@ function renderScope(scope: EchoScope, t: EchoTranslate): string {
   }
 }
 
-function renderHead(descriptor: BenefitEchoDescriptor, t: EchoTranslate): string {
+function renderHead(descriptor: BenefitEchoDescriptor, t: EchoTranslate, locale: string): string {
   if (descriptor.kind === 'freeProduct') {
     return t('promotions.benefits.echo.head.freeProduct', '{{quantity}} free item(s)', { quantity: descriptor.quantity })
   }
+  const value = formatPromotionDecimal(descriptor.value, locale)
   if (descriptor.discountType === 'fixed') {
     return descriptor.upTo
-      ? t('promotions.benefits.echo.head.discountFixedUpTo', 'Up to {{value}} off', { value: descriptor.value })
-      : t('promotions.benefits.echo.head.discountFixed', '{{value}} off', { value: descriptor.value })
+      ? t('promotions.benefits.echo.head.discountFixedUpTo', 'Up to {{value}} off', { value })
+      : t('promotions.benefits.echo.head.discountFixed', '{{value}} off', { value })
   }
   return descriptor.upTo
-    ? t('promotions.benefits.echo.head.discountPercentageUpTo', 'Up to {{value}}% off', { value: descriptor.value })
-    : t('promotions.benefits.echo.head.discountPercentage', '{{value}}% off', { value: descriptor.value })
+    ? t('promotions.benefits.echo.head.discountPercentageUpTo', 'Up to {{value}}% off', { value })
+    : t('promotions.benefits.echo.head.discountPercentage', '{{value}}% off', { value })
 }
 
-export function renderBenefitEcho(benefit: Pick<LocalBenefitNode, 'benefitType' | 'appliesTo' | 'config'>, t: EchoTranslate): string {
+export function renderBenefitEcho(
+  benefit: Pick<LocalBenefitNode, 'benefitType' | 'appliesTo' | 'config'>,
+  t: EchoTranslate,
+  locale = 'en',
+): string {
   const descriptor = computeBenefitEchoDescriptor(benefit)
-  const head = renderHead(descriptor, t)
+  const head = renderHead(descriptor, t, locale)
   const scope = renderScope(descriptor.scope, t)
   const cap =
     descriptor.maxDiscount != null
-      ? t('promotions.benefits.echo.cap.maxDiscount', ', max {{amount}}', { amount: descriptor.maxDiscount })
+      ? t('promotions.benefits.echo.cap.maxDiscount', ', max {{amount}}', { amount: formatPromotionDecimal(descriptor.maxDiscount, locale) })
       : ''
   return t('promotions.benefits.echo.combined', '{{head}} — {{scope}}{{cap}}', { head, scope, cap })
 }

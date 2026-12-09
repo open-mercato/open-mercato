@@ -23,7 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
-import { useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
 import { RuleFieldInput } from './RuleFieldInput'
 import { PromotionDecimalInput } from './PromotionDecimalInput'
 import { BENEFIT_FIELD_SPECS } from './ruleFieldSpecs'
@@ -386,6 +386,7 @@ export function BenefitCard({
   onDelete,
 }: BenefitCardProps) {
   const t = useT()
+  const locale = useLocale()
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: benefit.clientId,
     disabled,
@@ -400,7 +401,7 @@ export function BenefitCard({
   const fieldSpecs = BENEFIT_FIELD_SPECS[benefit.benefitType]
   const tiers = Array.isArray(benefit.config.tiers) ? (benefit.config.tiers as TierRow[]) : []
   const allowedAppliesTo = BENEFIT_APPLIES_TO[benefit.benefitType].allowed
-  const echoLine = renderBenefitEcho(benefit, t)
+  const echoLine = renderBenefitEcho(benefit, t, locale)
   const labelsInvalid = isBenefitLabelsEmpty(benefit.labels)
   const [labelsCollapsed, setLabelsCollapsed] = React.useState(!labelsInvalid)
   React.useEffect(() => {

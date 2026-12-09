@@ -95,7 +95,17 @@ const decimalStringSchema = z.preprocess(
   z
     .string()
     .regex(/^\d+(\.\d+)?$/, 'Must be a non-negative decimal string')
-    .refine(isDecimalInput, 'Must be a non-negative decimal string'),
+    .refine(isDecimalInput, 'Must be a non-negative decimal string')
+    .superRefine((_value, ctx) => {
+      for (const issue of ctx.issues) {
+        Object.assign(issue, {
+          params: {
+            i18nKey: 'promotions.tree.errors.nonNegativeDecimal',
+            i18nFallback: 'Must be a non-negative decimal string',
+          },
+        })
+      }
+    }),
 )
 
 const clearableDecimalStringSchema = z.preprocess(emptyStringToNull, decimalStringSchema.nullable().optional())

@@ -139,6 +139,7 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       expect(savedTree.ok(), 'the rule tree accepts a comma benefit').toBeTruthy();
       await page.reload();
       await expect(value).toHaveValue('10,5');
+      await expect(page.getByText('Rabat 10,5% — każda pozycja', { exact: true })).toBeVisible();
       await expect(budget).toHaveValue('1500,50');
       await expectOctoberDates(page);
       expect(await getPromotionDetail(request, token, promotionId)).toMatchObject({
@@ -160,6 +161,11 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
         savePromotion.click(),
       ]);
       expect(rejected.status()).toBe(400);
+      await expect(page.getByText('Wpisz liczbę nieujemną', { exact: true })).toBeVisible();
+      await expect(page.getByText('Must be a non-negative decimal string', { exact: true })).toHaveCount(0);
+      await expect(budget).toHaveValue('1,500.50');
+      await expect(budget).toHaveAttribute('aria-invalid', 'true');
+      await expect(budget).toHaveAttribute('aria-description', /Wpisz liczbę nieujemną/);
       await page.reload();
       await expect(budget).toHaveValue('1500,50');
       await expect(value).toHaveValue('10,5');

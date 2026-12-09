@@ -1,10 +1,9 @@
 'use client'
 
 import * as React from 'react'
-import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { useLocale } from '@open-mercato/shared/lib/i18n/context'
-import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import { Input, type InputProps } from '@open-mercato/ui/primitives/input'
+import { formatPromotionDecimal } from './promotionDecimal'
 
 type PromotionDecimalInputProps = Omit<InputProps, 'value' | 'defaultValue' | 'onChange' | 'type' | 'inputMode'> & {
   value: unknown
@@ -14,12 +13,7 @@ type PromotionDecimalInputProps = Omit<InputProps, 'value' | 'defaultValue' | 'o
 export const PromotionDecimalInput = React.forwardRef<HTMLInputElement, PromotionDecimalInputProps>(
   function PromotionDecimalInput({ value, onChange, onFocus, onBlur, ...props }, ref) {
     const locale = useLocale()
-    const serializedValue = React.useMemo(() => {
-      const raw = value == null ? '' : String(value)
-      if (!isDecimalInput(raw)) return raw
-      const { decimal } = resolveLocaleNumberSeparators(locale)
-      return decimal === '.' ? raw : raw.replace('.', decimal)
-    }, [locale, value])
+    const serializedValue = React.useMemo(() => formatPromotionDecimal(value, locale), [locale, value])
     const [draft, setDraft] = React.useState(serializedValue)
     const focused = React.useRef(false)
 

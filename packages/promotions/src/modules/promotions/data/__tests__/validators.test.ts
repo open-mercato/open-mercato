@@ -75,6 +75,29 @@ describe('promotion create schema', () => {
 })
 
 describe('promotion decimal input normalization', () => {
+  it.each([
+    { value: '1,500.50', codes: ['invalid_format', 'custom'] },
+    { value: '-10', codes: ['invalid_format'] },
+    { value: 'invalid', codes: ['invalid_format', 'custom'] },
+    { value: '1'.repeat(400), codes: ['custom'] },
+  ])('opts decimal failures into translation without changing validation codes for $value', ({ value, codes }) => {
+    const result = promotionUpdateSchema.safeParse({ id: PROMOTION_ID, maxBudget: value, budgetCurrency: 'PLN' })
+
+    expect(result.success).toBe(false)
+    if (result.success) return
+    const issues = result.error.issues.filter((issue) => issue.path.join('.') === 'maxBudget')
+    expect(issues.map((issue) => issue.code)).toEqual(codes)
+    for (const issue of issues) {
+      expect(issue).toMatchObject({
+        message: 'Must be a non-negative decimal string',
+        params: {
+          i18nKey: 'promotions.tree.errors.nonNegativeDecimal',
+          i18nFallback: 'Must be a non-negative decimal string',
+        },
+      })
+    }
+  })
+
   it('normalizes a decimal comma in the promotion budget', () => {
     const parsed = promotionUpdateSchema.parse({
       id: PROMOTION_ID,

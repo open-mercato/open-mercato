@@ -90,3 +90,48 @@ describe('renderBenefitEcho', () => {
     expect(line).toBe('10% off — the 6 cheapest pieces, in blocks of 3')
   })
 })
+
+describe('renderBenefitEcho decimal locale', () => {
+  it('keeps the existing English default and exact scale', () => {
+    const configured = benefit('cart_discount', 'order', { discountType: 'percentage', value: '10.50', maxDiscount: '2.500' })
+    expect(renderBenefitEcho(configured, t)).toBe('10.50% off — the whole order, max 2.500')
+    expect(renderBenefitEcho(configured, t, 'en')).toBe('10.50% off — the whole order, max 2.500')
+  })
+
+  it.each(['percentage', 'fixed'] as const)('localizes a %s benefit and its cap without changing the model', (discountType) => {
+    const config = { discountType, value: '10.50', maxDiscount: '2.500' }
+    const configured = benefit('cart_discount', 'order', config)
+    const head = discountType === 'percentage' ? '10,50% off' : '10,50 off'
+
+    expect(renderBenefitEcho(configured, t, 'pl')).toBe(`${head} — the whole order, max 2,500`)
+    expect(config).toEqual({ discountType, value: '10.50', maxDiscount: '2.500' })
+  })
+
+  it('localizes the highest-tier amount and the shared cap', () => {
+    const configured = benefit('tiered_discount', 'order', {
+      tiers: [
+        { threshold: '0.00', discountType: 'fixed', value: '5.25' },
+        { threshold: '1500.50', discountType: 'fixed', value: '10.50' },
+      ],
+      maxDiscount: '2.50',
+    })
+
+    expect(renderBenefitEcho(configured, t, 'pl')).toBe('Up to 10,50 off — the whole order, max 2,50')
+  })
+
+  it('preserves every digit beyond floating-point precision', () => {
+    const configured = benefit('cart_discount', 'order', {
+      discountType: 'fixed', value: '9007199254740993.123456789012345678900', maxDiscount: '9007199254740994.500',
+    })
+
+    expect(renderBenefitEcho(configured, t, 'pl'))
+      .toBe('9007199254740993,123456789012345678900 off — the whole order, max 9007199254740994,500')
+  })
+
+  it('leaves mixed separators and invalid drafts available for validation', () => {
+    const configured = benefit('cart_discount', 'order', { discountType: 'fixed', value: '1,500.50', maxDiscount: 'invalid' })
+
+    expect(renderBenefitEcho(configured, t, 'pl')).toBe('1,500.50 off — the whole order, max invalid')
+    expect(configured.config).toEqual({ discountType: 'fixed', value: '1,500.50', maxDiscount: 'invalid' })
+  })
+})
