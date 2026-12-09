@@ -6,7 +6,7 @@ import '@open-mercato/core/modules/sales/events'
 import { workflowsConfig as salesWorkflowsConfig } from '@open-mercato/core/modules/sales/workflows'
 import { WorkflowInstance } from '../data/entities'
 import { workflowDefinitionDataSchema } from '../data/validators'
-import '../events'
+import { eventsConfig } from '../events'
 import { executeEmitEvent } from '../lib/activity-executor'
 import { workflowsConfig } from '../workflows'
 
@@ -31,6 +31,13 @@ describe('shipped workflows EMIT_EVENT config', () => {
   test('module ships EMIT_EVENT activities to guard', () => {
     expect(emitEventActivities.length).toBeGreaterThan(0)
   })
+
+  test.each(eventsConfig.events.filter((event) => event.id.startsWith('workflows.example.')))(
+    '$id is excluded from workflow triggers and outbound webhooks',
+    (event) => {
+      expect(event.excludeFromTriggers).toBe(true)
+    },
+  )
 
   test.each(emitEventActivities.map((entry) => [
     `${entry.workflowId} / ${entry.activityId}`,

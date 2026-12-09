@@ -8102,11 +8102,18 @@ must pass trusted scope in emit options. An all-tenant reindex requires
 
 ### Workflow example event IDs (#11194)
 
-Shipped demos use `workflows.example.*` IDs. The upgrade migration updates the
-four activities in the original Sales Pipeline seed. If you saved a separate
-copy of a demo or published another version, update its `EMIT_EVENT` activities
-using the mapping below and publish the revised definition. Let in-flight demo
-runs finish before upgrading if they still need to emit an old ID.
+Shipped demos use `workflows.example.*` IDs. The migration updates up to four
+matching activities in version 1 of `sales_pipeline_v1`, including seeds that
+stored their event ID under `config.eventType`. It recognizes the shipped name,
+Sales category, shopping-cart icon and original tags on rows with no recorded
+creator or code owner. An older import with the same identifying data can also
+match because those releases recorded no seed marker.
+
+For saved copies, other versions, renamed or retagged seeds, and older
+database-backed Simple Approval workflows, set `config.eventName` on each
+affected `EMIT_EVENT` activity using the table below and publish the revised
+definition. Let in-flight demo runs that depend on the old IDs finish before
+upgrading. Rolling back the migration leaves the rewritten event names in place.
 
 | Previous demo ID | Replacement |
 | --- | --- |

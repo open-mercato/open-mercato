@@ -40,13 +40,18 @@ withdrawn. Preserving either path would retain the security defect. For custom w
 declare a dedicated workflow-safe event and review its subscribers before enabling
 `workflowEmittable`. Use the owning module's authorized API or command for state changes.
 
-The workflow example declarations introduced by #10139 landed after `v0.10.1` and
-were absent from the published release catalogs. Earlier releases shipped demo
-definitions with the old IDs. A data migration updates matching activities in the
-original Sales Pipeline seed while preserving its definition row. Other saved
-copies can use the mapping under **Workflow example event IDs** in
-[UPGRADE_NOTES.md](../../UPGRADE_NOTES.md). The shipped assets use the new IDs
-directly, and Sales keeps the same approval IDs for existing subscriptions.
+As of 2026-12-09, no published version tag declares the old demo IDs.
+`v0.10.0` and `v0.10.1` shipped the IDs in example definitions. #10139
+added the catalog declarations on `main` after `v0.10.1`. Backport #10783
+also added them to `release/v0.9.x` after `v0.9.0`, and `release/v0.10.x`
+has no such declarations.
+
+The migration updates matching Sales Pipeline v1 seed activities in place and
+requests a query-index refresh for workflow definitions. Modern imports record
+their creator. Older rows lack a seed marker, so the migration also checks the
+shipped name and metadata. The upgrade notes cover saved copies and historical
+definitions that require manual updates. Sales keeps the same approval IDs for
+existing subscriptions. [Workflow example event IDs](../../UPGRADE_NOTES.md#workflow-example-event-ids-11194)
 
 Upgrade application processes and event workers together. Pre-upgrade jobs without
 trusted scope will fail closed after the rollout. Reconcile incomplete payments from the
@@ -66,8 +71,9 @@ or CLI commands. Do not treat historical event payload scope as trusted.
 - The module ownership test checks first-party event declarations and preserves the
   four existing `ai.*` IDs. Shipped workflow activity tests dispatch the example and
   sales approval IDs through the event executor.
-- The PostgreSQL migration test covers original Sales Pipeline rows, matching
-  activity IDs, customized event names, other definitions, and repeat execution.
+- The PostgreSQL migration test covers both historical activity shapes,
+  customized names, imported and module-owned definitions in other tenants,
+  repeat execution, and the forward-only rollback.
 - TC-WF-071 verifies stamped scope and removes authored organization audiences in an
   asynchronous activity rerun. TC-WF-082 verifies rejection through the workflow
   definition, execution, and event history APIs.

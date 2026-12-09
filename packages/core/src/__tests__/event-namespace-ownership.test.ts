@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
-import ts from 'typescript'
+import { existsSync, readdirSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
+import type { EventModuleConfigBase } from '@open-mercato/shared/modules/events'
 
 const repoRoot = resolve(__dirname, '../../../..')
 const legacyAiAssistantEvents = new Set([
@@ -9,22 +9,6 @@ const legacyAiAssistantEvents = new Set([
   'ai.action.expired',
   'ai.token_usage.recorded',
 ])
-
-function eventIds(file: string): string[] {
-  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest)
-  const ids: string[] = []
-
-  function visit(node: ts.Node): void {
-    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))
-      && node.name.text === 'id' && ts.isStringLiteralLike(node.initializer)) {
-      ids.push(node.initializer.text)
-    }
-    ts.forEachChild(node, visit)
-  }
-
-  visit(source)
-  return ids
-}
 
 test('first-party module event IDs use their owning module prefix', () => {
   const moduleRoots = ['packages', 'apps'].flatMap((directory) => {
@@ -40,8 +24,14 @@ test('first-party module event IDs use their owning module prefix', () => {
     for (const moduleEntry of readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory())) {
       const file = join(root, moduleEntry.name, 'events.ts')
       if (!existsSync(file)) continue
-      const sourcePath = relative(repoRoot, file)
-      for (const id of eventIds(file)) {
+      const sourcePath = relative(repoRoot, file).split(sep).join('/')
+      const eventModule = jest.requireActual<{ default?: EventModuleConfigBase; eventsConfig?: EventModuleConfigBase }>(file)
+      const config = eventModule.default ?? eventModule.eventsConfig
+      if (config?.moduleId !== moduleEntry.name) {
+        violations.push(`${sourcePath}: expected moduleId ${moduleEntry.name}, received ${config?.moduleId}`)
+        continue
+      }
+      for (const { id } of config.events) {
         if (id.startsWith(`${moduleEntry.name}.`)) continue
         if (sourcePath === 'packages/ai-assistant/src/modules/ai_assistant/events.ts' && legacyAiAssistantEvents.has(id)) continue
         violations.push(`${sourcePath}: ${id}`)
