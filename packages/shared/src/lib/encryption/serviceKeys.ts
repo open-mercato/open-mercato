@@ -19,6 +19,7 @@ export type TenantKeyService = {
   getDek?(keyId: string | null | undefined): Promise<TenantDek | null>
   getWriteDek?(keyId: string | null | undefined): Promise<TenantDek | null>
   getReadDeks?(keyId: string | null | undefined): Promise<TenantDek[]>
+  getStrictReadDeks?(keyId: string | null | undefined): Promise<TenantDek[]>
   getCurrentReadDek?(keyId: string | null | undefined): Promise<TenantDek | null>
 }
 
@@ -46,7 +47,11 @@ export async function resolveServiceWriteDek(
 export async function resolveServiceReadDeks(
   service: TenantKeyService,
   keyId: string | null | undefined,
+  options?: { strictPrimary?: boolean },
 ): Promise<TenantDek[]> {
+  if (options?.strictPrimary === true && typeof service.getStrictReadDeks === 'function') {
+    return service.getStrictReadDeks(keyId)
+  }
   if (typeof service.getReadDeks === 'function') return service.getReadDeks(keyId)
   if (typeof service.getDek !== 'function') throw missingKeyAccessor()
   const dek = await service.getDek(keyId)
@@ -68,14 +73,22 @@ export async function resolveServiceCurrentReadDek(
  */
 export type WriteKeyService = TenantKeyService & {
   createDek?(keyId: string): Promise<TenantDek | null>
+  provisionNewScopeDek?(keyId: string): Promise<TenantDek | null>
   requireWriteDek?(keyId: string | null | undefined, options?: RequireWriteDekOptions): Promise<TenantDek | null>
   runWithPinnedWriteDek?<T>(keyId: string | null | undefined, fn: () => Promise<T> | T): Promise<T>
+  isKmsConfigured?(): boolean
+}
+
+export async function provisionNewScopeWriteDek(service: WriteKeyService, keyId: string): Promise<TenantDek | null> {
+  if (service.provisionNewScopeDek) return service.provisionNewScopeDek(keyId)
+  return requireServiceWriteDek(service, keyId, { provisionFirst: true })
 }
 
 /**
  * The key a write for `keyId` seals under, with the answer of `requireWriteDek`: the service's own
  * `requireWriteDek` when it has one; otherwise `getWriteDek`/`getDek`, then `createDek` when that
- * found nothing and provisioning is allowed (not a preview). A throw counts as no key.
+ * found nothing and provisioning is allowed (not a preview). A throw counts as no key. Without
+ * `requireWriteDek`, `provisionFirst` changes nothing: `createDek` still runs only after the lookup.
  * With no usable key: `null` for a preview (`createIfMissing: false`), `EncryptionUnavailableError`
  * under `reject` (or for a secret, or a selected KMS driver), `null` with the warning under `plaintext`.
  */
