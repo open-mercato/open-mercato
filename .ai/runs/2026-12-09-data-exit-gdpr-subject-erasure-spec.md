@@ -31,4 +31,4 @@ Define one implementation-ready contract for module-owned subject export and era
 ### Phase 2: Align specifications
 
 - [x] 2.1 Update the subject design, program carriers, and all-module implementation plan — 729d584c84
-- [ ] 2.2 Verify specification consistency and update PR metadata
+- [x] 2.2 Verify specification consistency and update PR metadata — 77dc4f0da8
