@@ -13,6 +13,7 @@ const DEVICE_ROW_ID = '66666666-6666-4666-8666-666666666666'
 const mockGetAuthFromRequest = jest.fn()
 const mockExecuteRegister = jest.fn()
 const mockExecuteUpdate = jest.fn()
+const mockExecuteDeactivate = jest.fn()
 const mockLoadAcl = jest.fn()
 let mockDevice: Record<string, unknown> | null = null
 let mockSuperAdminUserIds = new Set<string>()
@@ -92,11 +93,11 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeGuard', (
 jest.mock('../api/deviceOps', () => ({
   executeRegister: (...args: unknown[]) => mockExecuteRegister(...args),
   executeUpdate: (...args: unknown[]) => mockExecuteUpdate(...args),
-  executeDeactivate: jest.fn(),
+  executeDeactivate: (...args: unknown[]) => mockExecuteDeactivate(...args),
 }))
 
 import { POST } from '../api/admin/devices/route'
-import { PUT } from '../api/admin/devices/[id]/route'
+import { DELETE, PUT } from '../api/admin/devices/[id]/route'
 
 function signIn(userId: string, isSuperAdmin: boolean) {
   mockGetAuthFromRequest.mockResolvedValue({ sub: userId, tenantId: TENANT, orgId: ORG, isApiKey: false })
@@ -127,12 +128,18 @@ async function putDevice() {
   return PUT(updateRequest(), { params: { id: DEVICE_ROW_ID } })
 }
 
+async function deleteDevice() {
+  const request = new Request(`http://localhost/api/devices/admin/devices/${DEVICE_ROW_ID}`, { method: 'DELETE' })
+  return DELETE(request, { params: { id: DEVICE_ROW_ID } })
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockSuperAdminUserIds = new Set([SUPER_ADMIN_USER])
   mockDevice = null
   mockExecuteRegister.mockResolvedValue(NextResponse.json({ id: DEVICE_ROW_ID, deviceId: 'attacker-phone', revived: false }))
   mockExecuteUpdate.mockResolvedValue(NextResponse.json({ ok: true }))
+  mockExecuteDeactivate.mockResolvedValue(NextResponse.json({ ok: true }))
 })
 
 describe('POST /api/devices/admin/devices — super-admin targets', () => {
@@ -219,5 +226,50 @@ describe('PUT /api/devices/admin/devices/:id — super-admin owned devices', () 
     expect(response.status).toBe(200)
     expect(mockLoadAcl).not.toHaveBeenCalled()
     expect(mockExecuteUpdate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('DELETE /api/devices/admin/devices/:id — super-admin owned devices', () => {
+  it('rejects a non-super-admin deactivating a super administrator device', async () => {
+    signIn(ADMIN, false)
+    mockDevice = deviceOwnedBy(SUPER_ADMIN_USER)
+
+    const response = await deleteDevice()
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'devices.errors.superadmin_target_forbidden' })
+    expect(mockExecuteDeactivate).not.toHaveBeenCalled()
+  })
+
+  it('lets a super administrator deactivate a super administrator device', async () => {
+    signIn(ADMIN, true)
+    mockDevice = deviceOwnedBy(SUPER_ADMIN_USER)
+
+    const response = await deleteDevice()
+
+    expect(response.status).toBe(200)
+    expect(mockExecuteDeactivate).toHaveBeenCalledTimes(1)
+  })
+
+  it('still lets a non-super-admin deactivate an ordinary user device', async () => {
+    signIn(ADMIN, false)
+    mockDevice = deviceOwnedBy(EMPLOYEE)
+
+    const response = await deleteDevice()
+
+    expect(response.status).toBe(200)
+    expect(mockExecuteDeactivate).toHaveBeenCalledTimes(1)
+  })
+
+  it('never blocks a caller deactivating their own device', async () => {
+    mockSuperAdminUserIds = new Set([ADMIN])
+    signIn(ADMIN, false)
+    mockDevice = deviceOwnedBy(ADMIN)
+
+    const response = await deleteDevice()
+
+    expect(response.status).toBe(200)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockExecuteDeactivate).toHaveBeenCalledTimes(1)
   })
 })

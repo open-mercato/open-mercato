@@ -26,9 +26,10 @@ type DeviceAdminTargetInput = {
 
 /**
  * Admin device writes decide where another user's push notifications are delivered, so a caller who
- * is not a super administrator must not bind a device (and its push token) to a super administrator.
- * Reuses the platform's super-admin target guard (user edits, ACL edits, MFA reset) and re-labels its
- * 403 with a devices message. Acting on your own devices is never restricted.
+ * is not a super administrator must not bind a device (and its push token) to a super administrator,
+ * nor change or deactivate one of theirs. Reuses the platform's super-admin target guard (user edits
+ * and deletes, ACL edits, MFA reset) and re-labels its 403 with a devices message. Acting on your own
+ * devices is never restricted.
  */
 export async function assertDeviceAdminCanTargetUser(input: DeviceAdminTargetInput): Promise<void> {
   if (input.targetUserId === input.actorUserId) return

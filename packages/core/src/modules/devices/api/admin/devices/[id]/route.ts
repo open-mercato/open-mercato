@@ -143,6 +143,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     if (!isOrganizationReadAccessAllowed({ scope, auth, organizationId: device.organizationId ?? null })) {
       return NextResponse.json({ error: translate('devices.errors.forbidden', 'Access denied') }, { status: 403 })
     }
+    await assertDeviceAdminCanTargetUser({ container, auth, actorUserId, targetUserId: device.userId })
     const mctx: DeviceMutationContext = {
       container,
       auth,
@@ -203,7 +204,11 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid id', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
-        { status: 403, description: 'Missing devices.admin', schema: errorResponseSchema },
+        {
+          status: 403,
+          description: 'Missing devices.admin, device outside the organization scope, or a super administrator device deactivated by a non-super-admin',
+          schema: errorResponseSchema,
+        },
         { status: 404, description: 'Device not found', schema: errorResponseSchema },
       ],
     },

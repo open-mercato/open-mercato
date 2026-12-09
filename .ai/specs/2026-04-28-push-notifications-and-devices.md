@@ -286,8 +286,8 @@ Schemas live in each module's `data/validators.ts` (zod); every route exports `o
 |---|---|---|
 | `POST` / `GET /api/devices` | `devices.manage` / `devices.view` | Idempotent upsert; caller's own devices, active org |
 | `PUT` / `DELETE /api/devices/:id` | `devices.manage` | Owner-only; 404 outside active org |
-| `GET|POST /api/devices/admin/devices` | `devices.admin` | Org-scoped; `?userId=`, `?platform=` |
-| `GET|PUT|DELETE /api/devices/admin/devices/:id` | `devices.admin` | 403 outside org scope |
+| `GET|POST /api/devices/admin/devices` | `devices.admin` | Org-scoped; `?userId=`, `?platform=`; `POST` for a super administrator needs a super-admin caller (403) |
+| `GET|PUT|DELETE /api/devices/admin/devices/:id` | `devices.admin` | 403 outside org scope; `PUT`/`DELETE` of a super administrator's device need a super-admin caller (403) |
 | `GET /api/notifications/types` | `notifications.view` | Tenant-filtered; excludes `hiddenFromSettings` types |
 | `GET /api/notifications/channels` | `notifications.view` | Registry-driven |
 | `GET|PUT /api/notifications/preferences` | `notifications.manage_preferences` | PUT sends only the diff; `setPreferences` refuses opt-out rows for `nonOptOut` types |
@@ -494,6 +494,9 @@ The sibling `.meta.ts` (`requiredEnvVars: ['OM_PUSH_FAKE_PROVIDERS']`) already s
 | A fake push provider *server* | Rejected on testing grounds (§ Alternatives Considered). The stronger case would be **product**: giving a downstream mobile app a live endpoint to develop against. Revisit on that basis. |
 
 ## Changelog
+
+### 2026-12-09
+- Admin device `POST`, `PUT` and `DELETE` refuse a super-administrator target unless the caller is a super administrator (`assertDeviceAdminCanTargetUser`), so a `devices.admin` holder can no longer bind their push token to, or deactivate, a super administrator's device (#12015).
 
 ### 2026-10-01
 - Implemented #6746: grouped the admin Notification Delivery matrix using the existing category catalogue contract, with accessible row-group headings and fallback translations in all five locales. Added component regressions and a self-contained native browser integration case; delivery and preference semantics are unchanged.
