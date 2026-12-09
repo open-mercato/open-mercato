@@ -202,7 +202,12 @@ export class TokenSearchStrategy implements SearchStrategy {
     // Dynamically import tokenization to avoid circular dependencies
     const { tokenizeQuery } = await import('@open-mercato/shared/lib/search/tokenize')
     const { resolveSearchConfig, resolveSearchMaxQueryTerms } = await import('@open-mercato/shared/lib/search/config')
-    const { listSearchTokenExcludedEntityTypes } = await import(
+    const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
+    const {
+      CUSTOMERS_BASE_ENTITY_TYPE,
+      indexesCustomerBaseEntity,
+      listSearchTokenExcludedEntityTypes,
+    } = await import(
       '@open-mercato/core/modules/query_index/lib/search-entity-policy'
     )
     const { resolveQueryIndexSearchScope, buildQueryIndexSearchScopePredicate } = await import('@open-mercato/core/modules/query_index/lib/search-scope')
@@ -212,9 +217,30 @@ export class TokenSearchStrategy implements SearchStrategy {
     const config = resolveSearchConfig()
     if (!config.enabled) return []
 
+    const moduleConfigs = getSearchModuleConfigs()
+    const enabledConfiguredEntityTypes = new Set<string>()
+    const disabledConfiguredEntityTypes = new Set<string>()
+    for (const moduleConfig of moduleConfigs) {
+      for (const entityConfig of moduleConfig.entities) {
+        const entityId = String(entityConfig.entityId)
+        if (entityConfig.enabled === false) {
+          disabledConfiguredEntityTypes.add(entityId)
+        } else {
+          enabledConfiguredEntityTypes.add(entityId)
+        }
+      }
+    }
+    const customerBaseOptIn = indexesCustomerBaseEntity()
+    const excludedEntityTypeSet = new Set<string>(listSearchTokenExcludedEntityTypes())
+    for (const entityId of disabledConfiguredEntityTypes) {
+      if (enabledConfiguredEntityTypes.has(entityId)) continue
+      if (customerBaseOptIn && entityId === CUSTOMERS_BASE_ENTITY_TYPE) continue
+      excludedEntityTypeSet.add(entityId)
+    }
+
     // The rows themselves stay in `search_tokens` — list routes and the query engines' encrypted
     // like/ilike rewrite depend on them — so the exclusion is enforced here, at read time.
-    const excludedEntityTypes = listSearchTokenExcludedEntityTypes()
+    const excludedEntityTypes = Array.from(excludedEntityTypeSet)
     const requestedEntityTypes = options.entityTypes?.length
       ? options.entityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
       : undefined
@@ -242,7 +268,6 @@ export class TokenSearchStrategy implements SearchStrategy {
       : scope.tenantGlobalEntityTypes.filter((entityType) => !excludedEntityTypes.includes(entityType))
 
     const { withSearchTokenStorageModeRetry } = await import('@open-mercato/shared/lib/search/storageMode')
-    const { getSearchModuleConfigs } = await import('@open-mercato/shared/modules/search')
 
     const blockedSet = new Set<string>(scope.blockedEntityTypes)
     const excludedSet = new Set<string>(excludedEntityTypes)
@@ -256,7 +281,7 @@ export class TokenSearchStrategy implements SearchStrategy {
       profileIdColumn: string
       parentIdColumn: string
     }> = []
-    for (const moduleConfig of getSearchModuleConfigs()) {
+    for (const moduleConfig of moduleConfigs) {
       for (const entityConfig of moduleConfig.entities) {
         if (entityConfig.enabled === false || !entityConfig.tokenParentSource) continue
         const profileEntityId = String(entityConfig.entityId)

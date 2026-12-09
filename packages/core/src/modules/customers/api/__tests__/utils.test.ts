@@ -21,6 +21,10 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
 const translate = (key: string, fallback?: string) => fallback ?? key
 
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
+})
+
 const postgresCompiler = new Kysely<any>({
   dialect: {
     createAdapter: () => new PostgresAdapter(),

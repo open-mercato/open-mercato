@@ -2,6 +2,7 @@ import {
   buildCustomFieldDefinitionIndexFromRows,
   canReuseCustomFieldDefinitions,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldSearchMetaFromDefinitions,
   selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
   type CustomFieldDefinitionSummary,
@@ -196,5 +197,72 @@ describe('selectDefinitionForRecord', () => {
     expect(selectDefinitionForRecord([tenantBDef], null, null)).toBeNull()
     expect(selectDefinitionForRecord([foreignOrgDef], 'org-a', 'tenant-a')).toBeNull()
     expect(selectDefinitionForRecord([foreignOrgDef], null, 'tenant-a')).toBeNull()
+  })
+})
+
+describe('resolveCustomFieldSearchMetaFromDefinitions', () => {
+  it('scopes encrypted and multiline metadata by organizationScope via selectDefinitionForRecord and skips soft-deleted defs', () => {
+    const rows = [
+      {
+        entityId: 'customers:customer_entity',
+        key: 'tier',
+        kind: 'text',
+        configJson: { encrypted: false },
+        organizationId: 'org-a',
+        tenantId: 't1',
+        deletedAt: null,
+      },
+      {
+        entityId: 'customers:customer_entity',
+        key: 'tier',
+        kind: 'multiline',
+        configJson: { encrypted: true },
+        organizationId: 'org-b',
+        tenantId: 't1',
+        deletedAt: null,
+      },
+      {
+        entityId: 'customers:customer_entity',
+        key: 'deleted_secret',
+        kind: 'multiline',
+        configJson: { encrypted: true },
+        organizationId: null,
+        tenantId: 't1',
+        deletedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: { ids: ['org-a'], includeNull: false },
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(),
+      multilineKeys: new Set(),
+    })
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: { ids: ['org-b'], includeNull: false },
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(['tier']),
+      multilineKeys: new Set(['tier']),
+    })
+
+    expect(
+      resolveCustomFieldSearchMetaFromDefinitions(rows, {
+        tenantId: 't1',
+        organizationScope: null,
+        encryptionEnabled: true,
+      }),
+    ).toEqual({
+      encryptedKeys: new Set(['tier']),
+      multilineKeys: new Set(['tier']),
+    })
   })
 })

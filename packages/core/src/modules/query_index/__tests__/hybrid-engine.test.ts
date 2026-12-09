@@ -4240,4 +4240,68 @@ describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
       else process.env.OM_SEARCH_LONG_TEXT_PARTIALS = prevLongText
     }
   })
+
+  test('Major-5: resolveCustomFieldDefs filters deleted_at IS NULL and resolveCustomFieldSearchMeta scopes encrypted/multiline keys to orgScope', async () => {
+    const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+      }) as any
+      const engine = new HybridQueryEngine({ getKysely: () => db } as unknown as EntityManager, new BasicQueryEngine({ getKysely: () => db } as unknown as EntityManager))
+
+      await (engine as any).resolveCustomFieldDefs(['example:todo'], 't1')
+      const cfDefsChain = db._chains.find((c: ChainLog) => c.table === 'custom_field_defs')
+      expect(cfDefsChain).toBeDefined()
+      expect(cfDefsChain!.wheres).toContainEqual(['deleted_at', 'is', null])
+
+      ;(engine as any).resolveCustomFieldDefs = jest.fn().mockResolvedValue([
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'text',
+          organizationId: 'org-a',
+          tenantId: 't1',
+          configJson: { encrypted: false },
+          updatedAt: null,
+        },
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'multiline',
+          organizationId: 'org-b',
+          tenantId: 't1',
+          configJson: { encrypted: true },
+          updatedAt: null,
+        },
+      ])
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-a'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(),
+        multilineKeys: new Set(),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-b'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', null),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+    } finally {
+      if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+    }
+  })
 })

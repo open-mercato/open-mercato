@@ -4,6 +4,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import {
@@ -207,6 +208,15 @@ export async function passesSearchTokenIndexGates(
         recordId: input.recordId,
         error: error instanceof Error ? error.message : String(error),
       })
+      try {
+        reportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.search_token_gate_failed',
+          attributes: { entityType },
+        })
+      } catch {
+        // Telemetry reporting must not disrupt fail-closed gate execution.
+      }
       await rollbackAndReleaseSavepoint()
       return false
     }
@@ -226,6 +236,15 @@ export async function passesSearchTokenIndexGates(
           recordId: input.recordId,
           error: error instanceof Error ? error.message : String(error),
         })
+        try {
+          reportTelemetryError(error, {
+            module: 'query_index',
+            code: 'query_index.search_token_gate_savepoint_failed',
+            attributes: { entityType },
+          })
+        } catch {
+          // Telemetry reporting must not disrupt fail-closed gate execution.
+        }
         await rollbackAndReleaseSavepoint()
         return false
       }

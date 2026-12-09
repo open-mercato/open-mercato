@@ -1342,4 +1342,55 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
 
     expect(transactions).toEqual(['begin', 'rollback'])
   })
+
+  it('excludes enabled: false policy-only entities in search() while preserving OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY=true opt-in', async () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          { entityId: 'customers:customer_person_profile', enabled: true },
+          { entityId: 'customers:customer_entity', enabled: false },
+          { entityId: 'customers:customer_interaction', enabled: false },
+          { entityId: 'phone_calls:phone_call', enabled: false },
+          { entityId: 'documents:document', enabled: false },
+        ],
+      },
+    ])
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [
+          { id: 1, name: 'customers:customer_entity' },
+          { id: 2, name: 'customers:customer_person_profile' },
+          { id: 3, name: 'customers:customer_interaction' },
+          { id: 4, name: 'phone_calls:phone_call' },
+          { id: 5, name: 'documents:document' },
+        ]
+      }
+      return []
+    })
+    const strategy = new TokenSearchStrategy(db)
+
+    // 1. Default flag off: all enabled: false entities are excluded when entityTypes is omitted
+    await strategy.search('alpha', { tenantId: '00000000-0000-4000-8000-000000000099' })
+    const defaultMainQuery = executed.find((q) => q.sql.toLowerCase().includes('not (st.entity_type = any('))
+    expect(defaultMainQuery).toBeDefined()
+    expect(defaultMainQuery!.parameters).toContainEqual([1, 3, 4, 5])
+
+    // 2. Requesting only policy-only disabled entities short-circuits before querying search_tokens
+    executed.length = 0
+    const blockedOnlyResults = await strategy.search('alpha', {
+      tenantId: '00000000-0000-4000-8000-000000000099',
+      entityTypes: ['phone_calls:phone_call', 'documents:document'],
+    })
+    expect(blockedOnlyResults).toEqual([])
+    expect(executed).toEqual([])
+
+    // 3. OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY=true unblocks customers:customer_entity while keeping other disabled entities excluded
+    process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY = 'true'
+    executed.length = 0
+    await strategy.search('alpha', { tenantId: '00000000-0000-4000-8000-000000000099' })
+    const optInMainQuery = executed.find((q) => q.sql.toLowerCase().includes('not (st.entity_type = any('))
+    expect(optInMainQuery).toBeDefined()
+    expect(optInMainQuery!.parameters).toContainEqual([3, 4, 5])
+  })
 })

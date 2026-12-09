@@ -153,6 +153,91 @@ export function selectDefinitionForRecord(
   return null
 }
 
+export type CustomFieldSearchMetaRow = {
+  key: string
+  entityId?: string | null
+  kind?: unknown
+  configJson?: unknown
+  organizationId?: string | null
+  tenantId?: string | null
+  deletedAt?: Date | string | number | null
+  updatedAt?: Date | string | number | null
+}
+
+export type CustomFieldSearchMeta = {
+  encryptedKeys: Set<string>
+  multilineKeys: Set<string>
+}
+
+export function resolveCustomFieldSearchMetaFromDefinitions(
+  rows: ReadonlyArray<CustomFieldSearchMetaRow>,
+  options: {
+    tenantId: string | null
+    organizationScope?: { ids: string[]; includeNull: boolean } | null
+    encryptionEnabled: boolean
+  },
+): CustomFieldSearchMeta {
+  const byEntityAndKey = new Map<string, { rawKey: string; defs: CustomFieldDefinitionSummary[] }>()
+  for (const row of rows) {
+    if (row.deletedAt != null) continue
+    const rawKey = typeof row.key === 'string' ? row.key.trim() : ''
+    if (!rawKey) continue
+    const summary = summarizeDefinitionRow({
+      key: rawKey,
+      entityId: row.entityId ?? '',
+      kind: typeof row.kind === 'string' ? row.kind : null,
+      configJson: row.configJson ?? null,
+      organizationId: row.organizationId ?? null,
+      tenantId: row.tenantId ?? null,
+      deletedAt: row.deletedAt ?? null,
+      updatedAt: row.updatedAt ?? null,
+    })
+    if (!summary) continue
+    const groupKey = `${row.entityId ?? ''}\u0000${normalizeDefinitionKey(rawKey)}`
+    let bucket = byEntityAndKey.get(groupKey)
+    if (!bucket) {
+      bucket = { rawKey, defs: [] }
+      byEntityAndKey.set(groupKey, bucket)
+    }
+    bucket.defs.push(summary)
+  }
+
+  const encryptedKeys = new Set<string>()
+  const multilineKeys = new Set<string>()
+  const scope = options.organizationScope ?? null
+
+  for (const { rawKey, defs } of byEntityAndKey.values()) {
+    let targetOrgIds: Array<string | null>
+    if (scope === null) {
+      const orgSet = new Set<string | null>([null])
+      for (const def of defs) {
+        if (def.organizationId) orgSet.add(def.organizationId)
+      }
+      targetOrgIds = Array.from(orgSet)
+    } else {
+      const orgSet = new Set<string | null>()
+      for (const id of scope.ids) {
+        if (id) orgSet.add(id)
+      }
+      if (scope.includeNull) orgSet.add(null)
+      targetOrgIds = Array.from(orgSet)
+    }
+
+    for (const targetOrgId of targetOrgIds) {
+      const winner = selectDefinitionForRecord(defs, targetOrgId, options.tenantId)
+      if (!winner) continue
+      if (options.encryptionEnabled && winner.encrypted === true) {
+        encryptedKeys.add(rawKey)
+      }
+      if (String(winner.kind ?? '').toLowerCase() === 'multiline') {
+        multilineKeys.add(rawKey)
+      }
+    }
+  }
+
+  return { encryptedKeys, multilineKeys }
+}
+
 // Resolve the effective list of organization candidates for a definition index
 // lookup, mirroring `loadCustomFieldDefinitionIndex`: when explicit org ids are
 // present they win, otherwise the fallback (selected org) is used. Null/empty

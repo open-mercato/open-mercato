@@ -98,7 +98,10 @@ import {
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { resolveListCountCap } from '@open-mercato/shared/lib/query/count-cap'
 import { getSortFields, resolveBaseSortExpression } from '@open-mercato/shared/lib/query/sort-fields'
-import { resolveCfDefIndexOrgCandidates } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
+import {
+  resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldSearchMetaFromDefinitions,
+} from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -239,13 +242,6 @@ type CustomFieldDefRow = {
   tenantId: string | null
   configJson: unknown
   updatedAt: unknown
-}
-
-function encryptedCustomFieldKeysOf(definitions: CustomFieldDefRow[]): Set<string> {
-  return new Set(definitions.filter((definition) => {
-    const config = definition.configJson
-    return config != null && typeof config === 'object' && 'encrypted' in config && Boolean(config.encrypted)
-  }).map((definition) => definition.key))
 }
 
 function isCustomFieldDefRows(value: unknown): value is CustomFieldDefRow[] {
@@ -903,7 +899,7 @@ export class HybridQueryEngine implements QueryEngine {
           String(entity),
           ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
         ]))
-        preloadedNotIlikeCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null)
+        preloadedNotIlikeCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null, orgScope)
         return preloadedNotIlikeCfMeta
       }
       await prepareNotIlikeFilters(normalizedFilters, async (field) => {
@@ -994,12 +990,6 @@ export class HybridQueryEngine implements QueryEngine {
         if (!source.tenantField && !(await this.columnExists(source.table, 'tenant_id'))) tenantlessIndexSources.add(source.indexAlias)
       }
 
-      const sourceIdIsUuid = new Map<string, boolean>([['b.id', baseIdIsUuid]])
-      for (const source of preparedCfSources) {
-        const colType = await this.getJoinedColumnType(source.table, source.recordIdColumn)
-        sourceIdIsUuid.set(`${source.alias}.${source.recordIdColumn}`, colType?.toLowerCase() === 'uuid')
-      }
-
       const searchSources: SearchTokenSource[] = indexSources
         .map((src) => ({ entity: String(src.entityId), recordIdColumn: src.recordIdColumn }))
         .filter((src) => src.recordIdColumn && src.entity)
@@ -1008,6 +998,14 @@ export class HybridQueryEngine implements QueryEngine {
         ...baseFilters,
         ...normalizedFilters.filter((filter) => String(filter.field).startsWith('cf:')),
       ].filter((filter) => isSearchFilterOp(filter.op))
+      const sourceIdIsUuid = new Map<string, boolean>([['b.id', baseIdIsUuid]])
+      if (sourceSearchFilters.length > 0 || notIlikeFields.length > 0) {
+        for (const source of preparedCfSources) {
+          const { columns: sourceCols } = await this.readTableColumns(source.table)
+          const colType = sourceCols.get(source.recordIdColumn) ?? null
+          sourceIdIsUuid.set(`${source.alias}.${source.recordIdColumn}`, colType?.toLowerCase() === 'uuid')
+        }
+      }
       // Probe `search_tokens` only when this query actually searches (#4723). Every consumer of
       // `searchRuntime.enabled` already sits behind a like/ilike guard, so on a plain list load the
       // answer is unused — and the probe is a `LIMIT 1` the planner can resolve as a seq scan over a
@@ -1050,6 +1048,7 @@ export class HybridQueryEngine implements QueryEngine {
         const cfMeta = await this.resolveCustomFieldSearchMeta(
           Array.from(new Set(indexSources.map((source) => String(source.entityId)))),
           opts.tenantId ?? null,
+          orgScope,
         )
         searchRuntime.encryptedCustomFieldKeys = cfMeta.encryptedKeys
         searchRuntime.multilineCustomFieldKeys = cfMeta.multilineKeys
@@ -2002,10 +2001,12 @@ export class HybridQueryEngine implements QueryEngine {
         && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
       if (isSchemaMismatch) {
         if (!this.canRetrySearchTokenSchemaMismatch()) {
+          this.searchAvailabilityInstance = null
           invalidateAllSearchTokenSchemaCaches()
         } else {
           const nextMode = await detectSearchTokenStorageMode(this.getDb(), { forceRefresh: true })
           if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
+            this.searchAvailabilityInstance = null
             clearSearchTokenDictionaryCache()
             clearSearchTokenPresenceCache()
             return this.queryCore<T>(entity, opts, profiler, finishProfile, applyAfterExtensions, true)
@@ -2170,20 +2171,19 @@ export class HybridQueryEngine implements QueryEngine {
   private async resolveCustomFieldSearchMeta(
     entityIds: string[],
     tenantId: string | null,
+    organizationScope: { ids: string[]; includeNull: boolean } | null = null,
   ): Promise<{ encryptedKeys: Set<string> | null; multilineKeys: Set<string> }> {
     const encryptionEnabled = isTenantDataEncryptionEnabled()
+    if (organizationScope && organizationScope.ids.length === 0 && !organizationScope.includeNull) {
+      return { encryptedKeys: new Set(), multilineKeys: new Set() }
+    }
     try {
       const defs = await this.resolveCustomFieldDefs(entityIds, tenantId)
-      const multilineKeys = new Set<string>()
-      for (const def of defs) {
-        if (String(def.kind ?? '').toLowerCase() === 'multiline') {
-          multilineKeys.add(def.key)
-        }
-      }
-      return {
-        encryptedKeys: encryptionEnabled ? encryptedCustomFieldKeysOf(defs) : new Set(),
-        multilineKeys,
-      }
+      return resolveCustomFieldSearchMetaFromDefinitions(defs, {
+        tenantId,
+        organizationScope,
+        encryptionEnabled,
+      })
     } catch (err) {
       if (this.isInTransaction()) {
         throw err
@@ -2203,9 +2203,13 @@ export class HybridQueryEngine implements QueryEngine {
    * Bare keys of the custom fields stored encrypted on these entities. An empty set when
    * encryption is off; `null` when the definitions cannot be read.
    */
-  private async resolveEncryptedCustomFieldKeys(entityIds: string[], tenantId: string | null): Promise<Set<string> | null> {
+  private async resolveEncryptedCustomFieldKeys(
+    entityIds: string[],
+    tenantId: string | null,
+    organizationScope: { ids: string[]; includeNull: boolean } | null = null,
+  ): Promise<Set<string> | null> {
     if (!isTenantDataEncryptionEnabled()) return new Set()
-    const meta = await this.resolveCustomFieldSearchMeta(entityIds, tenantId)
+    const meta = await this.resolveCustomFieldSearchMeta(entityIds, tenantId, organizationScope)
     return meta.encryptedKeys
   }
 
@@ -2910,7 +2914,12 @@ export class HybridQueryEngine implements QueryEngine {
       : null
     const definitions = encryptionService ? await this.resolveCustomFieldDefs([entity], opts.tenantId, true) : []
     const resolveKinds = createCustomFieldKindMapResolver(buildCustomFieldKindIndex(definitions))
-    const encryptedKeys = encryptedCustomFieldKeysOf(definitions)
+    const ceSearchMeta = resolveCustomFieldSearchMetaFromDefinitions(definitions, {
+      tenantId: opts.tenantId,
+      organizationScope: orgScope,
+      encryptionEnabled: isTenantDataEncryptionEnabled(),
+    })
+    const encryptedKeys = ceSearchMeta.encryptedKeys
     const isProtected = (field: string) => encryptedKeys.has(field.replace(/^cf[:_]/, ''))
     const plaintextFilters = normalizedFilters.some((filter) => isProtected(filter.field))
     const plaintextSort = (opts.sort ?? []).some((sort) => isProtected(sort.field))
@@ -2927,11 +2936,7 @@ export class HybridQueryEngine implements QueryEngine {
       .map((filter) => String(filter.field))
     let ceNotIlikeCompactContext: CompactSearchTokenReadContext | null | undefined
     let ceNotIlikeMultilineKeys: Set<string> | null = encryptionService
-      ? new Set(
-        definitions
-          .filter((def) => String(def.kind ?? '').toLowerCase() === 'multiline')
-          .map((def) => def.key),
-      )
+      ? ceSearchMeta.multilineKeys
       : null
     await prepareNotIlikeFilters(normalizedFilters, async (field) => {
       if ((field.startsWith('cf:') && opts.customFieldSources?.length) || opts.joins?.some((join) => field.startsWith(`${join.alias}.`))) {
@@ -2950,7 +2955,7 @@ export class HybridQueryEngine implements QueryEngine {
       let isLongTextField: boolean | undefined
       if (field.startsWith('cf:')) {
         if (ceNotIlikeMultilineKeys === null) {
-          ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null)).multilineKeys
+          ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null, orgScope)).multilineKeys
         }
         isLongTextField = ceNotIlikeMultilineKeys.has(field.slice(3))
       }
@@ -2994,7 +2999,7 @@ export class HybridQueryEngine implements QueryEngine {
         ceNotIlikeMultilineKeys === null
         && ceSearchFilters.some((filter) => String(filter.field).startsWith('cf:'))
       ) {
-        ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null)).multilineKeys
+        ceNotIlikeMultilineKeys = (await this.resolveCustomFieldSearchMeta([entity], opts.tenantId ?? null, orgScope)).multilineKeys
       }
       if (ceNotIlikeMultilineKeys) {
         searchRuntime.multilineCustomFieldKeys = ceNotIlikeMultilineKeys
@@ -3333,6 +3338,7 @@ export class HybridQueryEngine implements QueryEngine {
       .select(['entity_id', 'key', 'kind', 'organization_id', 'tenant_id', 'config_json', 'updated_at'])
       .where('entity_id', 'in', entityIds)
       .where('is_active', '=', true)
+      .where('deleted_at', 'is', null)
       .where((eb: any) => eb.or([
         eb('tenant_id', '=', tenantId),
         eb('tenant_id', 'is', null),

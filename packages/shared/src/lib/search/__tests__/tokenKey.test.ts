@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '../../telemetry/runtime'
 import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
 import {
   assertSearchTokenKeyConfigured,
@@ -1300,5 +1301,45 @@ describe('search tokenKey resolution, fail-closed KMS & invalidation', () => {
       resolveSearchTokenWriteKey({ tenantId: '__instance__' }, { kmsService: kms }),
     ).rejects.toBeInstanceOf(EncryptionUnavailableError)
     expect((await resolveSearchTokenWriteKey({ tenantId: null }, { kmsService: kms })).key.equals(nullKey.key)).toBe(true)
+  })
+
+  it('Minor-2: reports KMS lookup failure and includes warm-cached null-tenant system key even when OM_SEARCH_TOKEN_INSTANCE_KEY is set', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    let fail = false
+    const instanceDek = makeDek(SEARCH_TOKEN_SYSTEM_KEY_ID, 0x4c)
+    const kms: KmsService = {
+      isHealthy: () => !fail,
+      describeMode: () => 'vault',
+      isConfigured: () => true,
+      getStrictTenantReadDeks: async () => {
+        if (fail) throw new Error('vault outage')
+        return [instanceDek]
+      },
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+    }
+
+    // Warm null-tenant read cache first before explicit instance key is set
+    const warmed = await resolveSearchTokenReadKeys({ tenantId: null }, { kmsService: kms })
+    expect(warmed).toHaveLength(2)
+
+    const reportError = jest.fn()
+    const unregister = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
+    try {
+      fail = true
+      process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'explicit-instance-secret'
+      const readSets = await resolveSearchTokenReadKeySets({ tenantId: null }, { kmsService: kms })
+      expect(readSets.length).toBeGreaterThanOrEqual(2)
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'encryption',
+          code: 'encryption.search_token_key_kms_fallback',
+          attributes: { isNullTenant: true },
+        }),
+      )
+    } finally {
+      unregister()
+    }
   })
 })

@@ -3270,4 +3270,145 @@ describe('BasicQueryEngine plaintext CF bypass (M3) and CRM parent fallback (Low
     })
     expect(applyTokensSpy).toHaveBeenCalled()
   })
+
+  test('Major-4: prepares compact_v2 context for non-base entity_indexes.doc $ilike when useIlikeForNonEncryptedFields=true', async () => {
+    const prevIlike = process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+    const prevFallbackKey = process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'compact-doc-filter-secret'
+    setSearchTokenStorageModeForTests('compact_v2')
+    clearSearchFieldPolicyCache()
+
+    try {
+      const fakeDb = createFakeKysely({
+        users: [],
+        search_tokens: [{ one: 1 }],
+        search_token_entity_types: [{ id: 17, name: 'auth:user' }],
+        search_token_fields: [{ id: 29, name: 'custom_doc_field' }],
+        'information_schema.tables': [{ table_name: 'search_tokens' }],
+        'information_schema.columns': [
+          { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+          { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+        ],
+      })
+      const dek = Buffer.alloc(32, 7).toString('base64')
+      const engine = new BasicQueryEngine(
+        {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+        (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+        () => ({
+          isEnabled: () => true,
+          getEncryptedFieldNames: async () => [],
+          getReadDeks: async () => [{ tenantId: 't1', key: dek }],
+        }),
+      )
+      const applyTokensSpy = jest.spyOn(engine as unknown as { applySearchTokens: (...args: unknown[]) => unknown }, 'applySearchTokens')
+
+      await engine.query('auth:user', {
+        tenantId: 't1',
+        fields: ['id'],
+        filters: { custom_doc_field: { $ilike: '%needle%' } },
+      })
+
+      expect(applyTokensSpy).toHaveBeenCalled()
+      for (const call of applyTokensSpy.mock.calls) {
+        const callOpts = call[1] as {
+          compactContext?: { storageMode?: string; entityTypeIds?: Map<string, number>; fieldIds?: Map<string, number> } | null
+        }
+        expect(callOpts?.compactContext).toBeTruthy()
+        expect(callOpts?.compactContext?.storageMode).toBe('compact_v2')
+        expect(callOpts?.compactContext?.entityTypeIds?.get('auth:user')).toBe(17)
+        expect(callOpts?.compactContext?.fieldIds?.get('custom_doc_field')).toBe(29)
+      }
+    } finally {
+      if (prevIlike === undefined) delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+      else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = prevIlike
+      if (prevFallbackKey === undefined) delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+      else process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = prevFallbackKey
+    }
+  })
+
+  test('Major-5: resolveCustomFieldSearchMeta filters deleted_at IS NULL and scopes to orgScope via selectDefinitionForRecord', async () => {
+    const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+    const prevIlike = process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = 'true'
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'auth:user',
+            fieldPolicy: {
+              enumFields: ['cf:tier'],
+            },
+          },
+        ],
+      },
+    ])
+    clearSearchFieldPolicyCache()
+
+    try {
+      const fakeDb = createFakeKysely({
+        users: [{ id: 'u1', tenant_id: 't1', organization_id: 'org-a' }],
+        search_tokens: [{ one: 1 }],
+        custom_field_defs: [
+          {
+            key: 'tier',
+            entity_id: 'auth:user',
+            is_active: true,
+            config_json: JSON.stringify({ encrypted: false }),
+            kind: 'text',
+            organization_id: 'org-a',
+            tenant_id: 't1',
+          },
+          {
+            key: 'tier',
+            entity_id: 'auth:user',
+            is_active: true,
+            config_json: JSON.stringify({ encrypted: true }),
+            kind: 'multiline',
+            organization_id: 'org-b',
+            tenant_id: 't1',
+          },
+        ],
+        'information_schema.tables': [{ table_name: 'search_tokens' }],
+        'information_schema.columns': [
+          { table_name: 'users', column_name: 'id', data_type: 'uuid' },
+          { table_name: 'users', column_name: 'tenant_id', data_type: 'uuid' },
+          { table_name: 'users', column_name: 'organization_id', data_type: 'uuid' },
+        ],
+      })
+      const engine = new BasicQueryEngine(
+        {} as ConstructorParameters<typeof BasicQueryEngine>[0],
+        (() => fakeDb) as unknown as NonNullable<ConstructorParameters<typeof BasicQueryEngine>[1]>,
+      )
+      const applyTokensSpy = jest.spyOn(engine as unknown as { applySearchTokens: (...args: unknown[]) => unknown }, 'applySearchTokens')
+
+      // Org A has plaintext tier -> bypasses search_tokens even though Org B encrypts tier
+      await engine.query('auth:user', {
+        tenantId: 't1',
+        organizationId: 'org-a',
+        fields: ['id', 'cf:tier'],
+        filters: { 'cf:tier': { $ilike: '%enterprise%' } },
+      })
+      expect(applyTokensSpy).not.toHaveBeenCalled()
+
+      const cfDefsCall = fakeDb._calls.find((c: any) => c._ops.table === 'custom_field_defs')
+      expect(cfDefsCall).toBeDefined()
+      expect(cfDefsCall._ops.wheres).toContainEqual(['deleted_at', 'is', null])
+
+      // Org B has encrypted tier -> routes through search_tokens
+      await engine.query('auth:user', {
+        tenantId: 't1',
+        organizationId: 'org-b',
+        fields: ['id', 'cf:tier'],
+        filters: { 'cf:tier': { $ilike: '%enterprise%' } },
+      })
+      expect(applyTokensSpy).toHaveBeenCalled()
+    } finally {
+      if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+      if (prevIlike === undefined) delete process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS
+      else process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = prevIlike
+    }
+  })
 })

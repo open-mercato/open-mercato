@@ -190,7 +190,10 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       if (['bytea', '_bytea'].includes(column.type)) inventory.get(id).binary.push(column.column)
     }
     for (const [table, metadata] of inventory) {
-      const { rows: presence } = await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`)
+      const presenceSql = metadata.name === 'search_token_backfill_state' && metadata.columns.includes('scope_key')
+        ? `SELECT EXISTS(SELECT 1 FROM ${table} WHERE ${quote('scope_key')} <> '__migration__') AS populated`
+        : `SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`
+      const { rows: presence } = await client.query(presenceSql)
       if (!presence[0]?.populated) continue
       if (!metadata.name.startsWith('mikro_orm_migrations')) applicationRows += 1
       if (SEARCH_TOKEN_TABLES.has(metadata.name)) continue

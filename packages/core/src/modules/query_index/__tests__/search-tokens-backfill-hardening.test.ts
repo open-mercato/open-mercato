@@ -7,6 +7,13 @@ import { HybridQueryEngine } from '../lib/engine'
 import cliCommands from '../cli'
 import * as containerModule from '@open-mercato/shared/lib/di/container'
 import * as backfillModule from '../lib/search-tokens-backfill'
+import {
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type CompiledQuery,
+} from 'kysely'
 
 function makeMockExecutor(opts: {
   isTransaction: boolean
@@ -574,5 +581,105 @@ describe('M3 & M4: search-tokens CLI validation, status collision warning, and r
     await expect(
       backfillModule.rekeySearchTokens(fakeEm, { tenantId: null, partitions: 2, partitionIndex: 0.5 }),
     ).rejects.toThrow(/Invalid partitionIndex/)
+  })
+})
+
+describe('loadBackfillDocsForChunk entity_translations tenant/organization scoping', () => {
+  it('filters entity_translations by tenant_id and organization_id and keys translations by (recordId, tenantId, organizationId)', async () => {
+    const executed: Array<{ sql: string; parameters: readonly unknown[] }> = []
+    const sharedId = '00000000-0000-4000-8000-000000000010'
+    const tenant1 = '00000000-0000-4000-8000-000000000001'
+    const orgA = '00000000-0000-4000-8000-0000000000a1'
+    const orgB = '00000000-0000-4000-8000-0000000000b2'
+
+    const db = new Kysely<any>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => ({
+          init: async () => undefined,
+          acquireConnection: async () => ({
+            executeQuery: async <R>(compiled: CompiledQuery) => {
+              executed.push({ sql: compiled.sql, parameters: compiled.parameters })
+              if (compiled.sql.includes('from "entity_translations"')) {
+                return {
+                  rows: [
+                    {
+                      entity_id: sharedId,
+                      tenant_id: tenant1,
+                      organization_id: orgA,
+                      translations: { pl: { title: 'OrgA Polish Title' } },
+                    },
+                    {
+                      entity_id: sharedId,
+                      tenant_id: tenant1,
+                      organization_id: orgB,
+                      translations: { pl: { title: 'OrgB Polish Title' } },
+                    },
+                    {
+                      entity_id: sharedId,
+                      tenant_id: null,
+                      organization_id: null,
+                      translations: { pl: { title: 'Global Polish Title' } },
+                    },
+                  ] as R[],
+                }
+              }
+              return { rows: [] as R[] }
+            },
+            streamQuery: async function* () { /* not used */ },
+          }),
+          beginTransaction: async () => undefined,
+          commitTransaction: async () => undefined,
+          rollbackTransaction: async () => undefined,
+          releaseConnection: async () => undefined,
+          destroy: async () => undefined,
+        }),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+
+    const docs = await backfillModule.loadBackfillDocsForChunk({
+      em: {} as unknown as EntityManager,
+      db,
+      target: {
+        entityType: 'catalog:catalog_product',
+        tableName: 'catalog_products',
+        hasTenantColumn: true,
+        hasOrganizationColumn: true,
+        hasDeletedAtColumn: true,
+        isGlobal: false,
+      },
+      rows: [
+        { id: sharedId, tenant_id: tenant1, organization_id: orgA, title: 'Product A' },
+        { id: sharedId, tenant_id: tenant1, organization_id: orgB, title: 'Product B' },
+        { id: sharedId, tenant_id: null, organization_id: null, title: 'Global Product' },
+      ],
+      optionalTables: {
+        hasCustomFieldValues: false,
+        hasCustomFieldDefs: false,
+        hasEntityTranslations: true,
+      },
+      encryption: null,
+      decryptDoc: async (_entityType, doc) => doc,
+      ciphertextGuard: () => false,
+      gateQueryEngine: {} as any,
+    })
+
+    const translationQuery = executed.find((q) => q.sql.includes('from "entity_translations"'))
+    expect(translationQuery).toBeDefined()
+    expect(translationQuery!.sql).toContain('"tenant_id"')
+    expect(translationQuery!.sql).toContain('"organization_id"')
+    expect(translationQuery!.parameters).toContain(orgA)
+    expect(translationQuery!.parameters).toContain(orgB)
+
+    expect(docs).toHaveLength(3)
+    expect(docs[0]?.organizationId).toBe(orgA)
+    expect(docs[0]?.doc['l10n:pl:title']).toBe('OrgA Polish Title')
+    expect(docs[1]?.organizationId).toBe(orgB)
+    expect(docs[1]?.doc['l10n:pl:title']).toBe('OrgB Polish Title')
+    expect(docs[2]?.tenantId).toBeNull()
+    expect(docs[2]?.organizationId).toBeNull()
+    expect(docs[2]?.doc['l10n:pl:title']).toBe('Global Polish Title')
   })
 })

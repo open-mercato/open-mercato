@@ -54,6 +54,7 @@ import {
   buildCustomFieldDefinitionIndexFromRows,
   normalizeDefinitionKey,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldSearchMetaFromDefinitions,
   type CustomFieldDefinitionRow,
   type CustomFieldDefinitionSummary,
   type ResolvedCustomFieldDefinitions,
@@ -591,7 +592,7 @@ export class BasicQueryEngine implements QueryEngine {
         String(entity),
         ...(opts.customFieldSources ?? []).map((src) => String(src.entityId)),
       ]))
-      preloadedCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null)
+      preloadedCfMeta = await this.resolveCustomFieldSearchMeta(cfEntityIds, opts.tenantId ?? null, orgScope)
       return preloadedCfMeta
     }
 
@@ -736,17 +737,29 @@ export class BasicQueryEngine implements QueryEngine {
       if (knownEncryptedLikeFields === null || isEncryptedLikeField(knownEncryptedLikeFields, fieldName)) return []
       return buildTokenContainmentPatterns(value)
     }
-    const needsBaseOrCfTokenRead = searchActive && searchFilters.some((filter) => {
-      if (typeof filter.value !== 'string') return false
-      const fieldName = String(filter.field)
-      if (fieldName.startsWith('cf:')) {
-        if (isCfPlaintextPolicyBypass(fieldName)) return false
-      } else {
-        if (isBasePlaintextPolicyBypass(fieldName)) return false
-        if (encryptedLikeFields !== null && !isEncryptedLikeField(encryptedLikeFields, fieldName)) return false
+    let needsBaseOrCfTokenRead = false
+    if (searchActive) {
+      for (const filter of searchFilters) {
+        if (typeof filter.value !== 'string') continue
+        const fieldName = String(filter.field)
+        if (fieldName.startsWith('cf:')) {
+          if (isCfPlaintextPolicyBypass(fieldName)) continue
+        } else {
+          if (isBasePlaintextPolicyBypass(fieldName)) continue
+          if (
+            encryptedLikeFields !== null
+            && !isEncryptedLikeField(encryptedLikeFields, fieldName)
+            && (await this.resolveBaseColumn(table, fieldName)) !== null
+          ) {
+            continue
+          }
+        }
+        if (tokenizeQueryForField(filter.value, searchConfig, { isLongText: isLongTextField(fieldName) }).tokens.length > 0) {
+          needsBaseOrCfTokenRead = true
+          break
+        }
       }
-      return tokenizeQueryForField(filter.value, searchConfig, { isLongText: isLongTextField(fieldName) }).tokens.length > 0
-    })
+    }
     let baseIdIsUuid = false
     let compactTokenContext: CompactSearchTokenReadContext | null = null
     if (needsBaseOrCfTokenRead) {
@@ -1943,11 +1956,13 @@ export class BasicQueryEngine implements QueryEngine {
         && Array.from(observedSearchTokenModes).some((m) => isSearchTokenSchemaMismatchError(err, m))
       ) {
         if ((db as { isTransaction?: boolean }).isTransaction === true) {
+          this.searchAvailabilityInstance = null
           invalidateAllSearchTokenSchemaCaches()
           throw err
         }
         const nextMode = await detectSearchTokenStorageMode(db, { forceRefresh: true })
         if (observedSearchTokenModes.size > 1 || !observedSearchTokenModes.has(nextMode)) {
+          this.searchAvailabilityInstance = null
           clearSearchTokenDictionaryCache()
           clearSearchTokenPresenceCache()
           return this.queryCore<T>(entity, opts, true)
@@ -2318,10 +2333,14 @@ export class BasicQueryEngine implements QueryEngine {
   private async resolveCustomFieldSearchMeta(
     entityIds: string[],
     tenantId: string | null,
+    organizationScope: { ids: string[]; includeNull: boolean } | null = null,
   ): Promise<{ encryptedKeys: Set<string> | null; multilineKeys: Set<string> }> {
     const encryptionEnabled = isTenantDataEncryptionEnabled()
     const uniqueEntityIds = Array.from(new Set(entityIds.filter(Boolean)))
     if (!uniqueEntityIds.length) {
+      return { encryptedKeys: new Set(), multilineKeys: new Set() }
+    }
+    if (organizationScope && organizationScope.ids.length === 0 && !organizationScope.includeNull) {
       return { encryptedKeys: new Set(), multilineKeys: new Set() }
     }
     type CustomFieldDefsMetaDatabase = {
@@ -2331,16 +2350,20 @@ export class BasicQueryEngine implements QueryEngine {
         config_json: unknown
         entity_id: string
         is_active: boolean
+        deleted_at: Date | string | number | null
+        organization_id: string | null
         tenant_id: string | null
+        updated_at: Date | string | number | null
       }
     }
     try {
       const db = this.getDb() as unknown as Kysely<CustomFieldDefsMetaDatabase>
       let query = db
         .selectFrom('custom_field_defs')
-        .select(['key', 'kind', 'config_json'])
+        .select(['entity_id', 'key', 'kind', 'config_json', 'organization_id', 'tenant_id', 'updated_at'])
         .where('entity_id', 'in', uniqueEntityIds)
         .where('is_active', '=', true)
+        .where('deleted_at', 'is', null)
       if (tenantId != null) {
         query = query.where((eb) => eb.or([
           eb('tenant_id', '=', tenantId),
@@ -2349,33 +2372,32 @@ export class BasicQueryEngine implements QueryEngine {
       } else {
         query = query.where('tenant_id', 'is', null)
       }
-      const rows = await query.execute()
-      const encryptedKeys = new Set<string>()
-      const multilineKeys = new Set<string>()
-      for (const row of rows) {
-        const rawKey = typeof row.key === 'string' ? row.key.trim() : ''
-        if (!rawKey) continue
-        if (String(row.kind ?? '').toLowerCase() === 'multiline') {
-          multilineKeys.add(rawKey)
-        }
-        if (encryptionEnabled) {
-          let config: Record<string, unknown> | null = null
-          if (typeof row.config_json === 'string') {
-            try {
-              const parsed = JSON.parse(row.config_json)
-              if (parsed && typeof parsed === 'object') config = parsed as Record<string, unknown>
-            } catch {
-              config = null
-            }
-          } else if (row.config_json && typeof row.config_json === 'object') {
-            config = row.config_json as Record<string, unknown>
-          }
-          if (config && config.encrypted === true) {
-            encryptedKeys.add(rawKey)
-          }
+      if (organizationScope !== null) {
+        if (organizationScope.ids.length > 0) {
+          query = query.where((eb) => eb.or([
+            eb('organization_id', 'in', organizationScope.ids),
+            eb('organization_id', 'is', null),
+          ]))
+        } else {
+          query = query.where('organization_id', 'is', null)
         }
       }
-      return { encryptedKeys, multilineKeys }
+      const rows = await query.execute()
+      const mappedRows: CustomFieldDefinitionRow[] = rows.map((row) => ({
+        key: typeof row.key === 'string' ? row.key : '',
+        entityId: typeof row.entity_id === 'string' ? row.entity_id : uniqueEntityIds[0] ?? '',
+        kind: typeof row.kind === 'string' ? row.kind : null,
+        configJson: row.config_json,
+        organizationId: typeof row.organization_id === 'string' ? row.organization_id : null,
+        tenantId: typeof row.tenant_id === 'string' ? row.tenant_id : null,
+        deletedAt: null,
+        updatedAt: row.updated_at ?? null,
+      }))
+      return resolveCustomFieldSearchMetaFromDefinitions(mappedRows, {
+        tenantId,
+        organizationScope,
+        encryptionEnabled,
+      })
     } catch (err) {
       if ((this.getDb() as { isTransaction?: boolean }).isTransaction === true) {
         throw err
@@ -2406,9 +2428,10 @@ export class BasicQueryEngine implements QueryEngine {
   protected async resolveEncryptedCustomFieldKeys(
     entityIds: string[],
     tenantId: string | null,
+    organizationScope: { ids: string[]; includeNull: boolean } | null = null,
   ): Promise<Set<string> | null> {
     if (!isTenantDataEncryptionEnabled()) return new Set()
-    const meta = await this.resolveCustomFieldSearchMeta(entityIds, tenantId)
+    const meta = await this.resolveCustomFieldSearchMeta(entityIds, tenantId, organizationScope)
     return meta.encryptedKeys
   }
 

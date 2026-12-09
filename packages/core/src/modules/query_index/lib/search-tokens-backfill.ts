@@ -62,6 +62,17 @@ import { isTenantGlobalEntityType } from './tenant-global'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens-backfill' })
 
+function safeReportTelemetryError(
+  error: unknown,
+  context: Parameters<typeof reportTelemetryError>[1],
+): void {
+  try {
+    reportTelemetryError(error, context)
+  } catch {
+    // Telemetry faults must not disrupt backfill or status reporting.
+  }
+}
+
 export const SEARCH_TOKENS_MIGRATION_SENTINEL = '__migration__'
 export const SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH = 500
 export const SEARCH_TOKENS_DEFAULT_PARTITIONS = 1
@@ -562,7 +573,8 @@ async function upsertBackfillStateRow(
   `.execute(db)
 }
 
-async function loadBackfillDocsForChunk(params: {
+/** @internal Exported for targeted unit tests. */
+export async function loadBackfillDocsForChunk(params: {
   em: EntityManager
   db: Kysely<any> | Transaction<any>
   target: SourceTarget
@@ -747,12 +759,18 @@ async function loadBackfillDocsForChunk(params: {
     }
   }
 
+  const makeTranslationScopeKey = (
+    entityId: string,
+    tenantId: string | null,
+    organizationId: string | null,
+  ): string => `${normalizeSearchTokenUuid(entityId)}|${tenantId ?? '__null__'}|${organizationId ?? '__null__'}`
+
   const translationsByRecord = new Map<string, Record<string, Record<string, string>>>()
   if (optionalTables.hasEntityTranslations) {
     try {
       let translationQuery = db
         .selectFrom('entity_translations' as any)
-        .select(['entity_id' as any, 'translations' as any])
+        .select(['entity_id' as any, 'tenant_id' as any, 'organization_id' as any, 'translations' as any])
         .where('entity_type' as any, '=', target.entityType)
         .where('entity_id' as any, 'in', recordIds)
       if (tenantIds.length > 0) {
@@ -763,10 +781,28 @@ async function loadBackfillDocsForChunk(params: {
       } else {
         translationQuery = translationQuery.where('tenant_id' as any, 'is', null as any)
       }
-      const translationRows = await translationQuery.execute() as Array<{ entity_id: string; translations: Record<string, Record<string, string>> | null }>
+      if (organizationIds.length > 0) {
+        translationQuery = translationQuery.where((eb: any) => eb.or([
+          eb('organization_id', 'in', organizationIds),
+          eb('organization_id', 'is', null),
+        ]))
+      } else {
+        translationQuery = translationQuery.where('organization_id' as any, 'is', null as any)
+      }
+      const translationRows = await translationQuery.execute() as Array<{
+        entity_id: string
+        tenant_id: string | null
+        organization_id: string | null
+        translations: Record<string, Record<string, string>> | null
+      }>
       for (const row of translationRows) {
         if (row.translations && typeof row.translations === 'object') {
-          translationsByRecord.set(String(row.entity_id), row.translations)
+          const scopeKey = makeTranslationScopeKey(
+            String(row.entity_id),
+            row.tenant_id == null ? null : String(row.tenant_id),
+            row.organization_id == null ? null : String(row.organization_id),
+          )
+          translationsByRecord.set(scopeKey, row.translations)
         }
       }
     } catch (error) {
@@ -811,7 +847,7 @@ async function loadBackfillDocsForChunk(params: {
     const tenantId = target.isGlobal || row.tenant_id == null ? null : String(row.tenant_id)
     const organizationId = target.isGlobal || row.organization_id == null ? null : String(row.organization_id)
     const cfValues = cfByRecord.get(rawRecordId) ?? cfByRecord.get(recordId) ?? []
-    const translations = translationsByRecord.get(rawRecordId) ?? translationsByRecord.get(recordId)
+    const translations = translationsByRecord.get(makeTranslationScopeKey(recordId, tenantId, organizationId))
     const baseDoc = buildIndexDocument(
       row as Record<string, unknown>,
       cfValues,
@@ -1295,7 +1331,7 @@ export async function getSearchTokensStatus(
       from "search_token_entity_types"
     `.execute(db).catch((error) => {
       logger.warn('Failed to count search_token_entity_types for status report', { err: error })
-      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
+      safeReportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
       return { rows: [{ count: 0, high_water: 0 }] }
     }),
     sql<{ count: string | number; high_water: string | number }>`
@@ -1303,7 +1339,7 @@ export async function getSearchTokensStatus(
       from "search_token_fields"
     `.execute(db).catch((error) => {
       logger.warn('Failed to count search_token_fields for status report', { err: error })
-      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
+      safeReportTelemetryError(error, { module: 'query_index', code: 'query_index.status_dictionary_count_failed' })
       return { rows: [{ count: 0, high_water: 0 }] }
     }),
     sql<{ last_value: string | number | null }>`
@@ -1312,14 +1348,20 @@ export async function getSearchTokensStatus(
         then pg_sequence_last_value(pg_get_serial_sequence('search_token_entity_types', 'id')::regclass)
         else null
       end as last_value
-    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch(() => 0),
+    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch((error) => {
+      logger.debug('Failed to read search_token_entity_types sequence last_value', { err: error })
+      return 0
+    }),
     sql<{ last_value: string | number | null }>`
       select case
         when pg_get_serial_sequence('search_token_fields', 'id') is not null
         then pg_sequence_last_value(pg_get_serial_sequence('search_token_fields', 'id')::regclass)
         else null
       end as last_value
-    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch(() => 0),
+    `.execute(db).then((res) => Number(res.rows[0]?.last_value ?? 0)).catch((error) => {
+      logger.debug('Failed to read search_token_fields sequence last_value', { err: error })
+      return 0
+    }),
   ])
   const entityTypeCount = Number(entityTypeCountRes.rows[0]?.count ?? 0)
   const entityTypeHighWater = Math.max(
@@ -1338,7 +1380,7 @@ export async function getSearchTokensStatus(
     .execute()
     .catch((error) => {
       logger.warn('Failed to read search_token_backfill_state for status report', { err: error })
-      reportTelemetryError(error, { module: 'query_index', code: 'query_index.status_backfill_state_failed' })
+      safeReportTelemetryError(error, { module: 'query_index', code: 'query_index.status_backfill_state_failed' })
       return []
     }) as Array<{
       scope_key: string
@@ -1413,7 +1455,7 @@ export async function getSearchTokensStatus(
       order by tenant_id nulls first, key_version asc
     `.execute(db).catch((err) => {
       logger.warn('Failed to read search_tokens key version counts', { err, table: keyVersionTable, tenantId: options?.tenantId })
-      reportTelemetryError(err, { module: 'query_index', code: 'query_index.status_key_versions_failed' })
+      safeReportTelemetryError(err, { module: 'query_index', code: 'query_index.status_key_versions_failed' })
       return { rows: [] }
     })
 
@@ -1455,12 +1497,24 @@ export async function getSearchTokensStatus(
             break
           }
         }
-      } catch {
-        // Graceful fallback: key lookup failures must not break status reporting.
+      } catch (error) {
+        logger.warn('Failed to inspect search_tokens read keys for key-version collision check', {
+          tenantId: scopeTenantId,
+          err: error,
+        })
+        safeReportTelemetryError(error, {
+          module: 'query_index',
+          code: 'query_index.status_key_collision_check_failed',
+          attributes: scopeTenantId ? { tenantId: scopeTenantId } : undefined,
+        })
       }
     }
-  } catch {
-    // Graceful fallback if KMS/encryption resolution is unavailable.
+  } catch (error) {
+    logger.warn('Failed to resolve KMS/encryption services for key-version collision check', { err: error })
+    safeReportTelemetryError(error, {
+      module: 'query_index',
+      code: 'query_index.status_key_collision_setup_failed',
+    })
   }
 
   return {

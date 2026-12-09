@@ -68,6 +68,9 @@ export async function runReadCommittedTransaction<T>(
   db: Kysely<any>,
   callback: (trx: SearchTokenExecutor) => Promise<T>,
 ): Promise<T> {
+  if ((db as { isTransaction?: boolean }).isTransaction === true) {
+    return await callback(db as unknown as SearchTokenExecutor)
+  }
   const builder = db.transaction() as any
   const scoped = typeof builder.setIsolationLevel === 'function'
     ? builder.setIsolationLevel('read committed')

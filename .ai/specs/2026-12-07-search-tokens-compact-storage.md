@@ -898,7 +898,7 @@ All integration tests MUST be self-contained (create required fixtures via API/h
 
 ### Operational Risks
 - **Monitoring & detection:** `search-tokens:status` exposes storage mode, backfill cursor progress, dictionary utilization (`entity_types`: `count / 32767`; `fields`: `count / 2,147,483,647`), `key_version` skew and `keyVersionCollisionWithOldKey`, and legacy table presence. Structured logs (`createLogger`) and `reportError` surface KMS unavailability (`query_index.search_token_key_unavailable`), dictionary capacity warnings (`entity_type` ≥ 25,000; `field` ≥ 1,500,000,000), and deprecated env usage.
-- **Blast radius:** Misconfigured key blocks startup cleanly (`SearchTokenKeyConfigurationError`, exit 78, skipped during Next.js `phase-production-build`) instead of silently degrading search privacy.
+- **Blast radius:** Misconfigured key blocks preflight/init cleanly (`SearchTokenKeyConfigurationError`, exit 78 on populated databases) and fails Next.js server `bootstrap()` (`/api/healthz` `503 degraded`, skipped during Next.js `phase-production-build`) instead of silently degrading search privacy.
 - **Storage growth:** Dictionary tables are bounded by distinct schema/custom-field names (hundreds on typical deployments vs 32,767 `smallint` limit on `search_token_entity_types` and 2,147,483,647 `integer` limit on `search_token_fields`); `search_tokens` shrinks ~90% and grows 5.5× slower per record write.
 
 ### Risk Register

@@ -515,6 +515,7 @@ export async function reindexSearchTokensForRecord(
     decryptStatus,
   )
   const guardCiphertext = resolveCiphertextGuard(encryption, decryptStatus)
+  const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const gates = resolveSearchTokenIndexGates(args.entityType)
   if (gates.length) {
     const allowed = await passesSearchTokenIndexGates(args.entityType, gates, {
@@ -522,8 +523,8 @@ export async function reindexSearchTokensForRecord(
       record: tokenDoc,
       tenantId: args.tenantId ?? null,
       organizationId: args.organizationId ?? null,
-      queryEngine: createSearchTokenGateQueryEngine(em, args.trx, encryption),
-      executor: args.trx,
+      queryEngine: createSearchTokenGateQueryEngine(em, effectiveTrx, encryption),
+      executor: effectiveTrx,
     })
     if (!allowed) {
       await deleteSearchTokensForRecord(db, {
@@ -531,7 +532,7 @@ export async function reindexSearchTokensForRecord(
         recordId: args.recordId,
         organizationId: args.organizationId ?? null,
         tenantId: args.tenantId ?? null,
-      }, { trx: args.trx })
+      }, { trx: effectiveTrx })
       return
     }
   }
@@ -554,12 +555,12 @@ export async function reindexSearchTokensForRecord(
   let encryptedCustomFields: Set<string> | null = new Set<string>()
   const multilineCustomFields = new Set<string>()
   if (cfDocKeys.length > 0) {
-    const cfDefTrx = args.trx && (args.trx as { isTransaction?: boolean }).isTransaction === true
-      ? args.trx
+    const cfDefTrx = effectiveTrx && (effectiveTrx as { isTransaction?: boolean }).isTransaction === true
+      ? effectiveTrx
       : null
     let savepointCreated = false
     try {
-      const reader = args.trx ?? db
+      const reader = effectiveTrx ?? db
       if (cfDefTrx) {
         await sql.raw(`SAVEPOINT ${CF_DEFS_SAVEPOINT}`).execute(cfDefTrx)
         savepointCreated = true
@@ -681,7 +682,7 @@ export async function reindexSearchTokensForRecord(
     encryptedFields,
     multilineCustomFields,
     keyDeps: encryption ? { encryptionService: encryption } : undefined,
-  }, { trx: args.trx })
+  }, { trx: effectiveTrx })
 }
 
 export async function markDeleted(

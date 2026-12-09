@@ -724,13 +724,14 @@ export async function resolveSearchTokenReadKeySets(
   if (explicitInstanceKey) {
     keySets.push(
       deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(explicitInstanceKey), normalizedScope, {
-        updateScopeWarmCache: updateWarmCache,
+        updateScopeWarmCache: updateWarmCache && !vaultOrDriver && mode !== 'custom',
         warmCacheBucket: 'read',
       }),
     )
   }
 
   if (vaultOrDriver) {
+    let kmsKeyAdded = false
     if (kms.isConfigured?.() !== false) {
       try {
         const systemDeks = await resolveReadDeks(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { strictPrimary: true })
@@ -739,20 +740,23 @@ export async function resolveSearchTokenReadKeySets(
           if (!dek?.key) continue
           keySets.push(
             deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, {
-              updateScopeWarmCache: updateWarmCache && !explicitInstanceKey && index === 0,
+              updateScopeWarmCache: updateWarmCache && index === 0,
               warmCacheBucket: 'read',
             }),
           )
+          kmsKeyAdded = true
         }
       } catch (err) {
         lookupError = err
       }
     }
-    if (!keySets.length && kms.isConfigured?.() !== false) {
+    if (!kmsKeyAdded && kms.isConfigured?.() !== false) {
       const cached = readWarmReadScopeKeySet(null)
       if (cached) {
-        if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
         keySets.push(cached)
+      }
+      if (lookupError !== undefined && (cached || keySets.length > 0)) {
+        reportKmsWarmCacheFallback(lookupError, true)
       }
     }
   } else {
@@ -760,12 +764,13 @@ export async function resolveSearchTokenReadKeySets(
     if (envSecret) {
       keySets.push(
         deriveAndCacheSearchTokenKeySet(normalizeSecretToIkm(envSecret), normalizedScope, {
-          updateScopeWarmCache: updateWarmCache && !explicitInstanceKey,
+          updateScopeWarmCache: updateWarmCache && !explicitInstanceKey && mode !== 'custom',
           warmCacheBucket: 'read',
         }),
       )
     }
     if (mode === 'custom') {
+      let kmsKeyAdded = false
       if (kms.isConfigured?.() !== false) {
         try {
           const systemDeks = await resolveReadDeks(kms, SEARCH_TOKEN_SYSTEM_KEY_ID, { strictPrimary: true })
@@ -774,20 +779,23 @@ export async function resolveSearchTokenReadKeySets(
             if (!dek?.key) continue
             keySets.push(
               deriveAndCacheSearchTokenKeySet(decodeDekBytes(dek), normalizedScope, {
-                updateScopeWarmCache: updateWarmCache && !explicitInstanceKey && !envSecret && index === 0,
+                updateScopeWarmCache: updateWarmCache && index === 0,
                 warmCacheBucket: 'read',
               }),
             )
+            kmsKeyAdded = true
           }
         } catch (err) {
           lookupError = err
         }
       }
-      if (!keySets.length && kms.isConfigured?.() !== false) {
+      if (!kmsKeyAdded && kms.isConfigured?.() !== false) {
         const cached = readWarmReadScopeKeySet(null)
         if (cached) {
-          if (lookupError !== undefined) reportKmsWarmCacheFallback(lookupError, true)
           keySets.push(cached)
+        }
+        if (lookupError !== undefined && (cached || keySets.length > 0)) {
+          reportKmsWarmCacheFallback(lookupError, true)
         }
       }
     }
