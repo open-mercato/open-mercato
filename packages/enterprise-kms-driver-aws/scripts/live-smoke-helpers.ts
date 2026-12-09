@@ -1,3 +1,4 @@
+import { KMSServiceException } from '@aws-sdk/client-kms'
 import { z } from 'zod'
 import { EnterpriseKmsError } from '@open-mercato/enterprise/modules/encryption_keys/lib/index'
 
@@ -19,6 +20,34 @@ export type ReadonlyRecoveryFixture = z.infer<typeof readonlyRecoveryFixtureSche
 export function assertNoSensitiveLeak(text: string, label: string): void {
   if (SENSITIVE_PATTERN.test(text)) {
     throw new Error(`[live-smoke] Sensitive AWS identifier leaked in ${label}.`)
+  }
+}
+
+export function assertAwsAccessDeniedError(
+  error: unknown,
+  expectedCode: 'wrap_failed' | 'unavailable',
+  label: string,
+): asserts error is EnterpriseKmsError {
+  if (!(error instanceof EnterpriseKmsError)) {
+    throw new Error(`[live-smoke] Expected EnterpriseKmsError for ${label}.`)
+  }
+  if (error.code !== expectedCode) {
+    throw new Error(
+      `[live-smoke] Expected EnterpriseKmsError(${expectedCode}) for ${label}, received ${error.code}.`,
+    )
+  }
+  assertNoSensitiveLeak(error.message, label)
+  const cause = (error as { cause?: unknown }).cause
+  if (!(cause instanceof KMSServiceException) || cause.name !== 'AccessDeniedException') {
+    const causeName =
+      cause instanceof Error && cause.name
+        ? cause.name.replace(SENSITIVE_REDACT_PATTERN, '<redacted>')
+        : cause === null
+          ? 'null'
+          : typeof cause
+    throw new Error(
+      `[live-smoke] Expected AWS KMS AccessDeniedException cause for ${label}, received ${causeName}.`,
+    )
   }
 }
 

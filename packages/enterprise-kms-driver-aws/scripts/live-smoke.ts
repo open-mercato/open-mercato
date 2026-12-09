@@ -12,6 +12,7 @@ import {
   createAwsKmsEnvelopeAdapter,
 } from '../src/index'
 import {
+  assertAwsAccessDeniedError,
   assertNoSensitiveLeak,
   parseLiveSmokeMode,
   readonlyRecoveryFixtureSchema,
@@ -97,9 +98,7 @@ async function main(): Promise<void> {
               deadlineMs: 5_000,
             }),
           (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError)
-            assert.equal(err.code, 'wrap_failed')
-            assertNoSensitiveLeak(err.message, 'readonly wrap() error message')
+            assertAwsAccessDeniedError(err, 'wrap_failed', 'readonly wrap() error message')
             return true
           },
         )
@@ -108,9 +107,7 @@ async function main(): Promise<void> {
         await assert.rejects(
           () => adapter.probe({ signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
           (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError)
-            assert.equal(err.code, 'unavailable')
-            assertNoSensitiveLeak(err.message, 'readonly probe() error message')
+            assertAwsAccessDeniedError(err, 'unavailable', 'readonly probe() error message')
             return true
           },
         )
@@ -148,9 +145,7 @@ async function main(): Promise<void> {
         await assert.rejects(
           () => adapter.probe({ signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
           (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
-            assert.equal(err.code, 'unavailable')
-            assertNoSensitiveLeak(err.message, 'probe() error message')
+            assertAwsAccessDeniedError(err, 'unavailable', 'probe() error message')
             return true
           },
         )
@@ -168,9 +163,7 @@ async function main(): Promise<void> {
         await assert.rejects(
           () => adapter.wrap({ dekBytes, context, signal: AbortSignal.timeout(5_000), deadlineMs: 5_000 }),
           (err: unknown) => {
-            assert(err instanceof EnterpriseKmsError, 'Expected EnterpriseKmsError')
-            assert.equal(err.code, 'wrap_failed')
-            assertNoSensitiveLeak(err.message, 'wrap() error message')
+            assertAwsAccessDeniedError(err, 'wrap_failed', 'wrap() error message')
             return true
           },
         )
