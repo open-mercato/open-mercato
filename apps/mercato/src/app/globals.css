@@ -888,6 +888,44 @@ TODO: Fix that latter to have reference by the package names
     animation: slide-in 0.3s ease-out;
 }
 
+/* Login brand panel — slow drift of the gradient shapes */
+@keyframes brand-drift-a {
+  from {
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    translate: 14% -18%;
+    scale: 1.15;
+  }
+}
+
+@keyframes brand-drift-b {
+  from {
+    translate: 0 0;
+    scale: 1;
+  }
+  to {
+    translate: -16% 12%;
+    scale: 0.9;
+  }
+}
+
+.animate-brand-drift-a {
+  animation: brand-drift-a 14s ease-in-out infinite alternate;
+}
+
+.animate-brand-drift-b {
+  animation: brand-drift-b 18s ease-in-out infinite alternate;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-brand-drift-a,
+  .animate-brand-drift-b {
+    animation: none;
+  }
+}
+
 /* AI Assistant dot animations */
 @keyframes ai-pulse {
   0%, 100% {

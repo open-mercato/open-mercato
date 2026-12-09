@@ -23,6 +23,7 @@ import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import type { AuthOverride, LoginFormWidgetContext } from './login-injection'
 import { LanguageSwitcher } from '@open-mercato/ui/frontend/LanguageSwitcher'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/LoginBrandPanel'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 
@@ -459,8 +460,9 @@ export default function LoginPage() {
   const formReady = clientReady && !authOverridePending
 
   return (
-    <div className="grid flex-1 gap-3 bg-background p-3 lg:grid-cols-2">
-      <main className="flex flex-col px-4 py-4 sm:px-10">
+    <div className="relative flex flex-1 flex-col items-center p-4">
+      <LoginBrandPanel />
+      <main className="relative my-auto flex w-full max-w-md flex-col gap-5 rounded-xl border border-border bg-background px-6 py-8 shadow-lg sm:px-8 sm:py-10">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Image alt={translate('auth.login.logoAlt', 'Open Mercato logo')} src="/open-mercato.svg" width={28} height={28} priority />
@@ -468,10 +470,9 @@ export default function LoginPage() {
           </div>
           <LanguageSwitcher variant="compact" />
         </div>
-        <div className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-4">
-          <div className="mb-6 grid gap-1">
-            <h1 className="text-3xl font-semibold tracking-tight">{translate('auth.signIn', 'Sign in')}</h1>
-            <p className="text-sm text-muted-foreground">{translate('auth.login.subtitle', 'Access your workspace')}</p>
+        <div className="flex w-full flex-col">
+          <div className="mb-4 grid gap-1">
+            <h1 className="text-2xl font-semibold tracking-tight">{translate('auth.signIn', 'Sign in')}</h1>
           </div>
           <LoginFormSection>
             <form ref={formRef} className="grid gap-3" onSubmit={onSubmit} noValidate data-auth-ready={formReady ? '1' : '0'}>
@@ -567,7 +568,7 @@ export default function LoginPage() {
               )}
               {!authOverride?.hideRememberMe && !authOverride?.hidePassword && (
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" name="remember" className="accent-foreground" />
+                  <Checkbox name="remember" />
                   <span>{translate('auth.login.rememberMe', 'Remember me')}</span>
                 </label>
               )}
@@ -588,7 +589,7 @@ export default function LoginPage() {
             </form>
           </LoginFormSection>
           {!hasPendingMfaChallenge && demoAccounts.length > 0 && !authOverride?.hidePassword ? (
-            <section className="mt-6 grid gap-2" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
+            <section className="mt-5 grid gap-2" aria-labelledby="login-demo-accounts-heading" data-testid="login-demo-accounts">
               <div className="flex items-baseline justify-between gap-3">
                 <h2 id="login-demo-accounts-heading" className="text-sm font-medium">
                   {translate('auth.login.demoAccounts.title', 'Demo accounts')}
@@ -637,12 +638,11 @@ export default function LoginPage() {
             </p>
           ) : null}
         </div>
-        <nav className="flex items-center justify-center gap-4 text-xs text-muted-foreground" data-testid="login-legal-links">
-          <Link className="transition-colors hover:text-foreground" href="/terms">{t('common.terms')}</Link>
-          <Link className="transition-colors hover:text-foreground" href="/privacy">{t('common.privacy')}</Link>
-        </nav>
       </main>
-      <LoginBrandPanel translate={translate} />
+      <nav className="relative mt-4 flex items-center justify-center gap-4 text-xs text-brand-lime-foreground" data-testid="login-legal-links">
+        <Link className="underline-offset-4 hover:underline" href="/terms">{t('common.terms')}</Link>
+        <Link className="underline-offset-4 hover:underline" href="/privacy">{t('common.privacy')}</Link>
+      </nav>
     </div>
   )
 }
