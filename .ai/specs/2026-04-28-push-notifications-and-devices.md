@@ -369,6 +369,7 @@ Integration specs are colocated in `__integration__/`, self-contained (fixtures 
 | Spec | Covers |
 |---|---|
 | `TC-DEV-001`, `005`, `006` | Self-serve + admin trees, `last_seen_at` presence semantics, optimistic lock, org dimension, `push_token` encryption at rest, admin cross-org denial |
+| `TC-DEV-12015` | Super-admin device target denial with unchanged state, authorized/self controls, tenant/org isolation and current-owner checks on audit undo/redo |
 | `TC-NOTIF-011..014` | Type catalogue, preferences round-trip, `data`/`pushOptions` payload, in-app/email opt-out + per-send channel targeting |
 | `TC-PUSH-001..003` | Delivery-log ACL/scoping/token secrecy; admin custom send; real pipeline → `sent` (org propagation) via `push_stub` |
 | `TC-PUSH-004..009` | Real adapters: `unregistered` → `failed` + device soft-deleted; `fail` → `MAX_ATTEMPTS` → `expired`, device survives; silent → data-only; `pushOptions` round-trip; Expo async receipt → device pruned; admin send page → delivery log |
@@ -496,6 +497,7 @@ The sibling `.meta.ts` (`requiredEnvVars: ['OM_PUSH_FAKE_PROVIDERS']`) already s
 ## Changelog
 
 ### 2026-12-09
+- Device command replay now checks the current device owner through the existing super-admin target guard for undo and redo. API integration regressions cover denied writes without side effects, allowed targets, tenant/org isolation and owner promotion between execution and replay (#12015).
 - Admin device `POST`, `PUT` and `DELETE` refuse a super-administrator target unless the caller is a super administrator (`assertDeviceAdminCanTargetUser`), so a `devices.admin` holder can no longer bind their push token to, or deactivate, a super administrator's device (#12015).
 
 ### 2026-10-01
