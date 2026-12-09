@@ -12,7 +12,7 @@ import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/help
 import polishTranslations from '../i18n/pl.json'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'payment_gateways', 'data_sync', 'integrations', 'inbox_ops'],
+  dependsOnModules: ['auth', 'directory', 'attachments', 'payment_gateways', 'data_sync', 'integrations', 'inbox_ops'],
 }
 
 test('TC-DIR-024: custom handlers preserve rejected-selection recovery through dispatcher and route catches', async ({ request }) => {
@@ -43,10 +43,10 @@ test('TC-DIR-024: custom handlers preserve rejected-selection recovery through d
     await setUserAclVisibility(request, administratorToken, {
       userId,
       organizations: [organizationId],
-      features: ['payment_gateways.view', 'inbox_ops.log.view', 'data_sync.run'],
+      features: ['attachments.view', 'payment_gateways.view', 'inbox_ops.log.view', 'data_sync.run'],
     })
     const token = await getAuthToken(request, email, password)
-    const readPaths = ['/api/payment_gateways/providers', '/api/inbox_ops/emails?pageSize=1']
+    const readPaths = ['/api/payment_gateways/providers', '/api/inbox_ops/emails?pageSize=1', '/api/attachments/library?pageSize=1']
     const writePath = `/api/data_sync/runs/${randomUUID()}/cancel`
 
     for (const rejectedOrganizationId of [otherOrganizationId, randomUUID(), 'all']) {
