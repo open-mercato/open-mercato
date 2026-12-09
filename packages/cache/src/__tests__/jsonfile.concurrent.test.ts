@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -28,11 +29,12 @@ const writer = `
   const read = fs.readFileSync
   fs.readFileSync = (file, ...args) => {
     const snapshot = read(file, ...args)
-    if (file === cachePath && operation !== 'interrupt') pause()
+    if (file === cachePath && (operation === 'set' || operation === 'expire')) pause()
     return snapshot
   }
   const rename = fs.renameSync
   fs.renameSync = (source, target) => {
+    if (operation === 'prepare' && source.endsWith('.new')) pause()
     if (target === cachePath && operation === 'interrupt') pause()
     rename(source, target)
   }
@@ -87,7 +89,7 @@ afterAll(() => {
   fs.rmSync(buildDirectory, { recursive: true, force: true })
 })
 
-async function startPausedWriter(operation: 'set' | 'expire' | 'interrupt') {
+async function startPausedWriter(operation: 'set' | 'expire' | 'interrupt' | 'prepare') {
   child = spawn(process.execPath, ['-e', writer, path.join(buildDirectory, 'jsonfile.cjs'), cachePath, resumePath, operation], {
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   })
@@ -169,6 +171,69 @@ it('keeps the previous snapshot readable and recovers after an interrupted write
   expect((await cache.keys()).sort()).toEqual(['second', 'seed', 'third'])
   expect(fs.readdirSync(directory).sort()).toEqual(['.om-json-cache-locks', 'cache.json'])
   expect(fs.readdirSync(path.join(directory, '.om-json-cache-locks'))).toEqual([])
+})
+
+it('cleans abandoned lock preparations and preserves a live writer’s fresh artifacts', async () => {
+  await startPausedWriter('prepare')
+  const lockDirectory = path.join(directory, '.om-json-cache-locks')
+  const [candidate] = fs.readdirSync(lockDirectory)
+  const [owner] = fs.readdirSync(path.join(lockDirectory, candidate))
+  const staging = path.join(directory, `.om-json-cache-${owner}.tmp`)
+  expect(fs.statSync(staging).size).toBe(0)
+  child?.kill('SIGKILL')
+  await expect(childExit).resolves.toEqual([null, 'SIGKILL'])
+
+  const namespace = owner.split('.')[1]
+  const liveOwner = `${process.pid}.${namespace}.${randomUUID()}`
+  const liveCandidate = path.join(lockDirectory, `.om-json-cache-${liveOwner}.new`)
+  const liveMarker = path.join(liveCandidate, liveOwner)
+  const liveStaging = path.join(directory, `.om-json-cache-${liveOwner}.tmp`)
+  fs.mkdirSync(liveCandidate)
+  fs.writeFileSync(liveMarker, '')
+  fs.writeFileSync(liveStaging, '', { mode: 0o600 })
+  const expired = new Date(Date.now() - 60_000)
+  const abandonedStaging = path.join(directory, `.om-json-cache-${process.pid}.unknown.${randomUUID()}.tmp`)
+  fs.writeFileSync(abandonedStaging, '', { mode: 0o600 })
+  fs.utimesSync(abandonedStaging, expired, expired)
+  const emptyCandidate = path.join(lockDirectory, `.om-json-cache-${process.pid}.unknown.${randomUUID()}.new`)
+  fs.mkdirSync(emptyCandidate)
+  fs.utimesSync(emptyCandidate, expired, expired)
+  if (namespace === 'unknown') {
+    fs.utimesSync(path.join(lockDirectory, candidate), expired, expired)
+    fs.utimesSync(staging, expired, expired)
+  }
+
+  const cache = createJsonFileStrategy(cachePath)
+  await cache.set('second', 2)
+
+  expect(await cache.get('second')).toBe(2)
+  expect(fs.readdirSync(lockDirectory)).toEqual([path.basename(liveCandidate)])
+  expect(fs.existsSync(liveMarker)).toBe(true)
+  expect(fs.readdirSync(directory).sort()).toEqual(['.om-json-cache-locks', path.basename(liveStaging), 'cache.json'].sort())
+})
+
+it('preserves an aged staging file held by a writer to a sibling cache', async () => {
+  fs.writeFileSync(cachePath, '{"entries":{},"tagIndex":{}}')
+  await startPausedWriter('set')
+  const [owner] = fs.readdirSync(path.join(directory, '.om-json-cache-locks', 'cache.json'))
+  const staging = path.join(directory, `.om-json-cache-${owner}.tmp`)
+  const expired = new Date(Date.now() - 60_000)
+  fs.utimesSync(staging, expired, expired)
+
+  const sibling = createJsonFileStrategy(path.join(directory, 'sibling.json'))
+  await sibling.set('second', 2)
+  await resumeWriter()
+
+  expect(await sibling.get('second')).toBe(2)
+  expect(readSnapshot()).toMatchObject({ entries: { first: { value: 1 } } })
+})
+
+it('allows a live writer to finish preparing its lock during a sweep', async () => {
+  await startPausedWriter('prepare')
+  const cache = createJsonFileStrategy(cachePath)
+  await cache.set('second', 2)
+  await resumeWriter()
+  expect(readSnapshot()).toMatchObject({ entries: { first: { value: 1 }, second: { value: 2 } } })
 })
 
 it.each([
