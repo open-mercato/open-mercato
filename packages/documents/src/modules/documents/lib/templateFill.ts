@@ -151,7 +151,7 @@ export function renderTemplateTokens(
   if (withoutValidTokens.includes('{{') || withoutValidTokens.includes('}}')) {
     tokens.add('invalid-token-syntax')
   }
-  const unresolvedTokens = Array.from(tokens).sort()
+  const unresolvedTokens = Array.from(tokens).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
   const html = unresolvedTokens.includes('invalid-token-syntax')
     ? ''
     : withoutValidTokens.replace(/ {2,}/g, ' ')
