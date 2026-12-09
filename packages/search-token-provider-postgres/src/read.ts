@@ -36,13 +36,19 @@ async function mapWithConcurrency<T, R>(
   const limit = Math.max(1, Math.min(concurrency, items.length))
   const results = new Array<R>(items.length)
   let nextIndex = 0
+  let failed = false
   await Promise.all(
     Array.from({ length: limit }, async () => {
-      while (true) {
+      while (!failed) {
         const current = nextIndex
         if (current >= items.length) return
         nextIndex += 1
-        results[current] = await worker(items[current]!, current)
+        try {
+          results[current] = await worker(items[current]!, current)
+        } catch (error) {
+          failed = true
+          throw error
+        }
       }
     }),
   )
@@ -460,6 +466,7 @@ export function createPostgresReadService(
       return { kind: 'subquery', subquery: sub, recordIdIsUuid }
     }
 
+    if (!input.legacyHashes.length) return { kind: 'never' }
     let sub: any = dynamicEb
       .selectFrom(`search_tokens as ${alias}`)
       .select(`${alias}.entity_id`)
@@ -617,6 +624,7 @@ export function createPostgresReadService(
 
     const ids = await deps.withStorageModeRetry(db as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode !== 'compact_v2') {
+        if (!legacyHashes.length) return []
         let builder = (db as any)
           .selectFrom('search_tokens')
           .select('entity_id')
