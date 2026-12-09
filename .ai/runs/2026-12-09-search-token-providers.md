@@ -64,9 +64,9 @@
 
 ### Phase 1: Server Contract, Package Scaffold & Monorepo Wiring
 
-- [ ] 1.1 Define tokenProvider server contract, registry, and shared package wiring
-- [ ] 1.2 Scaffold search-token-provider-postgres with storageMode, dictionary, locks, and availability
-- [ ] 1.3 Wire monorepo packaging, Docker, Jest resolver, and packed container tests
+- [x] 1.1 Define tokenProvider server contract, registry, and shared package wiring — d07f7a1349
+- [x] 1.2 Scaffold search-token-provider-postgres with storageMode, dictionary, locks, and availability — c0bd5cff46
+- [x] 1.3 Wire monorepo packaging, Docker, Jest resolver, and packed container tests — d92b79439d
 
 ### Phase 2: Thin Host Facades (`shared`) & Positive/Negative Query Predicates
 
