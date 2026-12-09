@@ -10386,6 +10386,7 @@ __metadata:
     "@open-mercato/queue-provider-local": "workspace:*"
     "@open-mercato/scheduler": "workspace:*"
     "@open-mercato/search": "workspace:*"
+    "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/sync-akeneo": "workspace:*"
     "@open-mercato/sync-shopify": "workspace:*"
@@ -11883,6 +11884,18 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/search-token-provider-postgres@workspace:*, @open-mercato/search-token-provider-postgres@workspace:packages/search-token-provider-postgres":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/search-token-provider-postgres@workspace:packages/search-token-provider-postgres"
+  dependencies:
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    jest: "npm:^30.4.2"
+    kysely: "npm:0.29.5"
+    typescript: "npm:7.0.2"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/search@workspace:*, @open-mercato/search@workspace:packages/search":
   version: 0.0.0-use.local
   resolution: "@open-mercato/search@workspace:packages/search"
@@ -11918,6 +11931,7 @@ __metadata:
     "@node-rs/argon2": "npm:^2.2.2"
     "@open-mercato/cache": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
+    "@open-mercato/search-token-provider-postgres": "workspace:*"
     "@types/big.js": "npm:^7.0.0"
     "@types/html-to-text": "npm:^9.0.4"
     "@types/jest": "npm:^30.0.0"
@@ -11929,6 +11943,7 @@ __metadata:
     gpt-tokenizer: "npm:^3.4.0"
     html-to-text: "npm:^10.0.0"
     jest: "npm:^30.4.2"
+    kysely: "npm:0.29.5"
     language-subtag-registry: "npm:^0.3.20"
     pino: "npm:^10.3.1"
     rate-limiter-flexible: "npm:^11.2.0"
