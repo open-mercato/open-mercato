@@ -1396,7 +1396,7 @@ async function writeCompactBatchToTable(
     const buckets = new Map<string, CompactScopeBucket>()
     const allIds = new Set<string>()
     for (const entry of recordEntries.values()) {
-      const sortedFields = entry.fields ? Array.from(entry.fields).sort() : null
+      const sortedFields = entry.fields ? Array.from(entry.fields).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : null
       const bucketKey = sortedFields
         ? `${scopeKey(entry.organizationId, entry.tenantId)}|${JSON.stringify(sortedFields)}`
         : scopeKey(entry.organizationId, entry.tenantId)
@@ -1763,7 +1763,7 @@ async function replaceLegacySearchTokensForBatch(
     docFields: string[] | null
   }>()
   for (const entry of recordEntries.values()) {
-    const sortedFields = entry.fields ? Array.from(entry.fields).sort() : null
+    const sortedFields = entry.fields ? Array.from(entry.fields).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : null
     const bucketKey = sortedFields
       ? `${scopeKey(entry.organizationId, entry.tenantId)}|${JSON.stringify(sortedFields)}`
       : scopeKey(entry.organizationId, entry.tenantId)
