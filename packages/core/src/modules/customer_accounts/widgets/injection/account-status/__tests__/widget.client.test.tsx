@@ -20,6 +20,7 @@ const mockRunMutation = jest.fn(
   async ({ operation }: { operation: () => Promise<unknown>; context: { entityType: string }; mutationPayload: Record<string, unknown> }) => operation(),
 )
 const mockRetryLastMutation = jest.fn(async () => true)
+const mockReportTelemetryError = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isReady: mockChromeReady }),
@@ -33,6 +34,10 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
     }
     return text
   },
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -89,6 +94,7 @@ describe('customer_accounts AccountStatusWidget invite form', () => {
       value(this: HTMLDialogElement) { this.removeAttribute('open') },
     })
     flashMock.mockClear()
+    mockReportTelemetryError.mockClear()
     mockInvalidateQueries.mockReset()
     mockRunMutation.mockClear()
     mockInvalidateQueries.mockReset()
@@ -540,15 +546,17 @@ describe('customer_accounts AccountStatusWidget invite form', () => {
     expect(flashMock).not.toHaveBeenCalledWith('Invitation cancelled', 'success')
     expect(flashMock).not.toHaveBeenCalledWith('This invitation was already accepted — the account is active', 'success')
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-status', 'person-entity-1'] })
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('refreshes with neutral feedback when the status verification GET rejects after a completed cancellation', async () => {
+    const transportError = new TypeError('Failed to fetch')
     mockApiCall.mockImplementation(async (url, options) => {
       if (typeof url === 'string' && url.includes('/api/customer_accounts/admin/users-invite') && options?.method === 'DELETE') {
         return { ok: true, status: 200, result: { ok: true } } as never
       }
       if (typeof url === 'string' && url.includes('/api/customer_accounts/admin/users?personEntityId=')) {
-        throw new TypeError('Failed to fetch')
+        throw transportError
       }
       return { ok: false, status: 500, result: { error: 'unexpected call' } } as never
     })
@@ -567,6 +575,11 @@ describe('customer_accounts AccountStatusWidget invite form', () => {
     expect(flashMock).not.toHaveBeenCalledWith('This invitation was already accepted — the account is active', 'success')
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-status', 'person-entity-1'] })
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['customer-account-pending-invitation', 'person-entity-1'] })
+    expect(mockReportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(transportError, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.invitation_status_verification_failed',
+    })
   })
 
   it('keeps a failed cancellation visible and allows retry', async () => {

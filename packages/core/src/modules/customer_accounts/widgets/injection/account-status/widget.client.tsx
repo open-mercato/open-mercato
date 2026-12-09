@@ -9,6 +9,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -74,7 +75,11 @@ async function fetchAccountStatus(personEntityId: string): Promise<AccountStatus
   let result: Awaited<ReturnType<typeof apiCall>>
   try {
     result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${encodeURIComponent(personEntityId)}&pageSize=1`)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.invitation_status_verification_failed',
+    })
     return { ok: false }
   }
   if (!result.ok) return { ok: false }
