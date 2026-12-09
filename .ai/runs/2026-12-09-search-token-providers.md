@@ -76,9 +76,9 @@
 
 ### Phase 3: Ranked Search, Writers & Maintenance Extraction
 
-- [ ] 3.1 Implement ranked search and purge in provider and migrate TokenSearchStrategy
-- [ ] 3.2 Implement writers and orphan/catalogue maintenance in provider and migrate query_index
-- [ ] 3.3 Extend pg-schema-isolation, verify PG parity/EXPLAIN, and add static SQL guard
+- [x] 3.1 Implement ranked search and purge in provider and migrate TokenSearchStrategy — 3b946e62ba
+- [x] 3.2 Implement writers and orphan/catalogue maintenance in provider and migrate query_index — 774936fe08
+- [x] 3.3 Extend pg-schema-isolation, verify PG parity/EXPLAIN, and add static SQL guard — 51bb641fbc
 
 ### Phase 4: App Registration, CLI Generator, Bootstrap & Standalone Packaging
 
