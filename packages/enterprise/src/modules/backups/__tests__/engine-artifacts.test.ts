@@ -8,7 +8,7 @@ import { trustedPartialStatus } from '../lib/engine/partial-trust'
 import { restoreBackup } from '../lib/engine/restore'
 import { exerciseBackup } from '../lib/engine/exercise'
 import type { RestoreTarget } from '../lib/engine/types'
-import { createBackup } from '../lib/engine/create'
+import { createBackup, type CreateBackupOptions } from '../lib/engine/create'
 import { verifyBackup as verifyNativeBackup, type VerifyBackupOptions } from '../lib/engine/verify'
 import { encryptBytes, decryptBytes, generateX25519Identity, identityToRecipient } from '../lib/engine/crypto'
 import { classifyBoundary, samePhysicalDatabase } from '../lib/engine/snapshot'
@@ -81,6 +81,41 @@ describe('encrypted recovery artifacts', () => {
     const result = await createBackup({ ...options(), source: source({ opened }), resume: backupId })
     expect(opened).toEqual(['e0002'])
     await expect(verifyBackup({ artifact: result.artifactPath, trustedManifestSha256: result.manifestSha256, identities: [escrow] })).resolves.toHaveProperty('index.consistency', 'quiesced')
+  })
+  test('bounds local encrypted staging and resumes after an unacknowledged chunk upload', async () => {
+    const output = join(root, 'out')
+    const remote = new Map<string, Buffer>()
+    let rejectUpload = true
+    let peakChunks = 0
+    const chunkStorage: NonNullable<CreateBackupOptions['chunkStorage']> = {
+      async upload(backupId, chunk, localPath) {
+        const workspace = join(output, `.${backupId}.partial`)
+        peakChunks = Math.max(peakChunks, (await readdir(workspace, { recursive: true }))
+          .filter((entry) => entry.endsWith('.chunk')).length)
+        if (rejectUpload && chunk.path === 'data/e0002/0.chunk') throw new Error('injected upload failure')
+        remote.set(chunk.path, await readFile(localPath))
+      },
+      async verify(_backupId, chunk) {
+        const stored = remote.get(chunk.path)
+        return stored !== undefined && String(stored.byteLength) === chunk.cipherBytes &&
+          createHash('sha256').update(stored).digest('hex') === chunk.sha256
+      },
+    }
+
+    await expect(createBackup({ ...options(), chunkStorage })).rejects.toThrow('BACKUP_CHUNK_UPLOAD_FAILED')
+    const partial = (await readdir(output)).find((entry) => entry.endsWith('.partial'))!
+    const backupId = partial.slice(1, -8)
+    expect((await readdir(join(output, partial), { recursive: true })).filter((entry) => entry.endsWith('.chunk')))
+      .toEqual(['data/e0002/0.chunk'])
+    expect(remote.size).toBe(3)
+
+    rejectUpload = false
+    const result = await createBackup({ ...options(), chunkStorage, resume: backupId })
+    expect(peakChunks).toBe(1)
+    expect(remote.size).toBe(4)
+    for (const [path, contents] of remote) await writeFile(join(result.artifactPath, path), contents, { mode: 0o600 })
+    await expect(verifyBackup({ artifact: result.artifactPath, trustedManifestSha256: result.manifestSha256, identities: [escrow] }))
+      .resolves.toHaveProperty('manifest.state', 'complete')
   })
   test('refuses a non-quiescent resume before replacing the durable partial plan', async () => {
     await expect(createBackup({ ...options(), source: source({ fail: 'e0002' }), quiesced: true })).rejects.toThrow()
@@ -175,6 +210,27 @@ describe('encrypted recovery artifacts', () => {
     const absent={...target(),initialize:jest.fn(async()=>{})}
     await expect(exerciseBackup({...shared,target:absent,canaryKeysFile:undefined})).rejects.toThrow('CANARY_CUSTODY_REQUIRED')
     expect(absent.initialize).not.toHaveBeenCalled()
+  })
+  test('restore and exercise hand the verified manifest to the recovery hook and record its KMS custody evidence in the report', async () => {
+    const result=await createBackup(options())
+    const checksFile=join(root,'custody-checks.json')
+    await writeFile(checksFile,JSON.stringify([{type:'migration-fingerprint'}]),{mode:0o600})
+    const drain=async(stream:AsyncIterable<Uint8Array>)=>{for await(const value of stream){void value}}
+    const target=():RestoreTarget=>({
+      async identity(){return {...identity,clusterIncarnation:'target-cluster',databaseOid:'200'}},async challenge(){return 'CONFIRM'},async initialize(){},async hasStep(){return false},
+      async schema(_section,stream){await drain(stream)},async chunk(_entity,stream){await drain(stream)},async sequences(){},async foreignKeys(){},async countRows(){return '2'},async finish(){},async close(){},async migrationFingerprint(){return catalogDigest},
+    })
+    const custody={status:'passed' as const,verifiedScopes:3,verifiedEnvelopes:4}
+    const seenBackupIds:string[]=[]
+    const hook=jest.fn(async(_target:RestoreTarget,context:{manifest:{backupId:string}})=>{seenBackupIds.push(context.manifest.backupId);return {kmsCustody:custody}})
+    const common={schemaInspector:fixtureSchemaInspector,artifact:result.artifactPath,trustedManifestSha256:result.manifestSha256,identities:[escrow],confirmation:'CONFIRM',afterDataVerified:hook}
+    const restored=await restoreBackup({...common,workspace:join(root,'custody-restore'),target:target()})
+    expect(JSON.parse(await readFile(restored.reportPath,'utf8'))).toMatchObject({quarantined:true,promotionReady:false,kmsCustody:custody})
+    const exercised=await exerciseBackup({...common,workspace:join(root,'custody-exercise'),target:target(),checksFile})
+    expect(JSON.parse(await readFile(exercised.reportPath,'utf8'))).toMatchObject({kmsCustody:custody,checks:[expect.objectContaining({type:'migration-fingerprint',status:'passed'})]})
+    expect(seenBackupIds).toEqual([result.backupId,result.backupId])
+    const plain=await restoreBackup({...common,afterDataVerified:undefined,workspace:join(root,'custody-plain'),target:target()})
+    expect(JSON.parse(await readFile(plain.reportPath,'utf8'))).not.toHaveProperty('kmsCustody')
   })
   test('bound resume skips loaded artifact chunks and reports exact cumulative restored progress',async()=>{
     const result=await createBackup(options())
