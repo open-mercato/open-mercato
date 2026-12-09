@@ -25,6 +25,8 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_BASE_REF = 'origin/main'
@@ -211,10 +213,18 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
     .filter((line) => line !== '')
 }
 
-const GIT_OUTPUT_MAX_BUFFER = 256 * 1024 * 1024
-
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: GIT_OUTPUT_MAX_BUFFER })
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-git-'))
+  const outputPath = path.join(directory, 'stdout')
+  let outputDescriptor
+  try {
+    outputDescriptor = fs.openSync(outputPath, 'w')
+    execFileSync('git', args, { stdio: ['ignore', outputDescriptor, 'pipe'] })
+    return fs.readFileSync(outputPath, 'utf8')
+  } finally {
+    if (outputDescriptor !== undefined) fs.closeSync(outputDescriptor)
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 export function parseArgs(argv) {
