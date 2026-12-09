@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { executeActionSchema } from '../../../data/validators'
 import { actionConflictResponseSchema, actionResultResponseSchema, errorResponseSchema } from '../../openapi'
 import {
@@ -36,7 +38,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         operation: 'custom',
         payload: input as Record<string, unknown>,
       },
-      () => service.executeAction(id, input, scope),
+      () => service.executeAction(id, input, {
+        ...scope,
+        organizationIds: scope.selectionRejected ? [] : scope.organizationIds,
+        request: req,
+        actorRoles: ctx.auth?.roles,
+      }),
     )
     if (!guarded.ok) return guarded.response
     const { notification, result } = guarded.result
@@ -60,59 +67,32 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 }
 
-export const openApi = {
-  POST: {
-    summary: 'Execute notification action',
-    tags: ['Notifications'],
-    parameters: [
-      {
-        name: 'id',
-        in: 'path',
-        required: true,
-        schema: { type: 'string', format: 'uuid' },
-      },
-    ],
-    requestBody: {
-      required: true,
-      content: {
-        'application/json': {
-          schema: executeActionSchema,
+export const openApi: OpenApiRouteDoc = {
+  tag: 'Notifications',
+  pathParams: z.object({ id: z.string().uuid() }),
+  methods: {
+    POST: {
+      summary: 'Execute notification action',
+      requestBody: { schema: executeActionSchema },
+      responses: [
+        { status: 200, description: 'Action executed successfully', schema: actionResultResponseSchema },
+      ],
+      errors: [
+        { status: 400, description: 'Invalid payload or action could not execute', schema: errorResponseSchema },
+        {
+          status: 403,
+          description: 'Command authorization failed (`code: notification_action_forbidden`), or a mutation guard refused the request',
+          schema: actionConflictResponseSchema,
         },
-      },
-    },
-    responses: {
-      200: {
-        description: 'Action executed successfully',
-        content: {
-          'application/json': {
-            schema: actionResultResponseSchema,
-          },
+        { status: 404, description: 'Notification not found', schema: errorResponseSchema },
+        {
+          status: 409,
+          description: 'The action was already executed or changed, or a guard or command reported a conflict',
+          schema: actionConflictResponseSchema,
         },
-      },
-      409: {
-        description: 'The notification action was already executed (`code: notification_action_already_executed`), or a mutation guard or the action command reported a conflict',
-        content: {
-          'application/json': {
-            schema: actionConflictResponseSchema,
-          },
-        },
-      },
-      403: {
-        description: 'The stored action command is not declared by the notification type with the same action id and command, or the user lacks the features the declared action requires (`code: notification_action_forbidden`)',
-        content: {
-          'application/json': {
-            schema: actionConflictResponseSchema,
-          },
-        },
-      },
-      400: {
-        description: 'Action not found or failed',
-        content: {
-          'application/json': {
-            schema: errorResponseSchema,
-          },
-        },
-      },
+        { status: 422, description: 'A mutation guard refused the action', schema: actionConflictResponseSchema },
+        { status: 423, description: 'The notification or target resource is locked', schema: actionConflictResponseSchema },
+      ],
     },
   },
 }

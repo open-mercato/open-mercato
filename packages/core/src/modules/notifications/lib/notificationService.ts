@@ -1,6 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { Notification, type NotificationStatus } from '../data/entities'
 import type { CreateNotificationInput, CreateBatchNotificationInput, CreateRoleNotificationInput, CreateFeatureNotificationInput, ExecuteActionInput } from '../data/validators'
@@ -53,6 +56,11 @@ function getDb(em: EntityManager): Kysely<any> {
 
 const UNIQUE_NOTIFICATION_ACTIVE_STATUSES: NotificationStatus[] = ['unread', 'read', 'actioned']
 const NOTIFICATION_RESOURCE_KIND = 'notifications.notification'
+const builtInCommandGuardKinds = new Map([
+  ['staff.leave-requests.accept', 'staff.leave_request'],
+  ['staff.leave-requests.reject', 'staff.leave_request'],
+  ['workflows.tasks.complete', 'workflows.user_task'],
+])
 
 function normalizeOrgScope(organizationId: string | null | undefined): string | null {
   return organizationId ?? null
@@ -262,6 +270,8 @@ export interface NotificationServiceContext {
   organizationId?: string | null
   organizationIds?: string[] | null
   userId?: string | null
+  request?: Request
+  actorRoles?: string[]
 }
 
 export type CreateFeatureNotificationServiceInput = CreateFeatureNotificationInput & {
@@ -774,11 +784,47 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         throw actionAlreadyExecuted()
       }
 
+      let target: {
+        userId: string
+        resourceKind: string
+        resourceId: string
+        operation: 'create' | 'update' | 'delete'
+        authorize: NonNullable<NotificationTypeAction['mutationGuard']>['authorize']
+      } | undefined
+      const targetOrganizationId = notification.organizationId ?? null
+      const targetOrganizationIds = targetOrganizationId ? [targetOrganizationId] : []
+      const targetOrganizationScope = {
+        tenantId: ctx.tenantId,
+        selectedId: targetOrganizationId,
+        filterIds: targetOrganizationIds,
+        allowedIds: targetOrganizationIds,
+      }
+      const commandInput: Record<string, unknown> = {
+        ...input.payload,
+        id: notification.sourceEntityId,
+      }
+
       if (action.commandId) {
         const declared = findDeclaredCommandAction(notification.type, action)
-        if (!declared || !(await userHoldsActionFeatures(declared.requiredFeatures, ctx))) {
+        const allowedOrganizationIds = ctx.organizationIds === undefined
+          ? (ctx.organizationId ? [ctx.organizationId] : [])
+          : ctx.organizationIds
+        if (!declared || !ctx.userId || !ctx.tenantId || !container || !commandBus
+          || targetOrganizationId !== (ctx.organizationId ?? null)
+          || !isOrganizationAccessAllowed({ isSuperAdmin: false, allowedOrganizationIds, targetOrganizationId })
+          || !(await userHoldsActionFeatures(declared.requiredFeatures, { ...ctx, organizationId: targetOrganizationId }))) {
           throw await actionForbidden()
         }
+        const sourceKind = notification.sourceEntityType?.replace(/:/g, '.').trim()
+        const builtInKind = builtInCommandGuardKinds.get(action.commandId)
+        const resourceKind = (declared.mutationGuard?.resourceKind ?? builtInKind)?.trim()
+        const resourceId = notification.sourceEntityId
+        const operation = declared.mutationGuard?.operation ?? 'update'
+        if (!resourceKind || !resourceId || (builtInKind && (sourceKind !== builtInKind || resourceKind !== builtInKind))) {
+          throw await actionForbidden()
+        }
+
+        target = { userId: ctx.userId, resourceKind, resourceId, operation, authorize: declared.mutationGuard?.authorize }
       }
 
       const actionedAt = new Date()
@@ -789,7 +835,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       // Atomically claim the notification so only one concurrent request can run
       // the side-effecting command. The conditional UPDATE matches only while the
       // notification has not been actioned yet; a losing request updates 0 rows.
-      const claimResult = (await getDb(em)
+      const claim = getDb(em)
         .updateTable('notifications' as any)
         .set({
           status: 'actioned',
@@ -802,7 +848,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         .where('status' as any, '!=', 'actioned')
         .where('actioned_at' as any, 'is', null)
         .where(sql<boolean>`action_data is not distinct from ${JSON.stringify(actionData ?? null)}::jsonb`)
-        .executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
+      const scopedClaim = target
+        ? claim
+          .where('type', '=', notification.type)
+          .where('organization_id', 'is not distinct from', targetOrganizationId)
+          .where('source_entity_type', 'is not distinct from', notification.sourceEntityType ?? null)
+          .where('source_entity_id', 'is not distinct from', notification.sourceEntityId ?? null)
+        : claim
+      const claimResult = (await scopedClaim.executeTakeFirst()) as { numUpdatedRows?: bigint | number } | undefined
 
       if (Number(claimResult?.numUpdatedRows ?? 0) === 0) {
         throw actionAlreadyExecuted()
@@ -833,33 +886,57 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
       let result: unknown = null
 
-      if (action.commandId && commandBus && container) {
-        const commandInput = {
-          ...input.payload,
-          id: notification.sourceEntityId,
-        }
-
-        // Build a CommandRuntimeContext from the notification service context
-        const commandCtx = {
-          container,
+      if (target && action.commandId && commandBus && container) {
+        const commandCtx: CommandRuntimeContext = {
+          container: container as CommandRuntimeContext['container'],
           auth: {
-            sub: ctx.userId,
+            sub: target.userId,
             tenantId: ctx.tenantId,
-            orgId: ctx.organizationId,
+            orgId: targetOrganizationId,
+            ...(ctx.actorRoles ? { roles: ctx.actorRoles } : {}),
           },
-          organizationScope: null,
-          selectedOrganizationId: ctx.organizationId ?? null,
-          organizationIds: ctx.organizationId ? [ctx.organizationId] : null,
+          organizationScope: targetOrganizationScope,
+          selectedOrganizationId: targetOrganizationId,
+          organizationIds: targetOrganizationIds,
+          request: ctx.request,
         }
 
         let commandResult: { result: unknown }
+        let targetGuard: Awaited<ReturnType<typeof runRouteMutationGuards>>
         try {
+          if (target.authorize) {
+            const authorized = await target.authorize(target.resourceId, commandCtx).catch((error: unknown) => {
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'notifications',
+                code: 'notifications.action_target_authorization_failed',
+              })
+              return false
+            })
+            if (!authorized) throw await actionForbidden()
+          }
+          targetGuard = await runRouteMutationGuards({
+            container: commandCtx.container,
+            req: ctx.request ?? { method: 'POST', headers: new Headers() },
+            auth: {
+              userId: target.userId,
+              tenantId: ctx.tenantId,
+              organizationId: targetOrganizationId,
+              organizationScope: targetOrganizationScope,
+            },
+            input: {
+              resourceKind: target.resourceKind,
+              resourceId: target.resourceId,
+              operation: target.operation,
+              mutationPayload: commandInput,
+            },
+          })
+          if (!targetGuard.ok) throw new CrudHttpError(targetGuard.errorStatus, targetGuard.errorBody)
           commandResult = await commandBus.execute(action.commandId, {
-            input: commandInput,
+            input: { ...commandInput, ...targetGuard.modifiedPayload, id: target.resourceId },
             ctx: commandCtx,
             metadata: {
               tenantId: ctx.tenantId,
-              organizationId: ctx.organizationId,
+              organizationId: targetOrganizationId,
               resourceKind: 'notifications',
             },
           })
@@ -875,6 +952,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         }
 
         result = commandResult.result
+        await targetGuard.runAfterSuccess()
       }
 
       notification.status = 'actioned'
