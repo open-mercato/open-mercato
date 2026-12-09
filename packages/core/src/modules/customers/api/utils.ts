@@ -286,41 +286,35 @@ export async function findMatchingEntityIdsWithQueryEngine({
   joins?: QueryJoinEdge[]
 }): Promise<string[]> {
   const qe = ctx.container.resolve('queryEngine') as QueryEngine
+  const maxIds = 100_000
+
+  // One bounded query instead of paging 100 ids at a time: every page re-ran the filter with a
+  // growing OFFSET plus a COUNT, so resolution was quadratic in the match count (minutes at 100k
+  // records). Asking for one row past the ceiling keeps the fail-closed rule: a partial id set
+  // fed into advanced filtering would silently drop matches.
+  const result = await qe.query(entityId, {
+    fields: ['id'],
+    filters,
+    page: { page: 1, pageSize: maxIds + 1 },
+    sort: [{ field: 'id', dir: SortDir.Asc }],
+    tenantId: ctx.auth?.tenantId ?? undefined,
+    organizationId: ctx.selectedOrganizationId ?? undefined,
+    organizationIds: ctx.organizationIds ?? undefined,
+    authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
+    customFieldSources,
+    joins,
+  })
+
+  const items = result.items ?? []
+  if (items.length > maxIds) {
+    throw new Error(`[internal] advanced-filter id resolution exceeded ${maxIds} ids; refusing to return a partial id set`)
+  }
   const ids = new Set<string>()
-  const pageSize = 100
-  const maxPages = 1000
-  let page = 1
-
-  // Short-page termination: `total` is a display value, not a loop bound. The previous
-  // `while (ids.size < total)` could spin forever — `ids` is a Set, so duplicate ids across
-  // pages keep its size permanently below an inflated `total`. Fail closed at the page
-  // ceiling: a partial id set fed into advanced filtering would silently drop matches.
-  for (;;) {
-    const result = await qe.query(entityId, {
-      fields: ['id'],
-      filters,
-      page: { page, pageSize },
-      sort: [{ field: 'id', dir: SortDir.Asc }],
-      tenantId: ctx.auth?.tenantId ?? undefined,
-      organizationId: ctx.selectedOrganizationId ?? undefined,
-      organizationIds: ctx.organizationIds ?? undefined,
-      authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
-      customFieldSources,
-      joins,
-    })
-
-    const items = result.items ?? []
-    for (const item of items) {
-      const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
-      if (typeof id === 'string' && id.length > 0) {
-        ids.add(id)
-      }
+  for (const item of items) {
+    const id = item && typeof item === 'object' ? (item as Record<string, unknown>).id : null
+    if (typeof id === 'string' && id.length > 0) {
+      ids.add(id)
     }
-    if (items.length < pageSize) break
-    if (page >= maxPages) {
-      throw new Error(`[internal] advanced-filter id resolution exceeded ${maxPages} pages; refusing to return a partial id set`)
-    }
-    page += 1
   }
 
   return Array.from(ids)

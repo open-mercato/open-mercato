@@ -852,19 +852,20 @@ describe('customers api utils - search organization scope (#9007)', () => {
 })
 
 describe('customers api utils - findMatchingEntityIdsWithQueryEngine', () => {
-  const PAGE_SIZE = 100
+  const MAX_IDS = 100_000
 
   function makeRows(count: number, offset = 0): Array<{ id: string }> {
     return Array.from({ length: count }, (_, index) => ({ id: `id-${offset + index}` }))
   }
 
-  function createCtxWithQueryEngine(pages: Array<Array<{ id: string }>>, total: number) {
-    const calls: number[] = []
+  function createCtxWithQueryEngine(rows: Array<{ id: string }>) {
+    const calls: Array<{ page?: number; pageSize?: number }> = []
     const qe = {
-      async query(_entity: string, opts: { page?: { page?: number } }) {
+      async query(_entity: string, opts: { page?: { page?: number; pageSize?: number } }) {
+        calls.push({ ...opts.page })
+        const pageSize = opts.page?.pageSize ?? 20
         const page = opts.page?.page ?? 1
-        calls.push(page)
-        return { items: pages[page - 1] ?? [], total }
+        return { items: rows.slice((page - 1) * pageSize, page * pageSize), total: 5 }
       },
     }
     const ctx = {
@@ -875,62 +876,33 @@ describe('customers api utils - findMatchingEntityIdsWithQueryEngine', () => {
     return { ctx, calls }
   }
 
-  it('enumerates every page even when total under-reports the result set', async () => {
-    const pages = [makeRows(PAGE_SIZE), makeRows(PAGE_SIZE, PAGE_SIZE), makeRows(10, PAGE_SIZE * 2)]
-    const { ctx, calls } = createCtxWithQueryEngine(pages, 5)
+  const resolve = (ctx: CrudCtx) =>
+    findMatchingEntityIdsWithQueryEngine({ ctx, entityId: 'customers:customer_entity' as any, filters: {} })
 
-    const ids = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: 'customers:customer_entity' as any,
-      filters: {},
-    })
+  it('resolves every matching id in one query, whatever total reports', async () => {
+    const { ctx, calls } = createCtxWithQueryEngine(makeRows(25_010))
 
-    expect(ids).toHaveLength(PAGE_SIZE * 2 + 10)
-    expect(calls).toEqual([1, 2, 3])
+    const ids = await resolve(ctx)
+
+    expect(ids).toHaveLength(25_010)
+    expect(calls).toEqual([{ page: 1, pageSize: MAX_IDS + 1 }])
   })
 
-  it('terminates on a short final page instead of trusting an inflated total', async () => {
-    const pages = [makeRows(PAGE_SIZE), makeRows(3, PAGE_SIZE)]
-    const { ctx, calls } = createCtxWithQueryEngine(pages, 10_000)
+  it('returns the full set exactly at the ceiling', async () => {
+    const { ctx } = createCtxWithQueryEngine(makeRows(MAX_IDS))
 
-    const ids = await findMatchingEntityIdsWithQueryEngine({
-      ctx,
-      entityId: 'customers:customer_entity' as any,
-      filters: {},
-    })
-
-    expect(ids).toHaveLength(PAGE_SIZE + 3)
-    expect(calls).toEqual([1, 2])
+    await expect(resolve(ctx)).resolves.toHaveLength(MAX_IDS)
   })
 
-  it('terminates when pages repeat duplicate ids (previously an infinite loop)', async () => {
-    // Old shape looped `while (ids.size < total)`: duplicates keep the Set's size below
-    // an inflated total forever, so only an empty page could stop it. Full pages of the
-    // same 100 ids now stop at the page ceiling by throwing instead of spinning.
-    const repeated = makeRows(PAGE_SIZE)
-    const pages = Array.from({ length: 2000 }, () => repeated)
-    const { ctx, calls } = createCtxWithQueryEngine(pages, PAGE_SIZE * 2000)
+  it('drops duplicate ids', async () => {
+    const { ctx } = createCtxWithQueryEngine([...makeRows(3), ...makeRows(3)])
 
-    await expect(
-      findMatchingEntityIdsWithQueryEngine({
-        ctx,
-        entityId: 'customers:customer_entity' as any,
-        filters: {},
-      }),
-    ).rejects.toThrow(/exceeded 1000 pages/)
-    expect(calls).toHaveLength(1000)
+    await expect(resolve(ctx)).resolves.toEqual(['id-0', 'id-1', 'id-2'])
   })
 
-  it('throws at the page ceiling rather than returning a partial id set', async () => {
-    const pages = Array.from({ length: 2000 }, (_, index) => makeRows(PAGE_SIZE, index * PAGE_SIZE))
-    const { ctx } = createCtxWithQueryEngine(pages, PAGE_SIZE * 2000)
+  it('throws past the ceiling rather than returning a partial id set', async () => {
+    const { ctx } = createCtxWithQueryEngine(makeRows(MAX_IDS + 1))
 
-    await expect(
-      findMatchingEntityIdsWithQueryEngine({
-        ctx,
-        entityId: 'customers:customer_entity' as any,
-        filters: {},
-      }),
-    ).rejects.toThrow(/refusing to return a partial id set/)
+    await expect(resolve(ctx)).rejects.toThrow(/refusing to return a partial id set/)
   })
 })
