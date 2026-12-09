@@ -1,4 +1,4 @@
-# `@open-mercato/kms-driver-aws`
+# `@open-mercato/enterprise-kms-driver-aws`
 
 Enterprise AWS KMS envelope driver (`open-mercato/aws-kms`) for Open Mercato tenant data encryption.
 
@@ -11,13 +11,13 @@ Enterprise AWS KMS envelope driver (`open-mercato/aws-kms`) for Open Mercato ten
 ## Registration (`src/providers/kms.ts`)
 
 ```ts
-import awsKmsPackageMetadata from '@open-mercato/kms-driver-aws/package.json'
+import awsKmsPackageMetadata from '@open-mercato/enterprise-kms-driver-aws/package.json'
 import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
 
 export const kmsDrivers = [
   defineKmsDriverRegistration({
     packageMetadata: awsKmsPackageMetadata,
-    load: () => import('@open-mercato/kms-driver-aws').then(({ kmsDriver }) => kmsDriver),
+    load: () => import('@open-mercato/enterprise-kms-driver-aws').then(({ kmsDriver }) => kmsDriver),
     settings: () => ({
       keyArn: process.env.OM_AWS_KMS_KEY_ARN,
       region: process.env.OM_AWS_KMS_REGION,

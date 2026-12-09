@@ -1,9 +1,9 @@
 {
-  "name": "@open-mercato/kms-driver-azure",
+  "name": "@open-mercato/enterprise-kms-driver-gcp",
   "version": "0.11.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.md",
-  "description": "Enterprise Azure Key Vault RSA-OAEP-256 envelope driver for Open Mercato tenant data encryption",
+  "description": "Enterprise Google Cloud KMS envelope driver for Open Mercato tenant data encryption",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -16,7 +16,7 @@
   "openMercato": {
     "kmsDriver": {
       "contractVersion": 1,
-      "id": "open-mercato/azure-key-vault",
+      "id": "open-mercato/gcp-kms",
       "edition": "enterprise"
     }
   },
@@ -27,8 +27,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@azure/identity": "4.14.1",
-    "@azure/keyvault-keys": "4.11.0",
+    "@google-cloud/kms": "6.3.0",
     "@open-mercato/enterprise": "workspace:*",
     "@open-mercato/shared": "workspace:*",
     "zod": "^4.6.6"
@@ -46,6 +45,6 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/open-mercato/open-mercato",
-    "directory": "packages/kms-driver-azure"
+    "directory": "packages/enterprise-kms-driver-gcp"
   }
 }

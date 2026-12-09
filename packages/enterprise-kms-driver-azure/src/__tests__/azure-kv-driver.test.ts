@@ -142,7 +142,7 @@ const dummyCredential: TokenCredential = {
   },
 }
 
-describe('@open-mercato/kms-driver-azure', () => {
+describe('@open-mercato/enterprise-kms-driver-azure', () => {
   let server: http.Server
   let localPort: number
   let state: ReturnType<typeof createLocalAzureKeyVaultServer>['state']

@@ -318,7 +318,7 @@ export const REPO_WIDE_GUARDS = [
       },
       {
         path: 'src/modules/encryption_keys/__tests__/package-isolation.test.ts',
-        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/kms-driver-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
+        scans: 'stock OSS/Enterprise package manifests, create-app template manifest, and all five packages/{kms-driver,enterprise-kms-driver}-*/package.json — optional KMS driver isolation and static metadata contract (#9344)',
       },
     ],
   },

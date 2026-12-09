@@ -616,7 +616,7 @@ describe('optional database binding check', () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({
         packageMetadata: packageMetadata('open-mercato/aws-kms', {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           edition: 'enterprise',
         }),
         load: async () => fakeDriver('open-mercato/aws-kms', { edition: 'enterprise' }),
@@ -699,7 +699,7 @@ describe('kmsMaintenanceProfiles', () => {
     setKmsDriverRegistrations([
       defineKmsDriverRegistration({
         packageMetadata: packageMetadata('open-mercato/aws-kms', {
-          name: '@open-mercato/kms-driver-aws',
+          name: '@open-mercato/enterprise-kms-driver-aws',
           edition: 'enterprise',
         }),
         load,

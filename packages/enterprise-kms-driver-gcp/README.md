@@ -1,4 +1,4 @@
-# `@open-mercato/kms-driver-gcp`
+# `@open-mercato/enterprise-kms-driver-gcp`
 
 Enterprise Google Cloud KMS envelope driver (`open-mercato/gcp-kms`) for Open Mercato tenant data encryption.
 
@@ -12,13 +12,13 @@ Enterprise Google Cloud KMS envelope driver (`open-mercato/gcp-kms`) for Open Me
 ## Registration (`src/providers/kms.ts`)
 
 ```ts
-import gcpKmsPackageMetadata from '@open-mercato/kms-driver-gcp/package.json'
+import gcpKmsPackageMetadata from '@open-mercato/enterprise-kms-driver-gcp/package.json'
 import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
 
 export const kmsDrivers = [
   defineKmsDriverRegistration({
     packageMetadata: gcpKmsPackageMetadata,
-    load: () => import('@open-mercato/kms-driver-gcp').then(({ kmsDriver }) => kmsDriver),
+    load: () => import('@open-mercato/enterprise-kms-driver-gcp').then(({ kmsDriver }) => kmsDriver),
     settings: () => ({
       cryptoKeyName: process.env.OM_GCP_KMS_CRYPTO_KEY,
       explicitKeyVersion: process.env.OM_GCP_KMS_EXPLICIT_KEY_VERSION,
