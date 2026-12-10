@@ -46,6 +46,12 @@ const dict = {
   'dashboard.v2.share.roles': 'Roles',
   'dashboard.v2.share.conflictTitle': 'Someone changed who sees this view',
   'dashboard.v2.share.loadFailed': 'Failed to load sharing settings',
+  'dashboard.v2.share.searchUsers': 'Search people',
+  'dashboard.v2.share.searchRoles': 'Search roles',
+  'dashboard.v2.share.showMore': 'Show more',
+  'dashboard.v2.share.noMatches': 'No matches',
+  'dashboard.v2.share.recipientsFailed': 'Could not load this list',
+  'dashboard.v2.share.retry': 'Try again',
 }
 
 const userA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -55,11 +61,18 @@ function shareState(version: string, userIds: string[] = [userA]) {
 }
 
 function recipients(url: string): CallResult | null {
-  if (url.includes('kind=user') || url.startsWith('/api/auth/users')) {
-    return { ok: true, status: 200, result: { items: [{ id: userA, label: 'Ada', email: 'ada@example.com', name: 'Ada' }], total: 1 } }
-  }
-  if (url.includes('kind=role') || url.startsWith('/api/auth/roles')) return { ok: true, status: 200, result: { items: [], total: 0 } }
+  if (url.includes('kind=user')) return { ok: true, status: 200, result: { items: [{ id: userA, label: 'Ada', sublabel: 'ada@example.com' }], total: 1 } }
+  if (url.includes('kind=role')) return { ok: true, status: 200, result: { items: [], total: 0 } }
   return null
+}
+
+function person(index: number) {
+  const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+  return { id, label: `Person ${index}`, sublabel: null }
+}
+
+function recipientUrls(): string[] {
+  return apiCall.mock.calls.map(([url]) => url).filter((url) => url.startsWith('/api/dashboards/views/share-recipients'))
 }
 
 beforeEach(() => {
@@ -105,5 +118,60 @@ describe('ShareViewDialog', () => {
       expect.objectContaining({ title: 'Someone changed who sees this view' }),
     ))
     expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('looks recipients up through the dashboards endpoint, never the user and role admin lists', async () => {
+    route = (url) => {
+      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: shareState('2026-12-10T10:00:00.000Z', []) }
+      return recipients(url) ?? { ok: false, status: 404, result: null }
+    }
+    renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={jest.fn()} />, { dict })
+
+    await screen.findByText('Ada')
+    expect(apiCall.mock.calls.some(([url]) => url.startsWith('/api/auth/'))).toBe(false)
+    expect(recipientUrls()).toEqual(expect.arrayContaining([
+      '/api/dashboards/views/share-recipients?kind=user&page=1',
+      '/api/dashboards/views/share-recipients?kind=role&page=1',
+    ]))
+  })
+
+  it('searches, pages and keeps selected recipients from other pages visible', async () => {
+    const selectedElsewhere = person(99)
+    route = (url) => {
+      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: shareState('2026-12-10T10:00:00.000Z', [selectedElsewhere.id]) }
+      if (url.includes('kind=role')) return { ok: true, status: 200, result: { items: [], total: 0 } }
+      if (url.includes('ids=')) return { ok: true, status: 200, result: { items: [selectedElsewhere], total: 1 } }
+      if (url.includes('q=Per')) return { ok: true, status: 200, result: { items: [person(7)], total: 1 } }
+      if (url.includes('page=2')) return { ok: true, status: 200, result: { items: [person(21)], total: 21 } }
+      return { ok: true, status: 200, result: { items: Array.from({ length: 20 }, (_, index) => person(index + 1)), total: 21 } }
+    }
+    renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={jest.fn()} />, { dict })
+
+    expect(await screen.findByText('Person 99')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: /Person 99/ })).toBeChecked()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+    expect(await screen.findByText('Person 21')).toBeInTheDocument()
+    expect(screen.getByText('Person 1')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search people' }), { target: { value: 'Per' } })
+    expect(await screen.findByText('Person 7')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Person 1')).not.toBeInTheDocument())
+    expect(screen.getByText('Person 99')).toBeInTheDocument()
+  })
+
+  it('shows a failed recipient lookup as an error with a retry instead of an empty list', async () => {
+    let failing = true
+    route = (url) => {
+      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: shareState('2026-12-10T10:00:00.000Z', []) }
+      if (url.includes('kind=user') && failing) return { ok: false, status: 500, result: { error: 'boom' } }
+      return recipients(url) ?? { ok: false, status: 404, result: null }
+    }
+    renderWithProviders(<ShareViewDialog open presetId="view-1" presetName="Pipeline" onOpenChange={jest.fn()} />, { dict })
+
+    expect(await screen.findByText('Could not load this list')).toBeInTheDocument()
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Ada')).toBeInTheDocument()
+    expect(screen.queryByText('Could not load this list')).not.toBeInTheDocument()
   })
 })

@@ -7,6 +7,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import { SearchInput } from '@open-mercato/ui/primitives/search-input'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -38,24 +40,121 @@ type ShareState = {
   version?: string
 }
 
-function RecipientList({ label, options, selected, onToggle }: {
+type RecipientKind = 'user' | 'role'
+type RecipientPage = { items?: RecipientOption[]; total?: number; page?: number; pageSize?: number }
+
+const RECIPIENTS_ENDPOINT = '/api/dashboards/views/share-recipients'
+const SEARCH_DELAY_MS = 250
+
+function recipientsUrl(kind: RecipientKind, params: { page?: number; q?: string; ids?: string[] }): string {
+  const search = new URLSearchParams({ kind })
+  if (params.page) search.set('page', String(params.page))
+  if (params.q) search.set('q', params.q)
+  if (params.ids) search.set('ids', params.ids.join(','))
+  return `${RECIPIENTS_ENDPOINT}?${search.toString()}`
+}
+
+function RecipientPicker({ kind, label, searchPlaceholder, selected, onToggle }: {
+  kind: RecipientKind
   label: string
-  options: RecipientOption[]
+  searchPlaceholder: string
   selected: Set<string>
   onToggle: (id: string, next: boolean) => void
 }) {
-  if (options.length === 0) return null
+  const t = useT()
+  const [query, setQuery] = React.useState('')
+  const [search, setSearch] = React.useState('')
+  const [items, setItems] = React.useState<RecipientOption[]>([])
+  const [known, setKnown] = React.useState<Map<string, RecipientOption>>(new Map())
+  const [page, setPage] = React.useState(1)
+  const [total, setTotal] = React.useState(0)
+  const [loading, setLoading] = React.useState(true)
+  const [failed, setFailed] = React.useState(false)
+  const [attempt, setAttempt] = React.useState(0)
+  const requestRef = React.useRef(0)
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(query.trim()), SEARCH_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const remember = React.useCallback((options: RecipientOption[]) => {
+    if (options.length === 0) return
+    setKnown((prev) => {
+      const next = new Map(prev)
+      for (const option of options) next.set(option.id, option)
+      return next
+    })
+  }, [])
+
+  const loadPage = React.useCallback(async (pageNumber: number, append: boolean) => {
+    const requestId = ++requestRef.current
+    setLoading(true)
+    setFailed(false)
+    try {
+      const call = await apiCall<RecipientPage>(recipientsUrl(kind, { page: pageNumber, q: search || undefined }))
+      if (requestId !== requestRef.current) return
+      if (!call.ok || !call.result) {
+        setFailed(true)
+        return
+      }
+      const pageItems = call.result.items ?? []
+      remember(pageItems)
+      setItems((prev) => (append ? [...prev, ...pageItems] : pageItems))
+      setTotal(call.result.total ?? pageItems.length)
+      setPage(pageNumber)
+    } catch (err) {
+      logger.error('Failed to load share recipients', { err, kind })
+      if (requestId === requestRef.current) setFailed(true)
+    } finally {
+      if (requestId === requestRef.current) setLoading(false)
+    }
+  }, [kind, remember, search])
+
+  React.useEffect(() => { void loadPage(1, false) }, [loadPage, attempt])
+
+  const unresolvedSelected = React.useMemo(() => [...selected].filter((id) => !known.has(id)), [known, selected])
+  const unresolvedKey = unresolvedSelected.join(',')
+  React.useEffect(() => {
+    if (!unresolvedKey) return
+    let cancelled = false
+    void apiCall<RecipientPage>(recipientsUrl(kind, { ids: unresolvedKey.split(',') }))
+      .then((call) => { if (!cancelled && call.ok) remember(call.result?.items ?? []) })
+      .catch((err) => logger.error('Failed to resolve selected share recipients', { err, kind }))
+    return () => { cancelled = true }
+  }, [kind, remember, unresolvedKey])
+
+  const selectedOptions = [...selected].map((id) => known.get(id)).filter((option): option is RecipientOption => !!option)
+  const visible = [...selectedOptions, ...items.filter((option) => !selected.has(option.id))]
+  const hasMore = items.length < total
+
   return (
-    <div className="space-y-1">
-      <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">{label}</p>
-      <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-        {options.map((option) => (
+    <div className="space-y-2">
+      <p className="text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
+      <SearchInput value={query} onChange={setQuery} placeholder={searchPlaceholder} aria-label={searchPlaceholder} size="sm" />
+      {failed ? (
+        <ErrorMessage
+          label={t('dashboard.v2.share.recipientsFailed')}
+          action={<Button type="button" variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>{t('dashboard.v2.share.retry')}</Button>}
+        />
+      ) : null}
+      <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-border p-2" aria-busy={loading}>
+        {visible.map((option) => (
           <label key={option.id} className="flex cursor-pointer items-center gap-2 rounded-md px-1 py-1 hover:bg-muted">
             <Checkbox checked={selected.has(option.id)} onCheckedChange={(next) => onToggle(option.id, next === true)} />
             <span className="min-w-0 flex-1 truncate text-sm">{option.label}</span>
             {option.sublabel ? <span className="truncate text-xs text-muted-foreground">{option.sublabel}</span> : null}
           </label>
         ))}
+        {!loading && !failed && visible.length === 0 ? (
+          <p className="px-1 py-1 text-sm text-muted-foreground">{t('dashboard.v2.share.noMatches')}</p>
+        ) : null}
+        {loading ? <div className="flex justify-center py-2"><Spinner className="h-4 w-4 text-muted-foreground" /></div> : null}
+        {hasMore && !loading && !failed ? (
+          <Button type="button" variant="ghost" size="sm" className="w-full" onClick={() => { void loadPage(page + 1, true) }}>
+            {t('dashboard.v2.share.showMore')}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -67,8 +166,6 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const [users, setUsers] = React.useState<RecipientOption[]>([])
-  const [roles, setRoles] = React.useState<RecipientOption[]>([])
   const [selectedUsers, setSelectedUsers] = React.useState<Set<string>>(new Set())
   const [selectedRoles, setSelectedRoles] = React.useState<Set<string>>(new Set())
   const [isDefault, setIsDefault] = React.useState(false)
@@ -85,11 +182,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
     setError(null)
     const load = async () => {
       try {
-        const [sharesCall, usersCall, rolesCall] = await Promise.all([
-          apiCall<ShareState>(`/api/dashboards/views/shares?presetId=${encodeURIComponent(presetId)}`),
-          apiCall<{ items?: Array<{ id: string; email: string; name: string | null }> }>('/api/auth/users?page=1&pageSize=100'),
-          apiCall<{ items?: Array<{ id: string; name: string; usersCount?: number }> }>('/api/auth/roles?page=1&pageSize=100'),
-        ])
+        const sharesCall = await apiCall<ShareState>(`/api/dashboards/views/shares?presetId=${encodeURIComponent(presetId)}`)
         if (cancelled) return
         if (!sharesCall.ok || !sharesCall.result) {
           setError(sharesCall.status === 403 ? t('dashboard.v2.share.forbidden') : t('dashboard.v2.share.loadFailed'))
@@ -102,8 +195,6 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         setEveryone(!!sharesCall.result.everyone)
         setCanShareEveryone(!!sharesCall.result.canShareEveryone)
         setVersion(sharesCall.result.version ?? null)
-        setUsers((usersCall.result?.items ?? []).map((user) => ({ id: user.id, label: user.name || user.email, sublabel: user.name ? user.email : null })))
-        setRoles((rolesCall.result?.items ?? []).map((role) => ({ id: role.id, label: role.name })))
       } catch (err) {
         logger.error('Failed to load share dialog data', { err })
         if (!cancelled) setError(t('dashboard.v2.share.loadFailed'))
@@ -198,8 +289,8 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
             ) : null}
             {everyone ? null : (
               <>
-                <RecipientList label={t('dashboard.v2.share.roles')} options={roles} selected={selectedRoles} onToggle={toggleRole} />
-                <RecipientList label={t('dashboard.v2.share.users')} options={users} selected={selectedUsers} onToggle={toggleUser} />
+                <RecipientPicker kind="role" label={t('dashboard.v2.share.roles')} searchPlaceholder={t('dashboard.v2.share.searchRoles')} selected={selectedRoles} onToggle={toggleRole} />
+                <RecipientPicker kind="user" label={t('dashboard.v2.share.users')} searchPlaceholder={t('dashboard.v2.share.searchUsers')} selected={selectedUsers} onToggle={toggleUser} />
               </>
             )}
             {canSetDefault ? (
