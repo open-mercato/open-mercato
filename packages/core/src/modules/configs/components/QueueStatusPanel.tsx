@@ -135,6 +135,7 @@ function InFlightTable({
   durationLabelKey,
   durationLabelFallback,
   durationKey,
+  warnSlow = true,
   t,
   canInspect,
   onInspect,
@@ -145,6 +146,7 @@ function InFlightTable({
   durationLabelKey: string
   durationLabelFallback: string
   durationKey: 'runningMs' | 'ageMs'
+  warnSlow?: boolean
   t: TranslateFn
   canInspect: boolean
   onInspect?: (queue: string, jobId: string) => void
@@ -161,7 +163,7 @@ function InFlightTable({
       <tbody>
         {rows.map((row) => {
           const duration = row[durationKey]
-          const slow = typeof duration === 'number' && duration > 60_000
+          const slow = warnSlow && typeof duration === 'number' && duration > 60_000
           const content = (
             <>
               <td className="py-1 pr-3 font-mono text-xs">{row.id}</td>
@@ -311,6 +313,24 @@ function QueueCard({
                 durationLabelKey="configs.queuesStatus.agedWaiting.columns.age"
                 durationLabelFallback="Queued for"
                 durationKey="ageMs"
+                t={t}
+                canInspect={canInspectPayloads}
+                onInspect={onInspect}
+              />
+            </div>
+          ) : null}
+
+          {entry.agedDelayed && entry.agedDelayed.length > 0 ? (
+            <div className="space-y-1">
+              <h4 className="text-sm font-semibold">{t('configs.queuesStatus.agedDelayed.title', 'Scheduled / delayed')}</h4>
+              <InFlightTable
+                rows={entry.agedDelayed}
+                columnLabelKey="configs.queuesStatus.inFlight.columns.id"
+                columnLabelFallback="Job id"
+                durationLabelKey="configs.queuesStatus.agedDelayed.columns.age"
+                durationLabelFallback="Delayed for"
+                durationKey="ageMs"
+                warnSlow={false}
                 t={t}
                 canInspect={canInspectPayloads}
                 onInspect={onInspect}
