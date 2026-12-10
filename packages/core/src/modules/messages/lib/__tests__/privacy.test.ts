@@ -1,3 +1,4 @@
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { createMessagesPrivacyHandler } from '../privacy'
 
 const findWithDecryption = jest.fn()
@@ -27,6 +28,6 @@ describe('messages privacy handler', () => {
     expect(result.sections[0].records[0]).toMatchObject({ id: 'p1', email: 'a@example.com', sentAt: '2026-01-01T00:00:00.000Z' })
     const where = findWithDecryption.mock.calls[0][2]
     expect(where).toMatchObject({ tenantId: scope.tenantId, organizationId: scope.organizationId })
-    expect(where.emailHash.$in.length).toBeGreaterThan(0)
+    expect(where.emailHash.$in).toContain(hashForLookup('a@example.com'))
   })
 })

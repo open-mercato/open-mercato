@@ -237,8 +237,6 @@ export async function handOffMessageToSender(
 /**
  * Send through the caller's mailbox, or explain why it cannot be done.
  *
- * @param draft @deprecated earliest-removal=0.13.0 No caller passes it: a sent draft is handed off through `handOffMessageToSender`.
- *
  * Every failure carries a field error on the selector rather than a bare
  * message, so the composer renders it next to the control the user chose.
  */
@@ -246,6 +244,7 @@ export async function delegateComposeToSender(
   container: ContainerLike,
   actor: ComposeSenderActor,
   input: ComposeSenderRequest,
+  /** @deprecated earliest-removal=0.13.0 No caller passes it: a sent draft is handed off through `handOffMessageToSender`. */
   draft?: DraftDelivery,
 ): Promise<ComposeSenderResult> {
   const senderChannelId = input.senderChannelId as string
