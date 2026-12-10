@@ -191,7 +191,7 @@ const TURBOPACK_CORRUPTION_PATTERNS = [
 // slightly longer pause before the retry can win the lock.
 const DEV_COLD_START_RETRY_DELAY_MS = 1500
 
-const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test'])
+const BUILTIN_CLI_MODULE_IDS = new Set(['queue', 'generate', 'deploy', 'db', 'server', 'test', 'theme'])
 
 function collectNestedErrors(error: unknown, seen = new Set<unknown>()): ErrorWithCause[] {
   if (!error || seen.has(error)) {
@@ -1010,6 +1010,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1021,6 +1022,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/search-token-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1069,6 +1071,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1159,7 +1162,7 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 // `--json | jq` and agents that parse the tools@1 contract. Any `--json` run stays quiet.
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
-  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry'
+  const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
   const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
   const jsonOutput = parts.includes('--json')
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -1432,7 +1435,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1444,6 +1447,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateKmsDrivers({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -2036,6 +2040,23 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
         run: async (args: string[]) => {
           const { runRailwayDeploy } = await import('./lib/deploy/railway/index')
           await runRailwayDeploy(args)
+        },
+      },
+    ],
+  } as Module)
+
+  // Built-in CLI module: theme (pure file generation — no bootstrap required)
+  all.push({
+    id: 'theme',
+    cli: [
+      {
+        command: 'init',
+        run: async (args: string[]) => {
+          const { runThemeInit } = await import('./lib/theme/init')
+          const exitCode = await runThemeInit(args)
+          if (exitCode !== 0) {
+            throw new Error('theme init failed — see the report above.')
+          }
         },
       },
     ],

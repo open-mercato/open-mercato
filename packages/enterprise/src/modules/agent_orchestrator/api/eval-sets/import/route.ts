@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -75,12 +76,16 @@ function resolveFile(input: z.infer<typeof evalSetImportRequestSchema>, maxBytes
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
-
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
+  const scope = { tenantId: auth.tenantId, organizationId }
+
   if (!(await hasEvalSetFeatures(container, auth, scope, EVAL_SET_IMPORT_FEATURES))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
@@ -115,18 +120,18 @@ export async function POST(req: Request) {
   const guarded = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: auth.orgId },
-    input: { resourceKind: EVAL_SET_RESOURCE_KIND, resourceId: auth.orgId, operation: 'custom' },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId },
+    input: { resourceKind: EVAL_SET_RESOURCE_KIND, resourceId: organizationId, operation: 'custom' },
   })
   if (!guarded.ok) return guarded.response
 
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: { ...auth, orgId: organizationId },
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 

@@ -1,5 +1,61 @@
 # Upgrade Notes
 
+## MCP mutation mode defaults to `approval` in production {#mcp-mutation-mode-production-approval}
+
+**Behaviour change (no database migration).** When `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is set, MCP servers (`mcp:serve-http`, `mcp:serve`, `mcp:dev`), `GET /api/ai_assistant/tools?view=mcp`, `POST /api/ai_assistant/tools/execute` (agent-tool policy), and pending-action exposure re-checks now default to `OM_MCP_MUTATION_MODE=approval` instead of `direct`. Production full-app Docker Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and `mercato deploy railway` also default `OM_MCP_MUTATION_MODE` to `approval`.
+
+- **Impact:** Production deployments that left `OM_MCP_MUTATION_MODE` unset will queue typed MCP mutation tool calls for human approval on **Pending AI actions** (`/backend/config/ai-assistant/pending-actions`) instead of executing them immediately. Local development and test environments (`NODE_ENV !== 'production'`) keep `direct`.
+- **Action:** Set `OM_MCP_MUTATION_MODE=deny` on read-only production MCP servers, keep `approval` (now default) to review writes before execution, or set `OM_MCP_MUTATION_MODE=direct` (or `--mutation-mode direct`) only if your deployment deliberately allows unattended MCP writes.
+
+## Telemetry SQL statement list collapsing and length bound (#12178)
+
+**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
+
+- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
+- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
+
+## Customer portal second-factor sign-in branch
+
+Portal sign-in can now be interrupted by a second factor. Without the enterprise `security` module (`OM_ENABLE_ENTERPRISE_MODULES_SECURITY` unset) nothing changes: no gate is registered and the routes answer exactly as before.
+
+With it enabled, `POST /api/customer_accounts/login`, `POST /api/customer_accounts/magic-link/verify` and `POST /api/customer_accounts/invitations/accept` answer a user who has enrolled a factor, or falls under portal MFA enforcement, with `200 { ok: true, mfa_required: true, mfa_step: 'challenge' | 'enroll', challenge_id, available_methods, redirect }`. That response sets no `customer_auth_token` / `customer_session_token` cookies; it sets a short-lived `customer_mfa_pending` cookie instead. If the registered gate fails, the routes answer `503` rather than issuing a session.
+
+- API clients and custom portal sign-in pages must check `mfa_required` before reading `user`, and send the browser to `redirect` to finish sign-in. A client that ignores the branch gets no session.
+- The first-party portal login, magic-link and invitation pages already follow `redirect`.
+- When the gate intercepts, `customer_accounts.login.success` is emitted after the factor is verified, not at password or link check. Subscribers that count sign-ins see the event once, at completion.
+- Issue portal sessions through `issueCustomerSessionResponse` from `@open-mercato/core/modules/customer_accounts/lib/sessionIssuance` (cookie names, lifetimes and flags in one place). `CustomerSessionService.createSession` is now `@internal`; calling it directly skips the second factor.
+- Modules can provide their own gate by registering `customerAuthSecondFactorGate` in DI (types in `customer_accounts/lib/secondFactorGate.ts`). Gates that use the enterprise pending challenge flow must implement `evaluateContinuation(input)` to decide whether to issue a session or require enrollment after successful verification. Modules can add sections to the portal-user detail page through the `customer_accounts.portal-user.detail:sections` spot.
+
+No database migration is required for OSS installations; enterprise installations apply the `security` module migrations as usual.
+
+## CRM deal types (#7700)
+
+**Additive (`customers`).** Deals gain an optional classification, `dealType`, picked from a new built-in dictionary (Settings → Deal types). Spec: `.ai/specs/2026-10-22-crm-deal-types.md`.
+
+**Action:** run `yarn db:migrate`, then run the upgrade action `customers.seed-deal-types` once from each **root** organization.
+
+- **Migration.** `Migration20261207120000_customers` adds the nullable column `customer_deals.deal_type` (`text`) and builds the partial index `customer_deals_type_idx` concurrently, outside a transaction. Existing deals stay `NULL` ("Unspecified"). No query-index rebuild is needed: `deal_type` is a base-table column, so filters read it from `customer_deals` directly.
+- **Default vocabulary.** New tenants get the four defaults (`new_business`, `upsell`, `cross_sell`, `renewal`) at their initial organization during setup. For existing tenants, run `customers.seed-deal-types` from each root organization. Upgrade actions need the optional `upgrade_actions` module (`@open-mercato/upgrade-actions`) enabled in the app and `UPGRADE_ACTIONS_ENABLED`; without them, add the entries in Settings → Deal types at each root organization. `yarn mercato seed:defaults --module customers` also seeds them, but it runs every customers default seeder for every organization of every tenant, and those seeders reset the colors and icons of built-in dictionary entries (customer statuses, lifecycle stages, sources and address types) to their defaults. Use it only when that is acceptable for every tenant. Child organizations inherit their root's entries and can add their own; a run from a child records a completion and writes nothing. A root that already has `deal_type` entries keeps them unchanged and gets no defaults; a root that already has a `deal_type` kind setting is left untouched.
+- **Organization promoted to root.** The runner records one completion per organization, so a child that ran the action and later became a root will not run it again. Add the entries in Settings → Deal types at that organization. Do not reach for `seed:defaults` to repair a single root: it reaches every tenant (see above).
+- **New optional fields and parameters.**
+  - `POST` / `PUT /api/customers/deals` accept `dealType` (or `deal_type`): absent keeps the value, `null` or blank clears it, over 150 characters or containing NUL answers `400`.
+  - `GET /api/customers/deals` items add `deal_type`; `GET /api/customers/deals/{id}` adds `deal.dealType`.
+  - The deals list and `GET /api/customers/deals/aggregate` accept repeated `dealType` (exact, case-sensitive tokens; commas are literal; at most 32 values) and `dealTypeEmpty` (`true` = untyped, `false` = typed). The list also accepts advanced-filter rules on `deal_type`; negations include untyped deals.
+  - `dealTypeEmpty=true` together with `dealType` answers `400`. On the list the envelope carries the new contradiction code `deal_type_empty_with_tokens`; clients that switch over `code` should handle it. The aggregate keeps its `{ error }` envelope.
+  - The AI tool `customers.list_deals` accepts an optional `dealType`; `customers.list_deals` and `customers.get_deal` return `dealType`.
+- **Behaviour change: undoing a deal creation.** Undo of `customers.deals.create` now emits the same deletion side effects as deleting the deal, so cached deal lists, aggregates and the search index drop the undone deal. This applies to every deal, typed or not.
+- **Reserved dictionary kinds.** The stored kind `deal_type` and the route kind `deal_types` now belong to the platform, as `activity_type` and `deal_loss_reason` do. Before this release neither could be read or written over HTTP; entries could only exist if an extension called the `customers.dictionaryEntries.create` command directly. Existing rows are never modified: `deal_type` entries at a root become its deal-type vocabulary, a `deal_type` kind setting counts as already initialized, and `deal_types` rows stay unreachable as before. Both spellings are hidden from tag-category dialogs. **An extension that stored its own data under `deal_type` or `deal_types` must move it to its own kind before upgrading.**
+- **Custom `deal-types` dictionaries.** The hyphenated custom kind `deal-types` is not reserved. Existing `deal-types` dictionaries and their tag assignments keep working unchanged, next to the built-in deal types.
+- **Rollback.** Keep the column: `down()` drops only the index, and older versions ignore `deal_type`. Seeded dictionary entries and the `deal_type` kind setting can stay as well.
+
+## PostgreSQL search-token provider package extraction (#11895)
+
+**Additive, no database migration.** Runtime PostgreSQL search-token storage-mode detection, dictionary lookup/allocation, positive/negative query predicates, ranked token search, and writer/maintenance SQL now live in the dedicated MIT package `@open-mercato/search-token-provider-postgres` (`open-mercato/postgres`), behind the logical server contract `@open-mercato/shared/lib/search/tokenProvider`. Spec: `.ai/specs/2026-12-07-search-token-providers.md`. Compatibility record: [PostgreSQL Search-Token Provider (2026-12-09)](#postgresql-search-token-provider-2026-12-09).
+
+- **Existing deployments & upgrades:** No schema migrations, no backfill beyond `#11831`, and no new environment variables are required. Existing imports from `@open-mercato/shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` stay supported as thin host facades, and all `mercato query_index search-tokens:*` commands and `query_index.search_token.{swapped,rekeyed}` events keep their existing behavior across `legacy_v1`, `legacy_v1_with_shadow`, and `compact_v2`.
+- **App registration (optional for existing apps, included in stock app & template):** Apps may register `@open-mercato/search-token-provider-postgres` explicitly in `src/providers/search-token.ts` exporting `searchTokenProviders` (generated into `.mercato/generated/search-token-providers.generated.ts` by `yarn generate` and wired in `src/bootstrap-common.ts`). Apps without `src/providers/search-token.ts` continue to use the stock PostgreSQL provider by default; a malformed explicit registration fails fast at bootstrap with `SearchTokenProviderError`.
+- **Standalone apps upgrading manually:** Add `"@open-mercato/search-token-provider-postgres"` to `package.json`, copy `src/providers/search-token.ts` and the `setSearchTokenProviderManifestLoader` line in `src/bootstrap-common.ts`, and run `yarn generate`. Deploy web, workers, scheduler, and CLI with matching package versions.
+
 ## Compact keyed `search_tokens` storage and zero-downtime shadow cutover (#11831)
 
 **Database migration & Emergency Security Exception (§8, §13).** `search_tokens` moves from unkeyed `SHA-256` text hashes + raw `token` text (~66 GB at scale) to a compact per-tenant HKDF-keyed `HMAC-SHA256 → int8` schema (`token_hash bigint`, `entity_id uuid`, `field integer`, `entity_type smallint`, `key_version smallint`, covering `INCLUDE (entity_id)` index) backed by dictionary tables `search_token_entity_types`, `search_token_fields`, and resumable state table `search_token_backfill_state`. Spec: `.ai/specs/2026-12-07-search-tokens-compact-storage.md`.
@@ -113,6 +169,15 @@ An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encr
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
+
+## Queue payload encryption (#10178)
+
+Workers can read sealed payloads and legacy jobs from Redis and the local queue store. Deploy
+updated readers with a shared `QUEUE_PAYLOAD_ENCRYPTION_KEY` before setting
+`QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on producers. Existing jobs keep their stored format. See
+the [queue rollout and rollback instructions](packages/queue/README.md#encrypt-persisted-job-payloads).
+
+See the [queue payload compatibility specification](.ai/specs/2026-12-01-queue-payload-encryption.md#migration--backward-compatibility).
 
 ## Request-container memo flag compatibility (#2977)
 
@@ -624,6 +689,31 @@ During a rolling upgrade, clients must treat an absent `created_by_user_id` in a
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
 
+## Customer task and dashboard analytics grants (#11192)
+
+Existing custom roles, user ACLs and API keys can continue using their stored
+`customers.view` and `catalog.view` grants on the four reads below. This
+deprecated bridge covers the 0.12.x line (`earliest-removal=0.13.0`).
+Migrate each principal before 0.13.0, according to the records it should
+be able to read. Every grant in a table cell is required.
+
+| Read surface | Legacy grants accepted | Declared grants to migrate to |
+| --- | --- | --- |
+| `GET /api/customers/todos` | `customers.view` | `customers.interactions.view` |
+| `customers:entities` analytics, single or batch | `analytics.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+| `catalog:products` analytics, single or batch | `analytics.view`, `catalog.view` | `analytics.view`, `catalog.products.view` |
+| Customer Growth widget visibility | `analytics.view`, `customers.people.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+
+Canonical interaction reads require `customers.interactions.view`. Grant it
+only where reading CRM interactions is intended. The customer analytics source
+includes people and companies. The catalog source reads products.
+
+For module authors, route method metadata accepts optional `legacyRequireFeatures`,
+analytics entities accept `legacyRequiredFeatures`, and dashboard widget metadata
+accepts `legacyFeatures`. Each field lists alternative all-of sets for that
+surface. Keep the declared grants in the primary field and remove the deprecated
+alternative when its migration window closes.
+
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
 The API dispatcher (`app/api/[...slug]/route.ts`) already resolves the caller's auth before
@@ -787,6 +877,29 @@ For each result, create a destination partition with a new code in the attachmen
 An AI agent that declares `allowRuntimeOverride: false` (or the deprecated `allowRuntimeModelOverride: false`) now also rejects per-call model `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, penalties). Previously they were merged over the agent's `modelSettings` regardless of the flag. `runAiAgentText` / `runAiAgentObject` throw `AgentPolicyError` with code `runtime_override_disabled`, and `POST /api/ai_assistant/ai/run-object` returns HTTP 400 with the same code — matching what the chat dispatcher already returns for provider/model overrides.
 
 Callers that send `callSettings` to such an agent must drop them, or the agent author must allow runtime overrides. The agent's own `modelSettings` still apply, an empty `callSettings` object is treated as absent, and agents without the flag (the default, permissive) are unaffected. No first-party agent sets the flag to `false`. No database migration or configuration change is required.
+
+## Scoped API organization authorization (#10338)
+
+After #10543 added the explicit organization grant check for authenticated
+callers, #10338 extends it to scoped payloads without an authenticated actor.
+Non-string organization values return 400. Sales document numbering verifies
+that the target belongs to the effective tenant and checks permissions in that
+organization before allocating a number. Customer record routes return a
+localized 404 for denied targets.
+
+**Clients and module authors.** Omit the organization override to use the current
+authorized organization, or supply an organization the caller can act in. Pass
+trusted request scope to custom scoped-payload handlers and check permissions in
+the actual target before reading or writing organization-owned data.
+
+**Operators.** Review organization grants and sales document-number permissions
+used by API integrations. Grant access to each intended target only when the
+integration needs it. No database migration or credential rotation is required.
+
+Keeping the previous authorization behavior as a compatibility bridge would
+retain the unauthorized operation. [@kmrosiek acknowledged the emergency
+exception](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). See the
+[specification](.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-hardening.md#migration--backward-compatibility).
 
 ## System dictionary preservation (#10341)
 
@@ -1150,6 +1263,22 @@ QA sign-off remains separate. See the
 `OM_PROCESS_CONTAINER_ROOT=on` enables generation-owned registration/bootstrap with isolated caller scopes. It defaults to off pending workload qualification. Existing `createRequestContainer()` calls retain separate EntityManagers and mutation boundaries. No schema migration is required.
 
 Custom module/app registrars continue through the legacy builder unless explicitly audited and marked with `defineProcessDiRegistrar`. Use `asScopedService` for factories that need the resolving caller; never capture a process root as the request container. Module DI overrides and custom event buses also select the legacy builder to preserve registration and subscriber ordering. See the request lifecycle documentation for setup hooks, counters and explicit event-context boundaries.
+
+## Customer interactions decryption helper (#6082)
+
+`applyDecryptedFields(item, decryptedRecord, encryptedFields)` remains available at
+`@open-mercato/core/modules/customers/api/interactions/decryptedFields`. The helper
+is deprecated and eligible for removal in 0.12.0 at the earliest.
+
+For a page whose items share a response shape and use the same field names as
+its decrypted records, import `createDecryptedFieldsOverlay` from the same path.
+Create it once with a map of organization IDs to encrypted field lists, then call
+the returned function with each item, its decrypted record, and its organization
+ID. If your item and record use different spellings for a field, align their
+keys before switching. The existing helper continues to resolve those spellings
+independently during the deprecation period.
+
+See the [interaction decryption spec](.ai/specs/2026-12-04-customers-interaction-decryption-overlay.md).
 
 ## Backend API documentation permission (#3810)
 
@@ -2372,6 +2501,12 @@ uses exact decimals. Public contracts keep their `number` fields (a float copy) 
 - The money migrations' `down()` narrows the columns back to their old precision: extra decimals are
   rounded away, and values beyond the old integer digits make the rollback fail with
   "numeric field overflow". Back up before rolling back.
+
+### Web-search credentials must be re-entered when URLs change (#9118)
+
+`PUT /api/agent_orchestrator/web-search/settings` now returns HTTP 400 when an adapter URL changes while any secret still contains the masked unchanged placeholder. This includes adding or removing an explicit URL, since omission can select a different built-in default. Clients must replace every masked secret with a fresh value or explicitly remove it before retargeting. Saves to unchanged destinations continue preserving hidden credentials.
+
+Operators should review previous web-search destination changes and rotate credentials that may have been sent to an untrusted host. Existing credentials and destinations are not rewritten or rotated automatically. Startup, environment variables, configuration structure and database schema are unchanged; saving a changed destination now requires explicit credentials. See the [migration record](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md#credential-retargeting-protection-9118). Deprecation Protocol steps 1–3 were [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661) under the Emergency Security Exception.
 
 ### Encryption maintenance safety confirmations (#6767)
 
@@ -4569,7 +4704,7 @@ part of the child's contract.
 
 Attachment factory resolution now supports `OM_ATTACHMENT_STORAGE_POLICY=strict` across web, worker, CLI and direct/late factory instances. The default `legacy` policy preserves local fallback. Before opting in, verify partitions select explicit drivers and register provider-owned synchronous validators with `registerStorageDriverValidator`; the S3 package registers its validator automatically when enabled. Strict invalid configuration produces redacted typed errors instead of selecting local storage. The `attachments` module's own routes map these errors to HTTP 503 and validate deletion before removing metadata; its quota recovery worker and CLI preserve typed failures. Missing requested partitions are rejected before substituting defaults.
 
-These caller-level guarantees do not yet cover warranty portal attachments, the documents attachment download route or enterprise `agent_orchestrator` attachment staging; [#7941](https://github.com/open-mercato/open-mercato/issues/7941) tracks them. Their factory resolutions still reject invalid configuration, but errors may be generic or swallowed. Warranty portal deletion currently removes metadata before resolving storage and can leave orphaned bytes on strict rejection. Audit these independent paths before enabling strict mode in deployments that use them; do not rely on HTTP 503 mapping or metadata preservation there yet.
+Follow-up [#7941](https://github.com/open-mercato/open-mercato/issues/7941) extends these guarantees to warranty portal downloads/deletion/replacement and document attachment reads. Warranty deletion validates before metadata removal, preserves shared stored objects and deletes final-reference bytes after commit; replacement validates the old attachment before uploading new bytes. Enterprise staging retains the typed rejection, run/rerun endpoints expose the localized redacted 503, and run/workflow failure records retain the stable code and reason. Audit independent callers beyond these documented paths before enabling strict mode. Legacy defaults and provider validation remain unchanged. Agent attachment staging now applies the existing owner policy using the run's authenticated subject; missing identity or a required owner-policy provider fails closed.
 
 No migration or data rewrite is required. Set the policy consistently in every process; rollback is returning to `legacy` and restarting. Supported explicit-local storage, ambient S3 credentials and existing endpoint allowances remain available. See [the attachment API policy guide](apps/docs/docs/api/attachments.mdx#storage-configuration-policy) and [design PR #6819](https://github.com/open-mercato/open-mercato/pull/6819).
 
@@ -7064,6 +7199,16 @@ The new `documents` module ships an optional realtime-collaboration sidecar: the
 
 *Action for downstream:* none for existing deployments — with no documents env vars set, images build and `docker compose config/ps/up` run exactly as before (the compose files use `:-` defaults, never `:?` required interpolation, and `APP_URL` keeps its `http://localhost:3000` default). The sidecar is behind the `documents-collab` Compose profile and no longer starts or binds port 4101 during a normal `up`. In the monorepo Compose files it reuses the exact image built by the `app` service rather than rebuilding the same tag with a different build-argument set; standalone templates retain Compose's project-scoped service images. To enable collaboration, set the collaboration URL and v2 secret, rebuild the app image, and start with `docker compose --profile documents-collab up`. Set `INSTALL_CHROMIUM=1` only when the deployment needs PDF export.
 
+### New `theme.css` brand-override convention (additive, opt-in)
+
+Freshly scaffolded standalone apps now include a user-owned `src/app/theme.css` (imported in `layout.tsx` directly after `globals.css`) as the supported place for brand token overrides, plus a new `mercato theme init` CLI command that generates a WCAG-validated theme from a brand primary. Nothing breaks without it: apps scaffolded before this release simply do not have the file.
+
+Contributor action (optional, only if you want the convention in a pre-existing standalone app):
+
+- Run `yarn mercato theme init --primary "#your-brand-hex"` — it writes `src/app/theme.css` and inserts the `import './theme.css'` line after the `import './globals.css'` anchor in `src/app/layout.tsx` (or prints the exact line to add when your layout is customized).
+- Or add the two lines by hand: create an empty `src/app/theme.css` and import it in `layout.tsx` after `globals.css`.
+- `theme.css` is yours: framework upgrades and `om-auto-upgrade-*` migrations never rewrite it. See the "Brand your app" docs page for the safe-token contract.
+
 ### Shared `om-*` pipeline skills now come from open-mercato/skills
 
 The generalized agent-pipeline skills (`om-code-review`, `om-auto-create-pr`, `om-auto-review-pr`, `om-merge-buddy`, `om-spec-writing`, the `-loop` variants, `om-prepare-issue`, and 15 more — see the `external` block in [`.ai/skills/tiers.json`](.ai/skills/tiers.json)) were removed from `.ai/skills/` and are now installed from the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection. `yarn install-skills` runs `npx -y skills add open-mercato/skills --skill '*'` after the local tier symlinks, placing the skills under `.agents/skills/` (gitignored), then `npx -y skills update --project` so re-running the installer refreshes the external skills to their latest published versions (the lockfile is gitignored, so `add` seeds and `update` keeps them current).
@@ -8555,3 +8700,17 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+
+### PostgreSQL Search-Token Provider (2026-12-09)
+
+Spec: `.ai/specs/2026-12-07-search-token-providers.md` (PR `#11895`, implemented in PR `#12074`). No database migration.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Package & exports (§4)|New MIT workspace package `@open-mercato/search-token-provider-postgres` exporting `searchTokenProvider` (`open-mercato/postgres`), `createPostgresSearchTokenProvider`, `SearchTokenDictionaryOverflowError`, and `POSTGRES_SEARCH_TOKEN_PROVIDER_ID`; new `@open-mercato/shared/lib/search/tokenProvider` export subpath|✓ ADDITIVE (STABLE)|
+|Type interfaces (§2)|New `SearchTokenProvider` (contract version `1`), `SearchTokenPostgresSupport`, `SearchTokenHostCallbacks`, `SearchTokenLogicalProjection`, `SearchTokenReadContext`, `SearchTokenProviderDefinition`, `SearchTokenProviderRegistration`, `SearchTokenProviderManifest`, and `SearchTokenProviderError` (`SearchTokenProviderErrorCode` is additive-only)|✓ ADDITIVE (STABLE)|
+|App provider registration & generated manifest (§14)|New optional app registration file `src/providers/search-token.ts` exporting `searchTokenProviders`; CLI generator emits `.mercato/generated/search-token-providers.generated.ts` exporting `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>`|✓ ADDITIVE (STABLE)|
+|Existing `shared` search facades (§3, §4)|`packages/shared/src/lib/search/{tokenLookup,availability,dictionary,storageMode}` remain thin host facades preserving all existing exports, `<DB = SearchTokenDictionaryDatabase>` generics, `isSearchFilterOp`/`hasSearchFilter`, and `SearchTokenDictionaryOverflowError` identity; `lib/search/config.ts` stays browser-safe and `shared/src/index.ts` stays empty|✓ Preserved|
+|Database schema, CLI commands, events, DI keys, API routes, ACL features|No change; `#11831` Emergency Security Exception and `@deprecated earliest-removal=0.13.0` bridges remain in effect|✓ n/a|
+
+**Migration**: none required for existing apps; standalone apps opting into explicit app registration add `src/providers/search-token.ts`, wire `setSearchTokenProviderManifestLoader` in `src/bootstrap-common.ts`, and run `yarn generate`.
