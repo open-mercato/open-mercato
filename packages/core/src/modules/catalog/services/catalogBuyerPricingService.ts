@@ -1,5 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import {
+  compareDecimals,
   decimalToNumber,
   decimalToString,
   decimalsEqual,
@@ -139,6 +140,7 @@ function createFallbackTaxRateLoader(
 }
 
 type ResolvedSides = {
+  invalidTaxRate: boolean
   net: number | null
   gross: number | null
   netExact: string | null
@@ -146,8 +148,14 @@ type ResolvedSides = {
   taxRatePercent: number | null
 }
 
-function toSides(netExact: string | null, grossExact: string | null, taxRatePercent: number | null): ResolvedSides {
+function toSides(
+  netExact: string | null,
+  grossExact: string | null,
+  taxRatePercent: number | null,
+  invalidTaxRate = false,
+): ResolvedSides {
   return {
+    invalidTaxRate,
     net: netExact === null ? null : decimalToNumber(netExact),
     gross: grossExact === null ? null : decimalToNumber(grossExact),
     netExact,
@@ -164,12 +172,14 @@ async function resolveBothSides(
   const net0 = parseExactAmount(source.net)
   const gross0 = parseExactAmount(source.gross)
   const rowRate = parseExactAmount(source.rowTaxRate)
+  if (rowRate !== null && compareDecimals(rowRate, 0) < 0) return toSides(null, null, null, true)
   const rowRatePercent = rowRate === null ? null : decimalToNumber(rowRate)
   if (net0 !== null && gross0 !== null) return toSides(net0, gross0, rowRatePercent)
   if (net0 === null && gross0 === null) return toSides(null, null, rowRatePercent)
   const fallback = rowRate === null ? await fallbackRate() : null
   const rate = rowRate ?? (fallback === null ? null : parseExactAmount(fallback))
   if (rate === null) return toSides(net0, gross0, null)
+  if (compareDecimals(rate, 0) < 0) return toSides(null, null, null, true)
   const ratePercent = decimalToNumber(rate)
   if (net0 !== null) {
     return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
@@ -212,6 +222,7 @@ async function buildLineTiers(
     const row = rows[index]
     if (!row) continue
     const sides = await resolveBothSides(rowAmountSource(row), fallbackRate, decimalPlaces)
+    if (sides.invalidTaxRate) return []
     if (sides.netExact === null && sides.grossExact === null) continue
     const previous = collapsed[collapsed.length - 1]
     if (
@@ -270,10 +281,11 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
       context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
     )
     const selected = await this.pricingService.resolvePrice(rows, context)
-    const priceIsPromotional = isPromotionPriceKind(selected)
     const sides = selected
       ? await resolveBothSides(rowAmountSource(selected), fallbackRate, decimalPlaces)
       : toSides(null, null, null)
+    const priceRow = sides.invalidTaxRate ? null : selected
+    const priceIsPromotional = isPromotionPriceKind(priceRow)
 
     const quantities = collectTierQuantities(rows)
     const tierRows = await this.pricingService.resolvePriceMany(
@@ -283,7 +295,7 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     const { currentTier, nextTier } = selectCurrentAndNextTier(tiers, context.quantity)
 
     return {
-      priceRow: selected,
+      priceRow,
       amountNet: sides.net,
       amountGross: sides.gross,
       amountNetExact: sides.netExact,

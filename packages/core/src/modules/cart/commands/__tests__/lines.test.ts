@@ -11,6 +11,8 @@ jest.mock('../../events', () => ({
 import { MikroORM, Reference } from '@mikro-orm/postgresql'
 import * as catalogEntities from '@open-mercato/core/modules/catalog/data/entities'
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
+import { DefaultCatalogBuyerPricingService } from '@open-mercato/core/modules/catalog/services/catalogBuyerPricingService'
+import { DefaultCatalogPricingService } from '@open-mercato/core/modules/catalog/services/catalogPricingService'
 import { Cart, CartLine } from '../../data/entities'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
 
@@ -351,6 +353,34 @@ describe('cart.lines.add', () => {
     await handler.execute({ ...input, quantity: '999999999999.9999' }, makeCtx({ em: makeEm() }))
     await expect(handler.execute({ ...input, quantity: '0.0001' }, makeCtx({ em: makeEm() })))
       .resolves.toMatchObject({ status: 'merged', line: { quantity: '999999999999.9999' }, warnings: ['quantity_capped'] })
+  })
+
+  it.each([
+    { taxRate: '-100', unitPriceNet: '10', unitPriceGross: null },
+    { taxRate: '-100', unitPriceNet: null, unitPriceGross: '12' },
+    { taxRate: '-150', unitPriceNet: '10', unitPriceGross: null },
+    { taxRate: '-150', unitPriceNet: null, unitPriceGross: '12' },
+  ])('rejects a negative-tax catalog price without writing a line: %j', async (price) => {
+    seededPriceRows = [{
+      ...seededPriceRows[0],
+      ...price,
+      currencyCode: 'USD',
+      kind: 'regular',
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+    }]
+    const handler = getHandler<CartLinesAddInput, CartLinesAddOutcome>('cart.lines.add')
+    const em = makeEm()
+    const catalogBuyerPricingService = new DefaultCatalogBuyerPricingService(new DefaultCatalogPricingService(null))
+
+    const result = await handler.execute(
+      { tenantId: TENANT_ID, organizationId: ORG_ID, cartId: CART_ID, productId: 'product-1', quantity: 1, addedByActorType: 'rep' },
+      makeCtx({ em, catalogBuyerPricingService }),
+    )
+
+    expect(result).toEqual({ status: 'rejected', reason: 'product_not_priceable' })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(seededCartLines).toHaveLength(0)
   })
 
   it('creates a new line with a correct price snapshot', async () => {
