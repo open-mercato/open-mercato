@@ -67,7 +67,8 @@ export async function enforcePublicEndpointRateLimit(
   const clientKey = getClientIp(req, limiter.trustProxyDepth) ?? RATE_LIMIT_FALLBACK_KEY
   const key = keyDiscriminator ? `${keyDiscriminator}:${clientKey}` : clientKey
 
-  return checkRateLimit(limiter, config, key, RATE_LIMIT_ERROR_FALLBACK, {
+  const effectiveConfig = limiter.sharedEnabled ? { ...config, requireShared: true } : config
+  return checkRateLimit(limiter, effectiveConfig, key, RATE_LIMIT_ERROR_FALLBACK, {
     failClosed: true,
     unavailableMessage: RATE_LIMIT_UNAVAILABLE_FALLBACK,
   })
