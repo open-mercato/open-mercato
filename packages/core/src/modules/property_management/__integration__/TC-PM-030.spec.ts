@@ -34,7 +34,7 @@ test.describe('TC-PM-030: floor plan status — leases', () => {
     let managers: ManagerFixture | null = null
     let setup: LeaseSetup | null = null
     try {
-      managers = await createManagers(request, adminToken, stamp, 2)
+      managers = await createManagers(request, adminToken, stamp, 2, ['customers.companies.view'])
       const [assigned, outsider] = managers.users
       setup = await createLeaseSetup(request, adminToken, stamp, { units: 3, managerUserIds: [assigned.id] })
       const current = await readSettings(request, adminToken)

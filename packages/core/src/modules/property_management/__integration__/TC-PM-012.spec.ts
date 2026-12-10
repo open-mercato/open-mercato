@@ -81,7 +81,7 @@ test.describe('TC-PM-012: settings', () => {
       await setUserAclVisibility(request, adminToken, {
         userId,
         organizations: [orgBId],
-        features: ['property_management.view', 'property_management.manage', 'property_management.leases.manage'],
+        features: ['property_management.view', 'property_management.manage', 'property_management.buildings.manage_all', 'property_management.leases.manage'],
       })
       const orgBToken = await getAuthToken(request, email, password)
       expect(getTokenScope(orgBToken).organizationId).toBe(orgBId)

@@ -113,12 +113,17 @@ async function purgeScope(
   )
   const indexedIds = [...buildingIds, ...floorIds, ...spaceIds, ...areaIds, ...unitIds, ...closureIds, ...bookingIds, ...leaseIds]
   await purgeRecordTrail(client, scope, { leaseIds, bookingIds }, indexedIds)
-  for (const table of ['entity_indexes', 'search_tokens']) {
-    await client.query(
-      `delete from ${table} where organization_id = $1 and entity_type like 'property_management:%' and entity_id = any($2::text[])`,
-      [org, indexedIds],
-    )
-  }
+  await client.query(
+    `delete from entity_indexes where organization_id = $1 and entity_type like 'property_management:%' and entity_id = any($2::text[])`,
+    [org, indexedIds],
+  )
+  await client.query(
+    `delete from search_tokens st
+       using search_token_entity_types et
+      where st.entity_type = et.id and et.name like 'property_management:%'
+        and st.organization_id = $1 and st.entity_id = any($2::uuid[])`,
+    [org, indexedIds],
+  )
 }
 
 function presentIds(values: ReadonlyArray<string | null | undefined>): string[] {
