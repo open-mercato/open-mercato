@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { z } from 'zod'
 import type { EngineContext, RestoreTarget } from './types'
+import type { Manifest } from './schemas'
 import { readBackup, verifiedChunk, verifyBackup, verifyBackupChunks, type VerifyBackupOptions } from './verify'
 import { privateDirectory, atomicStream, readBoundedFile } from './artifacts'
 import { bytes } from './streams'
@@ -12,6 +13,7 @@ import { BackupError, checkAbort, shellQuote } from './errors'
 
 export type RecoveryEvidence = {
   keyRecovery?: { status: 'passed' | 'not-tested'; testedCanaries?: number }
+  kmsCustody?: { status: 'passed' | 'failed' | 'not-applicable'; verifiedScopes?: number; verifiedEnvelopes?: number }
   checks?: { type: string; status: 'passed'; entityKey?: string }[]
 }
 export type RestoreBackupOptions = VerifyBackupOptions & EngineContext & {
@@ -24,8 +26,9 @@ export type RestoreBackupOptions = VerifyBackupOptions & EngineContext & {
   maxStagingBytes?: number
   reportPath?: string
   resumeCommand?: (runId: string) => string
-  afterDataVerified?: (target: RestoreTarget) => Promise<void | RecoveryEvidence>
+  afterDataVerified?: (target: RestoreTarget, context: AfterDataVerifiedContext) => Promise<void | RecoveryEvidence>
 }
+export type AfterDataVerifiedContext = { manifest: Manifest }
 export type RestoreResult = {
   backupId: string; restoreRunId: string; reportPath: string; status: 'completed'
   quarantined: true; promotionReady: false; encryption?: 'age-v1' | 'none'
@@ -42,6 +45,12 @@ async function restoreBackupInternal(options: RestoreBackupOptions): Promise<Res
   const loaded=options.resume||options.verifyMode==='streaming'?await readBackup(options):await verifyBackup(options)
   phase('artifact-verification')
   const {manifest,index}=loaded
+  if (manifest.kmsCustody && !options.target.verifyKmsCustody) throw new BackupError('BACKUP_KMS_CUSTODY_FAILED', 6)
+  const verifyCustody = async () => {
+    const custody = await options.target.verifyKmsCustody?.(manifest.kmsCustody)
+    if (manifest.kmsCustody && custody?.status !== 'passed') throw new BackupError('BACKUP_KMS_CUSTODY_FAILED', 6)
+    return custody
+  }
   const targetIdentity=await options.target.identity()
   if(samePhysicalDatabase(targetIdentity,index.identity))throw new BackupError('BACKUP_SOURCE_TARGET_COLLISION',3)
   if(targetIdentity.serverMajor!==index.identity.serverMajor||targetIdentity.encoding!==index.identity.encoding||targetIdentity.collation!==index.identity.collation)throw new BackupError('BACKUP_TARGET_INCOMPATIBLE',3)
@@ -59,6 +68,7 @@ async function restoreBackupInternal(options: RestoreBackupOptions): Promise<Res
     const receiptSchema=z.object({schemaVersion:z.literal(1),backupId:z.string(),restoreRunId:z.string(),reportPath:z.string(),status:z.literal('completed'),quarantined:z.literal(true),trustedManifestSha256:z.string(),targetIdentityDigest:z.string(),completedAt:z.string()}).passthrough()
     const receipt=receiptSchema.parse(JSON.parse((await readBoundedFile(reportPath,64*1024*1024)).toString()))
     if(receipt.backupId!==manifest.backupId||receipt.restoreRunId!==runId||receipt.trustedManifestSha256!==options.trustedManifestSha256||receipt.targetIdentityDigest!==targetIdentityDigest||receipt.reportPath!==reportPath)throw new BackupError('BACKUP_RECEIPT_BINDING_MISMATCH',3)
+    await verifyCustody()
     if(!await options.target.completeFromReport({...run,reportPath,targetIdentityDigest}))throw new BackupError('BACKUP_RECEIPT_INCOMPLETE',3)
     return result
   }
@@ -125,11 +135,13 @@ async function restoreBackupInternal(options: RestoreBackupOptions): Promise<Res
     }
     phase('post-data')
     await options.target.foreignKeys(index.foreignKeys);phase('foreign-key-validation')
-    const evidence=await options.afterDataVerified?.(options.target);phase('recovery-checks')
+    const evidence = await options.afterDataVerified?.(options.target, { manifest })
+    const kmsCustody = await verifyCustody() ?? evidence?.kmsCustody
+    phase('recovery-checks')
     await options.target.analyze?.();phase('analyze')
     const state=await options.target.reportState?.()
     const entities=index.entities.map((entity)=>({entityKey:entity.key,expectedRows:String(totals.get(entity.key)?.rows??0n),loadedRows:String(progress.get(entity.key)?.rows??0n),rowsLoadedThisAttempt:String(progress.get(entity.key)?.newRows??0n),resumedChunks:progress.get(entity.key)?.resumedChunks??0,plainBytes:String(progress.get(entity.key)?.bytes??0n)}))
-    const report={schemaVersion:1,...result,trustedManifestSha256:options.trustedManifestSha256,targetIdentityDigest,consistency:manifest.consistency,startedAt:state?.startedAt??attemptStartedAt,attemptStartedAt,completedAt:new Date().toISOString(),resumeCount:state?.resumeCount??(options.resume?null:0),resumeTimestamps:state?.resumeTimestamps??[],entities,phaseDurationsMs,phaseDurationsScope:'current-attempt',foreignKeys:{status:'passed',checked:index.foreignKeys.length,results:index.foreignKeys.map((key,position)=>({constraintKey:`f${position+1}`,entityKey:index.entities.find((entity)=>entity.schema===key.schema&&entity.table===key.table)?.key,status:'passed'}))},keyRecovery:evidence?.keyRecovery??{status:'not-tested'},checks:evidence?.checks??[],externalAssets:{status:'not-tested'},migrationFingerprint:index.migrationFingerprint}
+    const report={schemaVersion:1,...result,trustedManifestSha256:options.trustedManifestSha256,targetIdentityDigest,consistency:manifest.consistency,startedAt:state?.startedAt??attemptStartedAt,attemptStartedAt,completedAt:new Date().toISOString(),resumeCount:state?.resumeCount??(options.resume?null:0),resumeTimestamps:state?.resumeTimestamps??[],entities,phaseDurationsMs,phaseDurationsScope:'current-attempt',foreignKeys:{status:'passed',checked:index.foreignKeys.length,results:index.foreignKeys.map((key,position)=>({constraintKey:`f${position+1}`,entityKey:index.entities.find((entity)=>entity.schema===key.schema&&entity.table===key.table)?.key,status:'passed'}))},keyRecovery:evidence?.keyRecovery??{status:'not-tested'},checks:evidence?.checks??[],...(kmsCustody?{kmsCustody}:{}),externalAssets:{status:'not-tested'},migrationFingerprint:index.migrationFingerprint}
     await atomicStream(reportPath,bytes(Buffer.from(JSON.stringify(report))))
     await options.target.finish(reportPath)
     const rows=String([...totals.values()].reduce((sum,total)=>sum+total.rows,0n))
@@ -142,7 +154,7 @@ async function restoreBackupInternal(options: RestoreBackupOptions): Promise<Res
       const failedEntityKeys=[...new Set((failure.details.foreignKeyFailures??[]).map((failed)=>index.entities.find((entity)=>entity.schema===failed.schema&&entity.table===failed.table)?.key).filter((key):key is string=>Boolean(key)))]
       const validationFailures=(failure.details.foreignKeyFailures??[]).map((failed)=>({constraintKey:`f${index.foreignKeys.findIndex((key)=>key.schema===failed.schema&&key.table===failed.table&&key.name===failed.name)+1}`,code:failure.code}))
       const failureReportPath=join(options.workspace,`${runId}.failed.${randomUUID()}.report.json`)
-      try{await atomicStream(failureReportPath,bytes(Buffer.from(JSON.stringify({schemaVersion:1,backupId:manifest.backupId,restoreRunId:runId,status:'failed',quarantined:true,promotionReady:false,targetIdentityDigest,errorCode:failure.code,failedEntityKeys,validationFailures,consistency:manifest.consistency,attemptStartedAt,completedAt:new Date().toISOString(),phaseDurationsMs,keyRecovery:{status:failure.code==='BACKUP_CANARY_FAILED'?'failed':'not-tested'},externalAssets:{status:'not-tested'}}))))}
+      try{await atomicStream(failureReportPath,bytes(Buffer.from(JSON.stringify({schemaVersion:1,backupId:manifest.backupId,restoreRunId:runId,status:'failed',quarantined:true,promotionReady:false,targetIdentityDigest,errorCode:failure.code,failedEntityKeys,validationFailures,consistency:manifest.consistency,attemptStartedAt,completedAt:new Date().toISOString(),phaseDurationsMs,keyRecovery:{status:failure.code==='BACKUP_CANARY_FAILED'?'failed':'not-tested'},...(failure.code==='BACKUP_KMS_CUSTODY_FAILED'?{kmsCustody:{status:'failed'}}:{}),externalAssets:{status:'not-tested'}}))))}
       catch(reportError){const failed=reportError instanceof BackupError?reportError:new BackupError('BACKUP_REPORT_WRITE_FAILED',5,true);failed.context={restoreRunId:runId,reportPath,resumeCommand:options.resumeCommand?.(runId)};throw failed}
       failure.context={restoreRunId:runId,reportPath:failureReportPath,validationFailureCount:validationFailures.length,failedEntityKeys}
     }

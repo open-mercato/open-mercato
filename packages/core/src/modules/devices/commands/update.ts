@@ -11,6 +11,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { UserDevice } from '../data/entities'
 import { updateDeviceCommandSchema, type UpdateDeviceCommandInput } from '../data/validators'
 import {
+  authorizeDeviceReplay,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -21,6 +22,7 @@ import {
 
 const updateDeviceCommand: CommandHandler<UpdateDeviceCommandInput, { id: string }> = {
   id: 'devices.user_devices.update',
+  authorizeReplay: (params) => authorizeDeviceReplay('update', params),
   async prepare(rawInput, ctx) {
     const parsed = updateDeviceCommandSchema.parse(rawInput)
     // Enforce tenant scope and constrain the snapshot lookup to the caller's tenant.

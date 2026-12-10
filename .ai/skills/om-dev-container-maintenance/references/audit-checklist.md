@@ -91,8 +91,8 @@ Compare the bootstrap chain:
 
 1. Read `.devcontainer/scripts/post-create.sh` — list all steps in order
 2. Read `docker/scripts/dev-entrypoint.sh` — list its startup steps
-3. Read root `package.json` scripts: `initialize`, `dev:greenfield`, `build`, `build:packages`, `generate`
-4. Verify `post-create.sh` covers the same steps as `yarn dev:greenfield` or `yarn initialize`
+3. Read the root `setup` script in `package.json` and the workspace and database steps in `packages/starter/src/steps.mjs`
+4. Verify `post-create.sh` mirrors the starter's install, build, generation, and database bootstrap steps using the devcontainer's existing services
 
 Expected sequence in `post-create.sh`:
 ```

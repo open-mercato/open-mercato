@@ -626,6 +626,136 @@ describe('CRUD Factory', () => {
     expect(loadIndexMock).toHaveBeenCalledTimes(1)
   })
 
+  it('decorates org-scoped custom fields when list.fields omits organization_id and strips scope-only columns from response', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const orgScopedIndex = new Map([
+      ['style_code', [{
+        key: 'style_code',
+        label: 'Style Code',
+        kind: 'text',
+        multi: false,
+        dictionaryId: null,
+        organizationId: defaultOrganizationId,
+        tenantId: defaultTenantId,
+        priority: 0,
+        updatedAt: 0,
+      }]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [{
+        id: 'id-1',
+        title: 'A',
+        cf_style_code: 'STYLE-1',
+        organization_id: defaultOrganizationId,
+        tenant_id: defaultTenantId,
+      }],
+      total: 1,
+      customFieldDefinitions: {
+        index: orgScopedIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const queryArgs = queryEngine.query.mock.calls.at(-1)?.[1]
+    expect(queryArgs?.fields).toEqual(expect.arrayContaining(['id', 'title', 'organization_id', 'tenant_id']))
+    const body = await res.json()
+    expect(body.items[0].customValues).toEqual({ style_code: 'STYLE-1' })
+    expect(body.items[0].customFields).toEqual([
+      expect.objectContaining({ key: 'style_code', value: 'STYLE-1', label: 'Style Code' }),
+    ])
+    expect('organization_id' in body.items[0]).toBe(false)
+    expect('tenant_id' in body.items[0]).toBe(false)
+  })
+
+  it('uses each record organization_id for org-scoped custom field decoration across multi-org rows', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const otherOrgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const multiOrgIndex = new Map([
+      ['style_code', [
+        {
+          key: 'style_code',
+          label: 'Org A Style',
+          kind: 'text',
+          multi: false,
+          dictionaryId: null,
+          organizationId: defaultOrganizationId,
+          tenantId: defaultTenantId,
+          priority: 0,
+          updatedAt: 0,
+        },
+        {
+          key: 'style_code',
+          label: 'Org B Style',
+          kind: 'text',
+          multi: false,
+          dictionaryId: null,
+          organizationId: otherOrgId,
+          tenantId: defaultTenantId,
+          priority: 0,
+          updatedAt: 0,
+        },
+      ]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [
+        { id: 'id-1', title: 'A', cf_style_code: 'S1', organization_id: defaultOrganizationId, tenant_id: defaultTenantId },
+        { id: 'id-2', title: 'B', cf_style_code: 'S2', organization_id: otherOrgId, tenant_id: defaultTenantId },
+      ],
+      total: 2,
+      customFieldDefinitions: {
+        index: multiOrgIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].customFields).toEqual([expect.objectContaining({ key: 'style_code', label: 'Org A Style', value: 'S1' })])
+    expect(body.items[1].customFields).toEqual([expect.objectContaining({ key: 'style_code', label: 'Org B Style', value: 'S2' })])
+  })
+
+  it('does not apply an org-scoped custom field definition to a record with explicit organization_id: null', async () => {
+    const cfRoute = makeDecoratedRoute()
+    const orgScopedIndex = new Map([
+      ['style_code', [{
+        key: 'style_code',
+        label: 'Org Style',
+        kind: 'text',
+        multi: false,
+        dictionaryId: null,
+        organizationId: defaultOrganizationId,
+        tenantId: defaultTenantId,
+        priority: 0,
+        updatedAt: 0,
+      }]],
+    ])
+    queryEngine.query.mockResolvedValueOnce({
+      items: [
+        { id: 'id-1', title: 'Tenant-wide', cf_style_code: 'S1', organization_id: null, tenant_id: defaultTenantId },
+      ],
+      total: 1,
+      customFieldDefinitions: {
+        index: orgScopedIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const res = await cfRoute.GET(new Request('http://x/api/example/todos?page=1&pageSize=10&sortField=id&sortDir=asc'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.items[0].customValues).toBeNull()
+    expect(body.items[0].customFields).toEqual([])
+  })
+
   it('GET applies ids query filter in query engine path', async () => {
     const idA = '550e8400-e29b-41d4-a716-446655440001'
     const idB = '550e8400-e29b-41d4-a716-446655440002'
@@ -1505,6 +1635,32 @@ describe('CRUD Factory', () => {
     const lines = text.split('\n')
     expect(lines[0]).toBe('| id | title | is_done |')
     expect(lines[2]).toContain('id-1')
+  })
+
+  it.each([
+    ['customers:customer_address', false],
+    ['sales:sales_document_address', false],
+    ['sales:sales_order', true],
+    ['sales:sales_quote', true],
+  ] as const)('uses the owning custom-field storage for %s in full exports', async (entityId, includeCustomFields) => {
+    const exportRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo },
+      list: { schema: querySchema, entityId, fields: ['id', 'title'] },
+    })
+    queryEngine.query.mockImplementationOnce(async (_entityId: string, options: { includeCustomFields: boolean }) => ({
+      items: [{
+        id: 'id-1', title: 'Address', is_done: false, organization_id: defaultOrganizationId, tenant_id: defaultTenantId,
+        ...(options.includeCustomFields ? { 'cf:instructions': 'ordinary custom field' } : {}),
+      }],
+      total: 1,
+    }))
+    const res = await exportRoute.GET(new Request('http://x/api/example/records?format=json&exportScope=full'))
+    expect(res.status).toBe(200)
+    expect(queryEngine.query).toHaveBeenLastCalledWith(entityId, expect.objectContaining({ includeCustomFields }))
+    const body = await res.text()
+    expect(body).toContain('Address')
+    expect(body.includes('ordinary custom field')).toBe(includeCustomFields)
   })
 
   it('GET returns full export when exportScope=full', async () => {

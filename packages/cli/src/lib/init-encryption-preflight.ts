@@ -46,9 +46,25 @@ function isEncryptionEnabled(env: EnvRecord): boolean {
   return parseBoolean(raw) ?? true
 }
 
+function isSearchEnabled(env: EnvRecord): boolean {
+  const raw = normalizeValue(env.OM_SEARCH_ENABLED)
+  if (!raw) return true
+  return parseBoolean(raw) ?? true
+}
+
 function hasEnvKeySource(env: EnvRecord): boolean {
   if (normalizeValue(env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY) || normalizeValue(env.TENANT_DATA_ENCRYPTION_KEY)) return true
   return env.NODE_ENV !== 'production' && parseBoolean(env.ALLOW_DERIVED_KMS_FALLBACK) === true
+}
+
+function hasSearchTokenKeySource(env: EnvRecord): boolean {
+  if (
+    normalizeValue(env.OM_SEARCH_TOKEN_INSTANCE_KEY)
+    || normalizeValue(env.LOOKUP_HASH_PEPPER)
+  ) {
+    return true
+  }
+  return hasEnvKeySource(env)
 }
 
 function describeVaultFailure(result: Exclude<InitVaultPreflightResult, { ok: true }>, env: EnvRecord): { problem: string; remedy: string } {
@@ -108,8 +124,9 @@ function decide(
   policy: InitEncryptionPolicy,
   problem: string,
   remedy: string[],
+  env: EnvRecord,
 ): InitEncryptionPreflightResult {
-  if (policy === 'plaintext') {
+  if (policy === 'plaintext' && !isSearchEnabled(env)) {
     return {
       status: 'warn',
       lines: [
@@ -119,13 +136,16 @@ function decide(
       ],
     }
   }
+  const policyNote = policy === 'plaintext'
+    ? '   Nothing was changed. Keyed search token hashing cannot fall back to plaintext (configure a key source or set OM_SEARCH_ENABLED=false).'
+    : '   Nothing was changed. (OM_ENCRYPTION_UNAVAILABLE_POLICY=reject)'
   return {
     status: 'abort',
     exitCode: INIT_ENCRYPTION_EXIT_CODE,
     lines: [
       `❌ Initialization aborted: ${problem}`,
       ...remedy.map((line) => `   ${line}`),
-      '   Nothing was changed. (OM_ENCRYPTION_UNAVAILABLE_POLICY=reject)',
+      policyNote,
     ],
   }
 }
@@ -156,17 +176,30 @@ export async function runInitEncryptionPreflight(options: {
       }
     }
   }
-  if (!isEncryptionEnabled(env)) return { status: 'ok', lines: [] }
+  if (!isEncryptionEnabled(env)) {
+    if (isSearchEnabled(env) && !hasSearchTokenKeySource(env)) {
+      return {
+        status: 'abort',
+        exitCode: INIT_ENCRYPTION_EXIT_CODE,
+        lines: [
+          '❌ Initialization aborted: OM_SEARCH_ENABLED is enabled but no search-token key source is configured.',
+          '   Set OM_SEARCH_TOKEN_INSTANCE_KEY or LOOKUP_HASH_PEPPER (or disable search with OM_SEARCH_ENABLED=false), then run init again.',
+          '   Nothing was changed.',
+        ],
+      }
+    }
+    return { status: 'ok', lines: [] }
+  }
   if (normalizeValue(env.VAULT_ADDR)) {
     const client = options.createVaultClient()
     if (!client.isConfigured()) {
-      return decide(options.policy, 'VAULT_ADDR is set but VAULT_TOKEN is missing.', ['Set VAULT_TOKEN, then run init again.'])
+      return decide(options.policy, 'VAULT_ADDR is set but VAULT_TOKEN is missing.', ['Set VAULT_TOKEN, then run init again.'], env)
     }
     const result = await client.preflight()
     if (result.ok) return { status: 'ok', lines: ['🔐 Vault preflight passed (health, token, tenant-key capabilities).'] }
     const { problem, remedy } = describeVaultFailure(result, env)
-    return decide(options.policy, problem, [remedy])
+    return decide(options.policy, problem, [remedy], env)
   }
   if (hasEnvKeySource(env)) return { status: 'ok', lines: [] }
-  return decide(options.policy, 'no tenant encryption key is configured.', describeMissingKeyRemedy(options.fill, options.envPath ?? null))
+  return decide(options.policy, 'no tenant encryption key is configured.', describeMissingKeyRemedy(options.fill, options.envPath ?? null), env)
 }

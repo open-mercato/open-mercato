@@ -271,6 +271,14 @@ test('unknown versions, malformed ciphertext, unknown scope, incomplete scans an
   ]) await assert.rejects(inspectEncryptionCompatibility(input))
 })
 
+test('allows opaque KMS wrapped DEK binary column on enterprise_kms_dek_envelopes', async () => {
+  const input = fixture([{ wrapped_dek_blob: '\\x010203' }], {
+    table: 'enterprise_kms_dek_envelopes',
+    metadata: { column: 'wrapped_dek_blob', type: 'bytea' },
+  })
+  assert.equal(await inspectEncryptionCompatibility(input), 'plaintext-only')
+})
+
 test('wrapper redacts all provider errors and preserves environment bytes on rejection', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-encryption-redaction-'))
   try {
@@ -467,4 +475,59 @@ test('unrepresentable supplied encryption configuration fails before environment
     assert.equal(fs.existsSync(path.join(dir, '.env')), false)
     assert.equal(fs.existsSync(path.join(app, '.env')), false)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('freshly migrated empty database with search_token_backfill_state __migration__ sentinel returns empty without requiring a search key', async () => {
+  const makeClient = (backfillHasNonSentinelRow) => ({
+    async query(sql) {
+      if (sql.includes('FROM pg_class')) {
+        return {
+          rows: [
+            { schema: 'public', name: 'mikro_orm_migrations_query_index', kind: 'r', rls: false, column: 'name', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'scope_key', type: 'text', builtin_type: true },
+            { schema: 'public', name: 'search_token_backfill_state', kind: 'r', rls: false, column: 'phase', type: 'text', builtin_type: true },
+          ],
+        }
+      }
+      if (sql.includes('mikro_orm_migrations_query_index')) {
+        return { rows: [{ populated: true }] }
+      }
+      if (sql.startsWith('SELECT EXISTS') && sql.includes('"search_token_backfill_state"')) {
+        assert.match(sql, /"scope_key" <> '__migration__'/)
+        return { rows: [{ populated: backfillHasNonSentinelRow }] }
+      }
+      if (sql.startsWith('FETCH FORWARD')) {
+        return { rows: [] }
+      }
+      return { rows: [] }
+    },
+  })
+
+  let keyCheckCalls = 0
+  const emptyResult = await inspectEncryptionCompatibility({
+    client: makeClient(false),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+      throw new Error('search key missing')
+    },
+  })
+  assert.equal(emptyResult, 'empty')
+  assert.equal(keyCheckCalls, 0)
+
+  const populatedResult = await inspectEncryptionCompatibility({
+    client: makeClient(true),
+    kms: { getTenantDek: async () => null },
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: () => 'unused',
+    loadForms: async () => ({ unwrap: async () => {}, decrypt: async () => {} }),
+    assertSearchTokenKeyConfigured: () => {
+      keyCheckCalls += 1
+    },
+  })
+  assert.equal(populatedResult, 'plaintext-only')
+  assert.equal(keyCheckCalls, 1)
 })

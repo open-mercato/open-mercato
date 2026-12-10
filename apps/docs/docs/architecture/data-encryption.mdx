@@ -51,7 +51,7 @@ Apps register KMS driver packages in `src/providers/kms.ts` (`kmsDrivers`), alon
 - **Unavailable policy** – `OM_ENCRYPTION_UNAVAILABLE_POLICY` does not apply to a selected driver: a driver outage always ends in a 503 `ENCRYPTION_UNAVAILABLE`, for writes and for reads with no cached key (no plaintext, no ciphertext in responses).
 - **Editions** – drivers declaring `edition: "enterprise"` require Enterprise activation (`OM_ENABLE_ENTERPRISE_MODULES`). The `open-mercato/` id namespace is reserved for `@open-mercato/*` packages.
 
-Packaging Vault changes no `VAULT_*` setting, key path or stored key, and requires no key rotation or database migration. The opt-in OpenBao package and the Enterprise cloud drivers follow the [KMS driver specification](https://github.com/open-mercato/open-mercato/pull/10670) as separate releases.
+Packaging Vault changes no `VAULT_*` setting, key path or stored key, and requires no key rotation or database migration. Opt-in OSS (`@open-mercato/kms-driver-openbao`) and Enterprise cloud drivers (`@open-mercato/enterprise-kms-driver-aws`, `@open-mercato/enterprise-kms-driver-gcp`, `@open-mercato/enterprise-kms-driver-azure`) register through the same `src/providers/kms.ts` contract (`kmsDrivers` plus optional named `kmsMaintenanceProfiles` for offline rewrap, protected rotation, and quarantined restore). The host supports an optional, provider-neutral database binding check (`probeOptionalKmsDatabaseBinding`) so an adopted or maintenance-fenced database refuses startup if `OM_KMS_DRIVER` is removed, mismatched, or Enterprise activation is disabled.
 
 ## Data flow
 
