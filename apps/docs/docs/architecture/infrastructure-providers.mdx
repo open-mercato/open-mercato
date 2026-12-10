@@ -7,10 +7,11 @@ An app owns its infrastructure provider registrations under `src/providers/`. Us
 | Family | App file | Export | Runtime selection |
 |---|---|---|---|
 | Cache | `src/providers/cache.ts` | `cacheProviders` | Set `CACHE_PROVIDER` to a registered ID and set `CACHE_PROVIDER_NAMESPACE`. `CACHE_STRATEGY` selects stock cache providers. |
-| Queue | `src/providers/queue.ts` (planned) | `queueProviders` | See [Queue and workers](../framework/events/queue-workers) for available strategies. |
-| KMS | `src/providers/kms.ts` (planned) | `kmsDrivers` | See [Data encryption](./data-encryption) for available KMS configurations. |
+| Queue | `src/providers/queue.ts` | `queueProviders` | Use `QUEUE_STRATEGY` to select Local, BullMQ, or a registered npm driver. `QUEUE_ROUTES.baseline` selects Local or BullMQ for unrouted queues. |
+| KMS | `src/providers/kms.ts` | `kmsDrivers`, optional `kmsMaintenanceProfiles` | `OM_KMS_DRIVER` selects a registered driver (`open-mercato/vault`, `open-mercato/openbao`, or Enterprise cloud drivers); unset keeps the legacy Vault/derived-key selection unless a database binding is active. See [Data encryption](./data-encryption#application-kms-drivers). |
+| Search tokens | `src/providers/search-token.ts` | `searchTokenProviders` | Stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1; malformed registrations fail fast at bootstrap. |
 
-The monorepo app and standalone starter include a cache registry and example files for the planned families. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
+The monorepo app and standalone starter include cache, queue, KMS and search-token registries. Look in the app's `src/providers/` directory when configuring or debugging provider selection.
 
 ## Register an npm provider
 
@@ -21,4 +22,4 @@ The monorepo app and standalone starter include a cache registry and example fil
 
 Provider registries run on the server. Imports originate from the app's explicit registrations. An environment selector identifies a registration and cannot install a package or import an arbitrary path.
 
-For a concrete registration, see [Cache providers](./cache-providers).
+For concrete registrations, see [Cache providers](./cache-providers) and [Queue and workers](../framework/events/queue-workers#register-an-npm-driver). The [queue driver authoring guide](../framework/events/queue-workers#add-a-queue-driver) covers the npm contract and conformance testing.

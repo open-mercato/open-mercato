@@ -152,7 +152,7 @@ describe('MfaEnforcementService', () => {
     jest.clearAllMocks()
   })
 
-  test('isEnforced uses organisation policy before tenant and platform', async () => {
+  test('isEnforced does not let an organisation exemption relax broader mandates', async () => {
     const { service, policies } = createContext()
     policies.push(
       {
@@ -198,8 +198,66 @@ describe('MfaEnforcementService', () => {
 
     const result = await service.isEnforced('tenant-1', 'org-1')
 
-    expect(result.enforced).toBe(false)
-    expect(result.policy?.id).toBe('org')
+    expect(result.enforced).toBe(true)
+    expect(result.policy?.id).toBe('tenant')
+  })
+
+  test('isEnforced still reports the most specific policy when nothing is enforced', async () => {
+    const { service, policies } = createContext()
+    const row = (id: string, scope: EnforcementScope, organizationId: string | null) => ({
+      id,
+      scope,
+      tenantId: 'tenant-1',
+      organizationId,
+      isEnforced: false,
+      allowedMethods: null,
+      enforcementDeadline: null,
+      enforcedBy: 'admin-1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+    })
+    policies.push(row('tenant', EnforcementScope.TENANT, null), row('org', EnforcementScope.ORGANISATION, 'org-1'))
+
+    await expect(service.isEnforced('tenant-1', 'org-1')).resolves.toMatchObject({ enforced: false, policy: { id: 'org' } })
+  })
+
+  test('effective policy narrows allowed methods and keeps the strictest deadline across scopes', async () => {
+    const { service, policies } = createContext()
+    const early = new Date('2026-01-01T00:00:00Z')
+    const late = new Date('2027-01-01T00:00:00Z')
+    const row = (
+      id: string,
+      scope: EnforcementScope,
+      fields: Partial<PolicyRow>,
+    ): PolicyRow => ({
+      id,
+      scope,
+      tenantId: scope === EnforcementScope.PLATFORM ? null : 'tenant-1',
+      organizationId: scope === EnforcementScope.ORGANISATION ? 'org-1' : null,
+      isEnforced: true,
+      allowedMethods: null,
+      enforcementDeadline: null,
+      enforcedBy: 'admin-1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      deletedAt: null,
+      ...fields,
+    })
+    policies.push(
+      row('tenant', EnforcementScope.TENANT, { allowedMethods: ['totp', 'passkey'], enforcementDeadline: early }),
+      row('org', EnforcementScope.ORGANISATION, { allowedMethods: ['passkey', 'otp_email'], enforcementDeadline: late }),
+    )
+    mockedFindOneWithDecryption.mockResolvedValue({ id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' } as User)
+
+    const effective = await service.getEffectivePolicyForUser('user-1')
+    expect(effective).toMatchObject({ id: 'org', isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: early })
+    expect(policies[1]).toMatchObject({ allowedMethods: ['passkey', 'otp_email'], enforcementDeadline: late })
+
+    policies[1].allowedMethods = ['otp_email']
+    await expect(service.getEffectivePolicyForUser('user-1')).resolves.toMatchObject({
+      allowedMethods: ['totp', 'passkey'],
+    })
   })
 
   test('createPolicy creates new row and emits created event (same-tenant non-superadmin)', async () => {
@@ -1044,10 +1102,38 @@ describe('MfaEnforcementService', () => {
   test('checkUserCompliance returns the stored enforcement decision in one statement', async () => {
     const { service, em } = createContext()
     const deadline = new Date('2026-11-15T00:00:00Z')
-    em.execute.mockResolvedValueOnce([{ compliant: false, enforced: true, deadline_ms: deadline.getTime() }])
+    em.execute.mockResolvedValueOnce([{
+      policies: [{ scope: EnforcementScope.TENANT, isEnforced: true, allowedMethods: null, deadlineMs: deadline.getTime() }],
+      method_types: [],
+    }])
 
     await expect(service.checkUserCompliance('user-1')).resolves.toEqual({ compliant: false, enforced: true, deadline })
     expect(em.execute).toHaveBeenCalledTimes(1)
     expect(mockedFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  test('checkUserCompliance does not let a narrower exemption relax a broader mandate', async () => {
+    const { service, em } = createContext()
+    const deadline = new Date('2026-11-15T00:00:00Z')
+    em.execute.mockResolvedValueOnce([{
+      policies: [
+        { scope: EnforcementScope.ORGANISATION, isEnforced: false, allowedMethods: null, deadlineMs: null },
+        { scope: EnforcementScope.TENANT, isEnforced: true, allowedMethods: ['passkey'], deadlineMs: deadline.getTime() },
+      ],
+      method_types: ['totp'],
+    }])
+    await expect(service.checkUserCompliance('user-1')).resolves.toEqual({ compliant: false, enforced: true, deadline })
+
+    em.execute.mockResolvedValueOnce([{
+      policies: JSON.stringify([
+        { scope: EnforcementScope.PLATFORM, isEnforced: true, allowedMethods: null, deadlineMs: null },
+        { scope: EnforcementScope.TENANT, isEnforced: false, allowedMethods: null, deadlineMs: deadline.getTime() },
+      ]),
+      method_types: JSON.stringify(['totp']),
+    }])
+    await expect(service.checkUserCompliance('user-1')).resolves.toEqual({ compliant: true, enforced: true })
+
+    em.execute.mockResolvedValueOnce([])
+    await expect(service.checkUserCompliance('missing')).rejects.toMatchObject({ statusCode: 404 })
   })
 })

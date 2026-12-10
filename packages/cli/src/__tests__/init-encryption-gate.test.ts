@@ -1,0 +1,231 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+type DatabaseState = {
+  users: number
+  tenants: number
+  incomplete: boolean
+}
+
+type VaultPreflight = { ok: true } | { ok: false; code: string; check: string; status?: number }
+
+const ENV_KEYS = [
+  'DATABASE_URL',
+  'NODE_ENV',
+  'REDIS_URL',
+  'TENANT_DATA_ENCRYPTION',
+  'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+  'TENANT_DATA_ENCRYPTION_KEY',
+  'ALLOW_DERIVED_KMS_FALLBACK',
+  'VAULT_ADDR',
+  'VAULT_TOKEN',
+  'OM_KMS_DRIVER',
+  'OM_ENCRYPTION_UNAVAILABLE_POLICY',
+  'OM_SEARCH_ENABLED',
+  'OM_SEARCH_TOKEN_INSTANCE_KEY',
+  'OM_INIT_FLOW',
+  'OM_INIT_REINSTALL',
+  'OM_INIT_SUPERADMIN_PASSWORD',
+] as const
+
+const ENV_FILE_LINES = [
+  '# app env',
+  'DATABASE_URL=postgres://postgres:secret@127.0.0.1:5432/open_mercato',
+  'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=',
+  'OTHER_SETTING=keep-me',
+  '',
+]
+
+describe('mercato init tenant encryption gate', () => {
+  const saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]))
+  let directory: string
+  let envPath: string
+  let database: DatabaseState
+  let vaultPreflight: jest.Mock<Promise<VaultPreflight>, []>
+  const statements: string[] = []
+  const generatorBoundary = jest.fn()
+  const errors: string[] = []
+
+  function mockPg() {
+    jest.doMock('pg', () => ({
+      Client: jest.fn().mockImplementation(() => ({
+        on: jest.fn(),
+        connect: jest.fn().mockResolvedValue(undefined),
+        end: jest.fn().mockResolvedValue(undefined),
+        query: jest.fn(async (sql: string) => {
+          statements.push(sql)
+          if (sql.includes('pg_database')) return { rows: [{ exists: 1 }] }
+          if (sql.includes("to_regclass('users')")) return { rows: [{ regclass: database.users > 0 ? 'users' : null }] }
+          if (sql.includes('COUNT(*)::text AS count FROM users')) return { rows: [{ count: String(database.users) }] }
+          if (sql.includes("to_regclass('app_initializations')")) return { rows: [{ regclass: database.incomplete ? 'app_initializations' : null }] }
+          if (sql.includes('completed_at IS NULL AS pending')) return { rows: [{ pending: database.incomplete }] }
+          if (sql.includes("to_regclass('tenants')")) return { rows: [{ regclass: database.tenants > 0 ? 'tenants' : null }] }
+          if (sql.includes('FROM tenants')) return { rows: database.tenants > 0 ? [{ '?column?': 1 }] : [] }
+          if (sql.includes('FROM pg_tables')) return { rows: [{ tablename: 'users' }] }
+          return { rows: [] }
+        }),
+      })),
+    }))
+  }
+
+  beforeEach(() => {
+    jest.resetModules()
+    jest.restoreAllMocks()
+    directory = mkdtempSync(path.join(os.tmpdir(), 'init-encryption-gate-'))
+    envPath = path.join(directory, '.env')
+    writeFileSync(envPath, ENV_FILE_LINES.join('\n'))
+    for (const key of ENV_KEYS) delete process.env[key]
+    process.env.DATABASE_URL = 'postgres://postgres:secret@127.0.0.1:5432/open_mercato'
+    process.env.REDIS_URL = ''
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_SUPERADMIN_PASSWORD = 'Gate-Test-Password-2026!'
+    database = { users: 0, tenants: 0, incomplete: false }
+    statements.length = 0
+    errors.length = 0
+    vaultPreflight = jest.fn(async () => ({ ok: false, code: 'unavailable', check: 'health' }) as VaultPreflight)
+    mockPg()
+    jest.doMock('../lib/resolver', () => ({ createResolver: () => ({ getAppDir: () => directory }) }))
+    jest.doMock('../lib/resolver.js', () => ({ createResolver: () => ({ getAppDir: () => directory }) }), { virtual: true })
+    generatorBoundary.mockReset().mockRejectedValue(new Error('[internal] Test boundary after the encryption gate.'))
+    jest.doMock('../lib/generators', () => ({ generateEntityIds: generatorBoundary, generateKmsDrivers: jest.fn() }))
+    jest.doMock('../lib/db', () => ({ dbMigrate: jest.fn().mockRejectedValue(new Error('[internal] Test boundary prevents migrations.')) }))
+    jest.doMock('@open-mercato/shared/lib/encryption/kms', () => ({
+      HashicorpVaultKmsService: jest.fn().mockImplementation(() => ({
+        isConfigured: () => true,
+        preflight: vaultPreflight,
+      })),
+    }))
+    jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(' ')) })
+  })
+
+  afterEach(() => {
+    for (const name of ['pg', '../lib/resolver', '../lib/resolver.js', '../lib/generators', '../lib/db', '@open-mercato/shared/lib/encryption/kms']) jest.dontMock(name)
+    jest.restoreAllMocks()
+    rmSync(directory, { recursive: true, force: true })
+    for (const key of ENV_KEYS) {
+      const value = saved[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+
+  async function runInit(...args: string[]): Promise<number> {
+    const { run } = await import('../mercato')
+    return run(['node', 'mercato', 'init', ...args])
+  }
+
+  function droppedAnything(): boolean {
+    return statements.some((sql) => sql.startsWith('DROP TABLE'))
+  }
+
+  function readKeyLine(): string {
+    return readFileSync(envPath, 'utf8').split('\n').find((line) => line.startsWith('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')) ?? ''
+  }
+
+  it('fills an empty key on a fresh install, changes no other line and continues', async () => {
+    await expect(runInit()).resolves.toBe(1)
+    expect(generatorBoundary).toHaveBeenCalledTimes(1)
+    const lines = readFileSync(envPath, 'utf8').split('\n')
+    expect(lines[2]).toMatch(/^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=[0-9a-f]{64}$/)
+    expect(lines.filter((_line, index) => index !== 2)).toEqual(ENV_FILE_LINES.filter((_line, index) => index !== 2))
+    expect(process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(lines[2].split('=')[1])
+  })
+
+  it('writes nothing and exits 0 on an initialized database with --skip-if-initialized and Vault down', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    database = { users: 2, tenants: 1, incomplete: false }
+    await expect(runInit('--skip-if-initialized')).resolves.toBe(0)
+    expect(vaultPreflight).not.toHaveBeenCalled()
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('still aborts on existing users without the flag, before the key check', async () => {
+    database = { users: 2, tenants: 1, incomplete: false }
+    await expect(runInit()).resolves.toBe(1)
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('exits 1 for an unfinished first run with Vault down, before the key check', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    database = { users: 1, tenants: 1, incomplete: true }
+    await expect(runInit()).resolves.toBe(1)
+    expect(vaultPreflight).not.toHaveBeenCalled()
+  })
+
+  it('exits 78 with the failed check when Vault is down on the normal path', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    await expect(runInit()).resolves.toBe(78)
+    expect(errors.join('\n')).toContain('Vault is not reachable')
+    expect(generatorBoundary).not.toHaveBeenCalled()
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('exits 78 when Vault is down under the plaintext policy while search is enabled without a search-token key', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    await expect(runInit()).resolves.toBe(78)
+    expect(errors.join('\n')).toContain('Keyed search token hashing cannot fall back to plaintext')
+    expect(generatorBoundary).not.toHaveBeenCalled()
+  })
+
+  it('warns and continues when Vault is down under the plaintext policy with search disabled', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = 'plaintext'
+    process.env.OM_SEARCH_ENABLED = 'false'
+    await expect(runInit()).resolves.toBe(1)
+    expect(generatorBoundary).toHaveBeenCalledTimes(1)
+  })
+
+  it('exits 78 with the reinstall remedy for a tenant without users and fills nothing', async () => {
+    database = { users: 0, tenants: 1, incomplete: false }
+    await expect(runInit()).resolves.toBe(78)
+    expect(errors.join('\n')).toContain('init --reinstall')
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+
+  it('appends nothing to a .env without the key line and exits 78', async () => {
+    const content = 'DATABASE_URL=postgres://postgres:secret@127.0.0.1:5432/open_mercato\n'
+    writeFileSync(envPath, content)
+    await expect(runInit()).resolves.toBe(78)
+    expect(readFileSync(envPath, 'utf8')).toBe(content)
+  })
+
+  it('uses a key set in the file and writes nothing', async () => {
+    writeFileSync(envPath, ENV_FILE_LINES.join('\n').replace('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=file-key'))
+    await expect(runInit()).resolves.toBe(1)
+    expect(generatorBoundary).toHaveBeenCalledTimes(1)
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=file-key')
+  })
+
+  it('exits 78 before any table is dropped when Vault is down on reinstall', async () => {
+    process.env.VAULT_ADDR = 'http://vault.invalid'
+    process.env.VAULT_TOKEN = 'token'
+    database = { users: 2, tenants: 1, incomplete: false }
+    await expect(runInit('--reinstall')).resolves.toBe(78)
+    expect(droppedAnything()).toBe(false)
+  })
+
+  it('fills an empty key on reinstall outside production and then drops (D40)', async () => {
+    database = { users: 2, tenants: 1, incomplete: false }
+    await expect(runInit('--reinstall')).resolves.toBe(1)
+    expect(readKeyLine()).toMatch(/^TENANT_DATA_ENCRYPTION_FALLBACK_KEY=[0-9a-f]{64}$/)
+    expect(droppedAnything()).toBe(true)
+  })
+
+  it('exits 78 before the drop on a keyless reinstall in production, with the remedy', async () => {
+    process.env.NODE_ENV = 'production'
+    database = { users: 2, tenants: 1, incomplete: false }
+    await expect(runInit('--reinstall')).resolves.toBe(78)
+    expect(droppedAnything()).toBe(false)
+    expect(errors.join('\n')).toContain('init never generates a key in production')
+    expect(readKeyLine()).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY=')
+  })
+})
