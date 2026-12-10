@@ -1,3 +1,5 @@
+import { MetadataStorage } from '@mikro-orm/core'
+import { SalesOrder, SalesQuote, SalesDocumentAddress } from '../entities'
 import { defaultEncryptionMaps } from '../../encryption'
 
 describe('sales defaultEncryptionMaps', () => {
@@ -24,5 +26,22 @@ describe('sales defaultEncryptionMaps', () => {
       { field: 'billing_address_snapshot' },
       { field: 'shipping_address_snapshot' },
     ]))
+  })
+
+  it.each([
+    ['sales:sales_order', 'address_custom_values'],
+    ['sales:sales_quote', 'address_custom_values'],
+    ['sales:sales_document_address', 'custom_values'],
+  ])('encrypts the private address values on %s', (entityId, field) => {
+    expect(defaultEncryptionMaps.find((entry) => entry.entityId === entityId)?.fields).toContainEqual({ field })
+  })
+
+  it.each([
+    [SalesOrder, 'addressCustomValues'],
+    [SalesQuote, 'addressCustomValues'],
+    [SalesDocumentAddress, 'customValues'],
+  ] as const)('hides private address values from default ORM serialization', (entity, field) => {
+    const metadata = Object.values(MetadataStorage.getMetadata()).find((entry) => entry.className === entity.name)
+    expect(metadata?.properties[field]?.hidden).toBe(true)
   })
 })
