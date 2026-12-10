@@ -641,14 +641,6 @@ async function loadExpiringSoonLotCount(
   return toOperationalDashboardNumber(rows[0]?.count)
 }
 
-/**
- * Picks the expiry-card candidate lots from the balances already loaded for this
- * dashboard read, instead of re-querying the database. A second, separately timed
- * query could pick up a lot that became newly eligible after the balances were
- * fetched, and that lot's quantity would then resolve to 0 against the stale
- * balances and get silently dropped — deriving both from the same snapshot removes
- * that race.
- */
 function deriveExpiryCardLots(
   balances: InventoryBalance[],
   category: OperationalDashboardExpiryLotRow['category'],
@@ -658,10 +650,14 @@ function deriveExpiryCardLots(
   limit = EXPIRY_CARD_LIMIT,
 ): InventoryLot[] {
   const lotsById = new Map<string, InventoryLot>()
+  const balancesByLotId = new Map<string, InventoryBalance[]>()
   for (const balance of balances) {
     const lot = balance.lot
-    if (!lot || lotsById.has(lot.id)) continue
-    lotsById.set(lot.id, lot)
+    if (!lot) continue
+    if (!lotsById.has(lot.id)) lotsById.set(lot.id, lot)
+    const lotBalances = balancesByLotId.get(lot.id)
+    if (lotBalances) lotBalances.push(balance)
+    else balancesByLotId.set(lot.id, [balance])
   }
 
   const todayStartMs = todayStart.getTime()
@@ -677,7 +673,10 @@ function deriveExpiryCardLots(
   })
 
   return candidates
-    .map((lot) => ({ lot, availableQuantity: resolveLotAvailableQuantity(lot.id, balances, warehouseId) }))
+    .map((lot) => ({
+      lot,
+      availableQuantity: resolveLotAvailableQuantity(lot.id, balancesByLotId.get(lot.id) ?? [], warehouseId),
+    }))
     .filter(({ availableQuantity }) => availableQuantity > 0)
     .sort((left, right) => {
       const leftTime = left.lot.expiresAt!.getTime()

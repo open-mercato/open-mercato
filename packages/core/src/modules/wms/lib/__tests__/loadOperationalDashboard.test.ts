@@ -638,8 +638,6 @@ describe('loadOperationalDashboard helpers', () => {
     )
     const stockedExpiringLot = makeLot('stocked-soon', new Date('2026-06-01T00:00:00.000Z'))
     const stockedPastDueLot = makeLot('stocked-past', new Date('2026-05-01T00:00:00.000Z'))
-    // Each of these 200 lots has a real balance row in this warehouse, but fully
-    // reserved (nothing available), so they must not crowd out the two stocked lots.
     const zeroStockBalances = [...zeroStockExpiringLots, ...zeroStockPastDueLots].map((lot) =>
       makeBalance({ warehouseId, lot, quantityOnHand: '3', quantityReserved: '3' }),
     )
