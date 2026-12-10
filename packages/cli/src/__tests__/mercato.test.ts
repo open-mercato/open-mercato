@@ -151,6 +151,8 @@ function mockDevServerEnvironment() {
     generateCacheProviders: jest.fn().mockResolvedValue(undefined),
     generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
     generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
   }))
   jest.doMock('../lib/resolver', () => ({
     resolveEnvironment: () => ({ appDir: '/tmp/test-app', rootDir: '/tmp/test-root' }),
@@ -1082,6 +1084,8 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1132,6 +1136,8 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -1190,6 +1196,8 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1299,6 +1307,8 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1382,6 +1392,8 @@ describe('init command failure output', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -1893,6 +1905,8 @@ describe('init on an already initialized database', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2038,6 +2052,8 @@ describe('init on a database that does not exist yet (#8974)', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/db', () => ({
@@ -2269,6 +2285,8 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders,
       generateKmsDrivers,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2315,6 +2333,8 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(unchangedResult),
       generateKmsDrivers: jest.fn().mockResolvedValue(unchangedResult),
       generateQueueProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateBackupStorageProviders: jest.fn().mockResolvedValue(unchangedResult),
+      generateSearchTokenProviders: jest.fn().mockResolvedValue(unchangedResult),
     }
     const invalidate = jest.fn()
 
@@ -2370,6 +2390,8 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders,
       generateKmsDrivers,
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
       generateOpenApi,
     }))
     jest.doMock('../lib/resolver', () => ({
@@ -2411,6 +2433,8 @@ describe('generate post-step structural invalidation', () => {
       generateCacheProviders: generate,
       generateKmsDrivers: generate,
       generateQueueProviders: generate,
+      generateBackupStorageProviders: generate,
+      generateSearchTokenProviders: generate,
     }))
     jest.doMock('../lib/resolver', () => ({
       createResolver: () => ({
@@ -2520,6 +2544,8 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2570,6 +2596,8 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -2944,6 +2972,8 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3102,6 +3132,8 @@ describe('server dev managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
@@ -3425,6 +3457,8 @@ describe('server start managed process exits', () => {
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
       generateKmsDrivers: jest.fn().mockResolvedValue(undefined),
       generateQueueProviders: jest.fn().mockResolvedValue(undefined),
+    generateBackupStorageProviders: jest.fn().mockResolvedValue(undefined),
+    generateSearchTokenProviders: jest.fn().mockResolvedValue(undefined),
     }))
     jest.doMock('../lib/resolver', () => ({
       resolveEnvironment: () => ({
