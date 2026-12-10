@@ -32,7 +32,7 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
         <div role="listbox">{children}</div>
       </SelectContext.Provider>
     ),
-    SelectTrigger: () => null,
+    SelectTrigger: ({ 'aria-label': label }: { 'aria-label'?: string }) => <span role="combobox" aria-expanded={false} aria-controls="options" aria-label={label} />,
     SelectValue: () => null,
     SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     SelectItem: ({ children, value }: { children: React.ReactNode; value: string }) => {
@@ -53,6 +53,7 @@ const FIELDS = [
   { name: 'searchDepth', kind: 'enum', required: false, secret: false, choices: ['basic', 'advanced'], default: 'basic' },
   { name: 'includeContent', kind: 'boolean', required: false, secret: false, default: true },
   { name: 'safeMode', kind: 'boolean', required: false, secret: false },
+  { name: 'region', kind: 'enum', required: true, secret: false, choices: ['eu', 'us'] },
 ]
 
 function settings(options: Record<string, unknown>) {
@@ -149,6 +150,13 @@ describe('web search adapter option defaults', () => {
     expect(selected('Search depth')).toBe('Default (basic)')
     expect(selected('Safe mode')).toBe('Default')
     expectClean()
+  })
+
+  it('offers no default for a required option and names every select', async () => {
+    await openAdapter({})
+    expect(optionList('Region').getAllByRole('option').map((option) => option.textContent)).toEqual(['eu', 'us'])
+    expect(screen.getByRole('combobox', { name: 'Include content' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Region' })).toBeTruthy()
   })
 
   it.each([

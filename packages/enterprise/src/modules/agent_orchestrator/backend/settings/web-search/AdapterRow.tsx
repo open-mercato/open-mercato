@@ -83,11 +83,15 @@ export function humanizeFieldName(name: string): string {
 const UNSET_CHOICE = '__om_option_default__'
 
 function OptionSelect({
+  label,
+  required,
   value,
   defaultValue,
   choices,
   onChange,
 }: {
+  label: string
+  required: boolean
   value: string | undefined
   defaultValue: string | undefined
   choices: ReadonlyArray<{ value: string; label: string }>
@@ -96,20 +100,22 @@ function OptionSelect({
   const t = useT()
   return (
     <Select
-      value={value ?? UNSET_CHOICE}
+      value={value ?? (required ? '' : UNSET_CHOICE)}
       onValueChange={(next) => onChange(next === UNSET_CHOICE ? undefined : next)}
     >
-      <SelectTrigger>
+      <SelectTrigger aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={UNSET_CHOICE}>
-          {defaultValue === undefined
-            ? t('agent_orchestrator.settings.webSearch.option.default', 'Default')
-            : t('agent_orchestrator.settings.webSearch.option.defaultWithValue', 'Default ({value})', {
-                value: defaultValue,
-              })}
-        </SelectItem>
+        {required ? null : (
+          <SelectItem value={UNSET_CHOICE}>
+            {defaultValue === undefined
+              ? t('agent_orchestrator.settings.webSearch.option.default', 'Default')
+              : t('agent_orchestrator.settings.webSearch.option.defaultWithValue', 'Default ({value})', {
+                  value: defaultValue,
+                })}
+          </SelectItem>
+        )}
         {choices.map((choice) => (
           <SelectItem key={choice.value} value={choice.value}>
             {choice.label}
@@ -137,6 +143,8 @@ function OptionInput({
     const off = t('agent_orchestrator.settings.webSearch.option.off', 'Off')
     return (
       <OptionSelect
+        label={humanizeFieldName(field.name)}
+        required={field.required}
         value={typeof value === 'boolean' ? String(value) : undefined}
         defaultValue={typeof field.default === 'boolean' ? (field.default ? on : off) : undefined}
         choices={[
@@ -150,6 +158,8 @@ function OptionInput({
   if (field.kind === 'enum') {
     return (
       <OptionSelect
+        label={humanizeFieldName(field.name)}
+        required={field.required}
         value={typeof value === 'string' ? value : undefined}
         defaultValue={typeof field.default === 'string' ? field.default : undefined}
         choices={(field.choices ?? []).map((choice) => ({ value: choice, label: choice }))}
