@@ -76,6 +76,7 @@ import { resolveListCountCap } from './count-cap'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
 import { mapWithConcurrency } from './bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
   DECRYPT_REFUSAL_LOG_MESSAGE,
@@ -446,6 +447,7 @@ export class BasicQueryEngine implements QueryEngine {
     private getDbFn?: () => AnyDb,
     private resolveEncryptionService?: EncryptionResolver,
     private resolveAccessScopeQueryHookFn?: AccessScopeQueryHookResolver,
+    private resolveAccessScopeFieldHookFn?: AccessScopeFieldHookResolver,
   ) {}
 
   private tryGetDb(): AnyDb | undefined {
@@ -547,6 +549,7 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    await validateQueryFieldAccess(resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn), String(entity), opts)
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts

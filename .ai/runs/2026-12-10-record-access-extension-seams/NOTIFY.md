@@ -6,3 +6,9 @@
 - Brief: implement OSS spec record-access-extension-seams as one PR with ten ordered commits.
 - External skill URLs: none
 - Validation runner: local mode (no compose app container running).
+
+## 2026-12-10T12:10:13Z — decisions after steps 1.1–3.1
+- Top-level access terms changed to AND (1.1-review-fix): adding a term may only narrow; empty list matches nothing.
+- S1 ORM fallback with `exists` terms post-filters page rows through the facade id query instead of switching to the engine branch (engine branch needs `list.fields`). Known limitation: pages can be short and `total` is pre-filter on that path; flagged for the review pass.
+- ORM-only CRUD routes without `entityId` are not governed (no ORM class → entity id mapping); covered by S7 safety net and S6 coverage test.
+- Subject effective organization falls back to the selected organization when no route context is bound.

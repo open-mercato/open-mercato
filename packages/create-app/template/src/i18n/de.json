@@ -5,6 +5,7 @@
   "api.docs.title": "Open Mercato API",
   "api.errors.badRequest": "Ungültige Anfrage",
   "api.errors.databaseUnavailable": "Dienst vorübergehend nicht verfügbar",
+  "api.errors.fieldQueryDenied": "Sie dürfen nicht nach diesem Feld filtern, sortieren oder suchen",
   "api.errors.forbidden": "Verboten",
   "api.errors.foreignKeyViolation": "Der Datensatz wird noch von anderen Daten referenziert oder verweist auf einen nicht vorhandenen Datensatz",
   "api.errors.internal": "Interner Serverfehler",

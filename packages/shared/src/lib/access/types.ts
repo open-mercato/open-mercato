@@ -57,9 +57,15 @@ export interface AccessScopeQueryHook {
   excludedIndexFields?(entityId: string, tenantId: string): Promise<string[]>
 }
 
+/**
+ * `projectRows` must be idempotent: callers may project the same rows more than once.
+ * `maskValue` (optional, additive) returns the token `projectRows` writes for a masked field,
+ * or `undefined` when the field has no mask. Writes drop a field whose posted value equals it.
+ */
 export interface AccessScopeFieldHook {
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
+  maskValue?(entityId: string, field: string): unknown
 }
 
 export type FieldAccessLevel = 'editable' | 'read_only' | 'masked' | 'hidden'

@@ -83,6 +83,9 @@ export function createRecordAccessFixture(config: RecordAccessFixtureConfig = {}
         return projected as typeof row
       })
     },
+    maskValue(entityId, field) {
+      return fieldLevels.get(entityId)?.[field] === 'masked' ? maskValue : undefined
+    },
   }
 
   return {

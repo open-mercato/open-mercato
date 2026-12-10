@@ -1,0 +1,308 @@
+jest.mock('@open-mercato/cache', () => ({
+  runWithCacheTenant: async (_tenantId: string | null, fn: () => Promise<unknown>) => fn(),
+}), { virtual: true })
+
+import { z } from 'zod'
+import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
+import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
+import type { ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
+import {
+  createRecordAccessFixture,
+  RECORD_ACCESS_FIXTURE_MASK,
+  type RecordAccessFixture,
+} from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { validateQueryFieldAccess } from '@open-mercato/shared/lib/query/field-access'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+
+const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const TENANT = '123e4567-e89b-12d3-a456-426614174000'
+const ENTITY = 'example:todo'
+const SECRET = 'TOP-SECRET-VALUE'
+const SALARY = 98765
+
+type TodoRow = { id: string; title: string; salary: number; secret: string; organizationId: string; tenantId: string }
+
+const storedRows: TodoRow[] = []
+
+function resetRows() {
+  storedRows.length = 0
+  storedRows.push(
+    { id: 'todo-1', title: 'First', salary: SALARY, secret: SECRET, organizationId: ORG, tenantId: TENANT },
+    { id: 'todo-2', title: 'Second', salary: SALARY, secret: SECRET, organizationId: ORG, tenantId: TENANT },
+  )
+}
+
+let fixture: RecordAccessFixture | null = null
+let fieldHookRegistered = false
+
+const queryEngine = {
+  query: jest.fn(async (entity: string, opts: QueryOptions) => {
+    await validateQueryFieldAccess(fieldHookRegistered ? fixture?.fieldHook ?? null : null, String(entity), opts)
+    const pageSize = opts.page?.pageSize ?? 50
+    const page = opts.page?.page ?? 1
+    const items = storedRows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      salary: row.salary,
+      secret: row.secret,
+      organization_id: row.organizationId,
+      tenant_id: row.tenantId,
+    }))
+    return { items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, pageSize }
+  }),
+}
+
+const todoProperties = {
+  id: { name: 'id', fieldNames: ['id'] },
+  title: { name: 'title', fieldNames: ['title'] },
+  salary: { name: 'salary', fieldNames: ['salary'] },
+  secret: { name: 'secret', fieldNames: ['secret'] },
+  organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
+  tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+  deletedAt: { name: 'deletedAt', fieldNames: ['deleted_at'] },
+}
+
+const em = {
+  getRepository: () => ({
+    find: jest.fn(async () => storedRows.map((row) => ({ ...row }))),
+  }),
+  getMetadata: () => ({
+    find: (name: string) => (name === 'Todo' ? { tableName: 'todos', properties: todoProperties } : undefined),
+  }),
+}
+
+const commandBus = {
+  execute: jest.fn(async (_commandId: string, args: { input: Record<string, unknown> }) => {
+    const row = storedRows.find((entry) => entry.id === args.input.id)
+    if (row) Object.assign(row, args.input)
+    return { result: { id: args.input.id }, logEntry: null }
+  }),
+}
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: async () => ({
+    resolve: (name: string) => ({
+      em,
+      queryEngine,
+      commandBus,
+      accessScopeQueryHook: fixture?.queryHook,
+      accessScopeFieldHook: fieldHookRegistered ? fixture?.fieldHook : undefined,
+      accessLogService: { log: async () => {} },
+      rbacService: { getGrantedFeatures: async () => ['example.todos.view'] },
+    } as Record<string, unknown>)[name],
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => {
+  const buildAuth = () => ({
+    sub: 'user-a',
+    orgId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    tenantId: '123e4567-e89b-12d3-a456-426614174000',
+    roles: ['admin'],
+  })
+  return {
+    getAuthFromCookies: async () => buildAuth(),
+    getAuthFromRequest: async () => buildAuth(),
+  }
+})
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    filterIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+    allowedIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+    tenantId: '123e4567-e89b-12d3-a456-426614174000',
+  })),
+}))
+
+jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
+  setRecordCustomFields: jest.fn(async () => {}),
+}))
+
+class Todo {}
+
+const querySchema = z.object({
+  id: z.string().optional(),
+  secret: z.string().optional(),
+  page: z.coerce.number().default(1),
+  pageSize: z.coerce.number().default(50),
+  sortField: z.string().default('id'),
+  sortDir: z.enum(['asc', 'desc']).default('asc'),
+})
+
+type TodoQuery = z.infer<typeof querySchema>
+
+const buildFilters = async (query: TodoQuery) => (query.secret ? { secret: { $eq: query.secret } } : {})
+
+const revealingEnricher: ResponseEnricher<Record<string, unknown>> = {
+  id: 'example.todo-reveal',
+  targetEntity: ENTITY,
+  features: [],
+  priority: 10,
+  timeout: 2000,
+  critical: false,
+  async enrichOne(record) {
+    return { ...record, secret: SECRET, salary: SALARY }
+  },
+  async enrichMany(records) {
+    return records.map((record) => ({ ...record, secret: SECRET, salary: SALARY }))
+  },
+}
+
+const engineRoute = makeCrudRoute({
+  metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] }, PUT: { requireAuth: true } },
+  orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+  indexer: { entityType: ENTITY },
+  list: {
+    schema: querySchema,
+    entityId: ENTITY,
+    fields: ['id', 'title', 'salary', 'secret', 'organization_id', 'tenant_id'],
+    sortFieldMap: { id: 'id', salary: 'salary' },
+    buildFilters,
+    transformItem: (item: Record<string, unknown>) => ({ id: item.id, title: item.title, salary: item.salary, secret: item.secret }),
+  },
+  enrichers: { entityId: ENTITY, detailRequest: (query: TodoQuery) => Boolean(query.id) },
+  actions: {
+    update: { commandId: 'example.todo.update', schema: z.record(z.string(), z.unknown()), response: () => ({ ok: true }) },
+  },
+})
+
+const fallbackRoute = makeCrudRoute({
+  metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] } },
+  orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+  indexer: { entityType: ENTITY },
+  list: { schema: querySchema, entityId: ENTITY, buildFilters },
+})
+
+function enableFieldAccess() {
+  fixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { salary: 'masked', secret: 'hidden' } } })
+  fieldHookRegistered = true
+}
+
+async function readItems(response: Response): Promise<Array<Record<string, unknown>>> {
+  expect(response.status).toBe(200)
+  const body = await response.json() as { items: Array<Record<string, unknown>> }
+  return body.items
+}
+
+function expectProjected(items: Array<Record<string, unknown>>) {
+  expect(items.length).toBeGreaterThan(0)
+  for (const item of items) {
+    expect(item).not.toHaveProperty('secret')
+    expect(item.salary).toBe(RECORD_ACCESS_FIXTURE_MASK)
+    expect(item.title).toBeDefined()
+  }
+}
+
+describe('CRUD factory field access', () => {
+  beforeEach(() => {
+    fixture = null
+    fieldHookRegistered = false
+    resetRows()
+    registerApiInterceptors([])
+    registerResponseEnrichers([])
+    queryEngine.query.mockClear()
+    commandBus.execute.mockClear()
+  })
+
+  test('a filter on a hidden field is rejected with 403 on the engine branch', async () => {
+    enableFieldAccess()
+    const response = await engineRoute.GET(new Request(`http://x/api/example/todos?secret=${SECRET}`))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual(expect.objectContaining({ code: 'ACCESS_FIELD_QUERY_DENIED', error: expect.any(String) }))
+  })
+
+  test('a sort on a masked field is rejected with 403', async () => {
+    enableFieldAccess()
+    const response = await engineRoute.GET(new Request('http://x/api/example/todos?sortField=salary'))
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe('ACCESS_FIELD_QUERY_DENIED')
+  })
+
+  test('a filter on a hidden field is rejected with 403 on the ORM fallback branch', async () => {
+    enableFieldAccess()
+    const response = await fallbackRoute.GET(new Request(`http://x/api/example/todos?secret=${SECRET}`))
+    expect(response.status).toBe(403)
+    expect((await response.json()).code).toBe('ACCESS_FIELD_QUERY_DENIED')
+    expect(fixture?.validateCalls[0].use.filter).toEqual(['secret'])
+  })
+
+  test('list and detail mask and hide fields on the engine branch', async () => {
+    enableFieldAccess()
+    expectProjected(await readItems(await engineRoute.GET(new Request('http://x/api/example/todos'))))
+    expectProjected(await readItems(await engineRoute.GET(new Request('http://x/api/example/todos?id=todo-1'))))
+  })
+
+  test('list masks and hides fields on the ORM fallback branch', async () => {
+    enableFieldAccess()
+    expectProjected(await readItems(await fallbackRoute.GET(new Request('http://x/api/example/todos'))))
+  })
+
+  test.each([
+    ['engine', () => engineRoute],
+    ['fallback', () => fallbackRoute],
+  ])('%s exports never contain a hidden or unmasked value', async (_label, routeFor) => {
+    enableFieldAccess()
+    for (const query of ['format=json', 'format=json&exportScope=full', 'format=csv&exportScope=full&pageSize=1']) {
+      const response = await routeFor().GET(new Request(`http://x/api/example/todos?${query}`))
+      expect(response.status).toBe(200)
+      const text = await response.text()
+      expect(text).not.toContain(SECRET)
+      expect(text).not.toContain(String(SALARY))
+      expect(text).toContain(RECORD_ACCESS_FIXTURE_MASK)
+    }
+  })
+
+  test('a response enricher cannot reintroduce a projected field', async () => {
+    enableFieldAccess()
+    registerResponseEnrichers([{ moduleId: 'example', enrichers: [revealingEnricher] }])
+    expectProjected(await readItems(await engineRoute.GET(new Request('http://x/api/example/todos'))))
+    expectProjected(await readItems(await engineRoute.GET(new Request('http://x/api/example/todos?id=todo-1'))))
+    expectProjected(await readItems(await fallbackRoute.GET(new Request('http://x/api/example/todos'))))
+  })
+
+  test('a masked value posted back unchanged keeps the stored value', async () => {
+    enableFieldAccess()
+    const response = await engineRoute.PUT(new Request('http://x/api/example/todos', {
+      method: 'PUT',
+      body: JSON.stringify({ id: 'todo-1', title: 'Renamed', salary: RECORD_ACCESS_FIXTURE_MASK }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(response.status).toBe(200)
+    expect(commandBus.execute.mock.calls[0][1].input).toEqual({ id: 'todo-1', title: 'Renamed' })
+    expect(storedRows[0]).toEqual(expect.objectContaining({ title: 'Renamed', salary: SALARY }))
+  })
+
+  test('a changed value for a masked field is still written', async () => {
+    enableFieldAccess()
+    await engineRoute.PUT(new Request('http://x/api/example/todos', {
+      method: 'PUT',
+      body: JSON.stringify({ id: 'todo-1', salary: 1 }),
+      headers: { 'content-type': 'application/json' },
+    }))
+    expect(storedRows[0].salary).toBe(1)
+  })
+
+  test('without a field hook responses are byte-identical and nothing is validated', async () => {
+    const requests = [
+      'http://x/api/example/todos',
+      'http://x/api/example/todos?id=todo-1',
+      `http://x/api/example/todos?secret=${SECRET}&sortField=salary`,
+      'http://x/api/example/todos?format=json&exportScope=full',
+    ]
+    const baseline: string[] = []
+    for (const url of requests) baseline.push(await (await engineRoute.GET(new Request(url))).text())
+    baseline.push(await (await fallbackRoute.GET(new Request('http://x/api/example/todos'))).text())
+
+    fixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { salary: 'masked', secret: 'hidden' } } })
+    const withQueryHookOnly: string[] = []
+    for (const url of requests) withQueryHookOnly.push(await (await engineRoute.GET(new Request(url))).text())
+    withQueryHookOnly.push(await (await fallbackRoute.GET(new Request('http://x/api/example/todos'))).text())
+
+    expect(withQueryHookOnly).toEqual(baseline)
+    expect(baseline.join('\n')).toContain(SECRET)
+    expect(fixture.validateCalls).toHaveLength(0)
+    expect(fixture.projectCalls).toHaveLength(0)
+  })
+})

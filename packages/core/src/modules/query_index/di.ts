@@ -12,7 +12,7 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
-import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY, ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeFieldHook, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import { HybridQueryEngine } from './lib/engine'
 import { bindEncryptionServiceToRequest } from './lib/request-encryption'
 import {
@@ -244,6 +244,9 @@ function registerLegacy(container: AppContainer) {
     const accessScopeQueryHook = () => container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
       ? container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
       : null
+    const accessScopeFieldHook = () => container.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      ? container.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+      : null
     const basic = new BasicQueryEngine(
       em,
       undefined,
@@ -288,6 +291,7 @@ function registerLegacy(container: AppContainer) {
         }
       },
       accessScopeQueryHook,
+      accessScopeFieldHook,
     )
     // Replace existing registration
     ;(container as any).register({ queryEngine: { resolve: () => hybrid } })
@@ -413,6 +417,9 @@ function registerProcess(container: AppContainer): void {
       const accessScopeQueryHook = () => scope.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
         ? scope.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
         : null
+      const accessScopeFieldHook = () => scope.hasRegistration(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+        ? scope.resolve<AccessScopeFieldHook>(ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
+        : null
       const basic = new BasicQueryEngine(em, undefined, () => bindEncryptionServiceToRequest(encryption(), em), accessScopeQueryHook)
       return new HybridQueryEngine(
         em,
@@ -422,6 +429,7 @@ function registerProcess(container: AppContainer): void {
         encryption,
         () => scope.hasRegistration('cache') ? scope.resolve<CacheStrategy>('cache') : null,
         accessScopeQueryHook,
+        accessScopeFieldHook,
       )
     }),
   })

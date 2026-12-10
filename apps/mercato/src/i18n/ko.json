@@ -5,6 +5,7 @@
   "api.docs.title": "Open Mercato API",
   "api.errors.badRequest": "잘못된 요청",
   "api.errors.databaseUnavailable": "일시적으로 서비스를 이용할 수 없습니다",
+  "api.errors.fieldQueryDenied": "이 필드로 필터링, 정렬 또는 검색할 권한이 없습니다",
   "api.errors.forbidden": "접근 금지",
   "api.errors.foreignKeyViolation": "레코드가 아직 다른 데이터에서 참조되고 있거나 존재하지 않는 레코드를 참조합니다",
   "api.errors.internal": "내부 서버 오류",

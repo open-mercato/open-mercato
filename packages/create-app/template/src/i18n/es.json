@@ -5,6 +5,7 @@
   "api.docs.title": "API de Open Mercato",
   "api.errors.badRequest": "Solicitud incorrecta",
   "api.errors.databaseUnavailable": "Servicio no disponible temporalmente",
+  "api.errors.fieldQueryDenied": "No tienes permiso para filtrar, ordenar o buscar por este campo",
   "api.errors.forbidden": "Prohibido",
   "api.errors.foreignKeyViolation": "El registro todavía está referenciado por otros datos o hace referencia a un registro que no existe",
   "api.errors.internal": "Error interno del servidor",

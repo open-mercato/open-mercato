@@ -5,6 +5,7 @@
   "api.docs.title": "Open Mercato API",
   "api.errors.badRequest": "Bad request",
   "api.errors.databaseUnavailable": "Service temporarily unavailable",
+  "api.errors.fieldQueryDenied": "You are not allowed to filter, sort or search by this field",
   "api.errors.forbidden": "Forbidden",
   "api.errors.foreignKeyViolation": "The record is still referenced by other data, or references a record that does not exist",
   "api.errors.internal": "Internal server error",

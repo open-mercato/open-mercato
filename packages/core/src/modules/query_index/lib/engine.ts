@@ -104,6 +104,7 @@ import {
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from '@open-mercato/shared/lib/query/row-access'
+import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from '@open-mercato/shared/lib/query/field-access'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -562,6 +563,7 @@ export class HybridQueryEngine implements QueryEngine {
     private encryptionResolver?: EncryptionResolver,
     private cacheResolver?: () => CacheStrategy | null | undefined,
     private accessScopeQueryHookResolver?: AccessScopeQueryHookResolver,
+    private accessScopeFieldHookResolver?: AccessScopeFieldHookResolver,
   ) {
     const coverageTtl = Number.parseInt(process.env.QUERY_INDEX_COVERAGE_CACHE_MS ?? '', 10)
     this.coverageStatsTtlMs = Number.isFinite(coverageTtl) && coverageTtl >= 0 ? coverageTtl : 5 * 60 * 1000
@@ -624,6 +626,7 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   async query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
+    await validateQueryFieldAccess(resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver), String(entity), opts)
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
     const noopDi = { resolve: <R = unknown>(_name: string): R => { throw new Error('No DI context') } }
