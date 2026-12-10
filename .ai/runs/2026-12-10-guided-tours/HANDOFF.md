@@ -1,16 +1,16 @@
 # Handoff — 2026-12-10-guided-tours
 
-**Last updated:** 2026-12-10T13:00:09Z
+**Last updated:** 2026-12-10T13:17:02.697Z
 **Branch:** feat/guided-tours
 **PR:** https://github.com/open-mercato/open-mercato/pull/12162 (draft)
-**Current phase/step:** Phase 2 Step 2.1
-**Last commit:** 95d73f809a — test(guided_tours): add anchor coverage gate
+**Current phase/step:** Phase 2 Step 2.6
+**Last commit:** f862adad79 — feat(guided_tours): add lazy bootstrap widget and registry loader
 
 ## What just happened
-- Phase 1 complete (1.1–1.6); checkpoint 1 green (build, generate, i18n sync, unit tests, typecheck in 5 packages).
+- Steps 2.1–2.5 landed (config API, frame-ancestors, resolver/tracker, overlay/popover, bootstrap widget + registry loader); checkpoint 2 green.
 
 ## Next concrete action
-- Dispatch Step 2.1 (runtime config lib + GET /api/guided_tours/config).
+- Dispatch group B (Steps 2.6 protocol + 2.7 embedded driver) — fill runtime/embedded/mount.ts.
 
 ## Blockers / open questions
 - Whether to add guided_tours to .github/ci-scope.json (integration-test area scoping) — CI config change, left for the user.

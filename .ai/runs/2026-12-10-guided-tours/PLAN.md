@@ -19,11 +19,11 @@
 | 1 | 1.4 | Scaffold @open-mercato/guided-tours package and register module | dispatch:capable | done | f4ba30151b |
 | 1 | 1.5 | Anchors in planner, workflows and customers | dispatch | done | 78e559a3da |
 | 1 | 1.6 | Anchor coverage gate test | dispatch | done | 95d73f809a |
-| 2 | 2.1 | Runtime config lib and GET /api/guided_tours/config | dispatch | done | see-git-log |
-| 2 | 2.2 | frame-ancestors wiring in next.config with template sync | dispatch | done | see-git-log |
-| 2 | 2.3 | DOM anchor resolver and position tracker | group:A | done | see-git-log |
-| 2 | 2.4 | Spotlight overlay and tour popover | group:A | done | see-git-log |
-| 2 | 2.5 | Bootstrap injection widget with lazy runtime chunks | dispatch:capable | done | see-git-log |
+| 2 | 2.1 | Runtime config lib and GET /api/guided_tours/config | dispatch | done | 5ea0fa9ec0 |
+| 2 | 2.2 | frame-ancestors wiring in next.config with template sync | dispatch | done | f0797a5617 |
+| 2 | 2.3 | DOM anchor resolver and position tracker | group:A | done | 09b61ad97e |
+| 2 | 2.4 | Spotlight overlay and tour popover | group:A | done | 76c208269c |
+| 2 | 2.5 | Bootstrap injection widget with lazy runtime chunks | dispatch:capable | done | f862adad79 |
 | 2 | 2.6 | om-guided-tour v1 protocol schemas and contract test | group:B | todo | — |
 | 2 | 2.7 | Embedded postMessage driver | group:B | todo | — |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | todo | — |

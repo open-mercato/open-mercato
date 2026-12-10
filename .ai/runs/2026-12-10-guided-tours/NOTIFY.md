@@ -16,3 +16,9 @@
 - Delegations: 1.1/1.3/1.5/1.6 executors at standard tier (sonnet), 1.2/1.4 at capable tier (opus); all verified clean + pushed.
 - UI screenshots skipped: no runnable browser/dev server.
 - Open: ci-scope.json entry for guided_tours deferred to the user.
+
+## 2026-12-10T13:17:02Z — checkpoint 2 (steps 2.1..2.5)
+- Config API, frame-ancestors wiring, runtime core, bootstrap widget and registry loader landed; checks green (see checkpoint-2-checks.md).
+- Delegations: 2.1, 2.2 and group A (2.3–2.4) at standard tier; 2.5 at capable tier. All verified clean + pushed.
+- Note: raw `tsc --noEmit` on apps/mercato OOMs at the default heap; `yarn typecheck` in apps/mercato passes.
+- UI screenshots skipped: no runnable browser/dev server.
