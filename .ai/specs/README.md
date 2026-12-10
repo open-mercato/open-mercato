@@ -49,6 +49,7 @@ Specs awaiting implementation or partially complete. Focus here for actionable w
 
 | SPEC | Date | Title | Description |
 | --- | --- | --- | --- |
+| [Publish Type Declarations](2026-12-10-publish-type-declarations.md) | 2026-12-10 | Publish Type Declarations | The shared package build emits `.d.ts` files into `dist/`, every `exports`/`imports` `types` condition points at them, and the monorepo keeps resolving sources through the `@open-mercato/source` custom condition set in `tsconfig.base.json`, so standalone apps stop type-checking framework sources; import paths and runtime files are unchanged (#7701) |
 | [Narrow Supported Locales](2026-11-30-narrow-supported-locales.md) | 2026-11-30 | Narrow the Supported Locale Set | Adds `restrictLocales(codes)` next to `registerLocales`: an app-level allow-list that `getSupportedLocales()` intersects with the shipped and registered locales (always keeping the default locale), so `detectLocale`, the i18n context, the tenant resolver, onboarding and translations stop serving shipped locales the app does not offer; no change without the call (#10954) |
 | [Bundled Traefik hybrid TLS](2026-12-03-post-quantum-traefik-tls.md) | 2026-12-03 | Hybrid post-quantum TLS for the bundled Traefik edge | Hybrid TLS 1.3, classical fallback and certificate rollout for the optional Docker Compose overlay |
 | [Customers CrudForm Persistence](2026-11-27-customers-crudform-persistence.md) | 2026-11-27 | Customers CrudForm persistence coverage | Playwright create and update round trips for people, companies, and deals |
