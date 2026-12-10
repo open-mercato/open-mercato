@@ -15,9 +15,21 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(async () => []),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback: string) => fallback })),
+}))
+
+jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
+  loadAuditLogDisplayMaps: jest.fn(async () => ({ users: {}, tenants: {}, organizations: {} })),
+}))
+
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
 const RUN_ID = '33333333-3333-4333-8333-333333333333'
+const REVIEWER = '44444444-4444-4444-8444-444444444444'
+const INVOKER = '55555555-5555-4555-8555-555555555555'
+const OWNER = '77777777-7777-4777-8777-777777777777'
+const UNNAMED = '88888888-8888-4888-8888-888888888888'
 
 const PROPOSAL = {
   id: '66666666-6666-4666-8666-666666666666',
@@ -37,7 +49,7 @@ function makeRequest() {
 
 const params = Promise.resolve({ id: RUN_ID })
 
-async function setup(proposals: unknown[]) {
+async function setup(proposals: unknown[], spans: unknown[] = []) {
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
@@ -51,7 +63,7 @@ async function setup(proposals: unknown[]) {
   ;(findWithDecryption as jest.Mock).mockImplementation(
     async (_em: unknown, entity: { name?: string }) => (entity?.name === 'AgentProposal' ? proposals : []),
   )
-  const find = jest.fn(async () => [])
+  const find = jest.fn(async (entity: { name?: string }) => (entity?.name === 'AgentSpan' ? spans : []))
   ;(createRequestContainer as jest.Mock).mockResolvedValue({
     resolve: (token: string) => (token === 'em' ? { fork: () => ({ find }) } : null),
   })
@@ -109,5 +121,67 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
       (call) => (call[1] as { name?: string })?.name === 'AgentProposal',
     )
     expect(proposalCall).toBeUndefined()
+  })
+
+  it('adds the server-resolved disposition user name next to dispositionBy', async () => {
+    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValueOnce({
+      users: { [REVIEWER]: 'Case reviewer' },
+      tenants: {},
+      organizations: {},
+    })
+    await setup([
+      { ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER },
+      { ...PROPOSAL, id: '99999999-9999-4999-8999-999999999999', disposition: 'auto_approved', dispositionBy: 'rule:threshold' },
+      { ...PROPOSAL, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', disposition: 'rejected', dispositionBy: UNNAMED },
+    ])
+    const res = await GET(makeRequest(), { params })
+    const body = await res.json()
+    expect(body.proposals.map((proposal: { dispositionBy: string; dispositionByName: string | null }) => [proposal.dispositionBy, proposal.dispositionByName])).toEqual([
+      [REVIEWER, 'Case reviewer'],
+      ['rule:threshold', null],
+      [UNNAMED, null],
+    ])
+    expect(loadAuditLogDisplayMaps).toHaveBeenCalledTimes(1)
+    const [, ids] = (loadAuditLogDisplayMaps as jest.Mock).mock.calls[0]
+    expect([...ids.userIds].sort()).toEqual([REVIEWER, UNNAMED].sort())
+    const detail = mapRunDetail(body)
+    expect(detail!.proposals[0].dispositionByName).toBe('Case reviewer')
+    expect(detail!.proposals[1].dispositionByName).toBeNull()
+  })
+
+  it('resolves the run.manifest invoker and principal user names', async () => {
+    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValueOnce({
+      users: { [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' },
+      tenants: {},
+      organizations: {},
+    })
+    await setup([], [{
+      id: 'span-1',
+      name: 'run.manifest',
+      kind: 'system',
+      sequence: 0,
+      attributes: {
+        'om.invoker': { kind: 'user', userId: INVOKER, apiKeyId: null, ownerUserId: OWNER },
+        'om.principal': { agentPrincipalId: 'principal-1', agentUserId: UNNAMED, onBehalfOfUserId: INVOKER },
+      },
+    }])
+    const res = await GET(makeRequest(), { params })
+    const body = await res.json()
+    expect(body.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
+    const [, ids] = (loadAuditLogDisplayMaps as jest.Mock).mock.calls[0]
+    expect([...ids.userIds].sort()).toEqual([INVOKER, OWNER, UNNAMED].sort())
+    expect(mapRunDetail(body)!.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
+  })
+
+  it('skips the name lookup when the run references no user ids', async () => {
+    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+    await setup([{ ...PROPOSAL, dispositionBy: 'rule:threshold' }])
+    const res = await GET(makeRequest(), { params })
+    const body = await res.json()
+    expect(loadAuditLogDisplayMaps).not.toHaveBeenCalled()
+    expect(body.proposals[0].dispositionByName).toBeNull()
+    expect(body.manifestUserNames).toEqual({})
   })
 })

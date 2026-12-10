@@ -85,13 +85,14 @@ describe('the trace shows which option was chosen and by whom', () => {
 
   it('renders a disposition card off the run\'s proposals', () => {
     expect(page).toContain('function DispositionCard(')
-    expect(page).toContain('<DispositionCard proposals={detail.proposals} userLabels={dispositionUsers} />')
+    expect(page).toContain('<DispositionCard proposals={detail.proposals} />')
   })
 
   it('names the chosen option and the actor behind the verdict', () => {
     expect(page).toContain('agent_orchestrator.traces.detail.chosenOption')
     expect(page).toContain('agent_orchestrator.traces.detail.disposedBy')
     expect(page).toContain('proposal.dispositionBy')
+    expect(page).toContain('proposal.dispositionByName ?? proposal.dispositionBy')
     // An auto-approval is a RULE, not a person — showing `rule:threshold` raw
     // would read as a user id.
     expect(page).toMatch(/proposal\.dispositionBy === 'rule:threshold'/)
