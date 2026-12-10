@@ -443,6 +443,7 @@ describe('OtlpProvider (in-memory exporters)', () => {
   it('aggregates second-unit histograms with second-scaled buckets', async () => {
     histogram('om.test.wait_time', 0.003, { pool: 'primary' }, 's')
     histogram('om.test.wait_time', 0.0002, { pool: 'primary' }, 's')
+    histogram('om.test.wait_time', 45, { pool: 'primary' }, 's')
     histogram('om.test.payload_size', 3, undefined, 'By')
     await metricReader.forceFlush()
 
@@ -457,8 +458,11 @@ describe('OtlpProvider (in-memory exporters)', () => {
 
     const seconds = histogramPoint('om.test.wait_time')
     expect(seconds?.buckets.boundaries).toEqual([...SECONDS_HISTOGRAM_BUCKETS])
+    expect(SECONDS_HISTOGRAM_BUCKETS.slice(-3)).toEqual([30, 60, 300])
     expect(seconds?.buckets.counts.slice(0, 3)).toEqual([1, 1, 0])
-    expect(seconds?.count).toBe(2)
+    const sixtySecondBucketIndex = SECONDS_HISTOGRAM_BUCKETS.indexOf(60)
+    expect(seconds?.buckets.counts[sixtySecondBucketIndex]).toBe(1)
+    expect(seconds?.count).toBe(3)
 
     const bytes = histogramPoint('om.test.payload_size')
     expect(bytes?.buckets.boundaries).not.toEqual([...SECONDS_HISTOGRAM_BUCKETS])

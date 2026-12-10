@@ -322,6 +322,10 @@ clamped to at most the export interval so startup never fails.
 | `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
 | `om.crud.conflict` | counter | `{conflict}` | `kind=optimistic_lock\|record_lock\|unique_violation\|foreign_key_violation`, `path=crud\|command`, `resource.kind` (when known) |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` |
+| `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome=ok\|failed` |
+| `om.queue.job.retries` | counter | `{job}` | `queue.name` |
+| `om.queue.job.stalled` | counter | `{job}` | `queue.name` |
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
@@ -369,13 +373,17 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`, `om.command.duration`, `om.encryption.decrypt.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
-500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s and 10 s, so backends can compute
-percentiles. The SDK default is millisecond-scaled and would put every
-realistic latency in its first bucket. For `om.encryption.decrypt.duration`
-(pure synchronous AES-GCM field decryption inside `decryptEntityPayload`),
-the 1 ms floor surfaces `>= 1 ms` tail spikes while normal sub-millisecond
-per-call averages and total decrypt CPU time derive from `_sum` and `_count`.
+`om.enricher.duration`, `om.command.duration`, `om.encryption.decrypt.duration`,
+`om.queue.wait_time`, and `om.queue.job.duration`) is exported with explicit
+boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms, 500 ms,
+750 ms, 1 s, 2.5 s, 5 s, 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can
+compute percentiles. The SDK default is millisecond-scaled and would put every
+realistic latency in its first bucket. These boundaries cover fast HTTP and
+database operations as well as multi-minute background jobs. For
+`om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
+inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
+while normal sub-millisecond per-call averages and total decrypt CPU time derive
+from `_sum` and `_count`.
 
 ### Long-lived jobs: root spans
 
@@ -449,9 +457,15 @@ consumer.
   `enhancedDatabaseReporting: false`.
 - Postgres statement text (`db.query.text` / `db.statement`) keeps the query
   shape only. MikroORM inlines parameter values into the SQL before it reaches
-  `pg`, so a pg `requestHook` replaces every string, numeric and boolean
-  literal with `?` and drops comments. A statement that cannot be tokenized is
-  exported as `[redacted]` rather than as-is.
+  `pg`, so `PG_INSTRUMENTATION_OPTIONS.requestHook` sanitizes statements via
+  `sanitizeSqlStatement()` with `{ collapseLists: true, maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES }`
+  (`PG_STATEMENT_MAX_SCAN_BYTES = 65_536`, 64 KB): every string, numeric, and
+  boolean literal is replaced with `?`, comments are dropped, `IN (...)`,
+  `ARRAY[...]`, and multi-row `VALUES (...), (...)` literal lists collapse to
+  `IN (?)`, `ARRAY[?]`, and `VALUES (...), ...`, and statements exceeding 64 KB
+  stop at a complete token boundary with ` /* truncated */` instead of failing
+  closed. A statement that cannot be tokenized before the scan limit is exported
+  as `[redacted]` rather than as-is.
 - Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
   (`packages/telemetry/src/provider/redacting-span-processor.ts`):
   `redactPostgresException` strips `exception.stacktrace` and drops any
