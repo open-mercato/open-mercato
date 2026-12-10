@@ -35,6 +35,7 @@ import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/p
 import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { setOcrProviderManifestLoader } from '@open-mercato/shared/lib/ocr/provider'
 import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
+import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -47,6 +48,7 @@ setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.genera
 setOcrProviderManifestLoader(() => import('@/.mercato/generated/ocr-providers.generated'))
 setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
+setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

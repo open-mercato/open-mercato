@@ -58,6 +58,7 @@ export async function runGenerateWatchSuite(
   if (selected('ocr-providers')) record(await generators.generateOcrProviders({ resolver, quiet }))
   if (selected('queue-providers')) record(await generators.generateQueueProviders({ resolver, quiet }))
   if (selected('backup-storage-providers')) record(await generators.generateBackupStorageProviders({ resolver, quiet }))
+  if (selected('search-token-providers')) record(await generators.generateSearchTokenProviders({ resolver, quiet }))
   if (cascadeReason) {
     if (onOpenApiCascade) onOpenApiCascade(cascadeReason)
     else if (!quiet) console.log(`[generate:watch] Cascading; groups=openapi; reason=${cascadeReason}`)

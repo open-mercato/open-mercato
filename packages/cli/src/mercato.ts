@@ -26,6 +26,7 @@ import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
+import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
@@ -1010,6 +1011,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getKmsDriverManifestPaths },
     { getOcrProviderManifestPaths },
     { getBackupStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1022,6 +1024,7 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/kms-drivers'),
     import('./lib/generators/ocr-providers'),
     import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/search-token-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1071,6 +1074,7 @@ async function createGenerateWatchRuntime(quiet = false) {
       ocrProviderInputs: getOcrProviderManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
       backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1434,7 +1438,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1447,6 +1451,7 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       await generateOcrProviders({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
       await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1693,6 +1698,17 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       }
 
       await session.complete()
+
+      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
+        try {
+          const envPath = path.join(resolver.getAppDir(), '.env')
+          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
+            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
+          }
+        } catch (error: unknown) {
+          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
+        }
+      }
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
