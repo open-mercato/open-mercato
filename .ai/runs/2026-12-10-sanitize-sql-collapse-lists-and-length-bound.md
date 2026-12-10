@@ -56,7 +56,7 @@ Extend `sanitizeSqlStatement()` in `@open-mercato/telemetry` to collapse `ARRAY[
 
 ### Phase 3: OTLP hook integration and upgrade notes
 
-- [ ] 3.1 Enable `{ collapseLists: true, maxScanBytes: 65536 }` in `otlp-provider.ts` and update tests
+- [x] 3.1 Enable `{ collapseLists: true, maxScanBytes: 65536 }` in `otlp-provider.ts` and update tests — 7978a41e7d
 
 ### Phase 4: Archive Delta
 
