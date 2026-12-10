@@ -32,6 +32,8 @@ Emit an additive OpenTelemetry counter `om.crud.conflict` (`unit: '{conflict}'`,
 
 ## Progress
 
+PR: #12185
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Conflict metric helper and emission sites
@@ -43,7 +45,7 @@ Emit an additive OpenTelemetry counter `om.crud.conflict` (`unit: '{conflict}'`,
 
 ### Phase 2: Unit tests, documentation, and Delta archive
 
-- [ ] 2.1 Add shared CRUD and command conflict counter unit tests
-- [ ] 2.2 Add enterprise `record_locks` conflict counter unit tests (keep-mine = 0, record_lock = 1, 423 = 0)
-- [ ] 2.3 Document `om.crud.conflict` in `packages/telemetry/README.md` and `concurrency-locking.mdx`
-- [ ] 2.4 Archive `crud-conflict-metrics` capability spec
+- [x] 2.1 Add shared CRUD and command conflict counter unit tests — ad1082eeed
+- [x] 2.2 Add enterprise `record_locks` conflict counter unit tests (keep-mine = 0, record_lock = 1, 423 = 0) — 52943766a5
+- [x] 2.3 Document `om.crud.conflict` in `packages/telemetry/README.md` and `concurrency-locking.mdx` — 378f2c4b39
+- [x] 2.4 Archive `crud-conflict-metrics` capability spec — 1b07749ce5
