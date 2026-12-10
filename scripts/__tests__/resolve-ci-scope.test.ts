@@ -1243,18 +1243,23 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(check({ level: 'targeted', areaModules: ['sales'] }).runFullUnitTests, true)
   assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runFullUnitTests, false)
   assert.equal(check({ level: 'targeted', areaModules: ['sales'], reasons: ['label ci-area:commerce'] }).runTypecheck, true)
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label risk-high implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label security implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
-  assert.equal(
-    check({ level: 'targeted', areaModules: ['sales'], reasons: ['label backport release/v1 implies ci-targeted', 'label ci-area:commerce'] }).runFullUnitTests,
-    true,
-  )
+  for (const reason of ['label risk-high implies ci-targeted', 'label security implies ci-targeted', 'label backport release/v1 implies ci-targeted', 'label ci-targeted']) {
+    assert.equal(
+      check({ level: 'targeted', areaModules: ['sales'], reasons: [reason, 'label ci-area:commerce'] }).runFullUnitTests,
+      false,
+      `${reason} widens integration, not unit tests`,
+    )
+  }
+  for (const reason of [
+    'shared code changed (1 file, e.g. packages/shared/src/lib/a.ts)',
+    'CI scope files changed (.github/ci-scope.json)',
+    'targeted requested but no module changed and no ci-area label',
+  ]) {
+    assert.equal(check({ level: 'full', reasons: [reason] }).runFullUnitTests, false, reason)
+  }
+  for (const reason of ['label ci-full', 'stabilization branch stabilize/qa-2026-12-10', 'push event']) {
+    assert.equal(check({ level: 'full', reasons: [reason] }).runFullUnitTests, true, reason)
+  }
   assert.equal(check({ changedFiles: [] }).runFullUnitTests, true)
 
   assert.equal(check({ changedFiles: ['packages/cache/src/index.ts'] }).runRedisTests, true)
@@ -1361,7 +1366,7 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
     })
     assert.equal(elevatedWithArea.status, 0, elevatedWithArea.stderr)
     assert.equal(elevatedWithArea.values.level, 'targeted', label)
-    assert.equal(elevatedWithArea.values.run_full_unit_tests, 'true', `${label} + ci-area:commerce`)
+    assert.equal(elevatedWithArea.values.run_full_unit_tests, 'false', `${label} + ci-area:commerce`)
   }
 
   const areaAlone = runCiScopeStep({

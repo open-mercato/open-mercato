@@ -105,8 +105,8 @@ test('workspaceDirForFile resolves packages/* and apps/* and returns null for ro
   assert.equal(workspaceDirForFile('package.json'), null)
 })
 
-test('isWorkspaceFullTestTrigger detects package.json, jest config/setup, and tsconfig files', () => {
-  assert.equal(isWorkspaceFullTestTrigger('package.json'), true)
+test('isWorkspaceFullTestTrigger detects jest config/setup and tsconfig files, not package.json', () => {
+  assert.equal(isWorkspaceFullTestTrigger('package.json'), false)
   assert.equal(isWorkspaceFullTestTrigger('jest.config.cjs'), true)
   assert.equal(isWorkspaceFullTestTrigger('jest.config.ts'), true)
   assert.equal(isWorkspaceFullTestTrigger('jest.setup.ts'), true)
@@ -232,10 +232,13 @@ test('planRelatedUnitTests runs related mode with absolute file paths', () => {
   }
 })
 
-test('planRelatedUnitTests runs full owning and consumer suites when source files are deleted', () => {
+test('planRelatedUnitTests runs only the owning and consumer tests that still import a deleted file', () => {
   const root = createFixtureRepo()
   try {
     writeFile(root, 'packages/core/src/modules/configs/__tests__/deleted-file.test.ts', "import '../deleted-file'\n")
+    writeFile(root, 'packages/core/src/modules/configs/__tests__/unrelated.test.ts', "import '../index'\n")
+    writeFile(root, 'packages/checkout/src/__tests__/uses-deleted.test.ts', "jest.mock('@open-mercato/core/modules/configs/deleted-file')\n")
+    writeFile(root, 'packages/checkout/src/__tests__/other.test.ts', "import '@open-mercato/core/modules/configs/deleted-file-v2'\n")
     writeFile(
       root,
       'packages/checkout/package.json',
@@ -255,12 +258,14 @@ test('planRelatedUnitTests runs full owning and consumer suites when source file
     ]) {
       const plan = planRelatedUnitTests({ repoRoot: root, changedFiles })
       assert.equal(plan.fullSuite, false)
+      assert.ok(plan.jestRuns.every((run) => run.mode === 'related'))
       assert.deepEqual(
-        plan.jestRuns.map(({ workspaceDir, mode, files }) => ({ workspaceDir, mode, files })),
+        plan.jestRuns
+          .filter((run) => run.guardTestPaths.length > 0)
+          .map(({ workspaceDir, guardTestPaths }) => ({ workspaceDir, guardTestPaths })),
         [
-          { workspaceDir: 'packages/channel-demo', mode: 'full', files: [] },
-          { workspaceDir: 'packages/checkout', mode: 'full', files: [] },
-          { workspaceDir: 'packages/core', mode: 'full', files: [] },
+          { workspaceDir: 'packages/checkout', guardTestPaths: ['src/__tests__/uses-deleted.test.ts'] },
+          { workspaceDir: 'packages/core', guardTestPaths: ['src/modules/configs/__tests__/deleted-file.test.ts'] },
         ],
       )
     }
@@ -520,7 +525,7 @@ export const CROSS_PACKAGE_EXCEPTIONS = []
   }
 })
 
-test('planRelatedUnitTests switches to full mode on jest.config or package.json edit for that workspace only', () => {
+test('planRelatedUnitTests switches to full mode on a jest.config edit for that workspace only', () => {
   const root = createFixtureRepo()
   try {
     const plan = planRelatedUnitTests({
@@ -559,11 +564,11 @@ test('planRelatedUnitTests switches to full mode on jest.config or package.json 
 
     const pkgJsonPlan = planRelatedUnitTests({
       repoRoot: root,
-      changedFiles: ['packages/ui/package.json'],
+      changedFiles: ['packages/ui/package.json', 'packages/ui/src/Button.tsx'],
     })
     assert.equal(pkgJsonPlan.jestRuns.length, 1)
     assert.equal(pkgJsonPlan.jestRuns[0].workspaceDir, 'packages/ui')
-    assert.equal(pkgJsonPlan.jestRuns[0].mode, 'full')
+    assert.equal(pkgJsonPlan.jestRuns[0].mode, 'related')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

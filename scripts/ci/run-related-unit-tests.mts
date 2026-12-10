@@ -28,8 +28,13 @@ const ROOT_UNIT_TEST_INFRA_FILES = new Set([
 ])
 const ROOT_TSCONFIG_PATTERN = /^tsconfig(?:\.[^/]+)?\.json$/
 
+/**
+ * A workspace `package.json` is deliberately absent: dependency changes also change the root
+ * `yarn.lock`, which already selects the full suite, so a lone `package.json` edit (a script,
+ * an `exports` entry) runs the tests related to the other changed files only. Broken imports
+ * across workspaces are the type check's job.
+ */
 const FULL_TEST_TRIGGER_PATTERNS: readonly RegExp[] = [
-  /^package\.json$/,
   /^jest\.config\.[^/]+$/,
   /^jest\..*setup[^/]*$/,
   /^tsconfig[^/]*\.json$/,
@@ -489,6 +494,56 @@ export function findDiskScanningGuardTests(
   return [...guardTests].sort(compareStrings)
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function deletedFileSpecifierPattern(deletedFile: string): RegExp | null {
+  const segments = normalizePath(deletedFile).split('/')
+  const fileName = segments[segments.length - 1] ?? ''
+  const extension = path.extname(fileName)
+  let stem = extension ? fileName.slice(0, -extension.length) : fileName
+  if (stem === 'index' && segments.length > 1) stem = segments[segments.length - 2]
+  if (!stem) return null
+  return new RegExp(`['"\`][^'"\`\\n]*\\/${escapeRegExp(stem)}(?:\\.[cm]?[jt]sx?|${escapeRegExp(extension)})?['"\`]`)
+}
+
+/**
+ * Jest's `--findRelatedTests` cannot follow an import of a file that no longer exists, so a
+ * deleted file is matched to the tests whose module specifiers still name it. Those tests are
+ * the ones the deletion can break; everything else that imported it is caught by the type check.
+ */
+export function findTestsReferencingDeletedFiles(
+  repoRoot: string,
+  workspaceDir: string,
+  deletedFiles: readonly string[],
+): string[] {
+  if (deletedFiles.length === 0) return []
+  const patterns = deletedFiles
+    .filter((file) => !TEST_FILE_PATTERN.test(file))
+    .map(deletedFileSpecifierPattern)
+    .filter((pattern): pattern is RegExp => pattern !== null)
+  if (patterns.length === 0) return []
+
+  const workspaceRoot = path.join(repoRoot, normalizePath(workspaceDir).replace(/\/+$/, ''))
+  const candidateFiles: string[] = []
+  collectTestFilesUnderDir(path.join(workspaceRoot, 'src'), candidateFiles)
+
+  const referencing: string[] = []
+  for (const fullPath of candidateFiles) {
+    let source: string
+    try {
+      source = fs.readFileSync(fullPath, 'utf8')
+    } catch {
+      continue
+    }
+    if (patterns.some((pattern) => pattern.test(source))) {
+      referencing.push(path.relative(workspaceRoot, fullPath).split(path.sep).join('/'))
+    }
+  }
+  return referencing.sort(compareStrings)
+}
+
 function normalizeAreaModules(areaModules: readonly string[] | undefined): string[] {
   if (!areaModules) return []
   const unique = new Set<string>()
@@ -564,6 +619,7 @@ function planAllRelatedUnitTests({
 
   const groupedByWorkspace = new Map<string, string[]>()
   const changedWorkspaces = new Set<string>()
+  const deletedFiles: string[] = []
   const workspacesWithDeletedFiles = new Set<string>()
   const allExistingChangedFilesSet = new Set<string>()
 
@@ -589,7 +645,10 @@ function planAllRelatedUnitTests({
     }
 
     changedWorkspaces.add(workspaceDir)
-    if (!exists) workspacesWithDeletedFiles.add(workspaceDir)
+    if (!exists) {
+      workspacesWithDeletedFiles.add(workspaceDir)
+      deletedFiles.push(file)
+    }
   }
 
   const allExistingChangedFiles = [...allExistingChangedFilesSet].sort(compareStrings)
@@ -597,7 +656,7 @@ function planAllRelatedUnitTests({
     changedWorkspaces,
     consumersByWorkspace,
   )
-  const workspacesRequiringFullTests = collectTransitiveConsumers(
+  const workspacesReachedByDeletions = collectTransitiveConsumers(
     workspacesWithDeletedFiles,
     consumersByWorkspace,
   )
@@ -620,7 +679,7 @@ function planAllRelatedUnitTests({
     const needsWidenedRoots = affectedDependencies.length > 0
     const canWidenRoots = isTestMatchAnchoredToRootDir(workspace.jestConfigContent)
     const mode: 'full' | 'related' =
-      triggersFull || workspacesRequiringFullTests.has(workspaceDir) || (needsWidenedRoots && !canWidenRoots)
+      triggersFull || (needsWidenedRoots && !canWidenRoots)
         ? 'full'
         : 'related'
 
@@ -641,6 +700,11 @@ function planAllRelatedUnitTests({
         ? []
         : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths),
     )
+    if (mode !== 'full' && workspacesReachedByDeletions.has(workspaceDir)) {
+      for (const testPath of findTestsReferencingDeletedFiles(repoRoot, workspaceDir, deletedFiles)) {
+        guardTestSet.add(testPath)
+      }
+    }
     if (mode !== 'full') {
       for (const trigger of CROSS_WORKSPACE_PACKED_TESTS) {
         if (trigger.workspaceDir !== workspaceDir) continue

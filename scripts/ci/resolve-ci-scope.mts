@@ -517,13 +517,17 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
   const isDocsFile = (file: string): boolean => docsPatterns.some((pattern) => pattern.test(file))
   const nonIntegrationFiles = input.changedFiles.filter((file) => !isIntegrationSpecPath(file))
 
-  const hasNonAreaElevation =
-    input.level !== DEFAULT_LEVEL &&
-    (!input.reasons || input.reasons.some((reason) => !reason.startsWith(`label ${AREA_LABEL_PREFIX}`)))
+  const fullLevelLabelReason = `label ${CI_LABEL_PREFIX}${fullLevel}`
+  const isExplicitFullSuiteReason = (reason: string): boolean =>
+    reason === fullLevelLabelReason ||
+    reason.startsWith('stabilization branch ') ||
+    (reason.endsWith(' event') && !reason.startsWith('label '))
+  const requestedFullSuite = input.reasons
+    ? input.level === fullLevel && input.reasons.some(isExplicitFullSuiteReason)
+    : input.level !== DEFAULT_LEVEL
 
   const runFullUnitTests =
-    input.level === fullLevel ||
-    hasNonAreaElevation ||
+    requestedFullSuite ||
     input.changedFiles.length === 0 ||
     input.changedFiles.some(isRootUnitTestInfraPath)
 
