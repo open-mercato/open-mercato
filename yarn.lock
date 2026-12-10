@@ -31573,24 +31573,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-<<<<<<< HEAD
-"protobufjs@npm:7.6.5":
-  version: 7.6.5
-  resolution: "protobufjs@npm:7.6.5"
-=======
-"proto3-json-serializer@npm:^4.1.0":
-  version: 4.1.0
-  resolution: "proto3-json-serializer@npm:4.1.0"
-  dependencies:
-    protobufjs: "npm:^7.5.4"
-  checksum: 10/ef474421a5b667cdd3ddba99423c43f347d3103d2621e1a59f6fd8d7809bbe1fc750b52db8beaf44b5cd3eb36560a72693171449e3742cf0e4baf56adbd1724e
-  languageName: node
-  linkType: hard
-
 "protobufjs@npm:7.6.6":
   version: 7.6.6
   resolution: "protobufjs@npm:7.6.6"
->>>>>>> b3e42a6fd1 (fix(deps): patch protobufjs vulnerabilities (#12113))
   dependencies:
     "@protobufjs/aspromise": "npm:^1.1.2"
     "@protobufjs/base64": "npm:^1.1.2"
