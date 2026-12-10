@@ -16,6 +16,7 @@ import {
   describeOptionsSchema,
   maskSecrets,
   resolveAdapterModules,
+  SECRET_PLACEHOLDER,
   unmaskSecrets,
   searchPolicySchema,
   type AdapterRegistryEntry,
@@ -255,7 +256,23 @@ export async function PUT(req: Request) {
     const incoming = incomingOptions[entry.module.id]
     if (!incoming) continue
     const stored = (current.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
-    adapterOptions[entry.module.id] = unmaskSecrets(incoming, stored, describeOptionsSchema(entry.module))
+    const fields = describeOptionsSchema(entry.module)
+    const urlChanged = fields.some(
+      (field) => (field.format === 'url' || /url$/i.test(field.name)) && incoming[field.name] !== stored[field.name],
+    )
+    if (urlChanged && fields.some((field) => field.secret && incoming[field.name] === SECRET_PLACEHOLDER)) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'agent_orchestrator.webSearch.errors.reenterCredentials',
+            'Re-enter credentials when changing an adapter URL.',
+          ),
+        },
+        { status: 400 },
+      )
+    }
+    adapterOptions[entry.module.id] = unmaskSecrets(incoming, stored, fields)
   }
 
   /**
@@ -408,7 +425,7 @@ export const openApi: OpenApiRouteDoc = {
         'Writes the tenant-scoped policy row. Validated against the engine policy schema; unknown adapters are accepted so a policy can be written before its package is installed. Send the loaded `updatedAt` in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale save; while `updatedAt` is null, send 1970-01-01T00:00:00.000Z.',
       responses: [{ status: 200, description: 'Saved settings', schema: settingsResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid settings or missing tenant', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid settings, missing tenant, or masked credentials echoed while changing an adapter URL', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'The settings changed since the version sent in the optimistic-lock header', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },

@@ -12,6 +12,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import type { MfaMethod } from '../types'
 import MfaConfiguredBadge from './mfa-provider-list-items/MfaConfiguredBadge'
+import { buildMfaApiPath, useMfaApiBase } from './mfa-api-context'
 
 type OtpEmailProviderDetailsProps = {
   methods?: MfaMethod[]
@@ -50,6 +51,7 @@ export default function OtpEmailProviderDetails({
   onMethodsChanged,
 }: OtpEmailProviderDetailsProps) {
   const t = useT()
+  const apiBase = useMfaApiBase()
   const dateLocale = useDateFnsLocale()
   const [loading, setLoading] = React.useState(false)
 
@@ -61,7 +63,7 @@ export default function OtpEmailProviderDetails({
     setLoading(true)
     try {
       const setup = await readApiResultOrThrow<OtpSetupResponse>(
-        '/api/security/mfa/provider/otp_email',
+        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -72,7 +74,7 @@ export default function OtpEmailProviderDetails({
         throw new Error('Missing setupId')
       }
       await readApiResultOrThrow<OtpConfirmResponse>(
-        '/api/security/mfa/provider/otp_email',
+        buildMfaApiPath(apiBase, 'provider', 'otp_email'),
         {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
@@ -87,7 +89,7 @@ export default function OtpEmailProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [configuredMethod, loading, onMethodsChanged, t])
+  }, [apiBase, configuredMethod, loading, onMethodsChanged, t])
 
   return (
     <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-100">

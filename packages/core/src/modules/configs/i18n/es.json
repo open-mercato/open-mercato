@@ -129,6 +129,8 @@
   "configs.optionalRequires.payment_gateways": "Acciones de actualización de pasarelas de pago",
   "configs.optionalRequires.phone_calls": "Acciones de actualización de datos de llamadas",
   "configs.optionalRequires.promotions": "Acciones de actualización de promociones",
+  "configs.queuesStatus.agedDelayed.columns.age": "Retrasado desde",
+  "configs.queuesStatus.agedDelayed.title": "Programados / retrasados",
   "configs.queuesStatus.agedWaiting.columns.age": "En cola desde",
   "configs.queuesStatus.agedWaiting.title": "Más antiguos en cola",
   "configs.queuesStatus.counts.active": "activo",

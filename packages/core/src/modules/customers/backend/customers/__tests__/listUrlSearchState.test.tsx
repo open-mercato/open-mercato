@@ -64,14 +64,18 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: Record<string, unknown>) => {
+jest.mock('@open-mercato/ui/backend/DataTable', () => {
+  const DataTable = (props: Record<string, unknown>) => {
     dataTablePropsCapture.current = props
     columnSnapshots.push((props.columns as Array<{ accessorKey?: string; id?: string }>).map((column) => column.accessorKey ?? column.id ?? ''))
     return <div data-testid="data-table" />
-  },
-  withDataTableNamespaces: <T,>(row: T) => row,
-}))
+  }
+  return {
+    DataTable,
+    DataTableWithFieldDefinitions: DataTable,
+    withDataTableNamespaces: <T,>(row: T) => row,
+  }
+})
 
 jest.mock('@open-mercato/ui/primitives/button', () => ({
   Button: ({ children }: React.ButtonHTMLAttributes<HTMLButtonElement> & { asChild?: boolean }) => <>{children}</>,
@@ -145,6 +149,9 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => {
     useCustomFieldDefs: (...args: Parameters<typeof actual.useCustomFieldDefs>) => mockUseRealCustomFields
       ? actual.useCustomFieldDefs(...args)
       : { data: mockCustomFieldDefs, isLoading: mockCustomFieldDefsLoading, refetch: jest.fn(async () => ({})) },
+    useCustomFieldDefinitionsPayload: (...args: Parameters<typeof actual.useCustomFieldDefinitionsPayload>) => mockUseRealCustomFields
+      ? actual.useCustomFieldDefinitionsPayload(...args)
+      : { data: { items: mockCustomFieldDefs }, isLoading: mockCustomFieldDefsLoading, refetch: jest.fn(async () => ({})) },
   }
 })
 
@@ -297,6 +304,7 @@ describe('customer list URL search state', () => {
     expect(dataTablePropsCapture.current?.data).toEqual(originalRows)
     expect(dataTablePropsCapture.current?.error).toBe(polishMessages[`customers.${listName}.list.error.load`])
     expect(dataTablePropsCapture.current?.isLoading).toBe(false)
+    expect(dataTablePropsCapture.current?.error).toBe(polishMessages[`customers.${listName}.list.error.load`])
 
     apiCallMock.mockResolvedValueOnce({
       ok: true,
@@ -310,6 +318,7 @@ describe('customer list URL search state', () => {
     expect(dataTablePropsCapture.current?.data).toEqual([expect.objectContaining({ id: 'customer-2' })])
     expect(dataTablePropsCapture.current?.error).toBeNull()
     expect(flash).toHaveBeenCalledTimes(1)
+    expect(dataTablePropsCapture.current?.error).toBeNull()
   })
 
   it.each([
@@ -323,6 +332,7 @@ describe('customer list URL search state', () => {
     renderWithProviders(<ListPage />)
 
     await waitFor(() => expect(flash).toHaveBeenCalledWith(refusal.message, 'error'))
+    expect(dataTablePropsCapture.current?.error).toBe(refusal.message)
   })
 
   it.each([
@@ -428,6 +438,29 @@ describe('customer list URL search state', () => {
     expect(new URL(requestedUrl, 'http://test').searchParams.get('search')).toBe('Harborview')
     expect(dataTablePropsCapture.current?.searchValue).toBe('Harborview')
     expect(replaceMock).not.toHaveBeenCalledWith('/backend/customers/companies', expect.anything())
+  })
+
+  it.each([
+    ['people', CustomersPeoplePage],
+    ['companies', CustomersCompaniesPage],
+  ] as const)('shows a failed initial %s response and clears it after retry', async (listName, ListPage) => {
+    activePathname = `/backend/customers/${listName}`
+    const message = 'List temporarily unavailable'
+    apiCallMock.mockResolvedValueOnce({ ok: false, status: 503, result: { error: message } })
+
+    renderWithProviders(<ListPage />)
+
+    await waitFor(() => expect(dataTablePropsCapture.current?.error).toBe(message))
+    expect(dataTablePropsCapture.current?.data).toEqual([])
+    expect(dataTablePropsCapture.current?.isLoading).toBe(false)
+
+    await act(async () => {
+      const refresh = dataTablePropsCapture.current?.refreshButton as { onRefresh: () => void }
+      refresh.onRefresh()
+    })
+
+    expect(dataTablePropsCapture.current?.error).toBeNull()
+    expect(dataTablePropsCapture.current?.isLoading).toBe(false)
   })
 
   it.each([
