@@ -30,13 +30,15 @@ Commit `cca8234bd1` (#11510) added 147 bytes (`## Portal MFA (2026-12-02)`) to `
 
 ## Progress
 
+PR: #12172
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Trim BACKWARD_COMPATIBILITY.md and verify budget
 
-- [ ] 1.1 Trim redundant prose in BACKWARD_COMPATIBILITY.md without losing rule meaning
-- [ ] 1.2 Verify compatibility-context-budget.test.ts passes
+- [x] 1.1 Trim redundant prose in BACKWARD_COMPATIBILITY.md without losing rule meaning — 6eaa5eb75f
+- [x] 1.2 Verify compatibility-context-budget.test.ts passes — 6eaa5eb75f
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Run validation checks and re-read diff
+- [x] 2.1 Run validation checks and re-read diff — 6eaa5eb75f
