@@ -1,0 +1,8 @@
+{
+  "encryption_keys.cli.discarded": "체크포인트 {checkpointId}을(를) 폐기했습니다(제거된 스테이징 키 봉투: {count}개).",
+  "encryption_keys.cli.noBinding": "없음",
+  "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, 범위={scopes}, 에포크={baseEpoch}→{targetEpoch}{run}",
+  "encryption_keys.cli.rewrapRun": ", 실행={checkpointId}",
+  "encryption_keys.cli.status": "실행 {checkpointId}: 유형={kind}, 상태={status}, {sourceProfile} → {targetProfile}, 에포크={baseEpoch}→{targetEpoch}, 바인딩={bindingStatus}@{bindingEpoch}",
+  "encryption_keys.title": "Enterprise 클라우드 KMS 키 관리"
+}
