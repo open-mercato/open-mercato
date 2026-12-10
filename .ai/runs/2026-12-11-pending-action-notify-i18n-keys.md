@@ -36,8 +36,8 @@ Remove the server-side `resolveDefaultLocaleCopy` pre-translation from `packages
 
 ### Phase 1: Remove `resolveDefaultLocaleCopy` and update unit tests
 
-- [ ] 1.1 Remove `resolveDefaultLocaleCopy` from `pending-action-notify.ts`
-- [ ] 1.2 Update `pending-action-notify.test.ts` and run targeted tests
+- [x] 1.1 Remove `resolveDefaultLocaleCopy` from `pending-action-notify.ts` — ad897ed81a
+- [x] 1.2 Update `pending-action-notify.test.ts` and run targeted tests — ad897ed81a
 
 ### Phase 2: Validation gate, review, and UI QA
 
