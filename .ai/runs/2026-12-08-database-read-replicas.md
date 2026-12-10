@@ -101,3 +101,4 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 
 - [x] 6.1 Per-module replica config, driver groups and call-site module ids — f55e3d737b
 - [x] 6.2 Per-module replica docs, env examples and upgrade note — 0df3008bd8
+- [x] Post-review fix: per-module replica review findings (unconfigured reason, declared-empty modules, duplicate keys, case-insensitive ids, docs) — 1448f9d636
