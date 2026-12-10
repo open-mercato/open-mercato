@@ -1,15 +1,28 @@
 import { z } from 'zod'
 import { findRunManifestView, type RunManifestView } from '../../lib/trace/runManifestView'
 import { readLlmSpanMetadata } from '../../lib/trace/genAiAttributes'
-import type { RunView, SpanView } from '../types'
+import { formatCostMinor, formatDurationMs, type RunView, type SpanView } from '../types'
+import { formatCostMicros } from './llmStepRows'
 import type { LlmContentFetchState, LlmContentKind } from './llmStepContent'
 
 export const RUN_COPY_SCHEMA = 'om.agent_run_trace.v1'
 export const COMPARE_CANDIDATE_PAGE_SIZE = 25
 export const CONTENT_FETCH_CONCURRENCY = 4
 
-const contentSideStatusSchema = z.enum(['ok', 'expired', 'unavailable', 'encryption_unavailable', 'not_captured', 'forbidden'])
+const uuidSchema = z.string().uuid()
+
+const contentSideStatusSchema = z.enum([
+  'ok',
+  'expired',
+  'unavailable',
+  'encryption_unavailable',
+  'not_captured',
+  'forbidden',
+])
 export type CompareContentStatus = z.infer<typeof contentSideStatusSchema>
+
+const outputSourceSchema = z.enum(['artifact', 'inline', 'none'])
+export type CompareOutputSource = z.infer<typeof outputSourceSchema>
 
 const fieldDiffSchema = z.object({ key: z.string(), left: z.unknown(), right: z.unknown() })
 const textDiffSchema = z.object({
@@ -29,6 +42,43 @@ const jsonDiffSchema = z.object({
     }),
   ),
 })
+
+const guardrailSummarySchema = z.object({
+  pass: z.number(),
+  warn: z.number(),
+  block: z.number(),
+  total: z.number(),
+})
+
+const runMetricsSchema = z.object({
+  durationMs: z.number().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  cachedInputTokens: z.number().nullable(),
+  reasoningTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costMinor: z.number().nullable(),
+  costMicros: z.number().nullable(),
+  currency: z.string().nullable(),
+  llmSteps: z.number(),
+  toolCalls: z.number(),
+  guardrails: guardrailSummarySchema,
+})
+
+const runMetricsDeltaSchema = z.object({
+  durationMs: z.number().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  cachedInputTokens: z.number().nullable(),
+  reasoningTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costMinor: z.number().nullable(),
+  costMicros: z.number().nullable(),
+  llmSteps: z.number(),
+  toolCalls: z.number(),
+  guardrails: guardrailSummarySchema,
+})
+
 const compareSideSchema = z.object({
   runId: z.string(),
   agentId: z.string(),
@@ -39,7 +89,24 @@ const compareSideSchema = z.object({
   llmStepCount: z.number(),
   spanId: z.string().nullable(),
   spanName: z.string().nullable(),
-  contentStatus: contentSideStatusSchema,
+  content: z.object({
+    request: contentSideStatusSchema,
+    response: contentSideStatusSchema,
+  }),
+  outputSource: outputSourceSchema,
+})
+
+const requestDiffSchema = z.object({
+  systemPrompt: textDiffSchema,
+  messages: jsonDiffSchema,
+  tools: jsonDiffSchema,
+})
+
+const responseDiffSchema = z.object({
+  text: textDiffSchema,
+  toolCalls: jsonDiffSchema,
+  object: jsonDiffSchema.optional(),
+  finishReason: fieldDiffSchema.nullable(),
 })
 
 export const runCompareResultSchema = z.object({
@@ -47,12 +114,17 @@ export const runCompareResultSchema = z.object({
   content: z.enum(['included', 'forbidden']),
   left: compareSideSchema,
   right: compareSideSchema,
+  metrics: z.object({
+    left: runMetricsSchema,
+    right: runMetricsSchema,
+    delta: runMetricsDeltaSchema,
+  }),
   diff: z.object({
     manifest: z.array(fieldDiffSchema),
     params: z.array(fieldDiffSchema),
-    systemPrompt: textDiffSchema.optional(),
-    messages: jsonDiffSchema.optional(),
-    tools: jsonDiffSchema.optional(),
+    output: jsonDiffSchema,
+    request: requestDiffSchema.optional(),
+    response: responseDiffSchema.optional(),
   }),
 })
 
@@ -61,6 +133,11 @@ export type RunCompareSide = z.infer<typeof compareSideSchema>
 export type CompareFieldDiff = z.infer<typeof fieldDiffSchema>
 export type CompareTextDiff = z.infer<typeof textDiffSchema>
 export type CompareJsonDiff = z.infer<typeof jsonDiffSchema>
+export type CompareRequestDiff = z.infer<typeof requestDiffSchema>
+export type CompareResponseDiff = z.infer<typeof responseDiffSchema>
+export type CompareGuardrailSummary = z.infer<typeof guardrailSummarySchema>
+export type CompareRunMetrics = z.infer<typeof runMetricsSchema>
+export type CompareRunMetricsDelta = z.infer<typeof runMetricsDeltaSchema>
 
 export function parseRunCompareResult(payload: unknown): RunCompareResult | null {
   const parsed = runCompareResultSchema.safeParse(payload)
@@ -77,6 +154,13 @@ function timeOf(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+export function parseRunUuid(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const parsed = uuidSchema.safeParse(trimmed)
+  return parsed.success ? parsed.data : null
+}
+
 export function buildCompareCandidatesUrl(subject: CompareSubject): string {
   const params = new URLSearchParams({
     agentId: subject.agentId,
@@ -84,7 +168,6 @@ export function buildCompareCandidatesUrl(subject: CompareSubject): string {
     sortDir: 'desc',
     pageSize: String(COMPARE_CANDIDATE_PAGE_SIZE),
   })
-  if (subject.createdAt) params.set('createdBefore', subject.createdAt)
   return `/api/agent_orchestrator/runs?${params.toString()}`
 }
 
@@ -97,17 +180,20 @@ export function candidateLabel(run: Pick<RunView, 'id' | 'externalRunId'>): stri
   return run.externalRunId ?? `RUN-${run.id.slice(0, 8)}`
 }
 
-export function previousRunCandidates(subject: CompareSubject, runs: readonly RunView[]): CompareCandidate[] {
-  const subjectTime = timeOf(subject.createdAt)
+export function recentRunCandidates(subject: CompareSubject, runs: readonly RunView[]): CompareCandidate[] {
   return runs
     .filter((run) => run.id !== subject.id && run.agentId === subject.agentId)
-    .filter((run) => {
-      if (subjectTime === null) return true
-      const runTime = timeOf(run.createdAt)
-      return runTime !== null && runTime < subjectTime
-    })
     .sort((first, second) => (timeOf(second.createdAt) ?? 0) - (timeOf(first.createdAt) ?? 0))
     .map((run) => ({ id: run.id, createdAt: run.createdAt, status: run.status, label: candidateLabel(run) }))
+}
+
+export function previousRunCandidates(subject: CompareSubject, runs: readonly RunView[]): CompareCandidate[] {
+  const subjectTime = timeOf(subject.createdAt)
+  return recentRunCandidates(subject, runs).filter((candidate) => {
+    if (subjectTime === null) return true
+    const runTime = timeOf(candidate.createdAt)
+    return runTime !== null && runTime < subjectTime
+  })
 }
 
 export function pickDefaultCompareTarget(
@@ -115,11 +201,60 @@ export function pickDefaultCompareTarget(
   candidates: readonly CompareCandidate[],
 ): string | null {
   if (subject.rerunOfRunId && subject.rerunOfRunId !== subject.id) return subject.rerunOfRunId
+  const subjectTime = timeOf(subject.createdAt)
+  if (subjectTime !== null) {
+    const latestEarlier = candidates.find((candidate) => {
+      const candidateTime = timeOf(candidate.createdAt)
+      return candidateTime !== null && candidateTime < subjectTime
+    })
+    if (latestEarlier) return latestEarlier.id
+  }
   return candidates[0]?.id ?? null
 }
 
 export function countLlmSteps(spans: readonly SpanView[]): number {
   return spans.filter((span) => span.kind === 'llm').length
+}
+
+export function formatSignedCountDelta(delta: number | null, locale?: string): string | null {
+  if (delta === null || !Number.isFinite(delta)) return null
+  if (delta === 0) return '0'
+  const formatted = new Intl.NumberFormat(locale).format(Math.abs(delta))
+  return delta > 0 ? `+${formatted}` : `-${formatted}`
+}
+
+export function formatSignedDurationDelta(deltaMs: number | null): string | null {
+  if (deltaMs === null || !Number.isFinite(deltaMs)) return null
+  if (deltaMs === 0) return '0 ms'
+  const magnitude = formatDurationMs(Math.abs(deltaMs)) ?? `${Math.abs(deltaMs)} ms`
+  return deltaMs > 0 ? `+${magnitude}` : `-${magnitude}`
+}
+
+export function formatMetricsCost(metrics: CompareRunMetrics, locale?: string): string | null {
+  if (metrics.costMicros !== null) {
+    return formatCostMicros(metrics.costMicros, metrics.currency ?? 'USD', locale)
+  }
+  return formatCostMinor(metrics.costMinor, metrics.currency)
+}
+
+export function formatSignedCostDelta(
+  left: CompareRunMetrics,
+  right: CompareRunMetrics,
+  delta: CompareRunMetricsDelta,
+  locale?: string,
+): string | null {
+  const currency = left.currency ?? right.currency ?? 'USD'
+  if (delta.costMicros !== null) {
+    if (delta.costMicros === 0) return formatCostMicros(0, currency, locale)
+    const sign = delta.costMicros > 0 ? '+' : '-'
+    return `${sign}${formatCostMicros(Math.abs(delta.costMicros), currency, locale)}`
+  }
+  if (delta.costMinor !== null) {
+    if (delta.costMinor === 0) return formatCostMinor(0, currency)
+    const sign = delta.costMinor > 0 ? '+' : '-'
+    return `${sign}${formatCostMinor(Math.abs(delta.costMinor), currency)}`
+  }
+  return null
 }
 
 export type RunMetadataCopy = {
