@@ -68,6 +68,8 @@ export type AnalyticsExampleData = {
   debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }, writeOutput: (...values: unknown[]) => void) => Promise<void>
 }
 
+export const ANALYTICS_WIDGET_SCOPE_FILTER = 'analyticsWidgetScopeFilter'
+
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
   exampleData?: AnalyticsExampleData
