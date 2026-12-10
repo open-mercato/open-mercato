@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -11,11 +12,12 @@ import { Message, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
-import { getMessageObjectType } from '../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
+import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   canPostToChannelThread,
+  canUseMessageEmailFeature,
   hasOrganizationAccess,
   resolveMessageContext,
   resolveMessageReadAccess,
@@ -27,11 +29,12 @@ import {
   okResponseSchema,
   updateDraftSchema as updateDraftOpenApiSchema,
 } from '../openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
 
-const logger = createLogger('messages').child({ component: 'api' })
+const draftErrorResponseSchema = errorResponseSchema.extend({
+  fieldErrors: z.record(z.string(), z.string()).optional(),
+})
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -39,46 +42,8 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['messages.view'] },
 }
 
-type MessageObjectPreviewPayload = {
-  title: string
-  subtitle?: string
-  status?: string
-  statusColor?: string
-  metadata?: Record<string, string>
-} | null
-
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
-/**
- * Feature list for the enricher ACL gate, resolved from RBAC.
- *
- * Mirrors `customers/api/interactions/route.ts`. Returning `undefined` on
- * failure is deliberate — the runner then treats every feature-gated enricher
- * as denied, which is the safe direction.
- */
-async function resolveGrantedFeatures(
-  container: { resolve: (name: string) => unknown },
-  scope: { tenantId: string; organizationId: string | null; userId: string },
-): Promise<string[] | undefined> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return undefined
-    return await rbac.getGrantedFeatures(scope.userId, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-  } catch {
-    return undefined
-  }
-}
-
 export async function GET(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = ctx.container.resolve('em') as EntityManager
   const url = new URL(req.url)
   const skipMarkReadParam = url.searchParams.get('skipMarkRead')
@@ -145,21 +110,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
   const objects = await em.find(MessageObject, { messageId: params.id })
-  const objectPreviews = await Promise.all(
-    objects.map(async (item): Promise<MessageObjectPreviewPayload> => {
-      const objectType = getMessageObjectType(item.entityModule, item.entityType)
-      if (!objectType?.loadPreview) return null
-      try {
-        return await objectType.loadPreview(item.entityId, {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        })
-      } catch (error) {
-        logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
-        return null
-      }
-    }),
-  )
+  const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+    item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+  )))
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -321,8 +275,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      snapshot: item.entitySnapshot,
-      preview: objectPreviews[index] ?? null,
+      ...objectPreviews[index],
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -359,7 +312,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     userId: scope.userId,
     em,
     container: ctx.container,
-    userFeatures: await resolveGrantedFeatures(ctx.container, scope),
+    userFeatures: grantedFeatures,
   })
 
   if (enriched._meta.enrichedBy.length > 0 || enriched._meta.enricherErrors?.length) {
@@ -370,7 +323,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 }
 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
   const body = await req.json().catch(() => ({}))
@@ -398,31 +351,19 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Only draft messages can be edited' }, { status: 409 })
   }
 
-  // `sendAsUser` composes a fresh message rather than updating an existing
-  // one, so sending a saved draft through a connected mailbox is not
-  // implemented yet. Refuse explicitly instead of silently stripping the
-  // field and falling back to the platform sender.
-  if (input.senderChannelId) {
+  if (input.isDraft === false && input.senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
-    const errorMessage = t(
-      'messages.errors.senderDraftSendUnsupported',
-      'Sending a saved draft through a connected mailbox is not supported yet.',
-    )
-    return Response.json(
-      { error: errorMessage, fieldErrors: { senderChannelId: errorMessage } },
-      { status: 422 },
-    )
+    const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
+    return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
   }
 
-  // A draft is filed on its parent's thread and skips the compose route's
-  // channel gate, so sending it publicly must pass the same gate (#6432).
-  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
   if (
     input.isDraft === false &&
-    finalVisibility === 'public' &&
+    input.senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
+    const { t } = await resolveTranslations()
+    return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
   }
 
   const guardResult = await runMessageMutationGuards(
@@ -518,7 +459,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const em = (ctx.container.resolve('em') as EntityManager).fork()
   const commandBus = ctx.container.resolve('commandBus') as CommandBus
 
@@ -656,17 +597,18 @@ export const openApi: OpenApiRouteDoc = {
       ],
     },
     PATCH: {
-      summary: 'Update draft message',
+      summary: 'Update or send a draft message',
       requestBody: { schema: updateDraftOpenApiSchema },
       responses: [
-        { status: 200, description: 'Draft updated', schema: okResponseSchema },
+        { status: 200, description: 'Draft updated or accepted for sending', schema: okResponseSchema },
       ],
       errors: [
-        { status: 403, description: 'Access denied', schema: errorResponseSchema },
-        { status: 404, description: 'Message not found', schema: errorResponseSchema },
-        { status: 409, description: 'Only drafts can be edited, or the draft was modified concurrently (optimistic lock conflict)', schema: errorResponseSchema },
+        { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
+        { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
+        { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: draftErrorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
-        { status: 503, description: 'External email budget enforcement is temporarily unavailable', schema: errorResponseSchema },
+        { status: 503, description: 'External email budget or mailbox delivery is temporarily unavailable', schema: draftErrorResponseSchema },
       ],
     },
     DELETE: {

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CONTRACT_VERSION, SECRET_PLACEHOLDER, defineAdapterModule } from '@open-mercato/web-research'
+import { CONTRACT_VERSION, SECRET_PLACEHOLDER, defineAdapterModule, instantiateAdapter } from '@open-mercato/web-research'
 import { createFakeAdapter } from '@open-mercato/web-research/testing/fakeAdapter'
 
 const mockSetValue = jest.fn().mockResolvedValue(undefined)
@@ -35,13 +35,19 @@ jest.mock('../../../../lib/webSearch/policy', () => ({
   ...jest.requireActual('../../../../lib/webSearch/policy'),
   resolveWebSearchSettings: (...args: unknown[]) => mockResolveSettings(...args),
 }))
-jest.mock('../../../../lib/webSearch/registry', () => ({ hostCapabilitiesFor: () => ({}) }))
+jest.mock('../../../../lib/webSearch/registry', () => ({
+  buildWebSearchAdapter: (
+    entry: Parameters<typeof instantiateAdapter>[0],
+    settings: { adapterOptions: Record<string, unknown> },
+  ) => instantiateAdapter(entry, settings.adapterOptions[entry.module.id] ?? {}),
+}))
 jest.mock('../../../../lib/webSearch/healthCache', () => ({
   invalidateWebSearchHealthCache: (...args: unknown[]) => mockInvalidate(...args),
 }))
 jest.mock('../../../../lib/webSearch/secretStorage', () => ({
   adapterSecretFields: () => ({}),
   canEncryptSecrets: async () => true,
+  describeSecretsWithoutKey: () => 'refused',
   encryptAdapterSecrets: (...args: Parameters<typeof mockEncrypt>) => mockEncrypt(...args),
 }))
 

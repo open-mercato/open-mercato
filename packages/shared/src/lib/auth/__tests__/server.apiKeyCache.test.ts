@@ -7,6 +7,7 @@ const emFind = jest.fn()
 const emFindOne = jest.fn()
 const emPersist = jest.fn()
 const emFlush = jest.fn()
+const emNativeUpdate = jest.fn()
 const findWithDecryption = jest.fn()
 
 jest.mock('next/headers', () => ({
@@ -58,6 +59,7 @@ const em = {
     return { flush: (...flushArgs: unknown[]) => emFlush(...flushArgs) }
   },
   flush: (...args: unknown[]) => emFlush(...args),
+  nativeUpdate: (...args: unknown[]) => emNativeUpdate(...args),
 }
 
 describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
@@ -71,6 +73,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     findWithDecryption.mockResolvedValue([])
     emPersist.mockReturnValue(undefined)
     emFlush.mockResolvedValue(undefined)
+    emNativeUpdate.mockResolvedValue(1)
     const { resetSharedApiKeyAuthCacheForTests } = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
     resetSharedApiKeyAuthCacheForTests()
   })
@@ -81,9 +84,12 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     })
   }
 
-  it('serves repeated requests from cache without re-hitting findApiKeyBySecret', async () => {
+  it.each(['succeeds', 'fails'])('serves repeated requests from cache when the last-used write %s', async (outcome) => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
-    findApiKeyBySecret.mockResolvedValue({
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    emFindOne.mockResolvedValue({ expiresAt: null })
+    if (outcome === 'fails') emNativeUpdate.mockRejectedValueOnce(new Error('timestamp write failed'))
+    const record = {
       id: 'key-cache-1',
       name: 'cached',
       tenantId: null,
@@ -93,7 +99,8 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       createdBy: null,
       expiresAt: null,
       lastUsedAt: null,
-    })
+    }
+    findApiKeyBySecret.mockResolvedValue(record)
 
     const first = await getAuthFromRequest(buildRequest('cache-secret-1'))
     const second = await getAuthFromRequest(buildRequest('cache-secret-1'))
@@ -104,7 +111,83 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     expect(third).toEqual(first)
     expect(findApiKeyBySecret).toHaveBeenCalledTimes(1)
     expect(findWithDecryption).not.toHaveBeenCalled()
-    expect(emFlush).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledWith(
+      ApiKey,
+      { id: record.id, tenantId: null, organizationId: null, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
+    expect(record.lastUsedAt).toBeNull()
+    expect(emPersist).not.toHaveBeenCalled()
+    expect(emFlush).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['global key deletion', null, null, { deletedAt: new Date() }],
+    ['scoped key deletion', 'tenant-1', 'org-1', { deletedAt: new Date() }],
+    ['expiration', 'tenant-1', 'org-1', { expiresAt: new Date(0) }],
+    ['tenant change', 'tenant-1', 'org-1', { tenantId: 'tenant-2' }],
+    ['organization change', 'tenant-1', 'org-1', { organizationId: 'org-2' }],
+  ] as const)('rejects a cached regular key after %s in independent caches', async (_change, tenantId, organizationId, update) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+    const cacheModule = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
+    const caches = [cacheModule.createApiKeyAuthCache(), cacheModule.createApiKeyAuthCache()]
+    const cacheSpy = jest.spyOn(cacheModule, 'getSharedApiKeyAuthCache')
+    const secret = 'synthetic-cached-key'
+    const record = {
+      id: 'key-liveness', name: 'cached', tenantId, organizationId, rolesJson: [],
+      expiresAt: null as Date | null, deletedAt: null as Date | null,
+    }
+    findApiKeyBySecret.mockResolvedValue(record)
+    emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Tenant) return { id: tenantId }
+      if (entity === Organization) return { id: organizationId, tenant: { id: tenantId } }
+      if (entity !== ApiKey) return null
+      return Object.entries(where).every(([field, value]) => record[field as keyof typeof record] === value)
+        ? { expiresAt: record.expiresAt }
+        : null
+    })
+
+    try {
+      for (const cache of caches) {
+        cacheSpy.mockReturnValue(cache)
+        await expect(getAuthFromRequest(buildRequest(secret))).resolves.toMatchObject({ keyId: record.id })
+        expect(cache.get(secret)).toMatchObject({ keyId: record.id })
+      }
+
+      Object.assign(record, update)
+
+      for (const cache of caches) {
+        cacheSpy.mockReturnValue(cache)
+        await expect(getAuthFromRequest(buildRequest(secret))).resolves.toBeNull()
+        expect(cache.get(secret)).toBeNull()
+      }
+      expect(emFindOne).toHaveBeenCalledWith(
+        ApiKey,
+        { id: record.id, tenantId, organizationId, deletedAt: null },
+        { fields: ['expiresAt'], disableIdentityMap: true },
+        { tenantId, organizationId },
+      )
+      expect(findApiKeyBySecret).toHaveBeenCalledTimes(2)
+    } finally {
+      cacheSpy.mockRestore()
+    }
+  })
+
+  it('keeps a cached regular key retryable when its live read has a transient database failure', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    findApiKeyBySecret.mockResolvedValue({ id: 'key-unavailable', name: 'cached', rolesJson: [], expiresAt: null })
+    const request = buildRequest('synthetic-retry-key')
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toMatchObject({ status: 'authenticated' })
+
+    emFindOne.mockRejectedValueOnce(Object.assign(new Error('connection unavailable'), { code: '53300' }))
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'error' })
+
+    emFindOne.mockResolvedValue({ expiresAt: null })
+    await expect(resolveAuthFromRequestDetailed(request)).resolves.toMatchObject({ status: 'authenticated' })
+    expect(findApiKeyBySecret).toHaveBeenCalledTimes(1)
   })
 
   it('immediately removes revoked session roles and super-admin status while retaining issued roles still held', async () => {
@@ -172,7 +255,12 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       expect(emFindOne.mock.calls.filter(([entity]) => entity === ApiKey)).toHaveLength(1 + requestNumber)
     }
     expect(findWithDecryption).toHaveBeenCalledTimes(4)
-    expect(emFlush).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledWith(
+      ApiKey,
+      { id: record.id, tenantId: record.tenantId, organizationId: record.organizationId, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
   })
 
   it.each(['deleted key', 'expired key', 'deleted owner', 'changed tenant', 'changed organization'])(
@@ -652,17 +740,23 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
 
   it('preserves regular creator-bound key authentication for deactivated owners in cold and warm caches', async () => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    const { User } = await import('@open-mercato/core/modules/auth/data/entities')
     findApiKeyBySecret.mockResolvedValue({
       id: 'regular-inactive-creator', name: 'regular', tenantId: null, organizationId: null,
       createdBy: 'inactive-creator', rolesJson: [], expiresAt: null,
     })
-    emFindOne.mockResolvedValue({ id: 'inactive-creator', tenantId: null, organizationId: null, isConfirmed: false })
+    emFindOne.mockImplementation(async (entity: unknown) => {
+      if (entity === ApiKey) return { expiresAt: null }
+      if (entity === User) return { id: 'inactive-creator', tenantId: null, organizationId: null, isConfirmed: false }
+      return null
+    })
 
     const first = await getAuthFromRequest(buildRequest('regular-inactive-secret'))
     await expect(getAuthFromRequest(buildRequest('regular-inactive-secret'))).resolves.toEqual(first)
     expect(first).toMatchObject({ userId: 'inactive-creator', keyId: 'regular-inactive-creator' })
     expect(findApiKeyBySecret).toHaveBeenCalledTimes(1)
-    expect(emFindOne).toHaveBeenCalledTimes(1)
+    expect(emFindOne.mock.calls.filter(([entity]) => entity === User)).toHaveLength(1)
   })
 
   it('fully resolves cached principals whose session classification is unavailable', async () => {
@@ -787,7 +881,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         expect(auth).toMatchObject({ keyId: 'key-tenant-liveness', tenantId: 'tenant-1' })
       } else {
         expect(auth).toBeNull()
-        expect(emPersist).not.toHaveBeenCalled()
+        expect(emNativeUpdate).not.toHaveBeenCalled()
       }
     })
 

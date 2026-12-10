@@ -19,7 +19,9 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
+  withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),
 }))
+jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: () => false }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: unknown[]) => mockFlash(...args) }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({ ErrorMessage: () => null }))
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -28,6 +30,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
   PageHeader: () => null,
 }))
 jest.mock('../AdapterRow', () => ({
+  SECRET_PLACEHOLDER: '__om_secret_unchanged__',
   AdapterRow: ({ options, onOption }: { options: Record<string, unknown>; onOption: (field: string, value: unknown) => void }) => <>
     <input aria-label="Adapter key" value={String(options.apiKey ?? '')} onChange={(event) => onOption('apiKey', event.target.value)} />
     <input aria-label="Adapter URL" value={String(options.baseUrl ?? '')} onChange={(event) => onOption('baseUrl', event.target.value)} />

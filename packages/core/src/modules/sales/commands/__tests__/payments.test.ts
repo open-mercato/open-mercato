@@ -2,6 +2,7 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { SalesPaymentAllocation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -795,5 +796,39 @@ describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tena
       tenantId: TEST_TENANT_ID,
       organizationId: TEST_ORG_ID,
     })
+  })
+
+  it.each([
+    { label: 'with a new amount', input: { amount: 70 }, expectedOrderId: TEST_ORDER_ID, expectedAmount: '70' },
+    { label: 'alone', input: {}, expectedOrderId: TEST_ORDER_ID, expectedAmount: '40' },
+    { label: 'with a new order', input: { orderId: SECOND_ORDER_ID }, expectedOrderId: SECOND_ORDER_ID, expectedAmount: '40' },
+  ])('keeps a default allocation on the payment order when allocations: [] is sent $label', async ({ input, expectedOrderId, expectedAmount }) => {
+    const execute = commandRegistry.get('sales.payments.update')!.execute
+    const payment = buildScopedPayment({ amount: '40', order: buildScopedOrder({ updatedAt: new Date() }) })
+    const secondOrder = buildScopedOrder({ id: SECOND_ORDER_ID, updatedAt: new Date() })
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(
+      async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) => {
+        if (filter?.id === TEST_PAYMENT_ID) return payment
+        if (filter?.id === TEST_ORDER_ID) return payment.order
+        if (filter?.id === SECOND_ORDER_ID) return secondOrder
+        return null
+      },
+    )
+    const created: Array<Record<string, unknown>> = []
+    const { ctx } = buildCommandCtx({
+      create: jest.fn().mockImplementation((entity: unknown, data: Record<string, unknown>) => {
+        if (entity === SalesPaymentAllocation) created.push(data)
+        return { ...data }
+      }),
+      nativeUpdate: jest.fn().mockResolvedValue(0),
+    })
+
+    await execute(
+      { id: TEST_PAYMENT_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, ...input, allocations: [] },
+      ctx as Parameters<typeof execute>[1],
+    )
+
+    expect(created).toHaveLength(1)
+    expect(created[0]).toMatchObject({ order: { id: expectedOrderId }, invoice: null, amount: expectedAmount, currencyCode: 'USD' })
   })
 })

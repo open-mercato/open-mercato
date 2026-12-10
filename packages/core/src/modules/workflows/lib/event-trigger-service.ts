@@ -22,9 +22,12 @@ import {
   type WorkflowDefinitionTrigger,
 } from '../data/entities'
 import { startWorkflow, executeWorkflow } from './workflow-executor'
+import { scheduleBackgroundWorkflow } from './background-execution'
+import { isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import { getAllCodeWorkflows } from './code-registry'
 import { codeWorkflowUuid } from './find-definition'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('workflows').child({ component: 'event-trigger' })
 
@@ -823,23 +826,21 @@ export async function processEventTriggers(
         },
         tenantId: context.tenantId,
         organizationId: context.organizationId,
-      })
+      }, container)
 
       startedWorkflow = true
+      if (isDatabaseRuntimeEnabled()) {
+        await scheduleBackgroundWorkflow(instance.id, context.tenantId)
+      } else {
+        void executeWorkflow(em.fork(), container, instance.id, undefined).catch(err => {
+          logger.error('Error executing workflow', { instanceId: instance.id, err })
+          reportTelemetryError(err, { module: 'workflows', code: 'workflows.background_execution_failed' })
+        })
+      }
       result.triggered++
       result.instances.push({
         triggerId: trigger.id,
         instanceId: instance.id,
-      })
-
-      // Execute workflow asynchronously (don't wait)
-      executeWorkflow(
-        em.fork(),
-        container,
-        instance.id,
-        undefined
-      ).catch(err => {
-        logger.error('Error executing workflow', { instanceId: instance.id, err })
       })
 
     } catch (error) {
