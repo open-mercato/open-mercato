@@ -1,5 +1,7 @@
 {
   "entities.customFields.addFirst": "첫 항목 추가",
+  "entities.customFields.address.invalidValue": "올바른 주소 필드 값을 입력하세요.",
+  "entities.customFields.address.unsupportedDefinition": "주소에는 이 필드 이름이나 유형을 사용할 수 없습니다.",
   "entities.customFields.defaultFieldset": "기본값",
   "entities.customFields.editor.active": "활동적인",
   "entities.customFields.editor.add": "추가하다",
@@ -174,6 +176,7 @@
   "entities.encryption.errors.loadEntities": "엔터티를 불러오지 못했습니다",
   "entities.encryption.errors.loadMap": "암호화 맵을 불러오지 못했습니다",
   "entities.encryption.errors.noFields": "암호화할 필드를 하나 이상 추가하세요",
+  "entities.encryption.errors.organizationRequired": "암호화 맵을 저장하려면 조직을 선택하세요",
   "entities.encryption.errors.save": "암호화 맵 저장에 실패했습니다",
   "entities.encryption.errors.selectEntity": "저장하기 전에 엔터티를 선택하세요",
   "entities.encryption.fields.actions": "작업",
