@@ -20,6 +20,20 @@ Run `yarn db:migrate`. The customers migration adds the table `customer_company_
 
 To roll back, redeploy the previous version and keep the migration; older versions ignore the new table. In a rolled-back version, deleting a company removes its types through the cascade, and undoing that delete does not restore them.
 
+## Customer portal second-factor sign-in branch
+
+Portal sign-in can now be interrupted by a second factor. Without the enterprise `security` module (`OM_ENABLE_ENTERPRISE_MODULES_SECURITY` unset) nothing changes: no gate is registered and the routes answer exactly as before.
+
+With it enabled, `POST /api/customer_accounts/login`, `POST /api/customer_accounts/magic-link/verify` and `POST /api/customer_accounts/invitations/accept` answer a user who has enrolled a factor, or falls under portal MFA enforcement, with `200 { ok: true, mfa_required: true, mfa_step: 'challenge' | 'enroll', challenge_id, available_methods, redirect }`. That response sets no `customer_auth_token` / `customer_session_token` cookies; it sets a short-lived `customer_mfa_pending` cookie instead. If the registered gate fails, the routes answer `503` rather than issuing a session.
+
+- API clients and custom portal sign-in pages must check `mfa_required` before reading `user`, and send the browser to `redirect` to finish sign-in. A client that ignores the branch gets no session.
+- The first-party portal login, magic-link and invitation pages already follow `redirect`.
+- When the gate intercepts, `customer_accounts.login.success` is emitted after the factor is verified, not at password or link check. Subscribers that count sign-ins see the event once, at completion.
+- Issue portal sessions through `issueCustomerSessionResponse` from `@open-mercato/core/modules/customer_accounts/lib/sessionIssuance` (cookie names, lifetimes and flags in one place). `CustomerSessionService.createSession` is now `@internal`; calling it directly skips the second factor.
+- Modules can provide their own gate by registering `customerAuthSecondFactorGate` in DI (types in `customer_accounts/lib/secondFactorGate.ts`). Gates that use the enterprise pending challenge flow must implement `evaluateContinuation(input)` to decide whether to issue a session or require enrollment after successful verification. Modules can add sections to the portal-user detail page through the `customer_accounts.portal-user.detail:sections` spot.
+
+No database migration is required for OSS installations; enterprise installations apply the `security` module migrations as usual.
+
 ## CRM deal types (#7700)
 
 **Additive (`customers`).** Deals gain an optional classification, `dealType`, picked from a new built-in dictionary (Settings → Deal types). Spec: `.ai/specs/2026-10-22-crm-deal-types.md`.
@@ -680,6 +694,31 @@ People, companies and deals now record and expose immutable, read-only creator a
 During a rolling upgrade, clients must treat an absent `created_by_user_id` in a list payload as `null`. Operators using the opt-in `ENABLE_CRUD_API_CACHE=true` with a persistent store should purge the customers people, companies and deals list cache once the last instance running the previous version has stopped serving requests. Cached list payloads created before the upgrade have no TTL and can omit the new key until the next write invalidates them.
 
 See [CRM record creation provenance](.ai/specs/2026-10-22-crm-record-creation-provenance.md) for the attribution and compatibility details.
+
+## Customer task and dashboard analytics grants (#11192)
+
+Existing custom roles, user ACLs and API keys can continue using their stored
+`customers.view` and `catalog.view` grants on the four reads below. This
+deprecated bridge covers the 0.12.x line (`earliest-removal=0.13.0`).
+Migrate each principal before 0.13.0, according to the records it should
+be able to read. Every grant in a table cell is required.
+
+| Read surface | Legacy grants accepted | Declared grants to migrate to |
+| --- | --- | --- |
+| `GET /api/customers/todos` | `customers.view` | `customers.interactions.view` |
+| `customers:entities` analytics, single or batch | `analytics.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+| `catalog:products` analytics, single or batch | `analytics.view`, `catalog.view` | `analytics.view`, `catalog.products.view` |
+| Customer Growth widget visibility | `analytics.view`, `customers.people.view`, `customers.view` | `analytics.view`, `customers.people.view`, `customers.companies.view` |
+
+Canonical interaction reads require `customers.interactions.view`. Grant it
+only where reading CRM interactions is intended. The customer analytics source
+includes people and companies. The catalog source reads products.
+
+For module authors, route method metadata accepts optional `legacyRequireFeatures`,
+analytics entities accept `legacyRequiredFeatures`, and dashboard widget metadata
+accepts `legacyFeatures`. Each field lists alternative all-of sets for that
+surface. Keep the declared grants in the primary field and remove the deprecated
+alternative when its migration window closes.
 
 ## API handlers reuse the dispatcher's auth resolution (#2958)
 
