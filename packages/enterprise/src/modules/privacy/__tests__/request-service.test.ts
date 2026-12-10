@@ -76,11 +76,14 @@ function createInMemoryEm() {
     execute: jest.fn(async () => []),
     transactional: async <T>(fn: (tx: unknown) => Promise<T>) => fn(em),
     create: (EntityClass: new () => Record<string, unknown>, data: Record<string, unknown>) => {
+      if (EntityClass === PrivacyRequestEvent && !data.requestId) {
+        throw new Error("ValidationError: Value for PrivacyRequestEvent.requestId is required, 'undefined' found")
+      }
       const instance = Object.assign(new EntityClass(), {
-        id: crypto.randomUUID(),
         createdAt: new Date(),
         updatedAt: new Date(),
         ...data,
+        ...(EntityClass === PrivacyRequestEvent && !data.id ? { id: crypto.randomUUID() } : {}),
       })
       return instance
     },

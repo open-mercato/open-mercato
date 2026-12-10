@@ -586,6 +586,7 @@ export function createPrivacyRequestService(deps: {
         const ipRetentionDays = resolveIpRetentionDays()
         const reviewTargetDays = resolveReviewTargetDays()
         const request = tx.create(PrivacyRequest, {
+          id: crypto.randomUUID(),
           receipt,
           tenantId: input.tenantId,
           organizationId: input.organizationId,
@@ -682,6 +683,7 @@ export function createPrivacyRequestService(deps: {
 
         const receipt = generateOpaqueReceipt()
         const request = tx.create(PrivacyRequest, {
+          id: crypto.randomUUID(),
           receipt,
           tenantId: input.tenantId,
           organizationId: input.organizationId,
@@ -1016,6 +1018,7 @@ export function createPrivacyRequestService(deps: {
         }
 
         const actionRow = tx.create(PrivacyRequestAction, {
+          id: crypto.randomUUID(),
           requestId: request.id,
           attemptId,
           tenantId: request.tenantId,
