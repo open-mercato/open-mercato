@@ -50,17 +50,17 @@ Propagate MCP / `/tools/execute` and pending-action audit correlation (`correlat
 
 ### Phase 1: Propagate audit correlation in executors and types
 
-- [ ] 1.1 Update McpToolAuditCorrelation in tool-types.ts
-- [ ] 1.2 Wrap tool.handler with withAuditCorrelation in pending-action-executor.ts
-- [ ] 1.3 Wrap tool.handler and populate auditCorrelation in tool-executor.ts
+- [x] 1.1 Update McpToolAuditCorrelation in tool-types.ts — 105c0ed3fd
+- [x] 1.2 Wrap tool.handler with withAuditCorrelation in pending-action-executor.ts — 105c0ed3fd
+- [x] 1.3 Wrap tool.handler and populate auditCorrelation in tool-executor.ts — 105c0ed3fd
 
 ### Phase 2: Tests
 
-- [ ] 2.1 Add unit tests for pending-action-executor audit correlation
-- [ ] 2.2 Add unit tests for tool-executor audit correlation
-- [ ] 2.3 Verify or update integration test coverage
+- [x] 2.1 Add unit tests for pending-action-executor audit correlation — 85e40b0e0d
+- [x] 2.2 Add unit tests for tool-executor audit correlation — 85e40b0e0d
+- [x] 2.3 Verify or update integration test coverage — 85e40b0e0d
 
 ### Phase 3: Documentation and spec updates
 
-- [ ] 3.1 Update mcp.mdx documentation
-- [ ] 3.2 Update 2026-10-21-mcp-tool-exposure-parity-and-audit.md spec
+- [x] 3.1 Update mcp.mdx documentation — 688975efe2
+- [x] 3.2 Update 2026-10-21-mcp-tool-exposure-parity-and-audit.md spec — 688975efe2
