@@ -56,7 +56,17 @@ export function resolveEncryptionUnavailablePolicy(): EncryptionUnavailablePolic
   if (raw === undefined) return 'reject'
   const normalized = raw.trim().toLowerCase()
   if (!normalized) return 'reject'
-  if (normalized === 'reject' || normalized === 'plaintext') return normalized
+  if (normalized === 'reject') return 'reject'
+  if (normalized === 'plaintext') {
+    if (process.env.NODE_ENV !== 'production' || process.env.OM_ENCRYPTION_ALLOW_PRODUCTION_PLAINTEXT === 'true') {
+      return 'plaintext'
+    }
+    if (!invalidPolicyWarned) {
+      invalidPolicyWarned = true
+      logger.warn('Ignoring plaintext encryption policy without an explicit production opt-in')
+    }
+    return 'reject'
+  }
   if (!invalidPolicyWarned) {
     invalidPolicyWarned = true
     logger.warn('OM_ENCRYPTION_UNAVAILABLE_POLICY is not "reject" or "plaintext"; using "reject"', { value: raw })

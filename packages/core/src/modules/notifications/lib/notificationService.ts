@@ -491,7 +491,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const em = rootEm.fork()
 
       const db = getDb(em)
-      const recipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const roleRecipientUserIds = await getRecipientUserIdsForRole(db, ctx.tenantId, input.roleId)
+      const recipientUserIds = ctx.organizationId && roleRecipientUserIds.length > 0
+        ? await getScopedNotificationRecipientUserIds(db, ctx.tenantId, ctx.organizationId, roleRecipientUserIds)
+        : roleRecipientUserIds
       if (recipientUserIds.length === 0) {
         return []
       }
@@ -537,7 +540,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       let authorizedRecipientUserIds = recipientUserIds
-      if (input.restrictRecipientsToOrganization) {
+      if (input.restrictRecipientsToOrganization ?? Boolean(ctx.organizationId)) {
         const uniqueCandidateUserIds = Array.from(new Set(recipientUserIds))
         if (!ctx.organizationId) {
           logger.warn('Organization-restricted feature fan-out skipped because organization scope is missing', {

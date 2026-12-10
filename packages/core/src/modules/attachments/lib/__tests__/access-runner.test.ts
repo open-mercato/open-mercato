@@ -158,9 +158,11 @@ describe('private byte capability (#8760)', () => {
     expect(await evaluate()).toEqual({ ok: true, protected: true })
   })
 
-  it('requires the read feature for global private bytes', async () => {
-    rbac.getEffectiveFeatures.mockResolvedValue([])
-    expect(await evaluate({ attachment: { ...attachment, tenantId: null, organizationId: null } })).toMatchObject({ ok: false, status: 403 })
+  it('denies access to unowned global private bytes even with the read feature', async () => {
+    rbac.getEffectiveFeatures.mockResolvedValue(['attachments.view'])
+    expect(await evaluate({ attachment: { ...attachment, tenantId: null, organizationId: null } })).toMatchObject({
+      ok: false, status: 403, reason: 'global_private_attachment',
+    })
   })
 
   it('preserves a live superadmin and rejects a revoked token superadmin', async () => {

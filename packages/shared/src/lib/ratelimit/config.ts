@@ -12,7 +12,7 @@ const logger = createLogger('ratelimit').child({ component: 'config' })
  */
 export function readRateLimitEnabled(): boolean {
   const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
-  if (integrationTest) {
+  if (integrationTest && (process.env.NODE_ENV !== 'production' || process.env.OM_TEST_MODE === '1')) {
     return process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_RATE_LIMIT_MODE === 'enabled'
   }
   return parseBooleanWithDefault(process.env.RATE_LIMIT_ENABLED, true)

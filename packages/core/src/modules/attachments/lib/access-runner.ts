@@ -152,6 +152,10 @@ export async function evaluateAttachmentAccess(input: {
   }
   const liveBaseline = checkAttachmentAccess({ ...auth, roles: [], isSuperAdmin: subject.isSuperAdmin }, attachment as Attachment, partition as AttachmentPartition, { requireAuthForPublic: input.requireAuthForPublic })
   if (!liveBaseline.ok) return deny(403, 'current_scope')
+  if (
+    requiresReadFeature && !hasOwnerPolicy && attachment.tenantId == null && attachment.organizationId == null
+    && !subject.isSuperAdmin
+  ) return deny(403, 'global_private_attachment')
   if (requiresReadFeature && !authorizeFeatures(['attachments.view'], {
     grantedFeatures: subject.userFeatures, unrestricted: subject.isSuperAdmin,
   })) return deny(403, 'read_feature_required')

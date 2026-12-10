@@ -4,9 +4,15 @@ const authState: { auth: { sub: string; tenantId: string | null; orgId: string |
   auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
 }
 
+const isLiveInstallationSuperAdmin = jest.fn(async () => true)
+jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: () => isLiveInstallationSuperAdmin(),
+}))
+
 const userHasAllFeatures = jest.fn(async () => false)
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'em') return {}
     if (name === 'rbacService') return { userHasAllFeatures }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -52,6 +58,13 @@ describe('GET /api/configs/queues-status', () => {
     authState.auth = null
     const res = await GET(new Request('http://localhost/api/configs/queues-status'))
     expect(res.status).toBe(401)
+  })
+
+  it('denies access to the installation snapshot for tenant administrators', async () => {
+    isLiveInstallationSuperAdmin.mockResolvedValueOnce(false)
+    const res = await GET(new Request('http://localhost/api/configs/queues-status'))
+    expect(res.status).toBe(403)
+    expect(buildQueueStatusSnapshot).not.toHaveBeenCalled()
   })
 
   it('returns the snapshot and echoes canInspectPayloads from the rbac check', async () => {

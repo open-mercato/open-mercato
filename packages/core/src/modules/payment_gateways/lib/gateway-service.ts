@@ -197,6 +197,9 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     const eventMap: Partial<Record<UnifiedPaymentStatus, PaymentGatewayEventId>> = {
       authorized: 'payment_gateways.payment.authorized',
       captured: 'payment_gateways.payment.captured',
+      partially_captured: 'payment_gateways.payment.partially_captured',
+      partially_refunded: 'payment_gateways.payment.partially_refunded',
+      expired: 'payment_gateways.session.expired',
       failed: 'payment_gateways.payment.failed',
       refunded: 'payment_gateways.payment.refunded',
       cancelled: 'payment_gateways.payment.cancelled',
@@ -924,8 +927,10 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
         const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
         const implied = resolveImpliedCaptureStatus(recoverableFailure ? 'pending' : currentStatus, update.unifiedStatus)
-        const recoversFailedPayment = recoverableFailure && update.unifiedStatus === 'captured'
-        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recoversFailedPayment
+        const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
+        const recordsProviderCapture = update.unifiedStatus === 'captured'
+          && (recoverableFailure || (isTerminalUncaptured && update.webhookEvent?.processed === true))
+        const canTransition = isValidTransition(currentStatus, update.unifiedStatus) || implied !== null || recordsProviderCapture
         const applies = canTransition && update.unifiedStatus !== currentStatus
         if (applies) {
           if (implied) alignCapturedAmountWithStatus(locked, implied)

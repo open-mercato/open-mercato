@@ -250,7 +250,10 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(await deliver(stripeEvent('charge.refunded', charge({ amount_refunded: 1000, refunded: true })).request)).toBe(202)
 
     expect(transaction.unifiedStatus).toBe('refunded')
-    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' }])
+    expect(emitted).toEqual([
+      { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
+      { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
+    ])
   })
 
   it('keeps the full refund when an earlier partial refund event arrives after it', async () => {
@@ -298,6 +301,7 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
       expect(transaction.unifiedStatus).toBe('refunded')
       expect(emitted).toEqual([
         { eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus },
+        { eventId: 'payment_gateways.payment.partially_refunded', previousStatus: 'captured' },
         { eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_refunded' },
       ])
     },

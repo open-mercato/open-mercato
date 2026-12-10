@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -66,7 +67,8 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     }
 
     return { error: null, compoundKey: null }
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })
     return { error: null, compoundKey: null }
   }
 }
