@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { Client } from 'pg'
 import { hasIncompleteInitialization } from '../../init-existing-database'
 import type { ReleaseStage } from './release'
@@ -22,16 +23,17 @@ async function main() {
   await client.query("SELECT pg_advisory_lock(hashtextextended('open-mercato:vercel-preview-release', 0))")
 
   await stage('state')
-  const result = await client.query<{ users: string | null; tenants: string | null; organizations: string | null; occupied: boolean }>(`
+  const result = await client.query<{ users: string | null; tenants: string | null; organizations: string | null; pending: boolean; occupied: boolean }>(`
     SELECT to_regclass('public.users')::text AS users, to_regclass('public.tenants')::text AS tenants,
-      to_regclass('public.organizations')::text AS organizations, EXISTS (
+      to_regclass('public.organizations')::text AS organizations,
+      to_regnamespace('open_mercato_vercel_pending_init') IS NOT NULL AS pending, EXISTS (
         SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
           AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
             AND d.objid = c.oid AND d.deptype = 'e')
       ) AS occupied`)
   const state = result.rows[0]
-  if (!state || (state.occupied && !(state.users && state.tenants && state.organizations))) throw new Error()
+  if (!state || state.pending || (state.occupied && !(state.users && state.tenants && state.organizations))) throw new Error()
   const existing = Boolean(state.users && (await client.query('SELECT 1 FROM public.users LIMIT 1')).rowCount)
   if (existing && await hasIncompleteInitialization(client)) throw new Error()
 
@@ -44,9 +46,19 @@ async function main() {
   await assertRemoteEncryptionCompatible(app, process.env)
   const cli = createRequire(join(app, 'package.json')).resolve('@open-mercato/cli/bin')
   const args = existing ? ['db', 'migrate'] : ['init', '--no-examples', '--no-demo-users']
-  process.argv = [process.execPath, cli, ...args]
   await stage(existing ? 'migration' : 'init')
-  // The standalone CLI calls process.exit when it finishes. Its process also owns the lock connection.
+  if (!existing) {
+    await client.query('CREATE SCHEMA open_mercato_vercel_pending_init')
+    const code = await new Promise<number>((resolve, reject) => {
+      const init = new Worker(cli, { argv: args, execArgv: [] })
+      init.once('error', reject)
+      init.once('exit', resolve)
+    })
+    if (code !== 0) process.exit(code)
+    await client.query('DROP SCHEMA open_mercato_vercel_pending_init RESTRICT')
+    process.exit(0)
+  }
+  process.argv = [process.execPath, cli, ...args]
   await import(pathToFileURL(cli).href)
 }
 

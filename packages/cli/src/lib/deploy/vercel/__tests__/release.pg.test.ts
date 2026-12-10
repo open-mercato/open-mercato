@@ -30,6 +30,11 @@ postgresTests('Vercel Preview release worker', () => {
     await writeFile(join(cwd, 'scripts', 'dev-encryption-preflight.mjs'), 'export async function assertEncryptionCompatible() {}')
   }, 120_000)
 
+  beforeEach(async () => {
+    await database.query('drop table if exists users, tenants, organizations, app_initializations, foreign_records')
+    await database.query('drop schema if exists open_mercato_vercel_pending_init restrict')
+  })
+
   afterAll(async () => {
     try { await database?.end() } finally {
       try { await postgres?.stop() } finally { if (cwd) await rm(cwd, { recursive: true, force: true }) }
@@ -72,7 +77,6 @@ postgresTests('Vercel Preview release worker', () => {
   }, 30_000)
 
   it('requires fresh credentials, refuses unrelated or interrupted installations, and propagates command failure', async () => {
-    await database.query('drop table if exists users, tenants, organizations, app_initializations, foreign_records')
     expect(await runWorker(false)).toMatchObject({ code: 1, stages: expect.arrayContaining(['credentials']) })
     await database.query('create table foreign_records (id int)')
     expect(await runWorker()).toMatchObject({ code: 1, stages: ['lock', 'state'] })
@@ -81,5 +85,22 @@ postgresTests('Vercel Preview release worker', () => {
     await database.query('update app_initializations set completed_at=now()')
     await writeFile(mockCli, 'process.exit(17)')
     expect(await runWorker(false)).toMatchObject({ code: 17, stages: expect.arrayContaining(['migration']) })
+  }, 30_000)
+
+  it('refuses another release after legacy init created users and exited before seeding completed', async () => {
+    await writeFile(mockCli, `
+      import pg from ${JSON.stringify(require.resolve('pg'))}
+      const client = new pg.Client({ connectionString: process.env.DATABASE_URL })
+      await client.connect()
+      await client.query('create table users(id int); create table tenants(id int); create table organizations(id int); insert into users values (1)')
+      await client.end()
+      process.exit(23)
+    `)
+    expect(await runWorker()).toMatchObject({ code: 23, stages: expect.arrayContaining(['init']) })
+    const pending = await database.query("select to_regnamespace('open_mercato_vercel_pending_init') is not null as pending")
+    expect(pending.rows[0].pending).toBe(true)
+    await writeFile(mockCli, 'process.exit(0)')
+    expect(await runWorker(false)).toEqual({ code: 1, stages: ['lock', 'state'] })
+    expect((await database.query('select id from users')).rows).toEqual([{ id: 1 }])
   }, 30_000)
 })
