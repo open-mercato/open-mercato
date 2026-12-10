@@ -281,12 +281,15 @@ export type IntegrationMcpMutationMode = 'direct' | 'deny' | 'approval';
 
 /**
  * Mirrors how the app server resolves `OM_MCP_MUTATION_MODE` (process env first,
- * then `apps/mercato/.env`). The ephemeral runner forwards the Playwright
- * process env to the app server it spawns, so a spec can gate on this value.
+ * then `apps/mercato/.env`, defaulting to `approval` under `NODE_ENV=production`
+ * and `direct` otherwise). The ephemeral runner forwards the Playwright process
+ * env to the app server it spawns, so a spec can gate on this value.
  */
 export function resolveIntegrationMcpMutationMode(): IntegrationMcpMutationMode {
   const raw = (readEnvValue('OM_MCP_MUTATION_MODE') ?? '').trim().toLowerCase();
-  return raw === 'deny' || raw === 'approval' ? raw : 'direct';
+  if (raw === 'direct' || raw === 'deny' || raw === 'approval') return raw;
+  const nodeEnv = (readEnvValue('NODE_ENV') ?? '').trim().toLowerCase();
+  return nodeEnv === 'production' ? 'approval' : 'direct';
 }
 
 export type SeededAgentRunChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 'tools-api' | 'internal';
