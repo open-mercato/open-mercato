@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import {
   compareLocale,
@@ -93,4 +95,14 @@ test('strict mode flags short English UI labels while preserving recognized acro
   const source = { save: 'Save', undo: 'Undo', name: 'Name', edit: 'Edit', allCaps: 'SAVE', api: 'API', brand: 'Acme' }
   const report = compareLocale(source, source, { strict: true, equivalents: { brand: 'Acme' } })
   assert.deepEqual(report.shortKeys, ['save', 'undo', 'name', 'edit', 'allCaps'])
+})
+
+test('--print-baseline derives POSIX module keys on every platform', () => {
+  const scriptPath = fileURLToPath(new URL('../i18n-check-values.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [scriptPath, '--print-baseline'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  assert.equal(result.status, 0, result.stderr)
+  const baseline = JSON.parse(result.stdout)
+  const moduleKeys = Object.values(baseline.locales ?? baseline).flatMap((locale) => Object.keys(locale))
+  assert.ok(moduleKeys.length > 0, 'expected at least one module key')
+  assert.deepEqual(moduleKeys.filter((key) => key.includes('\\')), [])
 })
