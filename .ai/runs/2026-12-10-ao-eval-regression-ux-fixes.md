@@ -54,8 +54,8 @@ Fix three usability defects in the Agent Orchestrator Regression Dashboard: data
 
 ### Phase 1: Shared trend aggregation and multi-trial trace selection
 
-- [ ] 1.1 Extract browser-safe trend version summary helper shared by buildEvalTrend and UI
-- [ ] 1.2 Prefer failing/erroring trial agentRunId in compareSuiteRuns for multi-trial cases
+- [x] 1.1 Extract browser-safe trend version summary helper shared by buildEvalTrend and UI — 387e145fed
+- [x] 1.2 Prefer failing/erroring trial agentRunId in compareSuiteRuns for multi-trial cases — 09ea677f02
 
 ### Phase 2: Regression dashboard & compare page UI + i18n
 
