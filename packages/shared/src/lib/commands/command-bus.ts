@@ -30,7 +30,7 @@ import {
   runCommandInterceptorsAfterUndo,
 } from './command-interceptor-runner'
 import type { CommandInterceptorContext } from './command-interceptor'
-import { CommandInterceptorError } from './errors'
+import { CommandInterceptorError, isCommandInterceptorError } from './errors'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { createLogger } from '../logger'
 import { runWithContainerWritePin } from '../encryption/writeKeyPin'
@@ -41,9 +41,15 @@ import {
   restoreCrudFormSectionSinks,
 } from '../crud/form-sections/extension-sinks'
 import { getCrudFormSectionManifest } from '../crud/form-sections/manifest'
-import { CrudHttpError } from '../crud/errors'
+import { CrudHttpError, isCrudHttpError } from '../crud/errors'
 import { getAmbientAuditCorrelation } from './auditCorrelationScope'
-import { getTelemetryRuntime, reportTelemetryError } from '../telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  reportTelemetryError,
+  withTelemetrySpan,
+  type TelemetrySpan,
+  type TelemetrySpanAttributes,
+} from '../telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   getTransactionLifetime,
@@ -79,6 +85,112 @@ function resolveCommandPinTenant<TInput>(commandId: string, options: CommandExec
 /** Test hook: forget which commands already warned about a missing context tenant. */
 export function resetCommandPinWarningsForTests(): void {
   unscopedAuthlessCommandWarnings.clear()
+}
+
+const COMMAND_DURATION_METRIC = 'om.command.duration'
+const METRIC_FAILURE_LOG_THROTTLE_MS = 30_000
+
+type CommandTelemetryMode = 'execute' | 'redo' | 'undo'
+type CommandTelemetryOutcome = 'ok' | 'error'
+
+const metricFailureLoggedAtByCommand = new Map<string, number>()
+
+/** @internal Test hook: clear per-command telemetry warning throttle state. */
+export function resetCommandTelemetryWarningsForTests(): void {
+  metricFailureLoggedAtByCommand.clear()
+}
+
+function logCommandMetricFailure(commandId: string, err: unknown, failedAt: number): void {
+  const lastLoggedAt = metricFailureLoggedAtByCommand.get(commandId)
+  if (lastLoggedAt !== undefined && failedAt - lastLoggedAt < METRIC_FAILURE_LOG_THROTTLE_MS) return
+  metricFailureLoggedAtByCommand.set(commandId, failedAt)
+  try {
+    logger.warn('Command duration metric recording failed', {
+      commandId,
+      metric: COMMAND_DURATION_METRIC,
+      err,
+    })
+  } catch {
+    // Logging a telemetry failure must never disrupt command execution.
+  }
+}
+
+function recordCommandDuration(
+  commandId: string,
+  mode: CommandTelemetryMode,
+  outcome: CommandTelemetryOutcome,
+  elapsedMs: number,
+  finishedAt: number,
+): void {
+  try {
+    getTelemetryRuntime()?.recordHistogram?.(
+      COMMAND_DURATION_METRIC,
+      Math.max(0, elapsedMs) / 1000,
+      {
+        'command.id': commandId,
+        'command.mode': mode,
+        outcome,
+      },
+      's',
+    )
+  } catch (err) {
+    logCommandMetricFailure(commandId, err, finishedAt)
+  }
+}
+
+function safeSetSpanAttributes(span: TelemetrySpan | undefined, attributes: TelemetrySpanAttributes): void {
+  try {
+    span?.setAttributes?.(attributes)
+  } catch {
+    // Span attribute errors must never alter command results or mask thrown errors.
+  }
+}
+
+function classifyCommandErrorType(err: unknown): string {
+  if (isCrudHttpError(err)) return `http_${err.status}`
+  if (isCommandInterceptorError(err)) {
+    return typeof err.status === 'number' ? `http_${err.status}` : 'command_interceptor_error'
+  }
+  if (err instanceof Error) return err.name || 'Error'
+  return 'unknown_error'
+}
+
+/**
+ * Wrap a resolved command in an internal span (`command <commandId>`) and record
+ * `om.command.duration` in seconds. Measures the synchronous phase only — deferred
+ * `runPostCommit()` hooks (ambient or joined atomic replay) are excluded and
+ * tagged with `command.post_commit = 'deferred'`. Nested commands nest spans
+ * naturally, so an outer command's duration includes its synchronous children.
+ */
+async function runObservedCommand<T>(
+  commandId: string,
+  mode: CommandTelemetryMode,
+  fn: (span: TelemetrySpan) => Promise<T>,
+): Promise<T> {
+  return withTelemetrySpan(
+    `command ${commandId}`,
+    async (span) => {
+      const startedAt = performance.now()
+      let outcome: CommandTelemetryOutcome = 'ok'
+      try {
+        return await fn(span)
+      } catch (err) {
+        outcome = 'error'
+        safeSetSpanAttributes(span, { 'error.type': classifyCommandErrorType(err) })
+        throw err
+      } finally {
+        const finishedAt = performance.now()
+        recordCommandDuration(commandId, mode, outcome, finishedAt - startedAt, finishedAt)
+      }
+    },
+    {
+      kind: 'internal',
+      attributes: {
+        'command.id': commandId,
+        'command.mode': mode,
+      },
+    },
+  )
 }
 
 type CommandActionLogService = {
@@ -424,7 +536,8 @@ export class CommandBus {
       })
     }
     const handler = await this.resolveHandler<TInput, TResult>(commandId)
-    return this.runWithCommandWritePin(commandId, options, async () => {
+    const mode: CommandTelemetryMode = replayLogEntry ? 'redo' : 'execute'
+    return runObservedCommand(commandId, mode, (span) => this.runWithCommandWritePin(commandId, options, async () => {
       if (replayLogEntry && readCrudFormSectionSinkSnapshots(replayLogEntry).length) {
         throw new CrudHttpError(409, { error: 'extension_policy_mismatch', code: 'extension_policy_mismatch' })
       }
@@ -723,6 +836,7 @@ export class CommandBus {
         finalizeAmbient = async () => {
           executionResult.result = await runPostCommit()
         }
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
         return executionResult
       }
       if (ambientReplay?.joinsAmbient) {
@@ -734,12 +848,13 @@ export class CommandBus {
           executionResult.result = await runPostCommit()
           executionResult.replaySourceFinalized = true
         })
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
         return executionResult
       }
 
       executionResult.result = await runPostCommit()
       return executionResult
-    })
+    }))
   }
 
   async undo(undoToken: string, ctx: CommandRuntimeContext): Promise<void> {
@@ -747,10 +862,11 @@ export class CommandBus {
     const log = await service.findByUndoToken(undoToken)
     if (!log) throw new Error('Undo token expired or not found')
     const handler = await this.resolveHandler(log.commandId)
-    if (!handler.undo || this.isUndoable(handler) === false) {
-      throw new Error(`Command ${log.commandId} is not undoable`)
-    }
-    return runWithContainerWritePin(ctx.container, this.resolveUndoPinTenant(log.tenantId, ctx), async () => {
+    return runObservedCommand(log.commandId, 'undo', async (span) => {
+      if (!handler.undo || this.isUndoable(handler) === false) {
+        throw new Error(`Command ${log.commandId} is not undoable`)
+      }
+      return runWithContainerWritePin(ctx.container, this.resolveUndoPinTenant(log.tenantId, ctx), async () => {
 
       const isAtomicReplay = handler.atomicReplay === true
       const sinkSnapshots = readCrudFormSectionSinkSnapshots(log)
@@ -951,10 +1067,12 @@ export class CommandBus {
         onTransactionLifetimeComplete(ambientReplay.em, async (outcome) => {
           if (outcome === 'committed') await runPostCommit()
         })
+        safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
         return
       }
 
       await runPostCommit()
+    })
     })
   }
 
