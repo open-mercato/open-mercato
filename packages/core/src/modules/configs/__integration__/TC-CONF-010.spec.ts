@@ -47,9 +47,9 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
       const denied = await apiRequest(request, 'GET', '/api/configs/queues-status', { token: employeeToken })
       expect(denied.status(), 'a role without configs.queues_status.view is denied').toBe(403)
 
-      const adminToken = await getAuthToken(request, 'admin')
+      const superadminToken = await getAuthToken(request, 'superadmin')
       const response = await apiRequest(request, 'GET', `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}`, {
-        token: adminToken,
+        token: superadminToken,
       })
       expect(response.status()).toBe(200)
       const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
@@ -78,12 +78,12 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
       const matchingId = await queue.enqueue({ tenantId, jobType: matchingType })
       await queue.enqueue({ tenantId, jobType: otherType })
 
-      const adminToken = await getAuthToken(request, 'admin')
+      const superadminToken = await getAuthToken(request, 'superadmin')
       const response = await apiRequest(
         request,
         'GET',
         `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(matchingType)}`,
-        { token: adminToken },
+        { token: superadminToken },
       )
       expect(response.status()).toBe(200)
       const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
@@ -110,12 +110,12 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
     try {
       const delayedId = await queue.enqueue({ tenantId, jobType: delayedType }, { delayMs: 600_000 })
 
-      const adminToken = await getAuthToken(request, 'admin')
+      const superadminToken = await getAuthToken(request, 'superadmin')
       const response = await apiRequest(
         request,
         'GET',
         `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(delayedType)}`,
-        { token: adminToken },
+        { token: superadminToken },
       )
       expect(response.status()).toBe(200)
       const body = (await readJsonSafe<Snapshot>(response)) as Snapshot
@@ -132,13 +132,13 @@ test.describe('TC-CONF-010: Queue status snapshot (Tier 1)', () => {
   })
 
   test('answers an unknown queue with an empty snapshot and rejects malformed queries with 400', async ({ request }) => {
-    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
 
-    const unknown = await apiRequest(request, 'GET', '/api/configs/queues-status?queue=does-not-exist-qs', { token: adminToken })
+    const unknown = await apiRequest(request, 'GET', '/api/configs/queues-status?queue=does-not-exist-qs', { token: superadminToken })
     expect(unknown.status()).toBe(200)
     expect(((await readJsonSafe<Snapshot>(unknown)) as Snapshot).queues).toEqual([])
 
-    const tooLong = await apiRequest(request, 'GET', `/api/configs/queues-status?type=${'x'.repeat(500)}`, { token: adminToken })
+    const tooLong = await apiRequest(request, 'GET', `/api/configs/queues-status?type=${'x'.repeat(500)}`, { token: superadminToken })
     expect(tooLong.status(), 'validation errors are a 400, never a 500').toBe(400)
   })
 })

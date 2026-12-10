@@ -13,7 +13,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth';
  */
 test.describe('TC-ADMIN-009: View System Status Dashboard', () => {
   test('should display system status sections with environment variable details', async ({ page }) => {
-    await login(page, 'admin');
+    await login(page, 'superadmin');
     await page.goto('/backend/config/system-status');
 
     // Wait for the page to load

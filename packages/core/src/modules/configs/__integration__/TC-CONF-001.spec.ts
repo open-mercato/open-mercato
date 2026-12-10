@@ -13,7 +13,7 @@ const STATES = ['enabled', 'disabled', 'set', 'unset', 'unknown']
 
 test.describe('TC-CONF-001: System status snapshot', () => {
   test('returns a valid system status snapshot for an authorized admin', async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
+    const token = await getAuthToken(request, 'superadmin')
 
     const response = await apiRequest(request, 'GET', '/api/configs/system-status', { token })
     expect(response.status(), 'admin should be allowed to read system status').toBe(200)
@@ -40,6 +40,12 @@ test.describe('TC-CONF-001: System status snapshot', () => {
       .find((item) => typeof item.state === 'string')
     expect(itemWithState, 'snapshot should expose at least one status item').toBeTruthy()
     expect(STATES).toContain((itemWithState as Record<string, unknown>).state)
+  })
+
+  test('denies installation status to a tenant administrator', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const response = await apiRequest(request, 'GET', '/api/configs/system-status', { token })
+    expect(response.status()).toBe(403)
   })
 
   test('denies system status to a user without configs.system_status.view', async ({ request }) => {
