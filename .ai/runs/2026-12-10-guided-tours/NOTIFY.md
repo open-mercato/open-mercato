@@ -41,3 +41,7 @@
 
 ## 2026-12-10 — step 3.7
 - Standalone integration suites TC-GUIDED-TOURS-STANDALONE-001 (API) and -002 (UI) were authored and compile-checked only; not executed (no DB/browser here).
+
+## 2026-12-10T15:20:23Z — final gate
+- Resumed after user review (continue; ci-scope unchanged). Steps 3.6, 3.7, 3.8 dispatched; inline review fixes 3.7-review-fix (resume in-progress tour on reload, US-S3) and 2.2-review-fix (create-app CSP test allowlist).
+- Full validation.commands gate: all pass except one environment-only create-app test (missing unzip). Integration suites not executable here. DS lint: 0 errors. See final-gate-checks.md.

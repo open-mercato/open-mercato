@@ -1,20 +1,19 @@
 # Handoff — 2026-12-10-guided-tours
 
-**Last updated:** 2026-12-10T14:06:33Z
+**Last updated:** 2026-12-10T15:20:24.090Z
 **Branch:** feat/guided-tours
 **PR:** https://github.com/open-mercato/open-mercato/pull/12162 (draft)
-**Current phase/step:** Phase 3 Step 3.6
-**Last commit:** 5c36710e2e — feat(guided_tours): add guided tours help menu and dialog
+**Current phase/step:** all Steps done — final gate recorded
+**Last commit:** 6582efaf7f — test(create-app): allow guided tours frame-ancestors import in CSP config test
 
 ## What just happened
-- Steps 1.1–3.5 (+3.4-review-fix) landed; checkpoints 1–4 green. Run paused at the ~20-Step safety checkpoint for user review.
+- All Steps incl. 3.6–3.8 and review fixes (3.4, 3.7, 2.2) landed; final gate green except an environment-only create-app ZIP test (no unzip binary).
 
 ## Next concrete action
-- Resume with om-auto-continue-pr-loop 12162 → dispatch Step 3.6 (reference tour workflows.first-run + coverage rule 4). Note: anchor workflows.nav.instances was dropped in 1.5, so the final reference-tour step must use another existing anchor (e.g. workflows.instances.row with a route advance).
+- PR body refresh + labels, then om-auto-review-pr 12162 --autofix, summary comment, ready flip.
 
 ## Blockers / open questions
-- Safety checkpoint: waiting for the user to review before Steps 3.6–3.8, final gate, review pass and labels.
-- Whether to add guided_tours to .github/ci-scope.json (CI config) — user decision.
+- ci-scope.json: user decided no change.
 - Help-menu item cannot be hidden by the async tenant toggle; it is feature-gated and the dialog shows an empty state when the toggle is off.
 
 ## Environment caveats

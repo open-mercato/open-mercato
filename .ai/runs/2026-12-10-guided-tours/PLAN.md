@@ -34,11 +34,11 @@
 | 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | done | e2f28b2cb3 |
 | 3 | 3.4-review-fix | Await guarded mutation bridge instead of unguarded saves | inline | done | fcb372c2ac |
 | 3 | 3.5 | Help menu item and guided tours dialog | dispatch | done | 5c36710e2e |
-| 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | done | see-git-log |
-| 3 | 3.7 | Standalone integration tests | dispatch | done | see-git-log |
-| 3 | 3.7-review-fix | Resume in-progress tour on page load | inline | done | see-git-log |
-| 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | done | see-git-log |
-| 2 | 2.2-review-fix | Allow guided-tours frame-ancestors dependency in create-app CSP test | inline | done | see-git-log |
+| 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | done | c73ed336c6 |
+| 3 | 3.7 | Standalone integration tests | dispatch | done | b5aa22e232 |
+| 3 | 3.7-review-fix | Resume in-progress tour on page load | inline | done | 2a3c983845 |
+| 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | done | a484125ce5 |
+| 2 | 2.2-review-fix | Allow guided-tours frame-ancestors dependency in create-app CSP test | inline | done | 6582efaf7f |
 
 ### 3.4-review-fix Await guarded mutation bridge instead of unguarded saves
 - Standalone saves must never bypass useGuardedMutation: replace the unguarded fallback with a deferred runner that waits for the StandaloneMutationBridge.
