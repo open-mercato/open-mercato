@@ -7,12 +7,17 @@ import {
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
+  DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS,
   createRuntimeMetricsSampler,
   resetRuntimeMetrics,
   startRuntimeMetrics,
   type EventLoopDelayMonitor,
   type RuntimeMetricSources,
 } from '../runtime-metrics'
+import { DEFAULT_METRIC_EXPORT_INTERVAL_MS, resetTelemetryEnvCache } from '../env'
+import { initTelemetry, resetTelemetryInit, shutdownTelemetry } from '../init'
+import { registerProvider, resetActiveProvider } from '../provider/registry'
+import type { TelemetryProvider } from '../types'
 import type { EventLoopUtilization } from 'node:perf_hooks'
 
 function createRuntime(recordMetric: (point: TelemetryMetricPoint) => void): TelemetryRuntime {
@@ -235,5 +240,134 @@ describe('runtime metrics sampler', () => {
 
     expect(sources.clearInterval).toHaveBeenCalledTimes(1)
     expect(delay.disable).toHaveBeenCalledTimes(1)
+  })
+
+  it('honors a custom intervalMs option and falls back to 10s for invalid values', () => {
+    const interval = { unref: jest.fn() } as unknown as ReturnType<typeof setInterval>
+    const delay: EventLoopDelayMonitor = {
+      enable: jest.fn(),
+      disable: jest.fn(),
+      percentile: () => 0,
+      reset: jest.fn(),
+    }
+    const setIntervalSpy = jest.fn(() => interval)
+    const sources: RuntimeMetricSources = {
+      createEventLoopDelayMonitor: () => delay,
+      eventLoopUtilization: () => ({ idle: 0, active: 0, utilization: 0 }),
+      memoryUsage: () => ({ rss: 0 }),
+      heapSpaceStatistics: () => [],
+      setInterval: setIntervalSpy,
+      clearInterval: jest.fn(),
+    }
+
+    const disposeAligned = createRuntimeMetricsSampler(sources, { intervalMs: 60_000 })
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 60_000)
+    disposeAligned()
+
+    const releaseStart = startRuntimeMetrics(sources, { intervalMs: 15_000 })
+    expect(setIntervalSpy).toHaveBeenLastCalledWith(expect.any(Function), 15_000)
+    releaseStart()
+
+    for (const invalidInterval of [0, -1_000, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const disposeFallback = createRuntimeMetricsSampler(sources, { intervalMs: invalidInterval })
+      expect(setIntervalSpy).toHaveBeenLastCalledWith(
+        expect.any(Function),
+        DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS,
+      )
+      disposeFallback()
+    }
+  })
+})
+
+describe('initTelemetry runtime metrics interval alignment', () => {
+  const savedEnv = { ...process.env }
+
+  function createStubProvider(name: string): TelemetryProvider {
+    return {
+      name,
+      supports: ['traces', 'metrics'],
+      async start() {},
+      async shutdown() {},
+      runInSpan: (_name, _options, fn) => fn({
+        setAttribute() {},
+        setAttributes() {},
+        recordException() {},
+        setStatus() {},
+        end() {},
+      }),
+      activeSpan: () => undefined,
+      activeTraceContext: () => undefined,
+      inject() {},
+      runInRemoteSpan: (_carrier, _name, _options, fn) => fn({
+        setAttribute() {},
+        setAttributes() {},
+        recordException() {},
+        setStatus() {},
+        end() {},
+      }),
+      emitLog() {},
+      recordMetric() {},
+    }
+  }
+
+  beforeEach(() => {
+    process.env = { ...savedEnv }
+    delete process.env.TELEMETRY_BACKEND
+    delete process.env.OTEL_METRIC_EXPORT_INTERVAL
+    delete process.env.OTEL_METRIC_EXPORT_TIMEOUT
+    resetActiveProvider()
+    resetTelemetryInit()
+    resetTelemetryEnvCache()
+    resetRuntimeMetrics()
+    resetTelemetryRuntime()
+  })
+
+  afterEach(async () => {
+    await shutdownTelemetry()
+    jest.restoreAllMocks()
+    process.env = { ...savedEnv }
+    resetActiveProvider()
+    resetTelemetryInit()
+    resetTelemetryEnvCache()
+    resetRuntimeMetrics()
+    resetTelemetryRuntime()
+  })
+
+  it('aligns runtime sampling with the default 60s OTLP export interval when unset', async () => {
+    const setIntervalSpy = jest.spyOn(globalThis, 'setInterval')
+    process.env.TELEMETRY_BACKEND = 'otlp'
+    registerProvider(createStubProvider('otlp'))
+
+    await initTelemetry()
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(
+      expect.any(Function),
+      DEFAULT_METRIC_EXPORT_INTERVAL_MS,
+    )
+  })
+
+  it('aligns runtime sampling with custom OTEL_METRIC_EXPORT_INTERVAL for OTLP backends', async () => {
+    const setIntervalSpy = jest.spyOn(globalThis, 'setInterval')
+    process.env.TELEMETRY_BACKEND = 'signoz'
+    process.env.OTEL_METRIC_EXPORT_INTERVAL = '15000'
+    registerProvider(createStubProvider('signoz'))
+
+    await initTelemetry()
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(expect.any(Function), 15_000)
+  })
+
+  it('keeps the 10s default runtime sampling interval for console backend', async () => {
+    const setIntervalSpy = jest.spyOn(globalThis, 'setInterval')
+    process.env.TELEMETRY_BACKEND = 'console'
+    process.env.OTEL_METRIC_EXPORT_INTERVAL = '60000'
+    registerProvider(createStubProvider('console'))
+
+    await initTelemetry()
+
+    expect(setIntervalSpy).toHaveBeenCalledWith(
+      expect.any(Function),
+      DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS,
+    )
   })
 })
