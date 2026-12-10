@@ -26,9 +26,9 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { fetchDealIdsMatchingAssociations, fetchNeedAttentionDealIds } from '../../lib/dealFilterIds'
+import { fetchDealIdsMatchingAssociations } from '../../lib/dealFilterIds'
 import { dealListFields } from '../../lib/dealListFieldPolicy'
-import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
+import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
@@ -528,8 +528,12 @@ export async function buildDealListFilters(
     } else {
       const em = ctx.container.resolve<EntityManager>('em')
       if (filterByTiming) {
-        const findTimingMatches = query.needsAttention ? fetchNeedAttentionDealIds : fetchScopedStuckDealIds
-        intersectIds(await findTimingMatches(em, organizationIds, tenantId))
+        intersectIds(await fetchScopedTimingDealIds(
+          em,
+          { organizationIds, tenantId },
+          query.needsAttention ? 'attention' : 'stuck',
+          { id: query.id, pipelineIds, pipelineStageId: query.pipelineStageId, ownerUserIds },
+        ))
       }
       if (filterByAssociation) {
         intersectIds(await fetchDealIdsMatchingAssociations(

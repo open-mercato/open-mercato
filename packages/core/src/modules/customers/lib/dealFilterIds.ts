@@ -1,7 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { fetchScopedStuckDealIds } from './stuckDeals'
-
-const OPEN_DEAL_STATUSES = ['open', 'in_progress'] as const
 
 function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
   const where = ['tenant_id = ?', 'deleted_at IS NULL']
@@ -53,23 +50,4 @@ export async function fetchDealIdsMatchingAssociations(
     values,
   )
   return rows.map((row) => row.id)
-}
-
-export async function fetchNeedAttentionDealIds(
-  em: EntityManager,
-  organizationIds: string[] | null,
-  tenantId: string,
-): Promise<string[]> {
-  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
-  const { where, values } = buildDealIdScope(organizationIds, tenantId)
-  const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
-  const rows = await em.getConnection().execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals
-      WHERE ${where.join(' AND ')}
-        AND ((status = 'open' AND expected_close_at < CURRENT_DATE)
-          OR (status IN (${statusPlaceholders}) AND id = ANY(?::uuid[])))`,
-    [...values, ...OPEN_DEAL_STATUSES, `{${stuckIds.join(',')}}`],
-  )
-
-  return rows.map(({ id }) => id)
 }

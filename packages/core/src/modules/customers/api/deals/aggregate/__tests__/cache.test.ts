@@ -29,7 +29,6 @@ const runWithCacheTenantMock = jest.fn((_tenantId: string | null, operation: () 
 const findMatchingEntityIdsBySearchTokensAcrossSourcesMock = jest.fn()
 const queryMock = jest.fn()
 const loadCustomFieldDefinitionIndexMock = jest.fn()
-const fetchStuckDealIdsMock = jest.fn()
 
 const cache = {
   get: jest.fn(),
@@ -85,11 +84,6 @@ jest.mock('../../../utils', () => ({
   findMatchingEntityIdsBySearchTokensAcrossSources: jest.fn((...args: unknown[]) => (
     findMatchingEntityIdsBySearchTokensAcrossSourcesMock(...args)
   )),
-}))
-
-jest.mock('../../../../lib/stuckDeals', () => ({
-  fetchStuckDealIds: jest.fn((...args: unknown[]) => fetchStuckDealIdsMock(...args)),
-  fetchScopedStuckDealIds: jest.fn((...args: unknown[]) => fetchStuckDealIdsMock(...args)),
 }))
 
 jest.mock('@open-mercato/cache', () => ({
@@ -167,7 +161,6 @@ beforeEach(() => {
   findMatchingEntityIdsBySearchTokensAcrossSourcesMock.mockResolvedValue([])
   queryMock.mockResolvedValue({ items: [] })
   loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map())
-  fetchStuckDealIdsMock.mockResolvedValue([])
 })
 
 afterAll(() => {
@@ -212,7 +205,7 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       filters: { $and: [{ pipeline_id: { $eq: pipelineId } }, { status: { $in: ['win', 'won'] } }] },
     }))
     expect(executeMock).toHaveBeenCalledWith(
-      expect.stringContaining('tenant_id = ? AND organization_id IN (?,?) AND deleted_at IS NULL AND id = ANY(?::uuid[])'),
+      expect.stringContaining('customer_deals.tenant_id = ? AND customer_deals.organization_id IN (?,?) AND customer_deals.deleted_at IS NULL AND customer_deals.id = ANY(?::uuid[])'),
       [otherTenantId, organizationId, otherOrganizationId, `{${dealId}}`],
     )
   })
@@ -284,7 +277,7 @@ describe('GET /api/customers/deals/aggregate caching', () => {
     expect(queryMock).not.toHaveBeenCalled()
 
     executeMock.mockResolvedValue([])
-    const active = await GET(new Request(`${url}?needsAttention=true`))
+    const active = await GET(new Request(`${url}?needsAttention=true&isStuck=true&isOverdue=true`))
     expect(await active.json()).toEqual({ baseCurrencyCode: 'USD', perStage: [] })
     expect(cache.get).toHaveBeenCalledTimes(1)
     expect(cache.set).not.toHaveBeenCalled()
@@ -294,6 +287,29 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       [tenantId, organizationId, '{}'],
     )
   })
+  it.each(['', `&pipelineId=${pipelineId}`])(
+    'filters the aggregate to stuck deals from the first resolved organization%s',
+    async (pipelineFilter) => {
+      resolveDealsOrganizationIdsMock.mockResolvedValue([otherOrganizationId, organizationId])
+      const { GET } = await loadRoute()
+      const response = await GET(new Request(
+        `http://localhost/api/customers/deals/aggregate?isStuck=true${pipelineFilter}`,
+      ))
+
+      expect(response.status).toBe(200)
+      expect(executeMock).toHaveBeenCalledTimes(1)
+      const [sql, values] = executeMock.mock.calls[0]
+      expect(sql).toContain('MAX(transitioned_at)')
+      expect(sql).toContain('customer_deals.organization_id = ?')
+      expect(sql).toContain('GROUP BY pipeline_stage_id')
+      expect(values).toEqual([
+        ...(pipelineFilter ? [] : [tenantId, otherOrganizationId]),
+        tenantId, otherOrganizationId, organizationId,
+        ...(pipelineFilter ? [pipelineId] : []),
+        otherOrganizationId, expect.any(String),
+      ])
+    },
+  )
 
   it('does not resolve or touch the cache when the CRUD cache flag is off', async () => {
     delete process.env.ENABLE_CRUD_API_CACHE

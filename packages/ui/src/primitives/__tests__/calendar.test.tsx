@@ -205,3 +205,19 @@ describe('Calendar month grid keyboard navigation', () => {
     expect(screen.getByRole('button', { name: /Friday, June 12/ }).closest('[inert]')).toBeNull()
   })
 })
+
+describe('Calendar today prop', () => {
+  it('marks the supplied day as today and opens on its month', () => {
+    render(<I18nProvider locale="en" dict={{}}><Calendar mode="single" today={new Date(2031, 2, 9)} /></I18nProvider>)
+    expect(screen.getByText('March 2031')).toBeInTheDocument()
+    expect(document.querySelector('[data-today="true"]')?.textContent).toBe('9')
+  })
+
+  it('marks the current month in the month grid from the supplied today', () => {
+    render(<I18nProvider locale="en" dict={{}}><Calendar mode="single" today={new Date(2031, 2, 9)} defaultMonth={new Date(2031, 7, 1)} /></I18nProvider>)
+    fireEvent.click(screen.getByRole('button', { name: /select month and year|August 2031/i }))
+    const grid = screen.getByRole('dialog', { name: 'Select month and year' })
+    expect(within(grid).getByRole('button', { name: 'Mar' })).toHaveClass('text-primary')
+    expect(within(grid).getByRole('button', { name: 'Jan' })).not.toHaveClass('text-primary')
+  })
+})
