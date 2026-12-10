@@ -142,7 +142,7 @@ export function resolveReadReplicaConfig(
 ): ReadReplicaConfig | null {
   const moduleEntries = Object.keys(env)
     .filter((key) => key.startsWith(MODULE_READ_URL_PREFIX))
-    .sort()
+    .sort((left, right) => left.localeCompare(right))
     .map((key) => [key, parseCommaSeparatedList(env[key])] as const)
     .filter(([, entries]) => entries.length > 0)
   const globalEntries = parseCommaSeparatedList(env.DATABASE_READ_URL)
