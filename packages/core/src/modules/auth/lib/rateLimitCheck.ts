@@ -4,6 +4,7 @@ import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 
 export interface CheckAuthRateLimitOptions {
@@ -29,7 +30,10 @@ export interface CheckAuthRateLimitResult {
  */
 export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Promise<CheckAuthRateLimitResult> {
   try {
-    const isIntegrationTestMode = process.env.OM_TEST_MODE === '1' && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
+    const isIntegrationTestMode = process.env.NODE_ENV !== 'production'
+      && parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+      && process.env.OM_TEST_MODE === '1'
+      && process.env.OM_TEST_AUTH_RATE_LIMIT_MODE === 'opt-in'
     if (isIntegrationTestMode) {
       const rateLimitHeader = options.req.headers.get('x-om-test-rate-limit')
       if (rateLimitHeader !== 'on') {
