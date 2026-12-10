@@ -31,5 +31,5 @@ Prevent spurious 20s Playwright integration-test timeouts under CI load while ke
 
 ### Phase 1: Update Playwright timeouts and add regression test
 
-- [ ] 1.1 Update Playwright CI and expect timeouts in monorepo and template configs
-- [ ] 1.2 Add unit test for Playwright config timeout settings
+- [x] 1.1 Update Playwright CI and expect timeouts in monorepo and template configs — 9d023d58c4
+- [x] 1.2 Add unit test for Playwright config timeout settings — e8d2c357d9
