@@ -168,7 +168,7 @@ function InFlightTable({
             <>
               <td className="py-1 pr-3 font-mono text-xs">{row.id}</td>
               <td className="py-1 pr-3">{row.type ?? '—'}</td>
-              <td className={cn('py-1 pr-3', slow && 'text-status-warning-foreground')}>
+              <td className={cn('py-1 pr-3', slow && 'font-medium text-status-warning-text')}>
                 {formatDurationMs(duration, t)}
               </td>
             </>

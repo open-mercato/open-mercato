@@ -130,7 +130,7 @@ describe('QueueStatusPanel', () => {
 
     expect(waitingRow.textContent).toContain('wait-1')
     expect(delayedRow.textContent).toContain('delay-1')
-    expect(waitingRow.querySelector('.text-status-warning-foreground')).not.toBeNull()
-    expect(delayedRow.querySelector('.text-status-warning-foreground')).toBeNull()
+    expect(waitingRow.querySelector('.text-status-warning-text')).not.toBeNull()
+    expect(delayedRow.querySelector('.text-status-warning-text')).toBeNull()
   })
 })
