@@ -13,6 +13,10 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./protocol": {
+      "types": "./src/protocol.ts",
+      "default": "./dist/protocol.js"
+    },
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"

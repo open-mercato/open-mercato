@@ -24,7 +24,7 @@
 | 2 | 2.3 | DOM anchor resolver and position tracker | group:A | done | 09b61ad97e |
 | 2 | 2.4 | Spotlight overlay and tour popover | group:A | done | 76c208269c |
 | 2 | 2.5 | Bootstrap injection widget with lazy runtime chunks | dispatch:capable | done | f862adad79 |
-| 2 | 2.6 | om-guided-tour v1 protocol schemas and contract test | group:B | todo | — |
+| 2 | 2.6 | om-guided-tour v1 protocol schemas and contract test | group:B | done | see-git-log |
 | 2 | 2.7 | Embedded postMessage driver | group:B | todo | — |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | todo | — |
 | 2 | 2.9 | Embedded mode documentation | dispatch:cheap | todo | — |
