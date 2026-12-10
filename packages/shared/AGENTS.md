@@ -102,6 +102,7 @@ const results = await findWithDecryption(em, 'Entity', filter, { tenantId, organ
 ```
 
 Encryption maps default to tenant-scoped keys. Use the additive `keyScope: 'system'` option only for records that must exist before a tenant does; the system scope remains authoritative after a tenant id is later assigned so existing ciphertext stays readable.
+Metrics (`om.encryption.dek_cache`, `om.encryption.decrypt.duration`) emit via `lib/telemetry/runtime` with zero timing calls when telemetry is off.
 
 ### Search Tokens — QueryEngine filters and direct ORM reads
 
@@ -380,7 +381,6 @@ const enricher: ResponseEnricher = {
 }
 ```
 
-## Before Adding a Utility
+## Before Adding a New Utility
 
-1. Check `src/lib/` for existing helpers and keep domain logic out
-2. Export narrow typed interfaces, add `__tests__/`, verify no domain cycles
+Search `src/lib/` first, keep it domain-free with narrow exported types, add `__tests__/`, and avoid circular imports.
