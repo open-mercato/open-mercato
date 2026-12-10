@@ -96,7 +96,10 @@ export function describeOptionsSchema(module: AdapterModule<unknown>): OptionFie
     const kind = kindOf(inner)
     if (kind === null) continue
     const bounds = boundsOf(inner)
-    const format = inner.format ?? inner.checks?.find((check) => check._zod?.def?.format)?._zod?.def?.format
+    const format =
+      inner.format ??
+      inner.checks?.find((check) => check._zod?.def?.format === 'url')?._zod?.def?.format ??
+      inner.checks?.find((check) => check._zod?.def?.format)?._zod?.def?.format
     fields.push({
       name,
       kind,

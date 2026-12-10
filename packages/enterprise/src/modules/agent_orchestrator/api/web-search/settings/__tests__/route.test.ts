@@ -66,6 +66,7 @@ const adapters = ['tavily', 'firecrawl', 'exa'].map((id) => ({
       baseUrl: z.string().optional(),
       endpoint: z.url().optional(),
       searchEndpoint: z.string().url().optional(),
+      prefixedEndpoint: z.string().startsWith('https://').url().optional(),
       fallbackUrl: z.url().default('https://fallback.example'),
       timeoutMs: z.number().optional(),
     }),
@@ -109,7 +110,7 @@ describe('web-search credential destination binding', () => {
     expectNoWrite()
   })
 
-  it.each(['endpoint', 'searchEndpoint', 'fallbackUrl'])('protects every URL option, including %s', async (field) => {
+  it.each(['endpoint', 'searchEndpoint', 'prefixedEndpoint', 'fallbackUrl'])('protects every URL option, including %s', async (field) => {
     const response = await save({ tavily: { ...original, apiKey: SECRET_PLACEHOLDER, [field]: 'https://new.example' } })
     expect(response.status).toBe(400)
     expectNoWrite()

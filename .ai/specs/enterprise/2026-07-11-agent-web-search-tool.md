@@ -439,20 +439,23 @@ under the Emergency Security Exception.
 Regression coverage: `api/web-search/settings/__tests__/route.test.ts` exercises
 three adapters, every URL field form, multiple secrets, mixed-adapter atomic rejection,
 explicit/default URL transitions, unchanged/default settings, fresh credentials,
-partial settings, authentication and tenant scope. These handler tests use isolated
-fixtures and mocked persistence/encryption; they do not claim live egress or browser
-coverage. `packages/web-research/src/loader/__tests__/describe.test.ts` covers URL
-format discovery through wrapped string schemas.
+partial settings, authentication and tenant scope. `packages/web-research/src/loader/__tests__/describe.test.ts`
+covers URL format discovery through wrapped and chained string schemas.
+`__integration__/TC-AGENT-WEBSEARCH-002.spec.ts` exercises the live
+`GET`/`PUT /api/agent_orchestrator/web-search/settings` route end-to-end across real
+persistence/encryption, `403` permission denial, cross-tenant isolation, `400` refusal
+on masked-key URL changes/additions/removals, unchanged-URL masked saves, and
+fresh/omitted-secret retargeting.
 
 The Settings page submits edited policy fields, guardrail fields and adapter documents
 through the existing partial-update API. A stale screen therefore preserves another
 manager's untouched settings. Successful saves replace unchanged entered secrets with
 the returned masked values; edits made while the request is pending remain local.
 A later destination change requires credential re-entry and displays the server's
-localized refusal. Known provider readiness hints use the page locale. Page, handler
-and helper regressions cover these paths; personal current-head browser QA and the
-named compatibility waiver remain required. Concurrent edits to the same settings
-value retain the existing last-save behavior; this adds no versioned API contract.
+localized refusal. Known provider readiness hints use the page locale. Page, handler,
+helper and API integration regressions cover these paths; personal current-head browser
+QA remains required. Concurrent edits to the same settings value retain the existing
+last-save behavior; this adds no versioned API contract.
 
 ## Final Compliance Report (to complete at implementation)
 
@@ -501,6 +504,7 @@ Notes: `tsconfig.json` sets `types: ["node"]` — this pure-lib package pulls no
 
 ## Changelog
 
+- **2026-12-10** — #9438 review autofix: recorded `@kmrosiek`'s Emergency Security Exception waiver, preferred `'url'` over earlier chained Zod string formats in `describeOptionsSchema`, added inline fallback/OpenAPI wording for `reenterCredentials`, and added live API integration test `__integration__/TC-AGENT-WEBSEARCH-002.spec.ts`.
 - 2026-12-05 — #11736: web-search settings saves are optimistically locked. GET and PUT
   return `updatedAt` (the tenant row's version, `null` while the tenant has none); PUT answers
   `409 optimistic_lock_conflict` to a stale `x-om-ext-optimistic-lock-expected-updated-at`.

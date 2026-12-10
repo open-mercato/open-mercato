@@ -93,6 +93,17 @@ describe('describeOptionsSchema', () => {
       expect.objectContaining({ name: 'fallback', format: 'url', required: false }),
     ])
   })
+
+  it('prefers the url format when other string format checks precede .url()', () => {
+    const fields = describeOptionsSchema(moduleWith(z.object({
+      endpoint: z.string().startsWith('https://').url().optional(),
+      regexEndpoint: z.string().regex(/^https:/).url().optional(),
+    })))
+    expect(fields).toEqual([
+      expect.objectContaining({ name: 'endpoint', format: 'url', required: false }),
+      expect.objectContaining({ name: 'regexEndpoint', format: 'url', required: false }),
+    ])
+  })
 })
 
 describe('secret round-trip', () => {
