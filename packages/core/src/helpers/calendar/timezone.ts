@@ -3,6 +3,8 @@ import { instantToWallTime, isValidTimezone, parseWallTime, resolveBrowserTimezo
 /** @deprecated earliest-removal=0.12.0 Use `isValidTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
 export const isCalendarTimezone = isValidTimezone
 
+const canonicalZones = new Map<string, string>()
+
 /**
  * IANA zone ids are case-insensitive, so `europe/warsaw` and `Europe/Warsaw` are
  * the same zone and would otherwise be stored — and listed — as two options.
@@ -10,8 +12,14 @@ export const isCalendarTimezone = isValidTimezone
  */
 export function canonicalCalendarTimezone(value: unknown): string | null {
   if (!isCalendarTimezone(value)) return null
-  const resolved = new Intl.DateTimeFormat('en-CA', { timeZone: value }).resolvedOptions().timeZone
-  return isCalendarTimezone(resolved) ? resolved : value
+  let canonical = canonicalZones.get(value)
+  if (canonical === undefined) {
+    const resolved = new Intl.DateTimeFormat('en-CA', { timeZone: value }).resolvedOptions().timeZone
+    canonical = isCalendarTimezone(resolved) ? resolved : value
+    if (canonicalZones.size >= 64) canonicalZones.delete(canonicalZones.keys().next().value!)
+    canonicalZones.set(value, canonical)
+  }
+  return canonical
 }
 
 /** @deprecated earliest-removal=0.12.0 Use `resolveBrowserTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
