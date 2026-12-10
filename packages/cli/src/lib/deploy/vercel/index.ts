@@ -6,7 +6,7 @@ import { z } from 'zod'
 
 const help = `Usage: mercato deploy vercel [--dry-run] [--scope <team>] [--project <name>] [--environment preview]
 
-Deploy a standalone app to a Vercel Preview.
+Deploy a standalone app to a Vercel Preview. A new Vercel project requires a separately approved first Production deployment of an empty static placeholder.
   --dry-run                      Inspect the plan without contacting Vercel or changing files.
   --scope <team>                 Vercel team slug or ID. Prompted for unlinked apps in a terminal.
   --project <name>               Vercel project name or ID. Prompted for unlinked apps in a terminal.
@@ -131,6 +131,7 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
     `  Scope: ${options.scope ?? link?.orgId ?? '(select a Vercel team when linking)'}${scopeNote}`,
     `  Project: ${options.project ?? link?.projectName ?? link?.projectId ?? manifest.data.name}${projectNote}`,
     `  Local link: ${link ? `${link.orgId}/${link.projectId}` : 'unlinked'}`,
+    '  Project prerequisite: a prior Vercel deployment. For an empty project, separately approve and deploy an empty static placeholder to Production first.',
     '  Web runtime: Next.js on Node.js 24',
     '  Validation: generate modules and run yarn typecheck on the exact revision submitted for the hosted build.',
     '  Build: yarn build with Next.js output in .mercato/next. Verify PDF.js runtime assets are included in function traces.',

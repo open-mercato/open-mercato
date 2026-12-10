@@ -17,6 +17,8 @@ Inspect the plan offline:
 yarn mercato deploy vercel --dry-run --scope my-team --project my-preview
 ```
 
+Vercel requires a project’s first deployment to target Production. If the project has no deployments, the CLI links it and stops before configuring Preview secrets or Neon. Obtain separate approval to deploy an empty static placeholder to Production. Link an isolated directory to the same team and project. Publish a static placeholder from that directory using Vercel’s static Build Output API so the project’s Next.js preset does not require the Mercato app. Return to your standalone app directory and rerun the Preview command.
+
 For a new database, supply these four values from your operator environment or CI secret store:
 
 | Variable | Purpose |

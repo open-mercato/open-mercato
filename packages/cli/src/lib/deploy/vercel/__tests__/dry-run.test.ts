@@ -41,6 +41,7 @@ describe('mercato deploy vercel', () => {
     await runVercelDeploy(['--dry-run'], cwd)
     const plan = output.mock.calls[0][0]
     expect(plan).toContain('Project: storefront')
+    expect(plan).toContain('empty static placeholder')
     expect(plan).toContain('Local link: unlinked')
     expect(plan).toContain('Environment: preview')
     expect(plan).toContain('exact revision')

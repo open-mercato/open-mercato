@@ -25,8 +25,8 @@ beforeEach(async () => {
 })
 afterEach(async () => { jest.restoreAllMocks(); await rm(cwd, { force: true, recursive: true }) })
 
-function setup(fresh = false) {
-  let exists = !fresh
+function setup(fresh = false, exists = true) {
+  const history: { uid: string }[] = exists ? [{ uid: 'dpl_initial' }] : []
   let bound = !fresh
   const provision = { interrupted: false }
   const bindings: Record<string, string> = fresh ? {} : { ...database, ...secrets }
@@ -42,6 +42,11 @@ function setup(fresh = false) {
     if (verb === 'api' && /\/v9\/projects\?/.test(sub)) return JSON.stringify({ projects: exists ? [serverProject] : [] })
     if (verb === 'api' && sub.startsWith('/v9/projects/prj_123')) return JSON.stringify(serverProject)
     if (verb === 'api' && sub.startsWith('/v11/projects')) { exists = true; return JSON.stringify(serverProject) }
+    if (verb === 'api' && sub.startsWith('/v6/deployments?')) {
+      const query = new URLSearchParams(sub.split('?')[1])
+      expect(Object.fromEntries(query)).toEqual({ projectId: serverProject.id, teamId: team.id, limit: '1' })
+      return JSON.stringify({ deployments: history })
+    }
     if (verb === 'env' && sub === 'ls') return JSON.stringify({
       envs: (args.includes('production') ? prod : Object.keys(bindings)).map(key => ({ key })),
     })
@@ -85,16 +90,27 @@ function setup(fresh = false) {
   })
   const deps = { run, release, fetch, stageSource }
   const opts = { cwd, project: 'shop', scope: 'commerce', expectedNeonEndpointId: fresh ? undefined : ep }
-  return { deps, opts, bindings, prod, resources, deployment, provision }
+  return { deps, opts, bindings, prod, resources, deployment, provision, history }
 }
 
 it('does not provision a different project for an existing endpoint', async () => {
-  const { deps, opts } = setup(true)
+  const { deps, opts } = setup(true, false)
   await expect(runVercelPreview({ ...opts, expectedNeonEndpointId: ep }, deps)).rejects.toThrow('project does not exist')
   expect(deps.run.mock.calls.some(([, args]) => args.includes('POST') || args.includes('add'))).toBe(false)
 })
 
-it('creates a project and free Preview resource once and reuses stable secrets on the next release', async () => {
+it.each([false, true])('links an empty project and stops before all Preview operations (existing=%s)', async (exists) => {
+  const { deps, opts, history } = setup(true, exists)
+  history.length = 0
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('first deployment of commerce/shop to target Production')
+  expect(JSON.parse(await readFile(join(cwd, '.vercel/project.json'), 'utf8'))).toMatchObject({ projectId: serverProject.id, orgId: team.id })
+  expect(deps.run.mock.calls.every(([, args]) => args[0] === 'api')).toBe(true)
+  expect(deps.run.mock.calls.filter(([, args]) => args.includes('POST'))).toHaveLength(exists ? 0 : 1)
+  expect(deps.release).not.toHaveBeenCalled()
+  expect(deps.fetch).not.toHaveBeenCalled()
+})
+
+it('provisions free Neon on a previously deployed project and reuses stable secrets on the next release', async () => {
   const { deps, opts, bindings } = setup(true)
   expect(await runVercelPreview(opts, deps)).toEqual({ url, orgId: team.id, projectId: serverProject.id })
   const link = JSON.parse(await readFile(join(cwd, '.vercel/project.json'), 'utf8'))
@@ -139,14 +155,14 @@ it.each([['team_old', 'prj_123'], ['team_456', 'prj_old']])('ignores a recorded 
 })
 
 it('requires operator-owned keys and bootstrap credentials before creating any new resource', async () => {
-  const { deps, opts } = setup(true)
+  const { deps, opts } = setup(true, false)
   delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
   await expect(runVercelPreview(opts, deps)).rejects.toThrow('Set TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
   expect(deps.run.mock.calls.some(([, args]) => args.includes('POST') || args.includes('add'))).toBe(false)
 })
 
 it.each(['password', 'long-but-lowercase'])('rejects invalid production passwords before provisioning (%s)', async (password) => {
-  const { deps, opts } = setup(true)
+  const { deps, opts } = setup(true, false)
   process.env.OM_INIT_SUPERADMIN_PASSWORD = password
   await expect(runVercelPreview(opts, deps)).rejects.toThrow()
   expect(deps.run.mock.calls.some(([, args]) => args.includes('POST') || args.includes('add'))).toBe(false)

@@ -241,6 +241,12 @@ export async function runVercelPreview(options: Options, dependencies = {
     await saveLink(app, selected)
     await saveLink(control, selected)
 
+    const history = json(z.object({ deployments: z.array(z.object({ uid: z.string().min(1) })) }),
+      await vc(['api', `/v6/deployments?projectId=${encodeURIComponent(project.id)}&teamId=${encodeURIComponent(team.id)}&limit=1`]), 'project deployment history')
+    if (!history.deployments.length) {
+      throw new Error(`Vercel requires the first deployment of ${team.slug}/${project.name} to target Production. Obtain separate approval and deploy an empty static placeholder to Production from an isolated directory containing only the placeholder. Then rerun this Preview command from your app.`)
+    }
+
     const inventory = async (target: string) => json(variablesSchema,
       await vc(['env', 'ls', '--environment', target, '--json']), 'environment inventory').envs
     const pull = async (target: string) => {
