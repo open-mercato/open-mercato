@@ -516,7 +516,7 @@ STABLE SSO/SCIM APIs and `SsoConfigService`/`ScimTokenService` reject configs/to
 
 ## Portal APIs (2026-11-15, #9162)
 
-STABLE HTTP. Disabled portals return 403. A bridge keeps the bypass. [Migration](UPGRADE_NOTES.md#9162).
+STABLE HTTP 403 on disabled portals. Bridging permits bypass. [Migration](UPGRADE_NOTES.md#9162).
 
 ## #9118 (2026-11-13)
 
