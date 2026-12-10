@@ -1,7 +1,6 @@
 /**
  * @jest-environment node
  */
-import { AiModelFactoryError } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import {
   computeInsights,
   validateDigestBullets,
@@ -116,7 +115,7 @@ describe('computeInsights', () => {
       checkFeatures: async () => true,
       cache,
       ...createProviderDeps({ createModelFactory: jest.fn(() => {
-        throw new AiModelFactoryError('no_provider_configured', 'No provider')
+        throw new Error('[internal] No provider')
       }) as unknown as ComputeInsightsDeps['createModelFactory'] }),
     }
     await computeInsights(deps, { tenantId: 'tenant-1', effectiveOrgScope: 'all' }, RANGE)
@@ -230,7 +229,7 @@ describe('computeInsights', () => {
         checkFeatures: jest.fn(async () => true),
         now: () => NOW,
         createModelFactory: jest.fn(() => {
-          throw new AiModelFactoryError('no_provider_configured', 'No provider')
+          throw new Error('[internal] No provider')
         }) as unknown as ComputeInsightsDeps['createModelFactory'],
       },
       { tenantId: 'tenant-1', effectiveOrgScope: 'all' },
@@ -285,7 +284,7 @@ describe('computeInsights', () => {
       cache,
       now: () => NOW,
       createModelFactory: jest.fn(() => {
-        throw new AiModelFactoryError('no_provider_configured', 'No provider')
+        throw new Error('[internal] No provider')
       }) as unknown as ComputeInsightsDeps['createModelFactory'],
     }
 

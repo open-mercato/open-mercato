@@ -1,14 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { generateObject } from 'ai'
-import type { AwilixContainer } from 'awilix'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { AiModelFactoryError, createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { resolveDashboardModel } from '../../../../lib/aiModel'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../../../openapi'
 import { buildAnalyticsCatalogResponse, type AnalyticsCatalogResponse } from '../../catalog/route'
@@ -19,8 +18,6 @@ const logger = createLogger('dashboards').child({ component: 'custom-metric-ai' 
 
 const AI_TIMEOUT_MS = 15_000
 const TEMPORAL_VISUALIZATIONS = new Set(['line', 'bar'])
-
-type AiModel = Parameters<typeof generateObject>[0]['model']
 
 export const customMetricAiConfigSchema = z.object({
   entityType: z.string().min(1),
@@ -56,20 +53,6 @@ type RbacFeatureService = {
     features: string[],
     scope: { tenantId: string; organizationId?: string | null },
   ) => Promise<boolean>
-}
-
-function asAiModel(model: unknown): AiModel {
-  return model as AiModel
-}
-
-function resolveAiModel(container: AwilixContainer): AiModel | null {
-  try {
-    const factory = createModelFactory(container)
-    return asAiModel(factory.resolveModel({ moduleId: 'dashboards' }).model)
-  } catch (err) {
-    if (err instanceof AiModelFactoryError && err.code === 'no_provider_configured') return null
-    return null
-  }
 }
 
 async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -237,7 +220,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ config: null, aiAvailable: true })
   }
 
-  const model = resolveAiModel(container)
+  const model = resolveDashboardModel(container)
   if (!model) {
     return NextResponse.json({ config: null, aiAvailable: false })
   }

@@ -16,6 +16,7 @@ const cache = {
 }
 const services: Record<string, unknown> = {
   em: { fork: () => em },
+  aiModelFactory: { resolveModel: () => ({ model: {} }) },
   cache,
   analyticsRegistry: { getRequiredFeatures: () => [] },
   rbacService: { getGrantedFeatures },
@@ -36,9 +37,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({ runApiInterceptorsBefore: jest.fn() }))
 jest.mock('../../../services/widgetDataService', () => ({
   createWidgetDataService: () => ({ fetchWidgetData }), WidgetDataValidationError: class extends Error {},
-}))
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', () => ({
-  createModelFactory: () => ({ resolveModel: () => ({ model: {} }) }),
 }))
 jest.mock('ai', () => ({ generateObject: async () => ({ object: { bullets: ['Orders held steady.'] } }) }))
 
