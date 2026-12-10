@@ -13,12 +13,12 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Shared guided-tours anchor convention in @open-mercato/shared | dispatch | done | 53aa58e114 |
-| 1 | 1.2 | Generator discovery for tour-anchors.ts and guided-tours.ts | dispatch:capable | done | 4788fad144 |
-| 1 | 1.3 | DataTable tourAnchor prop | dispatch | done | 232268f210 |
-| 1 | 1.4 | Scaffold @open-mercato/guided-tours package and register module | dispatch:capable | done | a2bed56cf9 |
-| 1 | 1.5 | Anchors in planner, workflows and customers | dispatch | done | 5f8ba203be |
-| 1 | 1.6 | Anchor coverage gate test | dispatch | done | see-git-log |
+| 1 | 1.1 | Shared guided-tours anchor convention in @open-mercato/shared | dispatch | done | f6242f0ac2 |
+| 1 | 1.2 | Generator discovery for tour-anchors.ts and guided-tours.ts | dispatch:capable | done | 609ea08694 |
+| 1 | 1.3 | DataTable tourAnchor prop | dispatch | done | de256c0940 |
+| 1 | 1.4 | Scaffold @open-mercato/guided-tours package and register module | dispatch:capable | done | f4ba30151b |
+| 1 | 1.5 | Anchors in planner, workflows and customers | dispatch | done | 78e559a3da |
+| 1 | 1.6 | Anchor coverage gate test | dispatch | done | 95d73f809a |
 | 2 | 2.1 | Runtime config lib and GET /api/guided_tours/config | dispatch | todo | — |
 | 2 | 2.2 | frame-ancestors wiring in next.config with template sync | dispatch | todo | — |
 | 2 | 2.3 | DOM anchor resolver and position tracker | group:A | todo | — |
