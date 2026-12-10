@@ -47,13 +47,31 @@ Only wrap handlers that tolerate data that is up to the replica lag behind. `isR
 | `DATABASE_READ_FAILURE_COOLDOWN_MS` | `30000` | How long a failing replica stays out of rotation before one recovery probe. |
 | `DATABASE_READ_MAX_LAG_MS` | unset (off) | When set, each replica's replay lag is probed every 5 seconds and a replica lagging above this value is skipped. |
 
+| `DATABASE_READ_URL__<MODULE_ID>` | unset | Replicas dedicated to one module, e.g. `DATABASE_READ_URL__CATALOG` or `DATABASE_READ_URL__CUSTOMER_ACCOUNTS` (the module id in upper case). Same list format as `DATABASE_READ_URL`. See [Per-module replicas](#per-module-replicas). |
+
 An invalid URL or unknown source stops startup with a configuration error (the URL in the message is redacted).
 
 Replica connections reuse the primary's TLS and session settings (`DB_SSL`, `sslmode=require` in the replica URL, `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`, idle timeouts) and are additionally opened with `default_transaction_read_only=on`.
 
+## Per-module replicas
+
+Each module can get its own replica set, so a read-heavy module (catalog browsing, search, reporting dashboards) does not compete with the rest of the application for the same replicas:
+
+```bash
+DATABASE_READ_URL=postgres://app@replica-shared:5432/mercato
+DATABASE_READ_URL__CATALOG=postgres://app@replica-catalog-1:5432/mercato,postgres://app@replica-catalog-2:5432/mercato
+DATABASE_READ_URL__DASHBOARDS=postgres://app@replica-reporting:5432/mercato
+```
+
+- A module with its own list reads **only** from it. If all of its replicas are out of rotation, its reads go to the primary; they never spill over to the shared replicas.
+- A module without its own list uses the shared `DATABASE_READ_URL` replicas. When only module lists are set, every other module reads from the primary.
+- Writes always go to the primary (`DATABASE_URL`); there is no per-module write database. Every replica must be a full physical copy of the primary database, because a module's reads still join the shared tables (custom fields, the query index, search tokens).
+- The module is taken from the opted-in surface: a CRUD route uses its events module (or its entity id or command id prefix), search uses `search`, dashboard widget data uses `dashboards`. Custom routes pass it explicitly: `withReadReplica(cb, { source: 'api', module: 'my_module' })`.
+- Module replica pools appear to runtime adapters and in metrics as `replica:<module>:<i>`.
+
 ## Connection sizing
 
-Each process opens up to `DB_POOL_MAX` primary connections plus up to `DB_READ_POOL_MAX` connections **per replica**. With `DB_READ_POOL_MIN=0` (the default) a process that never routes a read, such as a worker under the default sources, opens no replica connections. Keep, per database server:
+Each process opens up to `DB_POOL_MAX` primary connections plus up to `DB_READ_POOL_MAX` connections **per replica**, counting shared and per-module replicas alike. With `DB_READ_POOL_MIN=0` (the default) a process that never routes a read, such as a worker under the default sources, opens no replica connections. Keep, per database server:
 
 ```
 sum over processes routed to it (pool max) + overhead <= max_connections
@@ -89,7 +107,7 @@ Point `DATABASE_READ_URL` at the cluster's **reader endpoint** (or list individu
 | `om.db.read_routing.decisions{target,reason}` | Counter of routing decisions (`reason`: `routed`, `ineligible`, `source`, `sticky`, `unhealthy`). |
 | `om.db.replica.healthy{pool}` | `1` while the replica is in rotation. |
 | `om.db.replica.lag_ms{pool}` | Last probed lag, while the lag gate is on. |
-| `om.db.pool.connections{pool="replica:<i>",state}` | Idle and used replica connections. |
+| `om.db.pool.connections{pool="replica:<i>" or "replica:<module>:<i>",state}` | Idle and used replica connections. |
 
 ## Alternative: a connection proxy
 
