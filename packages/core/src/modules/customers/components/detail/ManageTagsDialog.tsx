@@ -53,8 +53,8 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
+import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { isReservedTagCategoryKind } from '../../lib/companyRelationshipTypeConstants'
 
 const logger = createLogger('customers')
 
@@ -549,7 +549,8 @@ export function ManageTagsDialog({ open, onClose }: ManageTagsDialogProps) {
       }
 
       const customCategories = kindSettings
-        .filter(({ kind }) => !BUILTIN_CATEGORY_KINDS.has(kind) && !isReservedTagCategoryKind(kind))
+        .filter((setting) => !BUILTIN_CATEGORY_KINDS.has(setting.kind))
+        .filter((setting) => !isReservedTagCategoryKind(setting.kind))
         .sort((left, right) => left.sortOrder - right.sortOrder || left.kind.localeCompare(right.kind))
         .map((setting) => createCustomCategoryDef(setting.kind))
       const resolvedCategories = [...BUILTIN_CATEGORIES, ...customCategories]

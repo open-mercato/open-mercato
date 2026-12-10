@@ -388,6 +388,10 @@ export class CustomerCompanyRelationshipType {
   name: 'customer_deals_closure_stats_idx',
   properties: ['organizationId', 'tenantId', 'closureOutcome', 'updatedAt'],
 })
+@Index({
+  name: 'customer_deals_type_idx',
+  expression: 'create index "customer_deals_type_idx" on "customer_deals" ("tenant_id", "organization_id", "deal_type", "id") where "deleted_at" is null',
+})
 export class CustomerDeal {
   [OptionalProps]?: 'status' | 'createdAt' | 'updatedAt' | 'deletedAt'
 
@@ -438,6 +442,9 @@ export class CustomerDeal {
 
   @Property({ name: 'source', type: 'text', nullable: true })
   source?: string | null
+
+  @Property({ name: 'deal_type', type: 'text', nullable: true })
+  dealType?: string | null
 
   @Property({ name: 'closure_outcome', type: 'text', nullable: true })
   closureOutcome?: string | null

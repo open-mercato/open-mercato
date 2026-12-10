@@ -1,5 +1,8 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import type { CacheStrategy } from '@open-mercato/cache'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { FeatureToggle } from '@open-mercato/core/modules/feature_toggles/data/entities'
 import {
@@ -13,6 +16,7 @@ import { ensureDictionaryEntry } from './commands/shared'
 import { prepareCompanyRelationshipTypeCacheInvalidation, seedCompanyRelationshipTypes } from './lib/companyRelationshipTypes'
 import { DEFAULT_CUSTOMER_ROLE_TYPES } from './lib/customerRoleTypes'
 import { seedDealLossReasons } from './lib/dealLossReasons'
+import { prepareDealTypeCacheInvalidation, seedDealTypes } from './lib/dealTypes'
 
 const interactionFeatureToggles = [
   {
@@ -72,6 +76,15 @@ export const setup: ModuleSetupConfig = {
     }
     await seedCurrencyDictionary(ctx.em, scope)
     await seedDealLossReasons(ctx.em, scope)
+    await withAtomicFlush(ctx.em, [async () => {
+      const { outcome } = await seedDealTypes(ctx.em, scope)
+      if (outcome === 'seeded' || outcome === 'adopted') {
+        await deferAfterTransactionCommit(ctx.em, () => {
+          const cache = tryResolve<CacheStrategy>(ctx.container, 'cache')
+          return prepareDealTypeCacheInvalidation({ ...scope, cache })()
+        })
+      }
+    }], { transaction: true })
     await seedDefaultPipeline(ctx.em, scope)
     await ensureCustomerCustomFieldDefinitions(ctx.em, ctx.tenantId)
     await seedInteractionFeatureToggles(ctx.em)

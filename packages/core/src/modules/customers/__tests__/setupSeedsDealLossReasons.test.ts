@@ -32,6 +32,10 @@ jest.mock('../lib/companyRelationshipTypes', () => ({
   prepareCompanyRelationshipTypeCacheInvalidation: (...args: unknown[]) => prepareCompanyRelationshipTypeCacheInvalidation(...(args as [])),
 }))
 
+jest.mock('../lib/dealTypes', () => ({
+  seedDealTypes: jest.fn(async () => ({ outcome: 'present', organizationIds: [] })),
+}))
+
 type Row = Record<string, unknown> & { id: string }
 type SeedDefaultsContext = Parameters<NonNullable<ModuleSetupConfig['seedDefaults']>>[0]
 

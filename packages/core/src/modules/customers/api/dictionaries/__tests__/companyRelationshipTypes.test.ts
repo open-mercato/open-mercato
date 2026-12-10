@@ -4,8 +4,8 @@ import {
   COMPANY_RELATIONSHIP_TYPE_DEFAULTS,
   COMPANY_RELATIONSHIP_TYPE_KIND,
   COMPANY_RELATIONSHIP_TYPE_ROUTE_KIND,
-  isReservedTagCategoryKind,
 } from '../../../lib/companyRelationshipTypeConstants'
+import { isReservedTagCategoryKind } from '../../../lib/reservedTagCategoryKinds'
 import { CUSTOMER_DICTIONARY_DEFAULTS } from '../../../lib/dictionaryDefaults'
 import { BUILTIN_DICTIONARY_ROUTE_KINDS, mapDictionaryKind } from '../context'
 import { GET } from '../[kind]/route'

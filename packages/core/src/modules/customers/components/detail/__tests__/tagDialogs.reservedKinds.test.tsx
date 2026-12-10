@@ -3,6 +3,7 @@ import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import DictionarySettings from '../../DictionarySettings'
+import { isReservedTagCategoryKind } from '../../../lib/reservedTagCategoryKinds'
 import { EntityTagsDialog } from '../EntityTagsDialog'
 import { ManageTagsDialog } from '../ManageTagsDialog'
 
@@ -15,8 +16,12 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryTable', () => ({ DictionaryTable: () => null }))
 jest.mock('../../ActivityTypeEditor', () => ({ ActivityTypeEditor: () => null }))
 
+jest.mock('../../../lib/reservedTagCategoryKinds', () => ({
+  isReservedTagCategoryKind: jest.fn(jest.requireActual('../../../lib/reservedTagCategoryKinds').isReservedTagCategoryKind),
+}))
+
 function mockDictionaryResponse(url: string) {
-  const kinds = ['company_relationship_type', 'company_relationship_types', 'company-relationship-types', 'relationship-types']
+  const kinds = ['company_relationship_type', 'company_relationship_types', 'company-relationship-types', 'relationship-types', 'deal_type', 'deal_types', 'deal-types']
   return {
     items: url.startsWith('/api/customers/dictionaries/kind-settings')
       ? kinds.map((kind, sortOrder) => ({ kind, sortOrder, selectionMode: 'multi', visibleInTags: true }))
@@ -60,4 +65,17 @@ describe('company type dictionary reservation', () => {
     renderWithProviders(<ManageTagsDialog open onClose={jest.fn()} />)
     await expectOnlyTenantCategories()
   })
+})
+
+beforeEach(() => { jest.clearAllMocks() })
+
+it.each([
+  ['Manage tags', <ManageTagsDialog key="manage" open onClose={jest.fn()} />],
+  ['Edit tags', <EntityTagsDialog key="edit" open onClose={jest.fn()} entityType="company" entityId="company" entityOrganizationId="org" entityData={{}} />],
+] as const)('keeps only the hyphenated custom deal-types category in %s', async (_title, dialog) => {
+  renderWithProviders(dialog)
+  expect(await screen.findAllByRole('button', { name: /^Deal Types\b/ })).toHaveLength(1)
+  expect(screen.queryByRole('button', { name: /^Deal Type\b/ })).toBeNull()
+  expect(isReservedTagCategoryKind).toHaveBeenCalledWith('deal_type')
+  expect(isReservedTagCategoryKind).toHaveBeenCalledWith('deal_types')
 })
