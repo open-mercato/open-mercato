@@ -1,6 +1,27 @@
+const mockLoggerInfo = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const loggerInstance = {
+    info: (...args: unknown[]) => mockLoggerInfo(...args),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: jest.fn(),
+    debug: jest.fn(),
+    child: () => loggerInstance,
+  }
+  return {
+    createLogger: () => loggerInstance,
+  }
+})
+
 jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   resolveTenantEncryptionService: jest.fn(() => null),
 }))
+
+import {
+  registerDefaultCoreAccessLogResourceKinds,
+  resetDefaultCoreAccessLogResourceKindsForTests,
+} from '@open-mercato/shared/lib/db/accessLogCoreKinds'
 
 type ServiceModule = typeof import('../accessLogService')
 
@@ -53,6 +74,9 @@ afterEach(() => {
   else process.env[EXTRA_ENV] = originalExtra
   if (originalRotateInterval === undefined) delete process.env[ROTATE_INTERVAL_ENV]
   else process.env[ROTATE_INTERVAL_ENV] = originalRotateInterval
+  resetDefaultCoreAccessLogResourceKindsForTests()
+  mockLoggerInfo.mockClear()
+  mockLoggerWarn.mockClear()
   jest.restoreAllMocks()
 })
 
@@ -90,5 +114,67 @@ describe('access log rotation with extra core kinds', () => {
     expect(nativeDeleteCalls[0].resourceKind).toEqual({ $in: expectedKinds })
     expect(nativeDeleteCalls[0].createdAt.$lt.getTime()).toBe(now - 7 * 24 * 60 * 60 * 1000)
     expect(nativeDeleteCalls[1].resourceKind).toEqual({ $nin: expectedKinds })
+  })
+
+  it('includes module-registered default core kinds even when registered after module import', async () => {
+    const { AccessLogService, resolveAccessLogRetentionConfig, resetAccessLogRuntimeStateForTests } = loadServiceModule(undefined)
+    resetAccessLogRuntimeStateForTests()
+    registerDefaultCoreAccessLogResourceKinds(['ai_assistant.mcp_tool_call'])
+
+    expect(resolveAccessLogRetentionConfig({}).coreResourceKinds).toEqual([
+      'auth.user',
+      'auth.role',
+      'ai_assistant.mcp_tool_call',
+    ])
+
+    const { em, nativeDeleteCalls } = makeFakeEm()
+    await new AccessLogService(em as never).log(logPayload)
+    const expectedKinds = ['auth.user', 'auth.role', 'ai_assistant.mcp_tool_call']
+    expect(nativeDeleteCalls[0].resourceKind).toEqual({ $in: expectedKinds })
+    expect(nativeDeleteCalls[1].resourceKind).toEqual({ $nin: expectedKinds })
+  })
+})
+
+describe('access log retention config logging and validation', () => {
+  it('logs effective retention configuration once on initialization without warnings for valid extras', () => {
+    const { AccessLogService, resetAccessLogRuntimeStateForTests } = loadServiceModule('catalog.product, my-mod:item_1')
+    resetAccessLogRuntimeStateForTests()
+    registerDefaultCoreAccessLogResourceKinds(['ai_assistant.mcp_tool_call'])
+    const { em } = makeFakeEm()
+
+    new AccessLogService(em as never)
+    new AccessLogService(em as never)
+
+    expect(mockLoggerInfo).toHaveBeenCalledTimes(1)
+    expect(mockLoggerInfo).toHaveBeenCalledWith(
+      'Initialized access log retention configuration',
+      expect.objectContaining({
+        coreResourceKinds: ['auth.user', 'auth.role', 'ai_assistant.mcp_tool_call', 'catalog.product', 'my-mod:item_1'],
+        coreRetentionDays: 7,
+        nonCoreRetentionHours: 8,
+        rotateIntervalMs: 0,
+      }),
+    )
+    expect(mockLoggerWarn).not.toHaveBeenCalled()
+  })
+
+  it('warns once per malformed token in AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA while preserving permissive parsing', () => {
+    const { AccessLogService, resolveCoreResourceKinds, resetAccessLogRuntimeStateForTests } = loadServiceModule('bad token, invalid;kind')
+    resetAccessLogRuntimeStateForTests()
+    const { em } = makeFakeEm()
+
+    new AccessLogService(em as never)
+    const kinds = resolveCoreResourceKinds()
+
+    expect(Array.from(kinds)).toEqual(['auth.user', 'auth.role', 'bad token', 'invalid;kind'])
+    expect(mockLoggerWarn).toHaveBeenCalledTimes(2)
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Malformed token in AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA; keeping entry for backward compatibility',
+      { token: 'bad token' },
+    )
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Malformed token in AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA; keeping entry for backward compatibility',
+      { token: 'invalid;kind' },
+    )
   })
 })
