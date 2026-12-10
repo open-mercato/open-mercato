@@ -636,6 +636,6 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 
 ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
 
-## Onboarding status authorization (2026-12-09, #10621)
+## 2026-12-09 — #10621
 
-STABLE API (§7). `GET /api/onboarding/onboarding/status` needs the signed status cookie from verification. A routing-cookie bridge would preserve unverified access. Keep that cookie and deploy both handlers together. [Migration](UPGRADE_NOTES.md#onboarding-status-authorization). Named core-team waiver pending.
+STABLE API (§7): `GET /api/onboarding/onboarding/status` needs the signed status cookie from verification; a routing-cookie bridge would keep unverified access. [Migration][up]. Named core-team waiver pending.
