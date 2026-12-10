@@ -43,15 +43,15 @@ Give `ai_assistant.mcp_tool_call` default 7-day (core) retention in `AccessLogSe
 
 ### Phase 1: Core Access-Log Resource Kind Registry & Validation Logging
 
-- [ ] 1.1 Add shared default core access-log resource kind registry and register ai_assistant.mcp_tool_call in ai_assistant DI
-- [ ] 1.2 Update AccessLogService to resolve registered core kinds dynamically, log effective retention config once, and warn on malformed extra kinds
+- [x] 1.1 Add shared default core access-log resource kind registry and register ai_assistant.mcp_tool_call in ai_assistant DI — a570215a00
+- [x] 1.2 Update AccessLogService to resolve registered core kinds dynamically, log effective retention config once, and warn on malformed extra kinds — a570215a00
 
 ### Phase 2: Environment Templates & Documentation
 
-- [ ] 2.1 Update apps/mercato/.env.example and sync create-app template
-- [ ] 2.2 Update audit-logs.mdx and mcp.mdx retention documentation
+- [x] 2.1 Update apps/mercato/.env.example and sync create-app template — 35f69d83aa
+- [x] 2.2 Update audit-logs.mdx and mcp.mdx retention documentation — 35f69d83aa
 
 ### Phase 3: Unit Tests & Validation
 
-- [ ] 3.1 Update and add unit tests for dynamic core kinds, config logging, and malformed extra-kind warnings
+- [x] 3.1 Update and add unit tests for dynamic core kinds, config logging, and malformed extra-kind warnings — a1cc721f6a
 - [ ] 3.2 Run full validation gate
