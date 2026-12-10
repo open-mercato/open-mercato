@@ -15,6 +15,7 @@ export type EvalSetImportOutcome =
       unchanged: EvalSetImportCounts
     }
   | { kind: 'invalid'; issues: EvalSetImportIssue[] }
+  | { kind: 'conflict'; caseKeys: string[] }
   | { kind: 'tooLarge' }
   | { kind: 'forbidden' }
   | { kind: 'error' }
@@ -65,6 +66,12 @@ export function readEvalSetImportResponse(status: number, body: unknown): EvalSe
       updated: readCounts(record.updated),
       unchanged: readCounts(record.unchanged),
     }
+  }
+  if (status === 409 && record?.code === 'eval_set_cases_conflict') {
+    const caseKeys = Array.isArray(record.caseKeys)
+      ? record.caseKeys.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    return { kind: 'conflict', caseKeys }
   }
   if (status === 422) return { kind: 'invalid', issues: readIssues(record?.issues) }
   if (status === 413) return { kind: 'tooLarge' }

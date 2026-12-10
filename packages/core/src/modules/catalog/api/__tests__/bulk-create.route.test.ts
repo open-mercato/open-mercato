@@ -229,4 +229,30 @@ describe('catalog bulk-create routes — organization scoping', () => {
       expect(mockQueue.enqueue).not.toHaveBeenCalled()
     })
   })
+
+  it.each([
+    ['products', postProductsBulkCreate, { items: [{ title: 'Widget' }] }],
+    ['categories', postCategoriesBulkCreate, { items: [{ name: 'Tools' }] }],
+  ])('%s/bulk-create fails the progress job and answers 500 when the job cannot be queued', async (resource, post, body) => {
+    const failJob = jest.fn(async () => undefined)
+    mockContainer.resolve.mockImplementation((token: string) =>
+      token === 'progressService' ? { createJob, failJob } : null,
+    )
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({ selectedId: 'org-home' })
+    mockQueue.enqueue.mockRejectedValueOnce(new Error('[internal] broker detail'))
+
+    const response = await post(request(`/api/catalog/${resource}/bulk-create`, body))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '11111111-1111-4111-8111-111111111111',
+      message: 'The bulk operation could not be queued',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      { errorMessage: 'The bulk operation could not be queued' },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
+    )
+  })
 })

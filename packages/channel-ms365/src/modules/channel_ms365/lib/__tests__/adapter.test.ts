@@ -347,7 +347,15 @@ describe('Ms365ChannelAdapter.refreshCredentials', () => {
       oauthClient: { clientId: 'cid', clientSecret: 'sec', scopes: ['https://graph.microsoft.com/Mail.ReadWrite'] },
     })
     expect(requested[0]).toEqual(usScopes)
-    expect(requested[0].some((s) => s.includes('graph.microsoft.com'))).toBe(false)
+    expect(
+      requested[0].some((s) => {
+        try {
+          return new URL(s).hostname === 'graph.microsoft.com'
+        } catch {
+          return false
+        }
+      }),
+    ).toBe(false)
     expect(result.credentials.requestedScopes).toEqual(usScopes)
   })
 
@@ -454,7 +462,8 @@ describe('Ms365ChannelAdapter.fetchHistory', () => {
     const before = Date.now()
     const page = await fetchHistory({}, 25)
     expect(started[0].pageSize).toBe(25)
-    const since = started[0].receivedSince!.getTime()
+    expect(started[0].receivedSince).toBeUndefined()
+    const since = Date.parse(String(decodeCursor(page.nextCursor).deltaFloor))
     expect(before - since).toBeGreaterThanOrEqual(2 * 60_000 - 1000)
     expect(before - since).toBeLessThan(2 * 60_000 + 5000)
     expect(mimeFetches).toEqual(['recent-1'])
@@ -466,17 +475,94 @@ describe('Ms365ChannelAdapter.fetchHistory', () => {
     expect(new Date(String(state.receivedWatermark)).getTime()).toBe(new Date(recent).getTime())
   })
 
-  it('bootstrap: a multi-page initial drain resumes through nextLink on the following tick', async () => {
+  it('bootstrap: ingests mail received after the connect when the first successful poll is late', async () => {
+    const connectedAt = Date.parse('2026-09-04T10:00:00.000Z')
+    const minutesAfterConnect = (minutes: number) => connectedAt + minutes * 60_000
+    const inbox = [{ id: 'after-connect-1', receivedDateTime: new Date(minutesAfterConnect(1)).toISOString() }]
+    jest.useFakeTimers({
+      now: connectedAt,
+      doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout', 'setInterval', 'clearImmediate', 'clearTimeout', 'clearInterval'],
+    })
+    try {
+      setMicrosoftOAuthClient(stubOAuth({ fetchProfile: async () => ({ mail: 'alice@contoso.com' }) }))
+      const exchange = await getMs365ChannelAdapter().exchangeOAuthCode!({
+        code: 'code',
+        redirectUri: 'https://x/cb',
+        credentials: clientCredentials,
+        scope,
+        stateExtra: { codeVerifier: 'verifier-123' },
+      })
+      let graphAvailable = false
+      setGraphMailClient({
+        ...emptyGraph(),
+        startInboxDelta: async (_auth, input) => {
+          if (!graphAvailable) throw new GraphApiError('unavailable', 503, 'serviceNotAvailable')
+          expect(input.receivedSince).toBeUndefined()
+          return {
+            value: inbox,
+            deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=seed',
+          }
+        },
+      })
+
+      jest.setSystemTime(minutesAfterConnect(5))
+      await expect(fetchHistory(exchange.initialChannelState ?? {})).rejects.toThrow()
+
+      graphAvailable = true
+      jest.setSystemTime(minutesAfterConnect(10))
+      const page = await fetchHistory(exchange.initialChannelState ?? {})
+
+      expect(page.messages.map((message) => message.externalMessageId)).toEqual(['after-connect-1@example.com'])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('keeps the fixed floor across bootstrap pages, retries, and incremental changes', async () => {
+    const floor = '2026-09-04T10:00:00.000Z'
+    const nextLink = 'https://graph.microsoft.com/v1.0/next?boot=2'
+    const deltaLink = 'https://graph.microsoft.com/v1.0/delta?$deltatoken=seed'
+    const old = { id: 'old', receivedDateTime: '2026-09-04T09:00:00Z' }
+    const mimeFetches: string[] = []
+    let mimeAvailable = false
     setGraphMailClient({
       ...emptyGraph(),
-      startInboxDelta: async () => ({ value: [], nextLink: 'https://graph.microsoft.com/v1.0/next?boot=2' }),
+      startInboxDelta: async () => ({ value: [old], nextLink }),
+      continueDelta: async (_auth, link) => ({
+        value: [
+          old,
+          link === nextLink
+            ? { id: 'recent', receivedDateTime: '2026-09-04T12:00:00Z' }
+            : { id: 'moved', receivedDateTime: '2026-09-04T11:00:00Z' },
+        ],
+        deltaLink,
+      }),
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        if (!mimeAvailable) throw new GraphApiError('unavailable', 503, 'serviceNotAvailable')
+        return buildRawMime(`${id}@example.com`)
+      },
     })
-    const first = await fetchHistory({})
+    const first = await fetchHistory({ receivedWatermark: floor })
     expect(first.hasMore).toBe(true)
-    const state = decodeCursor(first.nextCursor)
-    expect(state.nextLink).toContain('boot=2')
-    expect(state.deltaLink).toBeUndefined()
-    expect(typeof state.receivedWatermark).toBe('string')
+    const firstState = decodeCursor(first.nextCursor)
+    expect(firstState).toMatchObject({ nextLink, deltaFloor: floor, receivedWatermark: floor })
+    expect(firstState.deltaLink).toBeUndefined()
+
+    const failed = await fetchHistory(firstState)
+    expect(failed.messages).toEqual([])
+    expect(decodeCursor(failed.nextCursor)).toMatchObject({ nextLink, deltaFloor: floor })
+
+    mimeAvailable = true
+    const retried = await fetchHistory(decodeCursor(failed.nextCursor))
+    expect(retried.messages.map((message) => message.externalMessageId)).toEqual(['recent@example.com'])
+    const synced = decodeCursor(retried.nextCursor)
+    expect(synced).toMatchObject({ deltaLink, deltaFloor: floor, receivedWatermark: '2026-09-04T12:00:00.000Z' })
+    expect(synced.nextLink).toBeUndefined()
+
+    const incremental = await fetchHistory(synced)
+    expect(incremental.messages.map((message) => message.externalMessageId)).toEqual(['moved@example.com'])
+    expect(mimeFetches).toEqual(['recent', 'recent', 'moved'])
   })
 
   it('incremental: ingests every non-draft, non-removed item the delta reports — no client-side receivedDateTime cutoff (mail moved back into the Inbox) — and advances the cursor', async () => {
@@ -572,10 +658,11 @@ describe('Ms365ChannelAdapter.fetchHistory', () => {
       deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=expired',
       receivedWatermark: '2026-09-04T10:00:00.000Z',
     })
-    expect(started[0].receivedSince?.toISOString()).toBe('2026-09-04T10:00:00.000Z')
+    expect(started[0].receivedSince).toBeUndefined()
     expect(page.messages.map((m) => m.externalMessageId)).toEqual(['missed-1@example.com'])
     const state = decodeCursor(page.nextCursor)
     expect(state.deltaLink).toContain('$deltatoken=fresh')
+    expect(state.deltaFloor).toBe('2026-09-04T10:00:00.000Z')
     expect(state.receivedWatermark).toBe('2026-09-04T10:30:00.000Z')
     expect(loggerWarn).toHaveBeenCalled()
   })

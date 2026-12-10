@@ -219,6 +219,8 @@ const sidebars: SidebarsConfig = {
         "enterprise/overview",
         "enterprise/record-locks",
         "enterprise/maintenance-mode",
+        "enterprise/database-usage",
+        "enterprise/data-exit",
         {
           type: "category",
           label: "Security",
@@ -510,6 +512,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {
