@@ -297,4 +297,6 @@ const requestsCommand: ModuleCli = {
   },
 }
 
-export default [requestsCommand]
+const cliCommands = [requestsCommand]
+
+export default cliCommands
