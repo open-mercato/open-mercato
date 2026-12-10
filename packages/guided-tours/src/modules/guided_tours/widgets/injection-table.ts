@@ -7,6 +7,17 @@ export const injectionTable: ModuleInjectionTable = {
       kind: 'stack',
       priority: 0,
     },
+    {
+      widgetId: 'guided_tours.injection.dialog-host',
+      kind: 'stack',
+      priority: 0,
+    },
+  ],
+  'menu:topbar:profile-dropdown': [
+    {
+      widgetId: 'guided_tours.injection.profile-menu',
+      priority: 80,
+    },
   ],
 }
 

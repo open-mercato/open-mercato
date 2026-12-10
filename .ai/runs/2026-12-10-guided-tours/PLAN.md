@@ -33,7 +33,7 @@
 | 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | done | see-git-log |
 | 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | done | see-git-log |
 | 3 | 3.4-review-fix | Await guarded mutation bridge instead of unguarded saves | inline | done | see-git-log |
-| 3 | 3.5 | Help menu item and guided tours dialog | dispatch | todo | — |
+| 3 | 3.5 | Help menu item and guided tours dialog | dispatch | done | see-git-log |
 | 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | todo | — |
 | 3 | 3.7 | Standalone integration tests | dispatch | todo | — |
 | 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | todo | — |
