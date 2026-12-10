@@ -110,6 +110,35 @@ describe('standalone launchers', () => {
     expect(options.start.mock.calls[0][1]).toBeUndefined()
   })
 
+  it('resumes on page load only when the saved step route matches the current page', async () => {
+    const steps: GuidedTourListItem['steps'] = [
+      { key: 'step-1', anchor: 'a.one', route: '/backend/definitions', titleKey: 't1', advanceOn: { type: 'next' } },
+      { key: 'step-2', anchor: 'a.two', route: '/backend/definitions/:id', titleKey: 't2', advanceOn: { type: 'next' } },
+    ]
+    const state = {
+      tourId: 'workflows.first-run',
+      tourVersion: 1,
+      status: 'in_progress' as const,
+      stepKey: 'step-2',
+      startedAt: null,
+      completedAt: null,
+      dismissedAt: null,
+      updatedAt: '2026-12-10T10:00:00.000Z',
+    }
+    tours[0] = tour('workflows.first-run', { steps, state })
+    install()
+    await flush()
+    expect(options.start).not.toHaveBeenCalled()
+
+    for (const cleanup of cleanups.splice(0)) cleanup()
+    resetGuidedTourAutoStartForTests()
+    window.history.replaceState(null, '', '/backend/definitions/wd-1')
+    install()
+    await flush()
+    expect(options.start).toHaveBeenCalledTimes(1)
+    expect(options.start.mock.calls[0][0].id).toBe('workflows.first-run')
+  })
+
   it('does not auto-start while a tour is already running', async () => {
     options.isRunning = () => true
     install()

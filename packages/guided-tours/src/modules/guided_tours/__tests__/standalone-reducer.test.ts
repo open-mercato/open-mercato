@@ -34,6 +34,13 @@ describe('tourEngineReducer', () => {
     expect(run({ type: 'start', tour, stepKey: 'gone' }).stepIndex).toBe(0)
   })
 
+  it('starts without a pending save when asked not to persist', () => {
+    const state = run({ type: 'start', tour, stepKey: 'explain', persist: false })
+    expect(state.status).toBe('running')
+    expect(state.stepIndex).toBe(1)
+    expect(state.pendingSave).toBeNull()
+  })
+
   it('moves forward and back with next/back, persisting each step', () => {
     const forward = run({ type: 'start', tour }, { type: 'next' })
     expect(forward.stepIndex).toBe(1)

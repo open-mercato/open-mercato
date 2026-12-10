@@ -70,6 +70,19 @@ describe('standalone tour engine', () => {
     expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'in_progress', stepKey: 'explain' }))
   })
 
+  it('resumes an unchanged in-progress step without saving it again', () => {
+    engine.start({ ...tour, state: { ...emptyState(), stepKey: 'explain' } })
+    expect(engine.getView().engine.stepIndex).toBe(1)
+    expect(save).not.toHaveBeenCalled()
+    engine.dispatch({ type: 'next' })
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'in_progress', stepKey: 'start' }))
+  })
+
+  it('persists a resume whose saved step no longer exists', () => {
+    engine.start({ ...tour, state: { ...emptyState(), stepKey: 'gone' } })
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'in_progress', stepKey: 'open' }))
+  })
+
   it('shows the recovery state after the anchor timeout and lets the user skip or end the tour', async () => {
     render(<StandaloneTourHost engine={engine} translate={fallbackTranslate} container={document.body} />)
     act(() => engine.start({ ...tour, state: { ...emptyState(), stepKey: 'explain' } }))

@@ -39,6 +39,7 @@
 | 3 | 3.7-review-fix | Resume in-progress tour on page load | inline | done | 2a3c983845 |
 | 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | done | a484125ce5 |
 | 2 | 2.2-review-fix | Allow guided-tours frame-ancestors dependency in create-app CSP test | inline | done | 6582efaf7f |
+| 3 | 3.8-review-fix | Address om-auto-review-pr findings | inline | done | fc59cec6fc |
 
 ### 3.4-review-fix Await guarded mutation bridge instead of unguarded saves
 - Standalone saves must never bypass useGuardedMutation: replace the unguarded fallback with a deferred runner that waits for the StandaloneMutationBridge.
@@ -48,6 +49,9 @@
 
 ### 2.2-review-fix Allow guided-tours frame-ancestors dependency in create-app CSP test
 - Final gate: packages/create-app/src/lib/application-csp.test.ts loads both next.config.ts files with an explicit dependency allowlist; add the new shared frame-ancestors import.
+
+### 3.8-review-fix Address om-auto-review-pr findings
+- CodeQL host fixture URL source, PUT requiredFeatures + malformed id, auto-resume without navigation, deferred mutation timeout, config org resolution, docs on build-time frame headers.
 
 ## Goal
 

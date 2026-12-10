@@ -24,7 +24,7 @@ export type TourEngineState = {
 }
 
 export type TourEngineAction =
-  | { type: 'start'; tour: EngineTour; stepKey?: string | null }
+  | { type: 'start'; tour: EngineTour; stepKey?: string | null; persist?: boolean }
   | { type: 'next' }
   | { type: 'back' }
   | { type: 'skip' }
@@ -102,7 +102,8 @@ export function tourEngineReducer(state: TourEngineState, action: TourEngineActi
   switch (action.type) {
     case 'start': {
       if (action.tour.steps.length === 0) return state
-      return moveTo(state, action.tour, stepIndexOf(action.tour, action.stepKey))
+      const started = moveTo(state, action.tour, stepIndexOf(action.tour, action.stepKey))
+      return action.persist === false ? { ...started, pendingSave: null } : started
     }
     case 'next':
     case 'skip':

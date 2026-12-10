@@ -136,9 +136,10 @@ describe('GuidedToursBootstrapWidget', () => {
     }
     expect(options.translate('guided_tours.standalone.next', 'Next')).toBe('Next')
     const operation = jest.fn(async () => 'done')
-    void options.runMutation({ operation, context: {} })
+    const pending = options.runMutation({ operation, context: {} }).catch((error: unknown) => error)
     await flush()
     expect(operation).not.toHaveBeenCalled()
+    await expect(pending).resolves.toBeInstanceOf(Error)
     expect(mountEmbeddedRuntime).not.toHaveBeenCalled()
   })
 

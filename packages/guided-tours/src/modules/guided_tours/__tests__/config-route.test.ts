@@ -2,6 +2,7 @@ import { resetGuidedTourConfigForTests } from '../lib/config'
 
 const getAuthFromRequest = jest.fn()
 const resolve = jest.fn()
+const userHasAllFeatures = jest.fn(async (..._args: unknown[]) => undefined)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequest(...args),
@@ -26,7 +27,7 @@ function wire(options: { toggle?: boolean; feature?: boolean; missingToggles?: b
       return { getBoolConfig: async () => ({ ok: true, value: options.toggle ?? false }) }
     }
     if (name === 'rbacService') {
-      return { userHasAllFeatures: async () => options.feature ?? false }
+      return { userHasAllFeatures: (...args: unknown[]) => userHasAllFeatures(...args).then(() => options.feature ?? false) }
     }
     throw new Error(`unexpected ${name}`)
   })
@@ -104,6 +105,23 @@ describe('GET /api/guided_tours/config', () => {
   it('disables standalone when the feature toggles service is unavailable', async () => {
     enableModule()
     wire({ missingToggles: true, feature: true })
+    const body = await (await GET(new Request('http://localhost/api/guided_tours/config'))).json()
+    expect(body.standalone.enabled).toBe(false)
+  })
+
+  it('checks the view feature in the actor organization when all organizations are selected', async () => {
+    enableModule()
+    wire({ toggle: true, feature: true })
+    getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: null, actorOrgId: 'org-home', actorTenantId: 'tenant-1' })
+    const body = await (await GET(new Request('http://localhost/api/guided_tours/config'))).json()
+    expect(body.standalone.enabled).toBe(true)
+    expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['guided_tours.view'], { tenantId: 'tenant-1', organizationId: 'org-home' })
+  })
+
+  it('disables standalone when no active organization can be resolved', async () => {
+    enableModule()
+    wire({ toggle: true, feature: true })
+    getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: null })
     const body = await (await GET(new Request('http://localhost/api/guided_tours/config'))).json()
     expect(body.standalone.enabled).toBe(false)
   })

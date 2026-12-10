@@ -80,15 +80,25 @@ function pickForeignOrigin(allowed: string[], appUrl: string): string {
   throw new Error('[internal] Could not pick a non-allowlisted host origin')
 }
 
-async function serveHost(page: Page, hostOrigin: string): Promise<void> {
+function renderHostHtml(appUrl: string): string {
+  const parsed = new URL(appUrl)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('[internal] The embedded host fixture only frames http(s) app URLs')
+  }
+  return HOST_HTML.replace('"__APP_URL__"', () => JSON.stringify(parsed.toString()))
+}
+
+async function serveHost(page: Page, hostOrigin: string, appUrl: string): Promise<void> {
+  const body = renderHostHtml(appUrl)
+  await page.unroute(`${hostOrigin}${HOST_PATH}**`)
   await page.route(`${hostOrigin}${HOST_PATH}**`, (route) =>
-    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HOST_HTML }),
+    route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body }),
   )
 }
 
 async function openHost(page: Page, hostOrigin: string, appUrl: string): Promise<void> {
-  await serveHost(page, hostOrigin)
-  await page.goto(`${hostOrigin}${HOST_PATH}?app=${encodeURIComponent(appUrl)}`)
+  await serveHost(page, hostOrigin, appUrl)
+  await page.goto(`${hostOrigin}${HOST_PATH}`)
 }
 
 function count(page: Page): Promise<number> {

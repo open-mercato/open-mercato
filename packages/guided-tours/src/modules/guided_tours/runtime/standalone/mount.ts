@@ -70,6 +70,7 @@ export function mountStandaloneRuntime(
       runMutation: options.runMutation,
       putState: putTourState,
       fetchTours: fetchGuidedTours,
+      onError: reportRuntimeError,
       steps: (tourId) => {
         const tour = engine.getView().engine.tour
         return tour && tour.id === tourId ? tour.steps : []

@@ -12,8 +12,7 @@
     <iframe id="app" title="Open Mercato"></iframe>
     <script>
       (function () {
-        var params = new URLSearchParams(window.location.search);
-        var appUrl = params.get('app');
+        var appUrl = "__APP_URL__";
         var appOrigin = new URL(appUrl).origin;
         var iframe = document.getElementById('app');
         var messages = [];

@@ -120,4 +120,24 @@ describe('tour persistence', () => {
     expect(outcome).toEqual({ kind: 'failed' })
     expect(fetchTours).not.toHaveBeenCalled()
   })
+
+  it('treats a rejected guarded mutation as a failed save and keeps the queue moving', async () => {
+    const onError = jest.fn()
+    const persistence = createTourPersistence({
+      runMutation: runMutation as unknown as GuardedRunMutation,
+      putState: putTourState,
+      fetchTours,
+      steps: () => steps,
+      onError,
+    })
+    const timeout = new Error('[internal] Guarded mutation runner was not provided in time')
+    runMutation.mockRejectedValueOnce(timeout)
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { state: serverState({ stepKey: 'b' }) } })
+    const first = persistence.save({ tourId: 'workflows.first-run', tourVersion: 1, status: 'in_progress', stepKey: 'a', stepIndex: 0 })
+    const second = persistence.save({ tourId: 'workflows.first-run', tourVersion: 1, status: 'in_progress', stepKey: 'b', stepIndex: 1 })
+    await expect(first).resolves.toEqual({ kind: 'failed' })
+    await expect(second).resolves.toEqual(expect.objectContaining({ kind: 'saved' }))
+    expect(onError).toHaveBeenCalledWith(timeout)
+    expect(fetchTours).not.toHaveBeenCalled()
+  })
 })

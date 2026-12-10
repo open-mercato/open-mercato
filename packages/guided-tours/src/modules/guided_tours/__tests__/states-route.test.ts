@@ -8,6 +8,7 @@ const loadGuidedTourRegistries = jest.fn()
 const runRouteMutationGuards = jest.fn()
 const execute = jest.fn()
 const runAfterSuccess = jest.fn(async () => undefined)
+const userHasAllFeatures = jest.fn()
 let toggleOn = true
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -29,6 +30,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (name === 'featureTogglesService') return { getBoolConfig: async () => ({ ok: true, value: toggleOn }) }
       if (name === 'commandBus') return { execute: (...args: unknown[]) => execute(...args) }
       if (name === 'em') return {}
+      if (name === 'rbacService') return { userHasAllFeatures: (...args: unknown[]) => userHasAllFeatures(...args) }
       throw new Error(`unexpected ${name}`)
     },
   }),
@@ -90,6 +92,7 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
       ],
     })
     runRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess })
+    userHasAllFeatures.mockResolvedValue(true)
     execute.mockResolvedValue({ result: { stateId: 'state-1', state: savedState }, logEntry: null })
   })
   afterEach(() => {
@@ -168,5 +171,33 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
     expect(res.status).toBe(409)
     expect(await res.json()).toMatchObject({ code: 'optimistic_lock_conflict' })
     expect(runAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 for a malformed tour id', async () => {
+    const res = await put({ tourVersion: 1, status: 'in_progress' }, '%E0%A4%A')
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'Invalid tour id' })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when the user lacks the tour required features', async () => {
+    const registries = await loadGuidedTourRegistries()
+    registries.guidedTourEntries[0].tours[0].requiredFeatures = ['workflows.instances.view']
+    loadGuidedTourRegistries.mockResolvedValue(registries)
+    userHasAllFeatures.mockResolvedValue(false)
+    const res = await put({ tourVersion: 1, status: 'in_progress' })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Forbidden' })
+    expect(userHasAllFeatures).toHaveBeenCalledWith(USER, ['workflows.instances.view'], { tenantId: TENANT, organizationId: ORG })
+    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('saves when the user has the tour required features', async () => {
+    const registries = await loadGuidedTourRegistries()
+    registries.guidedTourEntries[0].tours[0].requiredFeatures = ['workflows.instances.view']
+    loadGuidedTourRegistries.mockResolvedValue(registries)
+    expect((await put({ tourVersion: 1, status: 'in_progress' })).status).toBe(200)
+    expect(execute).toHaveBeenCalled()
   })
 })

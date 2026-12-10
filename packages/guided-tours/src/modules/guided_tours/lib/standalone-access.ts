@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { FeatureTogglesService } from '@open-mercato/core/modules/feature_toggles/lib/feature-flag-check'
 
@@ -50,13 +51,15 @@ export async function userHasFeatures(
 
 export async function resolveStandaloneEnabled(
   container: Resolver,
-  auth: { sub?: string | null; tenantId: string | null; orgId: string | null },
+  auth: { sub?: string | null; tenantId: string | null; orgId: string | null; actorOrgId?: unknown; actorTenantId?: unknown },
 ): Promise<boolean> {
   if (!auth.tenantId || !auth.sub) return false
+  const organizationId = resolveActiveOrganizationId(auth)
+  if (!organizationId) return false
   if (!tryResolveService<RbacService>(container, 'rbacService')) return false
   if (!(await isStandaloneToggleOn(container, auth.tenantId))) return false
   return userHasFeatures(container, auth.sub, [VIEW_FEATURE_ID], {
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
   })
 }

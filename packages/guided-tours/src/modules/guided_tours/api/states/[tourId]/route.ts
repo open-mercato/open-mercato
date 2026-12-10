@@ -18,6 +18,7 @@ import {
   type TourStateResponse,
 } from '../../../data/validators'
 import { findGuidedTourDefinition, NO_STORE_HEADERS, resolveStandaloneRouteContext } from '../../../lib/route-context'
+import { userHasFeatures } from '../../../lib/standalone-access'
 import { SAVE_TOUR_STATE_COMMAND_ID, TOUR_STATE_RESOURCE_KIND } from '../../../lib/tour-state'
 
 const logger = createLogger('guided_tours').child({ component: 'states-api' })
@@ -62,7 +63,14 @@ export async function PUT(req: Request, routeContext: RouteContext) {
   const { container, userId, tenantId, organizationId, commandCtx } = resolution.context
 
   const params = (await routeContext?.params) ?? {}
-  const tourId = typeof params.tourId === 'string' ? decodeURIComponent(params.tourId) : ''
+  let tourId = ''
+  if (typeof params.tourId === 'string') {
+    try {
+      tourId = decodeURIComponent(params.tourId)
+    } catch {
+      return json({ error: 'Invalid tour id' }, 422)
+    }
+  }
   const raw = await readBody(req)
   if (!raw.ok) return json({ error: 'Invalid JSON body' }, 400)
   const parsed = saveTourStateInputSchema.safeParse(raw.value)
@@ -71,6 +79,9 @@ export async function PUT(req: Request, routeContext: RouteContext) {
 
   const tour = await findGuidedTourDefinition(tourId)
   if (!tour) return json({ error: 'Unknown tour' }, 422)
+  if (!(await userHasFeatures(container, userId, tour.requiredFeatures, { tenantId, organizationId }))) {
+    return json({ error: 'Forbidden' }, 403)
+  }
   const invalid = validateAgainstTour(input, tour)
   if (invalid) return invalid
 
@@ -140,7 +151,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Forbidden' },
         { status: 404, description: 'Standalone guided tours are not enabled' },
         { status: 409, description: 'The state was changed by another session' },
-        { status: 422, description: 'Unknown tour, tour version or step, or invalid input' },
+        { status: 422, description: 'Unknown or malformed tour id, tour version or step, or invalid input' },
       ],
     },
   },

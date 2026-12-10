@@ -27,6 +27,7 @@ export type TourPersistenceDeps = {
   ) => Promise<SaveTourStateResult>
   fetchTours: () => Promise<GuidedTourListItem[]>
   steps: (tourId: string) => ReadonlyArray<{ key: string }>
+  onError?: (error: unknown) => void
 }
 
 export type TourPersistence = {
@@ -62,9 +63,18 @@ export function createTourPersistence(deps: TourPersistenceDeps): TourPersistenc
     })
   }
 
+  const tryAttempt = async (intent: SaveIntent): Promise<SaveTourStateResult> => {
+    try {
+      return await attempt(intent)
+    } catch (error) {
+      deps.onError?.(error)
+      return { kind: 'failed', status: 0 }
+    }
+  }
+
   const run = async (intent: SaveIntent): Promise<PersistOutcome> => {
     for (let index = 0; index < MAX_ATTEMPTS; index += 1) {
-      const result = await attempt(intent)
+      const result = await tryAttempt(intent)
       if (result.kind === 'saved') {
         remember(result.state, intent.tourId)
         return { kind: 'saved', state: result.state }

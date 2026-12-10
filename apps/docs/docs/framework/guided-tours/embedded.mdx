@@ -27,7 +27,9 @@ Embedded mode needs both flags, a non-empty origin allowlist, and the module ins
 | `GUIDED_TOUR_NAV_ALLOWLIST` | empty | Comma-separated extra route patterns the host may navigate to, for example `/backend/customers/people/:id`. |
 | `GUIDED_TOUR_ANCHOR_TIMEOUT_MS` | `5000` | How long a highlight waits for its anchor element before `tour.anchorMissing`. Clamped to 500 to 30000. |
 
-Invalid values (wildcards, malformed origins, non-https origins outside development, navigation patterns that do not start with `/`) fail at startup with an `[internal]` error. They are never silently ignored.
+Invalid values (wildcards, malformed origins, non-https origins outside development, navigation patterns that do not start with `/`) fail with an `[internal]` error when the configuration is first resolved. They are never silently ignored.
+
+`GUIDED_TOUR_ENABLED`, `GUIDED_TOUR_EMBEDDED_ENABLED` and `GUIDED_TOUR_ALLOWED_ORIGINS` also decide the `frame-ancestors` and `X-Frame-Options` headers, which Next.js computes when the app is built and started. Set them in the build and deployment environment, and rebuild or restart the app after changing them.
 
 ## Security Model
 
@@ -45,11 +47,13 @@ Messages from non-allowlisted origins are dropped and logged once per origin per
 
 **PII-free outbound contract.** Every outbound payload is validated against a strict schema. `params` values are limited to strings and numbers, at most 64 characters, for keys the anchor declares. `tour.routeChanged` carries the pathname only, never the query string or hash, because queries can hold search terms.
 
+**Pointer-only blocking.** `block: "all"` blocks pointer input only. Keyboard focus and keyboard interaction with the page remain usable.
+
 **Blocking safety.** If `block` is `all` and the host stops responding, the module lifts blocking locally after 60 seconds and sends `tour.error` with `blocking_timeout`, so the host can re-synchronize.
 
 **Frame policy and clickjacking.** When embedded mode is on, the backend sends `Content-Security-Policy: frame-ancestors` with the allowed origins, and the global `X-Frame-Options: SAMEORIGIN` header is removed because CSP supersedes it. When embedded mode is off or the origin list is empty, the headers are unchanged and the app cannot be framed by other sites.
 
-> **Threat note.** Allowing an origin to frame the backend means any page on that origin can place the authenticated backend in an iframe. A malicious or compromised allowed origin can use that frame for clickjacking, tricking the user into clicking real buttons while they look at something else. Treat every entry in `GUIDED_TOUR_ALLOWED_ORIGINS` as fully trusted code running next to your users' sessions. Use the exact origins you control, use `https`, keep the list as short as possible, and review it whenever a host is retired. Operators are warned at startup with the effective `frame-ancestors` value in the server log.
+> **Threat note.** Allowing an origin to frame the backend means any page on that origin can place the authenticated backend in an iframe. A malicious or compromised allowed origin can use that frame for clickjacking, tricking the user into clicking real buttons while they look at something else. Treat every entry in `GUIDED_TOUR_ALLOWED_ORIGINS` as fully trusted code running next to your users' sessions. Use the exact origins you control, use `https`, keep the list as short as possible, and review it whenever a host is retired. Operators are warned with the effective `frame-ancestors` value in the server log on the first config request.
 
 ## Protocol Reference
 

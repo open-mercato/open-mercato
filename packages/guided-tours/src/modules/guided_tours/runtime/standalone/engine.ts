@@ -175,7 +175,8 @@ export function createTourEngine(options: TourEngineOptions): TourEngine {
       const engineTour: EngineTour = { id: tour.id, version: tour.version, steps: tour.steps }
       persistence.remember(tour.state, tour.id)
       const resume = !startOptions.restart && tour.state?.status === 'in_progress' ? tour.state.stepKey : null
-      dispatch({ type: 'start', tour: engineTour, stepKey: resume })
+      const unchanged = resume !== null && tour.steps.some((step) => step.key === resume)
+      dispatch({ type: 'start', tour: engineTour, stepKey: resume, persist: !unchanged })
     },
     isRunning: () => view.engine.status !== 'idle',
     handleRouteChange,
