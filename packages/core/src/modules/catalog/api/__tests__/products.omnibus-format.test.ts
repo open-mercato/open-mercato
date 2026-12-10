@@ -43,11 +43,12 @@ it('serializes all four existing products API reference fields as fixed4 without
     resolvePresentedPriceKindId: () => priceKindId,
     resolveOmnibusBlocks: jest.fn(async () => [exact]),
   }
-  const em = { fork: () => em }
+  const em = { config: { get: (key: string) => key === 'pool' ? { max: 1 } : undefined } }
+  const requestEm = { isInTransaction: () => false, fork: () => em }
   findMock.mockImplementation(async (_em: unknown, entity: unknown) => entity === CatalogProductPrice ? [price] : [])
   const ctx = {
     container: { resolve: (key: string) => {
-      if (key === 'em') return em
+      if (key === 'em') return requestEm
       if (key === 'catalogPricingService') return { resolvePriceMany: async () => [price] }
       if (key === 'catalogOmnibusService') return service
       throw new Error(`[internal] unexpected resolve ${key}`)
