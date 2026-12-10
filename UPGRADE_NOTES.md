@@ -9,6 +9,13 @@
 - **Operators:** deploy the patched checkout and core packages together, update custom relation selectors, review intended PII grants, and discard cached email labels in clients without PII permission. Assess prior disclosure through relation labels or transaction search under your incident procedures. No database migration, reindex, data rewrite, credential rotation or new configuration is required.
 - **Compatibility:** retaining unrestricted email labels or PII search matching as a bridge would retain the vulnerability. Deprecation steps 1–3 were [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/12179#issuecomment-7592754149) under the Emergency Security Exception. Rolling back restores the exposure.
 
+## Telemetry SQL statement list collapsing and length bound (#12178)
+
+**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
+
+- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
+- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
+
 ## Customer portal second-factor sign-in branch
 
 Portal sign-in can now be interrupted by a second factor. Without the enterprise `security` module (`OM_ENABLE_ENTERPRISE_MODULES_SECURITY` unset) nothing changes: no gate is registered and the routes answer exactly as before.
@@ -872,6 +879,29 @@ For each result, create a destination partition with a new code in the attachmen
 An AI agent that declares `allowRuntimeOverride: false` (or the deprecated `allowRuntimeModelOverride: false`) now also rejects per-call model `callSettings` (temperature, topP, topK, maxOutputTokens, seed, stopSequences, penalties). Previously they were merged over the agent's `modelSettings` regardless of the flag. `runAiAgentText` / `runAiAgentObject` throw `AgentPolicyError` with code `runtime_override_disabled`, and `POST /api/ai_assistant/ai/run-object` returns HTTP 400 with the same code — matching what the chat dispatcher already returns for provider/model overrides.
 
 Callers that send `callSettings` to such an agent must drop them, or the agent author must allow runtime overrides. The agent's own `modelSettings` still apply, an empty `callSettings` object is treated as absent, and agents without the flag (the default, permissive) are unaffected. No first-party agent sets the flag to `false`. No database migration or configuration change is required.
+
+## Scoped API organization authorization (#10338)
+
+After #10543 added the explicit organization grant check for authenticated
+callers, #10338 extends it to scoped payloads without an authenticated actor.
+Non-string organization values return 400. Sales document numbering verifies
+that the target belongs to the effective tenant and checks permissions in that
+organization before allocating a number. Customer record routes return a
+localized 404 for denied targets.
+
+**Clients and module authors.** Omit the organization override to use the current
+authorized organization, or supply an organization the caller can act in. Pass
+trusted request scope to custom scoped-payload handlers and check permissions in
+the actual target before reading or writing organization-owned data.
+
+**Operators.** Review organization grants and sales document-number permissions
+used by API integrations. Grant access to each intended target only when the
+integration needs it. No database migration or credential rotation is required.
+
+Keeping the previous authorization behavior as a compatibility bridge would
+retain the unauthorized operation. [@kmrosiek acknowledged the emergency
+exception](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). See the
+[specification](.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-hardening.md#migration--backward-compatibility).
 
 ## System dictionary preservation (#10341)
 
