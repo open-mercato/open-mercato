@@ -28,6 +28,7 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(async () => false), ConfirmDialogElement: null }),
 }))
+jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({ InjectionSpot: () => null }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
     runMutation: ({ operation }: { operation: () => unknown }) => operation(),

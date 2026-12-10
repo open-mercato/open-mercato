@@ -23,6 +23,7 @@ type SecurityEnforcementEditPageProps = {
 function toFormValue(policy: EnforcementPolicyDto): EnforcementPolicyFormValue {
   return {
     id: policy.id,
+    audience: policy.audience === 'portal' ? 'portal' : 'backoffice',
     scope: policy.scope,
     tenantId: policy.tenantId ?? '',
     organizationId: policy.organizationId ?? '',
