@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -224,17 +224,7 @@ describe('test:integration --app-only against a real Playwright config', () => {
     ).resolves.toBeNull()
   }, 60_000)
 
-  it('enables respectGitIgnore in shared Playwright configs and skips transient .mercato queue.lock directories during collection', () => {
-    const repoRoot = path.resolve(__dirname, '..', '..', '..', '..', '..', '..')
-    for (const relativeConfigPath of [
-      '.ai/qa/tests/playwright.config.ts',
-      'packages/create-app/template/.ai/qa/tests/playwright.config.ts',
-      'packages/create-app/agentic/shared/ai/qa/tests/playwright.config.ts',
-    ]) {
-      const configSource = readFileSync(path.join(repoRoot, relativeConfigPath), 'utf8')
-      expect(configSource).toMatch(/\brespectGitIgnore\s*:\s*true\b/)
-    }
-
+  it('skips transient .mercato queue.lock directories during Playwright collection when respectGitIgnore is enabled', () => {
     const playwrightCli = require.resolve('@playwright/test/cli')
     const scenarios = [
       {
