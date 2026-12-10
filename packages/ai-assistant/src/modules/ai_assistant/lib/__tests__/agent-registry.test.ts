@@ -1,4 +1,5 @@
 import type { AiAgentDefinition } from '../ai-agent-definition'
+import * as generatedRegistryLoader from '../generated-registry-loader'
 import {
   applyAgentExtensionEntriesForTests,
   applyAgentOverrideEntriesForTests,
@@ -301,22 +302,23 @@ describe('agent-registry', () => {
   })
 
   it('loadAgentRegistry is idempotent — repeat calls do not duplicate entries', async () => {
-    const fixtureAgent = makeAgent({ id: 'customers.idempotency', moduleId: 'customers' })
-    jest.doMock('@/.mercato/generated/ai-agents.generated', () => ({ allAiAgents: [fixtureAgent] }), { virtual: true })
-
+    const errorSpy = testLogger.error
+    errorSpy.mockClear()
+    const findGenerated = jest.spyOn(generatedRegistryLoader, 'findGeneratedFile')
+      .mockReturnValue('/app/.mercato/generated/ai-agents.generated.ts')
+    const compileGenerated = jest.spyOn(generatedRegistryLoader, 'compileAndImportGenerated')
+      .mockResolvedValue({ allAiAgents: [makeAgent({ id: 'example.agent', moduleId: 'example' })] })
     try {
-      await jest.isolateModulesAsync(async () => {
-        const registry = await import('../agent-registry')
-        await registry.loadAgentRegistry()
-        expect(registry.listAgents().map((agent) => agent.id)).toEqual([fixtureAgent.id])
+      await loadAgentRegistry()
+      await loadAgentRegistry()
+      await loadAgentRegistry()
 
-        await registry.loadAgentRegistry()
-        await registry.loadAgentRegistry()
-
-        expect(registry.listAgents().map((agent) => agent.id)).toEqual([fixtureAgent.id])
-      })
+      expect(listAgents().map((agent) => agent.id)).toEqual(['example.agent'])
+      expect(compileGenerated).toHaveBeenCalledTimes(1)
+      expect(errorSpy).not.toHaveBeenCalled()
     } finally {
-      jest.dontMock('@/.mercato/generated/ai-agents.generated')
+      findGenerated.mockRestore()
+      compileGenerated.mockRestore()
     }
   })
 

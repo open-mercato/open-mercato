@@ -37,6 +37,8 @@ export type AnalyticsLabelResolverConfig = {
 export type AnalyticsEntityConfig = {
   entityId: string
   requiredFeatures: string[]
+  /** @deprecated Scoped alternatives for existing grants. Migrate to requiredFeatures. earliest-removal=0.13.0 */
+  legacyRequiredFeatures?: string[][]
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
@@ -67,6 +69,8 @@ export type AnalyticsExampleData = {
   seed: (em: EntityManager, scope: AnalyticsExampleScope, options: AnalyticsExampleOptions) => Promise<AnalyticsExampleResult>
   debug: (em: EntityManager, scope: { tenantId: string; organizationId: string | null }, writeOutput: (...values: unknown[]) => void) => Promise<void>
 }
+
+export const ANALYTICS_WIDGET_SCOPE_FILTER = 'analyticsWidgetScopeFilter'
 
 export type AnalyticsModuleConfig = {
   entities: AnalyticsEntityConfig[]
