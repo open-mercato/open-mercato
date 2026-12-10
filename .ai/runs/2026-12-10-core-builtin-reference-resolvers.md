@@ -74,3 +74,4 @@ PR: #12210
 - [x] 3.1 Add decoupling verification covering zero enterprise imports and optional-module safety — 7198691615, 40089f7c85
 - [x] 3.2 Update `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` and the output-integrity spec changelog — fe6a7c4b47
 - [x] 3.3 Run the full configured validation gate (`validation.commands`) — 40089f7c85
+- [x] Post-review fix: apply tenant/org and soft-delete predicates last so `extraWhere` cannot override scope — 9c364e3dc1
