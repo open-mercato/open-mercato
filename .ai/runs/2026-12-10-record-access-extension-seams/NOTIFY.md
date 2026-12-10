@@ -30,3 +30,9 @@
 - catalog `resolveOfferIdsForVariant` reads price rows only to narrow offer ids for the API-backed list (offers themselves go through makeCrudRoute); not projected.
 - Also retrofitted beyond the brief: customers people/[id]/email-share, catalog prices/omnibus-preview, catalog category-suggestions, catalog.search_products hydration (now passes accessSubject to the query engine).
 - Coverage test exemptions (10): dictionaries/settings/pipelines config, customers labels (caller's own labels), catalog tags (tag master data).
+
+## 2026-12-10T14:39:31Z — final gate
+- Validation gate green after one coverage-test fix; jest SIGSEGV flakes re-run green.
+- Integration: TC-CRM-RAF-001 2/2, TC-CRM-001..009 9/9 (ephemeral, flag on). Full suite left to CI.
+- Out-of-scope required flag on enterprise tenant_boundaries generator plugin reverted (10.1-review-fix).
+- Checkpoint 2 folded into the final gate (only one step remained after the 5-step mark).

@@ -1,24 +1,24 @@
 # Handoff — 2026-12-10-record-access-extension-seams
 
-**Last updated:** 2026-12-10T12:40:02Z
+**Last updated:** 2026-12-10T14:39:31Z
 **Branch:** feat/record-access-extension-seams
 **PR:** https://github.com/open-mercato/open-mercato/pull/12151
-**Current phase/step:** Phase 6 Step 6.1
-**Last commit:** see git log — checkpoint 1
+**Current phase/step:** all Tasks rows done; review pass pending
+**Last commit:** 1e187719d5
 
 ## What just happened
-- Steps 1.1–5.1 landed (contract, S3/S4, S1, S5, S2) plus two review fixes; checkpoint 1 green.
+- Steps 1.1–10.1 and 11.1 (integration tests) landed with review fixes; final gate green (see final-gate-checks.md).
 
 ## Next concrete action
-- Step 6.1 — S6 facade retrofit in customers.
+- Run om-auto-review-pr 12151 --autofix, then summary comment, labels, mark ready.
 
 ## Blockers / open questions
-- Open items listed in checkpoint-1-checks.md (search_tokens exclusion must be fixed before completion).
+- Known limitations recorded in NOTIFY.md (counts-only leaks, ORM-fallback post-filter, detail tabs without _access).
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: not needed yet
-- Database/migration state: clean
+- Dev runtime runnable: yes (ephemeral)
+- Browser / UI checks: TC-CRM-RAF-001 covers CrudForm masked field
+- Database/migration state: clean (no migrations in this PR)
 
 ## Worktree
 - Path: /Users/pat-lewczuk/projects/open-mercato/3/open-mercato/.ai/tmp/om-auto-create-pr-loop/record-access-extension-seams
