@@ -123,7 +123,7 @@ describe('AccessLogsTable MCP outcome and details', () => {
     )
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
-      'Access logs expire automatically: 7 days for core resources (User, Role, MCP tool call), 8 hours for all other resources.',
+      'Access-log cleanup is triggered by successful writes. Retention thresholds: 7 days for core resources (User, Role, MCP tool call), 8 hours for all other resources.',
     )
   })
 
