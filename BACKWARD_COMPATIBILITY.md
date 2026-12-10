@@ -1,6 +1,6 @@
 # Backward Compatibility Contract
 
-Each listed surface is a **public contract**. Changes outside the deprecation protocol block merge.
+Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
 
 [up]: UPGRADE_NOTES.md
 [p2]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04
@@ -10,9 +10,9 @@ Each listed surface is a **public contract**. Changes outside the deprecation pr
 
 1. **Never remove or rename** a public contract surface in a single release.
 2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
-3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside its replacement for ≥1 minor version.
-4. **Document in UPGRADE_NOTES.md**: list each deprecation and removal with migration instructions.
-5. **Spec requirement**: PRs changing a contract surface MUST cite a spec in `.ai/specs/` with a "Migration & Backward Compatibility" section.
+3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
+4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
+5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
 
 ### Emergency Security Exception
 
@@ -34,7 +34,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-Existing auto-discovery filenames, exports and roles MUST NOT change. New convention files may be added.
+Existing auto-discovery filenames, expected exports and roles are immutable. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -360,7 +360,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Change Records
 
-These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [UPGRADE_NOTES.md](UPGRADE_NOTES.md#compatibility-change-records). If you are reading this guide in a standalone app, see the [upstream compatibility change records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). For a new record, add it there, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
+Indexed records remain binding. Add the [full record](UPGRADE_NOTES.md#compatibility-change-records), index it here and state lasting rules in the category above. Standalone apps can use the [upstream records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). Append emergency security exceptions at the end.
 
 - [Per-User Integration Credentials (2026-05-26)](UPGRADE_NOTES.md#per-user-integration-credentials-2026-05-26)
 - [Spec C — Provider Push Delivery (2026-05-27)](UPGRADE_NOTES.md#spec-c--provider-push-delivery-2026-05-27)
@@ -631,6 +631,10 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## #10338 (2026-11-25)
+
+STABLE beyond #10543: check actorless org targets; non-string targets return 400, Sales rejects foreign-tenant targets, CRM masks denials with localized 404s. A bridge permits unauthorized writes. [@kmrosiek waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). [Migration][up].
 
 ## Workflow milestone browser event (2026-12-07, #11886)
 
