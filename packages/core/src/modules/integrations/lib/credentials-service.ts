@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   createKmsService,
@@ -11,7 +12,9 @@ import {
   type KmsService,
   type TenantDek,
 } from '@open-mercato/shared/lib/encryption/kms'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { withHeldCurrentDek } from '@open-mercato/shared/lib/encryption/heldKeyKms'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -27,8 +30,8 @@ import {
 import { upsertCanonicalEncryptionMap } from '../../entities/lib/encryption-maps'
 import { IntegrationCredentials } from '../data/entities'
 import { OAUTH_GRANT_ROW_SUFFIX } from './oauth/grant-blob'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
-const ENCRYPTED_CREDENTIALS_BLOB_KEY = '__om_encrypted_credentials_blob_v1'
 const CREDENTIALS_ENCRYPTION_ENTITY_ID = 'integrations:integration_credentials'
 const CREDENTIALS_ENCRYPTION_FIELDS = [{ field: 'credentials' }]
 const CREDENTIAL_ROW_ORDER = { updatedAt: 'desc', id: 'asc' } as const
@@ -168,9 +171,12 @@ type EncryptionMapCacheInvalidator = Pick<TenantDataEncryptionService, 'invalida
 /**
  * The encryption service a credentials service is given: the map invalidator and, optionally, the
  * write-key resolver. With `requireWriteDek` present the credentials write key comes from it (D55).
+ * The optional `getHeldCurrentDek` is `@internal`: when present, credential reads count the current
+ * key the process holds in the service's process-wide key maps as in hand (D55); a replacement may
+ * omit it.
  */
 export type CredentialsEncryptionService = EncryptionMapCacheInvalidator
-  & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek'>>
+  & Partial<Pick<TenantDataEncryptionService, 'requireWriteDek' | 'getHeldCurrentDek'>>
 
 export type CredentialsWriteOptions = {
   deferAfterCommit?: (callback: () => void | Promise<void>) => void
@@ -363,8 +369,9 @@ function retireCredentialRows(rows: IntegrationCredentials[]): void {
 
 /**
  * @internal Blanks and soft-deletes every live row in the strict scope. The lookup loads only
- * `id`, `tenantId` and `organizationId`, so erasure needs no credential DEK.
- * Returns `false` when no live row exists.
+ * `id`, `tenantId` and `organizationId`, so erasure needs no credential DEK. It runs with sealed
+ * reads kept, so an unavailable tenant key (a KMS outage) never blocks erasure: the rows are blanked,
+ * never shown. Returns `false` when no live row exists.
  */
 export async function eraseIntegrationCredentials(
   em: EntityManager,
@@ -372,12 +379,15 @@ export async function eraseIntegrationCredentials(
   scope: IntegrationScope,
 ): Promise<boolean> {
   return withCredentialWriteLock(em, integrationId, scope, async (tx) => {
-    const rows = await findWithDecryption(
-      tx,
-      IntegrationCredentials,
-      buildCredentialsFilter(integrationId, scope),
-      { fields: ['id', 'tenantId', 'organizationId'] },
-      scope,
+    const rows = await runWithSealedReadsKept(
+      () => findWithDecryption(
+        tx,
+        IntegrationCredentials,
+        buildCredentialsFilter(integrationId, scope),
+        { fields: ['id', 'tenantId', 'organizationId'] },
+        scope,
+      ),
+      { driverOutage: true },
     )
     if (rows.length === 0) return false
     retireCredentialRows(rows.map((row) => tx.getReference(IntegrationCredentials, row.id)))
@@ -461,8 +471,16 @@ export function createCredentialsService(
   options?: { kms?: KmsService },
 ) {
 
+  /**
+   * The read KMS also counts the current key the process holds in the encryption service's
+   * process-wide key maps (D55), so a Vault-sealed blob opens during an outage when the process holds
+   * its key although this per-call KMS does not. With an explicit `kms` only a passed service counts.
+   */
   function credentialsKms(): KmsService {
-    return options?.kms ?? createKmsService()
+    const source = encryptionService?.getHeldCurrentDek
+      ? encryptionService
+      : options?.kms ? null : resolveTenantEncryptionService(em)
+    return withHeldCurrentDek(options?.kms ?? createKmsService(), source)
   }
 
   async function lookupCredentialsWriteDek(tenantId: string): Promise<TenantDek | null> {
@@ -515,15 +533,36 @@ export function createCredentialsService(
     return outcome.record
   }
 
+  /**
+   * Loads the credentials row for `filterScope`. The row load decrypts the row's encrypted columns,
+   * so a tenant key that is unavailable surfaces here as `EncryptionUnavailableError` (D49); it is
+   * reported as `CredentialsEncryptionUnavailableError` (`no-dek`), like an unavailable key for the
+   * blob inside, so callers answer an outage, not a credentials problem.
+   */
+  async function loadCredentialRow(integrationId: string, filterScope: IntegrationScope, scope: IntegrationScope) {
+    return reportRowLoadOutage(scope, () => findOneWithDecryption(
+      em,
+      IntegrationCredentials,
+      buildCredentialsFilter(integrationId, filterScope),
+      { orderBy: CREDENTIAL_ROW_ORDER },
+      scope,
+    ))
+  }
+
+  async function reportRowLoadOutage<T>(scope: IntegrationScope, load: () => Promise<T>): Promise<T> {
+    try {
+      return await load()
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) {
+        throw new CredentialsEncryptionUnavailableError(scope.tenantId, 'no-dek', { cause: error })
+      }
+      throw error
+    }
+  }
+
   return {
     async getRaw(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null> {
-      let row = await findOneWithDecryption(
-        em,
-        IntegrationCredentials,
-        buildCredentialsFilter(integrationId, scope),
-        { orderBy: CREDENTIAL_ROW_ORDER },
-        scope,
-      )
+      let row = await loadCredentialRow(integrationId, scope, scope)
       // Spec 2026-05-21 (email-integration-foundation) "Hub credentials store":
       // per-user secrets resolve as `WHERE user_id = currentUser.id OR user_id IS NULL`.
       // A user-scoped read of a TENANT-WIDE integration (sync_excel, Stripe, Akeneo,
@@ -533,34 +572,16 @@ export function createCredentialsService(
       // strict (`save` uses the unmodified filter) so a per-user save never clobbers
       // the shared credential.
       if (!row && scope.userId) {
-        row = await findOneWithDecryption(
-          em,
-          IntegrationCredentials,
-          buildCredentialsFilter(integrationId, { ...scope, userId: null }),
-          { orderBy: CREDENTIAL_ROW_ORDER },
-          scope,
-        )
+        row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       if (!row) return null
       return decryptCredentialsBlob(row.credentials, scope)
     },
 
     async getRowUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null> {
-      let row = await findOneWithDecryption(
-        em,
-        IntegrationCredentials,
-        buildCredentialsFilter(integrationId, scope),
-        { orderBy: CREDENTIAL_ROW_ORDER },
-        scope,
-      )
+      let row = await loadCredentialRow(integrationId, scope, scope)
       if (!row && scope.userId) {
-        row = await findOneWithDecryption(
-          em,
-          IntegrationCredentials,
-          buildCredentialsFilter(integrationId, { ...scope, userId: null }),
-          { orderBy: CREDENTIAL_ROW_ORDER },
-          scope,
-        )
+        row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       return row?.updatedAt ?? null
     },
@@ -639,13 +660,13 @@ export function createCredentialsService(
       integrationId: string,
       scope: IntegrationScope,
     ): Promise<Record<string, unknown> | null> {
-      const row = await findOneWithDecryption(
+      const row = await reportRowLoadOutage(scope, () => findOneWithDecryption(
         em,
         IntegrationCredentials,
         buildCredentialRowFilter(rowId, integrationId, scope),
         { refresh: true },
         scope,
-      )
+      ))
       if (!row) return null
       return decryptCredentialsBlob(row.credentials, scope)
     },
