@@ -1,14 +1,12 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createProductFixture,
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
-import {
-  bumpRecordViaApi,
-  CONFLICT_BANNER_TESTID,
-} from '@open-mercato/core/helpers/integration/optimisticLockUi'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { CONFLICT_BANNER_TESTID } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 
 /**
@@ -26,6 +24,21 @@ export const integrationMeta = {
 
 const PRODUCTS_API_BASE = '/api/catalog/products'
 const TITLE_PLACEHOLDER = /summer sneaker/i
+
+async function simulateStaleProductSave(page: Page) {
+  // Age the form's version on the wire so the server returns a genuine OSS
+  // conflict without broadcasting a competing enterprise incoming-change event.
+  await page.route((url) => url.pathname === PRODUCTS_API_BASE, async (route) => {
+    const request = route.request()
+    if (request.method() !== 'PUT') return route.continue()
+    const headers = await request.allHeaders()
+    const expectedVersion = Date.parse(headers[OPTIMISTIC_LOCK_HEADER_NAME])
+    expect(Number.isFinite(expectedVersion), 'the form sends its loaded product version').toBe(true)
+    await route.continue({
+      headers: { ...headers, [OPTIMISTIC_LOCK_HEADER_NAME]: new Date(expectedVersion - 60_000).toISOString() },
+    })
+  })
+}
 
 test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scrolled down', () => {
   test('409 conflict triggered while scrolled down stays pinned below the sticky header with clickable Refresh', async ({
@@ -48,11 +61,7 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       const titleInput = page.getByPlaceholder(TITLE_PLACEHOLDER).first()
       await expect(titleInput).toBeVisible({ timeout: 15_000 })
 
-      // Advance updated_at out-of-band so the loaded page holds a stale version.
-      await bumpRecordViaApi(page.request, token, PRODUCTS_API_BASE, {
-        id: productId,
-        title: `QA Sticky Conflict bumped ${stamp}`,
-      })
+      await simulateStaleProductSave(page)
 
       // Edit the title, then scroll down to the bottom save button so the top
       // of `<main>` is well above the viewport.
@@ -160,10 +169,7 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
         .first()
       await expect(progressToggle).toBeVisible({ timeout: 15_000 })
 
-      await bumpRecordViaApi(page.request, token, PRODUCTS_API_BASE, {
-        id: productId,
-        title: `QA Sticky Progress Conflict bumped ${stamp}`,
-      })
+      await simulateStaleProductSave(page)
 
       await fillControlledInput(titleInput, `QA Sticky Progress Conflict stale ${stamp}`)
       await page.evaluate(() => {
