@@ -295,6 +295,8 @@ export type Module = {
   defaultEncryptionMaps?: import('./encryption').ModuleEncryptionMap[]
   // Optional: inert data-exit declaration (from data-exit.ts), executed only by the enterprise data_exit module
   dataExit?: import('./data-exit').DataExitModuleDeclaration
+  // Optional: inert privacy data-class declaration (from privacy.ts), executed only by enterprise privacy / data_exit runners
+  privacy?: import('./privacy').PrivacyModuleDeclaration
   // Optional: server-only upgrade actions owned by the module (from upgrades.ts)
   upgradeActions?: import('./upgrade-actions').UpgradeActionDefinition[]
   // Optional: integration marketplace declarations discovered from integration.ts

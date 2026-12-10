@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
-import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem } from '../data/entities'
+import { DataExitPart, DataExitPartFile, DataExitRun, DataExitRunItem, type DataExitRunKind, type DataExitSubjectRequest } from '../data/entities'
 import { resolveDataExitConfig, retentionExpiry } from './config'
 import { DATA_EXIT_ACTIVE_STATUSES, type DataExitRunStatus } from './constants'
 import type { ManifestFileChunk, ManifestPartRef } from './manifest'
@@ -13,8 +13,11 @@ import { partFileName } from './zipPartWriter'
 export type CreateRunInput = {
   tenantId: string
   organizationId: string | null
+  kind?: DataExitRunKind
+  subjectRequest?: DataExitSubjectRequest | null
   mode: 'encrypted' | 'plain'
   includeFiles: boolean
+  archivePassword?: string | null
   partSizeBytes: number
   moduleIds: string[] | null
   scheduledFor: Date | null
@@ -34,11 +37,13 @@ function isStoredItemCursor(value: unknown): value is StoredItemCursor {
 
 export async function createRunRecord(em: EntityManager, input: CreateRunInput): Promise<DataExitRun> {
   const now = input.now ?? new Date()
+  const kind: DataExitRunKind = input.kind ?? 'scope'
   return em.transactional(async (tx) => {
-    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}`])
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${input.tenantId}:${kind}`])
     const active = await tx.count(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
+      kind,
       status: { $in: [...DATA_EXIT_ACTIVE_STATUSES] },
       deletedAt: null,
     })
@@ -47,9 +52,12 @@ export async function createRunRecord(em: EntityManager, input: CreateRunInput):
     const run = tx.create(DataExitRun, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
-      kind: 'scope',
-      mode: input.mode,
+      kind,
+      subjectRequest: kind === 'subject' ? (input.subjectRequest ?? null) : null,
+      mode: kind === 'subject' ? 'plain' : input.mode,
       includeFiles: input.includeFiles,
+      archiveEncrypted: Boolean(input.archivePassword && input.archivePassword.length > 0),
+      archivePassword: input.archivePassword && input.archivePassword.length > 0 ? input.archivePassword : null,
       partSizeBytes: String(input.partSizeBytes),
       moduleIds: input.moduleIds,
       status: scheduled ? 'scheduled' : 'queued',
@@ -70,7 +78,11 @@ export async function findRun(em: EntityManager, runId: string): Promise<DataExi
   return em.fork().findOne(DataExitRun, { id: runId, deletedAt: null })
 }
 
-export async function ensureRunItems(em: EntityManager, run: DataExitRun, plan: DataExitPlan): Promise<void> {
+export async function ensureRunItems(
+  em: EntityManager,
+  run: DataExitRun,
+  plan: { items: ReadonlyArray<{ moduleId: string; strategyId: string; format: string }> },
+): Promise<void> {
   const existing = await em.find(DataExitRunItem, { runId: run.id, deletedAt: null })
   const known = new Set(existing.map((item) => item.strategyId))
   let created = false
@@ -271,6 +283,9 @@ export async function persistSeal(
       tx.persist(tx.create(DataExitPartFile, { runId, partSeq: sealed.seq, attachmentId }))
     }
     await writeItemStates(tx, runId, checkpoint.items)
+    if (run.kind === 'subject' && checkpoint.subjectRequest) {
+      run.subjectRequest = checkpoint.subjectRequest
+    }
     run.checkpoint = {
       failedFiles: checkpoint.failedFiles,
       pendingAttachmentIds: checkpoint.pendingAttachmentIds,
@@ -306,6 +321,9 @@ async function applyRunFinalization(tx: EntityManager, run: DataExitRun, input: 
   run.retentionExpiresAt = input.retentionExpiresAt ?? null
   run.lastHeartbeatAt = now
   run.leaseId = null
+  if (input.status === 'completed' || input.status === 'incomplete') {
+    run.archivePassword = null
+  }
   await tx.flush()
   return run
 }
@@ -462,13 +480,15 @@ export function isResumable(run: DataExitRun, now: Date = new Date()): boolean {
 
 export async function requestResume(em: EntityManager, run: DataExitRun, now: Date = new Date()): Promise<RunTransition> {
   return em.fork().transactional(async (tx) => {
-    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}`])
+    const lockKind = run.kind === 'subject' ? 'subject' : 'scope'
+    await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [`data_exit:${run.tenantId}:${lockKind}`])
     const current = await lockRunForTransition(tx, run)
     if (!isResumable(current, now)) return { ok: false, code: 'not_resumable' }
     const active = await tx.count(DataExitRun, {
       id: { $ne: current.id },
       tenantId: current.tenantId,
       organizationId: current.organizationId ?? null,
+      kind: current.kind,
       status: { $in: [...DATA_EXIT_ACTIVE_STATUSES] },
       deletedAt: null,
     })

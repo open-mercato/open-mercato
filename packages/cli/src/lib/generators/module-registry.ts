@@ -4005,6 +4005,7 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
@@ -4128,6 +4129,11 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4350,6 +4356,15 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
         name: 'dataExit',
         value: logicalOr([
           legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+          identifier('undefined'),
+        ]),
+      })
+    }
+    if (privacyImportName) {
+      setupAndBeyondEntries.push({
+        name: 'privacy',
+        value: logicalOr([
+          legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
           identifier('undefined'),
         ]),
       })
@@ -4721,6 +4736,7 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     const indexResolved = discovered.resolve('index.ts')
@@ -4750,6 +4766,12 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -4964,6 +4986,17 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
         }),
       })
     }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
+        }),
+      })
+    }
     if (upgradeActionsImportName) {
       moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
     }
@@ -5128,6 +5161,7 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     let setupImportName: string | null = null
     let encryptionImportName: string | null = null
     let dataExitImportName: string | null = null
+    let privacyImportName: string | null = null
     let integrationImportName: string | null = null
 
     // Module metadata: index.ts (overrideable)
@@ -5156,6 +5190,11 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
     {
       const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
       if (dataExit) dataExitImportName = dataExit.importName
+    }
+
+    {
+      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
+      if (privacy) privacyImportName = privacy.importName
     }
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
@@ -5345,6 +5384,17 @@ async function generateModuleRegistryCliFromDiscovery(options: ModuleRegistryRen
           members: ['default', 'dataExit'],
           fallback: identifier('undefined'),
           castType: "Module['dataExit']",
+        }),
+      })
+    }
+    if (privacyImportName) {
+      moduleEntries.push({
+        name: 'privacy',
+        value: namespaceFallback({
+          importName: privacyImportName,
+          members: ['default', 'privacy'],
+          fallback: identifier('undefined'),
+          castType: "Module['privacy']",
         }),
       })
     }

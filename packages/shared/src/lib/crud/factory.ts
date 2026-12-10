@@ -1462,10 +1462,69 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return null
   }
 
+  type CustomFieldRecordScope = {
+    organizationId: string | null
+    hasOrganizationId: boolean
+    tenantId: string | null
+    hasTenantId: boolean
+  }
+
+  const resolveOrmFieldColumn = (
+    ctx: CrudCtx,
+    field: string | null | undefined,
+  ): { property: string; column: string } | null => {
+    if (!field) return null
+    const em = tryResolve<EntityManager>(ctx.container, 'em')
+    const metadataName = typeof ormCfg.entity === 'string' ? ormCfg.entity : entityName
+    const properties = metadataName ? em?.getMetadata?.()?.find?.(metadataName)?.properties : undefined
+    if (!properties) {
+      return { property: field, column: field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) }
+    }
+    const property = properties[field] ?? Object.values(properties).find((entry) => entry.fieldNames?.includes(field))
+    return property?.fieldNames?.[0] ? { property: property.name, column: property.fieldNames[0] } : null
+  }
+
+  const captureCustomFieldRecordScopes = (
+    items: unknown[],
+    orgField: { property: string; column: string } | null,
+    tenantField: { property: string; column: string } | null,
+  ): Array<CustomFieldRecordScope | null> => {
+    const orgKeys = Array.from(new Set([
+      ...(orgField ? [orgField.column, orgField.property] : []),
+      'organization_id',
+      'organizationId',
+    ]))
+    const tenantKeys = Array.from(new Set([
+      ...(tenantField ? [tenantField.column, tenantField.property] : []),
+      'tenant_id',
+      'tenantId',
+    ]))
+    return items.map((raw) => {
+      if (!isRecord(raw)) return null
+      return {
+        organizationId: inferFieldValue(raw, orgKeys),
+        hasOrganizationId: orgKeys.some((key) => Object.prototype.hasOwnProperty.call(raw, key)),
+        tenantId: inferFieldValue(raw, tenantKeys),
+        hasTenantId: tenantKeys.some((key) => Object.prototype.hasOwnProperty.call(raw, key)),
+      }
+    })
+  }
+
+  const stripScopeOnlyColumns = (items: unknown[], scopeOnlyColumns: string[]): unknown[] => {
+    if (!scopeOnlyColumns.length) return items
+    return items.map((item) => {
+      if (!isRecord(item)) return item
+      const projected = { ...item }
+      for (const column of scopeOnlyColumns) delete projected[column]
+      return projected
+    })
+  }
+
   const decorateItemsWithCustomFields = async (
     items: any[],
     ctx: CrudCtx,
     precomputedDefinitions?: ResolvedCustomFieldDefinitions,
+    recordScopes?: Array<CustomFieldRecordScope | null>,
   ): Promise<any[]> => {
     if (!listCustomFieldDecorator || !Array.isArray(items) || items.length === 0) return items
     const entityIds = Array.isArray(listCustomFieldDecorator.entityIds)
@@ -1513,18 +1572,29 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         })
         cfProfiler.mark('definitions_loaded', { definitionCount: definitionIndex.size })
       }
-      const decoratedItems = items.map((raw) => {
+      const singleScopeOrganizationId =
+        ctx.selectedOrganizationId ??
+        (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1
+          ? ctx.organizationIds[0]
+          : null)
+      const decoratedItems = items.map((raw, index) => {
         if (!raw || typeof raw !== 'object') return raw
         const item = raw as Record<string, unknown>
         const context = listCustomFieldDecorator.resolveContext
           ? listCustomFieldDecorator.resolveContext(raw, ctx) ?? {}
           : {}
+        const capturedScope = recordScopes?.[index] ?? null
         const organizationId =
           context.organizationId ??
-          inferFieldValue(item, ['organization_id', 'organizationId'])
+          inferFieldValue(item, ['organization_id', 'organizationId']) ??
+          (capturedScope?.hasOrganizationId
+            ? capturedScope.organizationId
+            : singleScopeOrganizationId) ??
+          null
         const tenantId =
           context.tenantId ??
           inferFieldValue(item, ['tenant_id', 'tenantId']) ??
+          capturedScope?.tenantId ??
           ctx.auth?.tenantId ??
           null
         const decorated = decorateRecordWithCustomFields(item, definitionIndex, {
@@ -2468,9 +2538,21 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           finishProfile({ result: 'empty_scope', cacheStatus, itemCount: 0, total: 0 })
           return response
         }
-        const scopeOnlyColumns = resolvedListFields?.length
-          ? enricherRecordScope?.columns.filter((column) => !resolvedListFields.includes(column)) ?? []
-          : []
+        const cfOrgField = listCustomFieldDecorator ? resolveOrmFieldColumn(ctx, ormCfg.orgField) : null
+        const cfTenantField = listCustomFieldDecorator ? resolveOrmFieldColumn(ctx, ormCfg.tenantField) : null
+        const scopeOnlyColumns: string[] = []
+        if (resolvedListFields?.length) {
+          const addScopeColumn = (column: string, property?: string) => {
+            if (resolvedListFields.includes(column)) return
+            if (property && resolvedListFields.includes(property)) return
+            if (!scopeOnlyColumns.includes(column)) scopeOnlyColumns.push(column)
+          }
+          for (const column of enricherRecordScope?.columns ?? []) {
+            addScopeColumn(column)
+          }
+          if (cfOrgField) addScopeColumn(cfOrgField.column, cfOrgField.property)
+          if (cfTenantField) addScopeColumn(cfTenantField.column, cfTenantField.property)
+        }
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
           includeCustomFields: true,
@@ -2503,17 +2585,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
         let rawItems = res.items || []
         const recordOrganizations = enricherRecordScope?.capture(rawItems)
-        if (scopeOnlyColumns.length) {
-          rawItems = rawItems.map((item: unknown) => {
-            if (!isRecord(item)) return item
-            const projected = { ...item }
-            for (const column of scopeOnlyColumns) delete projected[column]
-            return projected
-          })
-        }
+        const cfRecordScopes = listCustomFieldDecorator
+          ? captureCustomFieldRecordScopes(rawItems, cfOrgField, cfTenantField)
+          : undefined
+        rawItems = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
         let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
         profiler.mark('transform_complete', { itemCount: transformedItems.length })
-        transformedItems = await decorateItemsWithCustomFields(transformedItems, ctx, res.customFieldDefinitions)
+        transformedItems = await decorateItemsWithCustomFields(
+          transformedItems,
+          ctx,
+          res.customFieldDefinitions,
+          cfRecordScopes,
+        )
         if (recordOrganizations) enricherRecordScope?.associate(transformedItems, recordOrganizations)
         profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
 
@@ -2573,10 +2656,19 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
                 page: { page: nextPage, pageSize: exportPageSizeNumber },
                 profiler: profiler.child('query_engine', { entity: queryEntity, page: nextPage, mode: 'export' }),
               })
-              const nextItemsRaw = nextRes.items || []
+              let nextItemsRaw = nextRes.items || []
               if (!nextItemsRaw.length) break
+              const nextCfRecordScopes = listCustomFieldDecorator
+                ? captureCustomFieldRecordScopes(nextItemsRaw, cfOrgField, cfTenantField)
+                : undefined
+              nextItemsRaw = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
               let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-              nextTransformed = await decorateItemsWithCustomFields(nextTransformed, ctx, nextRes.customFieldDefinitions)
+              nextTransformed = await decorateItemsWithCustomFields(
+                nextTransformed,
+                ctx,
+                nextRes.customFieldDefinitions,
+                nextCfRecordScopes,
+              )
               const nextExportItems = exportFullRequested
                 ? nextItemsRaw.map(normalizeFullRecordForExport)
                 : nextTransformed
@@ -2763,8 +2855,15 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       )
       let list = await repo.find(where)
       const recordOrganizations = enricherRecordScope?.capture(list)
+      const fallbackCfRecordScopes = listCustomFieldDecorator
+        ? captureCustomFieldRecordScopes(
+          list,
+          resolveOrmFieldColumn(ctx, ormCfg.orgField),
+          resolveOrmFieldColumn(ctx, ormCfg.tenantField),
+        )
+        : undefined
       profiler.mark('orm_query_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
-      list = await decorateItemsWithCustomFields(list, ctx)
+      list = await decorateItemsWithCustomFields(list, ctx, undefined, fallbackCfRecordScopes)
       if (recordOrganizations) enricherRecordScope?.associate(list, recordOrganizations)
       profiler.mark('fallback_custom_fields_complete', { itemCount: Array.isArray(list) ? list.length : 0 })
 
