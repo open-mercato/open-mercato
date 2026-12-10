@@ -62,10 +62,10 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 
 ### Phase 2: Core module resolvers and DI registration
 
-- [ ] 2.1 Implement and register `customers.company`, `customers.person`, and `customers.deal` in `customers` with unit and DI tests
-- [ ] 2.2 Implement and register `sales.order` and `sales.quote` in `sales` with unit and DI tests
-- [ ] 2.3 Implement and register `catalog.product` and `catalog.variant` in `catalog` with unit and DI tests
-- [ ] 2.4 Implement and register `business_rules.rule` in `business_rules` with unit and DI tests
+- [x] 2.1 Implement and register `customers.company`, `customers.person`, and `customers.deal` in `customers` with unit and DI tests — ce18dc2626
+- [x] 2.2 Implement and register `sales.order` and `sales.quote` in `sales` with unit and DI tests — daee107afc
+- [x] 2.3 Implement and register `catalog.product` and `catalog.variant` in `catalog` with unit and DI tests — 3bdcf62a94
+- [x] 2.4 Implement and register `business_rules.rule` in `business_rules` with unit and DI tests — c59bc9ade1
 
 ### Phase 3: Decoupling, documentation, and validation
 
