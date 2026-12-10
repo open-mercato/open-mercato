@@ -25,6 +25,7 @@ export type QueuePreparedRoute<Settings = unknown> = {
 export type QueueDriverEnvelope<Payload = unknown> = QueuedJob<Payload> & {
   version: typeof QUEUE_DRIVER_CONTRACT_VERSION
   queueName: string
+  availableAt?: string
 }
 
 export type QueueDriverDisposition = 'ack' | 'retry' | 'quarantine'

@@ -4,6 +4,7 @@ import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { DefaultQueueDriver } from '@open-mercato/queue-provider-kit/default-provider'
+import { parseTimestampMs, recordJobExecution } from '@open-mercato/queue-provider-kit/metrics'
 import {
   QUEUE_DRIVER_CONTRACT_VERSION,
   QueueDriverError,
@@ -85,6 +86,7 @@ const envelopeSchema = z.object({
   queueName: queueNameSchema,
   id: z.string().min(1).regex(/^(?!\d+$)[a-zA-Z0-9_-]+$/),
   createdAt: z.iso.datetime({ offset: true }),
+  availableAt: z.iso.datetime({ offset: true }).optional(),
   payload: z.unknown(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
@@ -516,11 +518,15 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
         throw new QueueDriverError('unsupported_delay', context)
       }
       const id = options?.jobId ?? randomUUID()
+      const now = Date.now()
+      const createdAt = new Date(now).toISOString()
+      const availableAt = delayMs > 0 ? new Date(now + delayMs).toISOString() : undefined
       const envelope: QueueDriverEnvelope<Payload> = {
         version: QUEUE_DRIVER_CONTRACT_VERSION,
         queueName: name,
         id,
-        createdAt: new Date().toISOString(),
+        createdAt,
+        ...(availableAt ? { availableAt } : {}),
         payload,
         metadata: attachTraceMetadata(undefined),
       }
@@ -568,7 +574,11 @@ export async function startExternalQueueWorker<Payload = unknown>(
       return 'retry'
     }
     inflight += 1
-    const { id, payload, createdAt, metadata } = envelope
+    const { id, payload, createdAt, availableAt, metadata } = envelope
+    const availableAtMs = parseTimestampMs(availableAt ?? createdAt)
+    const startedAtMs = Date.now()
+    const startedPerfMs = performance.now()
+    let outcome: 'ok' | 'failed' = 'ok'
     try {
       await runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
         jobId: id,
@@ -578,6 +588,7 @@ export async function startExternalQueueWorker<Payload = unknown>(
       logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
     } catch (error) {
+      outcome = 'failed'
       logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
       try {
         getTelemetryRuntime()?.reportError(error, {
@@ -588,6 +599,14 @@ export async function startExternalQueueWorker<Payload = unknown>(
       }
       return 'retry'
     } finally {
+      recordJobExecution({
+        queueName: name,
+        attemptNumber: attempt,
+        availableAtMs,
+        startedAtMs,
+        durationMs: performance.now() - startedPerfMs,
+        outcome,
+      })
       inflight -= 1
     }
   }
