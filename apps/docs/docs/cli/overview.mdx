@@ -76,6 +76,8 @@ export default cli
   - `mercato db migrate` – apply pending migrations.
   - `mercato db greenfield --yes` – destructive reset and regenerate schema.
 - **Deployment**
+  - `mercato deploy` – choose a provider in an interactive terminal. In scripts and CI, pass the provider name explicitly.
+  - `mercato deploy vercel --dry-run` – print a local Preview deployment plan from the standalone app directory. Optionally add `--scope <team>` and `--project <name>`. This planning command reads the package manifest and existing Vercel project link. It requires no credentials and leaves cloud resources and local files unchanged. Live Vercel deployment is planned for a later increment.
   - [`mercato deploy railway`](/deployment/railway) – provision or update a Railway project using Git or local source, with managed PostgreSQL, Redis, an optional worker, and tracked deployment state.
 - **Auth module**
   - [`mercato auth seed-roles`](./auth-seed-roles)
