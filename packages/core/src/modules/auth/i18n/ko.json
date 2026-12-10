@@ -381,6 +381,8 @@
   "auth.acl.features.search.view": "View search settings",
   "auth.acl.features.security.admin.manage": "Manage security policies",
   "auth.acl.features.security.mfa.manage": "Manage MFA settings",
+  "auth.acl.features.security.portal_mfa.manage": "포털 MFA 정책 관리",
+  "auth.acl.features.security.portal_mfa.reset": "고객 사용자 MFA 재설정",
   "auth.acl.features.security.profile.manage": "Manage security profile",
   "auth.acl.features.security.profile.password": "Change own password",
   "auth.acl.features.security.profile.view": "View security profile",

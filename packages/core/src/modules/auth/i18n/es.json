@@ -381,6 +381,8 @@
   "auth.acl.features.search.view": "Ver configuración de búsqueda",
   "auth.acl.features.security.admin.manage": "Administrar políticas de seguridad",
   "auth.acl.features.security.mfa.manage": "Administrar configuración de MFA",
+  "auth.acl.features.security.portal_mfa.manage": "Administrar políticas de MFA del portal",
+  "auth.acl.features.security.portal_mfa.reset": "Restablecer MFA de usuarios clientes",
   "auth.acl.features.security.profile.manage": "Administrar perfil de seguridad",
   "auth.acl.features.security.profile.password": "Cambiar la propia contraseña",
   "auth.acl.features.security.profile.view": "Ver perfil de seguridad",
