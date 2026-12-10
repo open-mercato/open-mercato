@@ -9,6 +9,8 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CatalogPriceHistoryEntry } from '../../../data/entities'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { priceHistoryQuerySchema } from '../../../data/validators'
 import { PRICE_HISTORY_CHANGE_TYPES, PRICE_HISTORY_SOURCES } from '../../../lib/omnibusTypes'
 import {
@@ -51,6 +53,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) })
     }
 
+    const emptyResponse = { items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) }
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (query.productId && !(await recordAccess.canRead(E.catalog.catalog_product, query.productId))) {
+      return NextResponse.json(emptyResponse)
+    }
+
     const em = (container.resolve('em') as EntityManager).fork()
     const baseWhere = buildPriceHistoryWhere(
       { tenantId, organizationIds },
@@ -64,6 +72,10 @@ export async function GET(req: Request) {
       { orderBy: { recordedAt: 'desc', id: 'desc' }, limit: query.pageSize + 1 },
       { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null },
     )
+    const readableRows = await recordAccess.filterRows(E.catalog.catalog_product, rows, (row) => row.productId)
+    if (readableRows.length < rows.length) {
+      return NextResponse.json(emptyResponse)
+    }
     const hasMore = rows.length > query.pageSize
     const pageRows = hasMore ? rows.slice(0, query.pageSize) : rows
     const items = pageRows.map(serializePriceHistoryEntry)

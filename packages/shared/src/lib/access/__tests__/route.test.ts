@@ -157,6 +157,46 @@ describe('createRecordReadGuard with the fixture provider', () => {
   })
 })
 
+describe('RecordReadGuard.ormScope', () => {
+  const ormEm = {
+    getMetadata: () => ({ find: () => ({ properties: { ownerUserId: { name: 'ownerUserId', fieldNames: ['owner_user_id'] } } }) }),
+  }
+
+  test('is unrestricted without providers', async () => {
+    const guard = createRecordReadGuard(createContainer(), subject)
+    await expect(guard.ormScope(DEALS, ormEm, 'CustomerDeal')).resolves.toEqual({ kind: 'unrestricted' })
+  })
+
+  test('reports deny decisions', async () => {
+    const fixture = createRecordAccessFixture({ decisions: { [DEALS]: { kind: 'deny', reason: 'not-shared' } } })
+    const guard = createRecordReadGuard(containerWithFixture(fixture), subject)
+    await expect(guard.ormScope(DEALS, ormEm, 'CustomerDeal')).resolves.toEqual({ kind: 'deny' })
+  })
+
+  test('compiles column terms into an ORM filter on property names', async () => {
+    const fixture = createRecordAccessFixture({
+      decisions: { [DEALS]: { kind: 'terms', terms: [{ op: 'eq', column: 'owner_user_id', value: 'user-1' }], fingerprint: 'own' } },
+    })
+    const guard = createRecordReadGuard(containerWithFixture(fixture), subject)
+    await expect(guard.ormScope(DEALS, ormEm, 'CustomerDeal')).resolves.toEqual({ kind: 'filter', filter: { ownerUserId: 'user-1' } })
+  })
+
+  test('falls back to row filtering when terms cannot map to properties', async () => {
+    const fixture = createRecordAccessFixture({
+      decisions: {
+        [DEALS]: {
+          kind: 'terms',
+          terms: [{ op: 'exists', table: 'deal_shares', joinColumn: 'deal_id', where: [{ op: 'eq', column: 'user_id', value: 'user-1' }] }],
+          fingerprint: 'shared',
+        },
+      },
+    })
+    const guard = createRecordReadGuard(containerWithFixture(fixture), subject)
+    await expect(guard.ormScope(DEALS, ormEm, 'CustomerDeal')).resolves.toEqual({ kind: 'rows' })
+    await expect(guard.ormScope(DEALS, {}, 'CustomerDeal')).resolves.toEqual({ kind: 'rows' })
+  })
+})
+
 describe('AI tool access subject', () => {
   const container = createContainer()
 

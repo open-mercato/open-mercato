@@ -44,6 +44,7 @@ import {
 } from '../lib/identifiers'
 import type { AnalyticsRegistry } from './analyticsRegistry'
 import type { BaseCurrencyResolver } from '../lib/optionalBaseCurrency'
+import { compileRowAccessPredicatePositional, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 
 const logger = createLogger('dashboards').child({ component: 'widget-data-service' })
 
@@ -236,6 +237,7 @@ export type WidgetDataServiceOptions = {
   registry: AnalyticsRegistry
   cache?: CacheStrategy
   baseCurrencyResolver?: BaseCurrencyResolver
+  recordAccess?: RecordReadGuard
 }
 
 export class WidgetDataService {
@@ -245,6 +247,7 @@ export class WidgetDataService {
   private cache?: CacheStrategy
   private baseCurrencyResolver?: BaseCurrencyResolver
   private baseCurrencyPromise?: Promise<string | null>
+  private recordAccess?: RecordReadGuard
 
   constructor(options: WidgetDataServiceOptions) {
     this.em = options.em
@@ -252,6 +255,46 @@ export class WidgetDataService {
     this.registry = options.registry
     this.cache = options.cache
     this.baseCurrencyResolver = options.baseCurrencyResolver
+    this.recordAccess = options.recordAccess
+  }
+
+  private resolveRecordEntityId(entityType: string): string | null {
+    const declared = readOwnProperty(this.registry.getEntityConfig(entityType), 'recordEntityId')
+    if (typeof declared === 'string' && declared.length > 0) return declared
+    const tableName = readOwnProperty(this.registry.getEntityTypeConfig(entityType), 'tableName')
+    return typeof tableName === 'string' && tableName ? this.resolveEncryptionEntityId(tableName) : null
+  }
+
+  private async applyRecordAccess(request: WidgetDataRequest): Promise<WidgetDataRequest | null> {
+    const recordAccess = this.recordAccess
+    if (!recordAccess?.isActive) return request
+    const entityId = this.resolveRecordEntityId(request.entityType)
+    if (!entityId) return request
+    const decision = await recordAccess.decision(entityId)
+    if (decision.kind === 'unrestricted') return request
+    if (decision.kind === 'deny') return null
+    const tableName = assertSafeIdentifier(
+      readOwnProperty(this.registry.getEntityTypeConfig(request.entityType), 'tableName'),
+      'table name',
+    )
+    const predicate = await recordAccess.rowPredicate(entityId, tableName)
+    if (!predicate) return request
+    const fragment = compileRowAccessPredicatePositional(predicate, this.em.getKysely())
+    const existing = request.authorizationPredicate
+    return {
+      ...request,
+      authorizationPredicate: existing
+        ? { sql: `(${existing.sql}) AND (${fragment.sql})`, params: [...existing.params, ...fragment.parameters] }
+        : { sql: fragment.sql, params: fragment.parameters },
+    }
+  }
+
+  private async filterReadableLabelIds(table: string, ids: string[]): Promise<string[]> {
+    const recordAccess = this.recordAccess
+    if (!recordAccess?.isActive || ids.length === 0) return ids
+    const entityId = this.resolveEncryptionEntityId(table)
+    if (!entityId) return ids
+    return recordAccess.filterIds(entityId, ids)
   }
 
   private buildCacheKey(request: WidgetDataRequest): string {
@@ -264,8 +307,17 @@ export class WidgetDataService {
     return ['widget-data', `widget-data:${entityType}`]
   }
 
-  async fetchWidgetData(request: WidgetDataRequest): Promise<WidgetDataResponse> {
-    this.validateRequest(request)
+  async fetchWidgetData(requested: WidgetDataRequest): Promise<WidgetDataResponse> {
+    this.validateRequest(requested)
+
+    const request = await this.applyRecordAccess(requested)
+    if (!request) {
+      return {
+        value: null,
+        data: [],
+        metadata: { fetchedAt: new Date().toISOString(), recordCount: 0, currency: null },
+      }
+    }
 
     if (this.cache) {
       const cacheKey = this.buildCacheKey(request)
@@ -787,9 +839,11 @@ export class WidgetDataService {
       return data.map((item) => ({ ...item, groupLabel: undefined }))
     }
 
-    const uniqueIds = [...new Set(ids)]
-
     const table = assertSafeIdentifier(readOwnProperty(config, 'table'), 'table name')
+    const uniqueIds = await this.filterReadableLabelIds(table, [...new Set(ids)])
+    if (uniqueIds.length === 0) {
+      return data.map((item) => ({ ...item, groupLabel: undefined }))
+    }
     const idColumn = assertSafeIdentifier(readOwnProperty(config, 'idColumn'), 'id column')
     const labelColumn = assertSafeIdentifier(readOwnProperty(config, 'labelColumn'), 'label column')
 
@@ -994,6 +1048,7 @@ export function createWidgetDataService(
   registry: AnalyticsRegistry,
   cache?: CacheStrategy,
   baseCurrencyResolver?: BaseCurrencyResolver,
+  recordAccess?: RecordReadGuard,
 ): WidgetDataService {
-  return new WidgetDataService({ em, scope, registry, cache, baseCurrencyResolver })
+  return new WidgetDataService({ em, scope, registry, cache, baseCurrencyResolver, recordAccess })
 }

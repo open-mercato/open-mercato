@@ -214,6 +214,7 @@ describe('widget data batch route error mapping', () => {
       analyticsRegistry,
       cache,
       undefined,
+      expect.objectContaining({ isActive: false }),
     )
   })
 })

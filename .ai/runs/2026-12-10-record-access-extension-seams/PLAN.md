@@ -20,7 +20,7 @@
 | 5 | 5.1 | Search access terms, unsupported strategies and index field exclusion (S2) | dispatch:capable | done | 749a44e049 |
 | 5 | 5.1-review-fix | search_tokens writer applies excludedIndexFields | dispatch | done | 6eee51ac5d |
 | 6 | 6.1 | Record access facade retrofit in customers (S6) | dispatch | done | e6439be84a |
-| 7 | 7.1 | Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6) | dispatch | todo | — |
+| 7 | 7.1 | Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6) | dispatch | done | 8a9627dd5d |
 | 8 | 8.1 | Request-scope after interceptors (S7) | dispatch | todo | — |
 | 9 | 9.1 | Organization switcher handle and generic _access rendering (S8) | dispatch:capable | todo | — |
 | 10 | 10.1 | Background job access subject and activation (S9, role feature ledger, required generator plugins) | dispatch:capable | todo | — |

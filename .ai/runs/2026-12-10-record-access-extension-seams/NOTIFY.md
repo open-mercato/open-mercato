@@ -16,3 +16,17 @@
 ## 2026-12-10T12:40:02Z — checkpoint 1
 - Steps 1.1–5.1 done; build, generate, typecheck and unit tests of shared/search/token-provider/ui/app/core green after one test-mock fix (4.1-review-fix).
 - Open: search_tokens writer ignores excludedIndexFields (to fix before completion); search without subject drops governed types (fail-closed).
+
+## 2026-12-10T13:09:40Z — step 6.1 decisions
+- Shared helpers: `lib/access/route.ts` (resolveRouteAccessSubject, createRecordReadGuard, resolveRouteRecordReadGuard, compileRowAccessPredicatePositional) and `lib/access/aiTool.ts`.
+- Plain (non-Awilix) containers that throw on resolve are treated as provider-less; real Awilix containers fail closed.
+- Left as counts-only leaks for review: deals/[id]/stats peer counts, per-person/company em.count totals, list_activities total. Widgets filter after LIMIT (short lists, no leak).
+- Pre-mutation reads in AI tools and people/[id]/emails POST not guarded (write paths out of S6 read scope).
+
+## 2026-12-10T13:21:24Z — step 7.1 decisions
+- Added `RecordReadGuard.ormScope(entityId, em, entity)` (unrestricted | deny | filter | rows) so ORM reads (sales widgets, catalog stats, category suggestions) narrow counts in SQL; `rows` (exists terms) post-filters the page and reports the filtered length as total (short, never leaking).
+- Analytics: additive optional `recordEntityId` on `AnalyticsEntityConfig` (set for customers/sales/catalog; falls back to table-name resolution). WidgetDataService: deny → empty result without SQL; terms → positional predicate ANDed into `authorizationPredicate` with the table name as alias; group labels only for readable ids.
+- Sales order/quote lines (makeSalesLineRoute → makeCrudRoute) are governed by the line entity only, not by the parent order; a provider governing lines must express that via an exists term.
+- catalog `resolveOfferIdsForVariant` reads price rows only to narrow offer ids for the API-backed list (offers themselves go through makeCrudRoute); not projected.
+- Also retrofitted beyond the brief: customers people/[id]/email-share, catalog prices/omnibus-preview, catalog category-suggestions, catalog.search_products hydration (now passes accessSubject to the query engine).
+- Coverage test exemptions (10): dictionaries/settings/pipelines config, customers labels (caller's own labels), catalog tags (tag master data).

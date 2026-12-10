@@ -34,6 +34,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { type QueryEngine, type QueryResult, SortDir } from '@open-mercato/shared/lib/query/types'
 import {
@@ -258,6 +259,7 @@ async function queryProductsWithFilters(
     page: { page: Math.floor(offset / limit) + 1, pageSize: limit },
     tenantId: scope.tenantId,
     organizationIds: scope.organizationIds,
+    accessSubject: buildToolAccessSubject(ctx),
   })
 
   const productIds = result.items
@@ -277,7 +279,11 @@ async function queryProductsWithFilters(
     .map((id) => productById.get(id))
     .filter((p): p is CatalogProduct => !!p)
 
-  return { items: ordered.map(toProductSummary), total: result.total }
+  const items = await resolveAiToolRecordReadGuard(ctx).readRows(
+    CATALOG_PRODUCT_ENTITY,
+    ordered.map(toProductSummary),
+  )
+  return { items, total: result.total }
 }
 
 const searchProductsTool: CatalogAiToolDefinition = {

@@ -16,6 +16,8 @@ import {
   CatalogProductVariant,
 } from '../../../data/entities'
 import { omnibusPreviewQuerySchema } from '../../../data/validators'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { E } from '#generated/entities.ids.generated'
 import { omnibusBlockSchema } from '../../../lib/omnibusTypes'
 import { resolveOmnibusPresentedEntries } from '../../../lib/omnibusPresentedEntry'
 import { resolvePriceHistoryOrganizationIds } from '../../../lib/priceHistoryQuery'
@@ -99,6 +101,10 @@ export async function GET(req: Request) {
       decryptionScope,
     )
     if (!product) return NextResponse.json(NOT_FOUND, { status: 404 })
+    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+    if (!(await recordAccess.canRead(E.catalog.catalog_product, product.id))) {
+      return NextResponse.json(NOT_FOUND, { status: 404 })
+    }
     const organizationId = product.organizationId
     const productScope = { tenantId, organizationId }
 

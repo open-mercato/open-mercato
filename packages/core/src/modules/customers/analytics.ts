@@ -4,6 +4,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
     {
       entityId: 'customers:entities',
+      recordEntityId: 'customers:customer_entity',
       requiredFeatures: ['customers.view'],
       entityConfig: {
         tableName: 'customer_entities',
@@ -21,6 +22,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
     },
     {
       entityId: 'customers:deals',
+      recordEntityId: 'customers:customer_deal',
       requiredFeatures: ['customers.deals.view'],
       entityConfig: {
         tableName: 'customer_deals',

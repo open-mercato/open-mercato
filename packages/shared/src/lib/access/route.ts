@@ -4,7 +4,7 @@ import type { AuthContext } from '../auth/server'
 import { createRecordAccess, getRecordAccess, type RecordAccess } from './facade'
 import { getRouteFeatureContext } from './routeContext'
 import { buildAccessSubject } from './subject'
-import { compileRowAccessDecisionSql } from './terms'
+import { compileRowAccessDecisionSql, compileRowAccessTermsFilter } from './terms'
 import type { AccessSubject, RowAccessDecision } from './types'
 
 export type ResolveRouteAccessSubjectInput = {
@@ -13,6 +13,20 @@ export type ResolveRouteAccessSubjectInput = {
   requiredFeatures?: readonly string[] | null
   effectiveOrganizationId?: string | null
 }
+
+export type RecordReadOrmScope =
+  | { kind: 'unrestricted' }
+  | { kind: 'deny' }
+  | { kind: 'filter'; filter: Record<string, unknown> }
+  | { kind: 'rows' }
+
+type OrmPropertyMetadata = { name: string; fieldNames?: string[] }
+
+export type RecordReadOrmMetadataSource = { getMetadata?: () => unknown }
+
+export type RecordReadOrmEntity = string | (abstract new (...args: never[]) => object)
+
+type OrmMetadataRegistry = { find: (entity: RecordReadOrmEntity) => { properties?: unknown } | undefined | null }
 
 export type RecordReadGuard = {
   readonly isActive: boolean
@@ -26,6 +40,7 @@ export type RecordReadGuard = {
   projectRows<T extends Record<string, unknown>>(entityId: string, rows: T[]): Promise<T[]>
   readRows<T extends Record<string, unknown>>(entityId: string, rows: T[], getId?: (row: T) => unknown): Promise<T[]>
   rowPredicate(entityId: string, alias: string): Promise<RawBuilder<SqlBool> | null>
+  ormScope(entityId: string, em: RecordReadOrmMetadataSource, entity: RecordReadOrmEntity): Promise<RecordReadOrmScope>
 }
 
 export type PositionalSqlParameter = string | number | boolean
@@ -45,6 +60,18 @@ function readRowId(value: unknown): string | null {
 
 function defaultRowId(row: Record<string, unknown>): unknown {
   return row.id
+}
+
+function isOrmMetadataRegistry(value: unknown): value is OrmMetadataRegistry {
+  return typeof value === 'object' && value !== null && typeof (value as { find?: unknown }).find === 'function'
+}
+
+function resolveOrmProperties(em: RecordReadOrmMetadataSource, entity: RecordReadOrmEntity): OrmPropertyMetadata[] | null {
+  const registry = typeof em.getMetadata === 'function' ? em.getMetadata() : null
+  if (!isOrmMetadataRegistry(registry)) return null
+  const properties = registry.find(entity)?.properties
+  if (!properties || typeof properties !== 'object') return null
+  return Object.values(properties as Record<string, OrmPropertyMetadata>)
 }
 
 function isAwilixContainer(container: AwilixContainer): boolean {
@@ -130,6 +157,19 @@ export function createRecordReadGuard(
       if (!isActive) return null
       const decision = await access.decide(entityId, subject)
       return compileRowAccessDecisionSql(decision, { alias })
+    },
+    async ormScope(entityId, em, entity) {
+      if (!isActive) return { kind: 'unrestricted' }
+      const decision = await access.decide(entityId, subject)
+      if (decision.kind === 'unrestricted') return { kind: 'unrestricted' }
+      if (decision.kind === 'deny') return { kind: 'deny' }
+      const properties = resolveOrmProperties(em, entity)
+      const filter = properties
+        ? compileRowAccessTermsFilter(decision.terms, {
+          resolveProperty: (column) => properties.find((entry) => entry.fieldNames?.includes(column))?.name ?? null,
+        })
+        : null
+      return filter ? { kind: 'filter', filter } : { kind: 'rows' }
     },
   }
 }
