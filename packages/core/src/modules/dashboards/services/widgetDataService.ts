@@ -1,3 +1,4 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
@@ -175,6 +176,7 @@ function compareWidgetDataItemsByValueDesc(
 
 export type WidgetDataRequest = {
   entityType: string
+  authorizationPredicate?: { sql: string; params: unknown[] }
   metric: {
     field: string
     aggregate: AggregateFunction
@@ -386,6 +388,7 @@ export class WidgetDataService {
       entityType: request.entityType,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
     })
@@ -532,6 +535,7 @@ export class WidgetDataService {
       groupBy: request.groupBy,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
     })
@@ -632,6 +636,7 @@ export class WidgetDataService {
       metric: request.metric,
       dateRange: dateRange && request.dateRange ? { field: request.dateRange.field, ...dateRange } : undefined,
       filters: request.filters,
+      authorizationPredicate: request.authorizationPredicate,
       scope: this.scope,
       registry: this.registry,
       groupColumn: source.dbColumn,
@@ -652,19 +657,19 @@ export class WidgetDataService {
     }
 
     const encryptionService = resolveTenantEncryptionService(this.em)
-    let dek: TenantDek | null = null
+    let deks: TenantDek[] = []
     try {
-      dek = encryptionService ? await encryptionService.getDek(this.scope.tenantId) : null
+      deks = encryptionService ? await encryptionService.getReadDeks(this.scope.tenantId) : []
     } catch (err) {
       logger.error('Failed to resolve the tenant DEK for widget grouping', { err, entityId: source.entityId })
-      dek = null
+      deks = []
     }
 
     const buckets = new Map<string | null, GroupBucket>()
     let undecryptableRows = 0
 
     for (const row of results as Array<Record<string, unknown>>) {
-      const resolvedKey = this.resolveDecryptedGroupKey(row.group_source, source, dek?.key ?? null)
+      const resolvedKey = this.resolveDecryptedGroupKey(row.group_source, source, deks)
       // An undecryptable source joins the null ("Unknown") bucket rather than being dropped, so the
       // widget total still matches the underlying rows.
       if (resolvedKey === undefined) undecryptableRows += 1
@@ -686,7 +691,7 @@ export class WidgetDataService {
     if (undecryptableRows > 0) {
       // No DEK at all means every ciphertext row would collapse into "Unknown" and the widget would
       // report a confidently wrong distribution, so fail closed rather than chart it (#4622).
-      if (!dek) {
+      if (!deks.length) {
         throw new WidgetDataEncryptionUnavailableError(
           `Cannot group encrypted field ${request.groupBy?.field}: tenant encryption key is unavailable`,
         )
@@ -731,14 +736,14 @@ export class WidgetDataService {
   private resolveDecryptedGroupKey(
     rawValue: unknown,
     source: EncryptedGroupSource,
-    dek: string | null,
+    deks: readonly TenantDek[],
   ): string | null | undefined {
     if (rawValue === null || rawValue === undefined) return null
 
     let value: unknown = rawValue
     if (typeof value === 'string' && this.isEncryptedPayload(value)) {
-      if (!dek) return undefined
-      const decrypted = this.decryptWithDek(value, dek)
+      if (!deks.length) return undefined
+      const decrypted = this.decryptWithDeks(value, deks)
       if (decrypted === null) return undefined
       value = parseDecryptedFieldValue(decrypted)
     }
@@ -818,7 +823,7 @@ export class WidgetDataService {
         )
 
         const encryptionService = resolveTenantEncryptionService(this.em as any)
-        const dek = encryptionService?.isEnabled() ? await encryptionService.getDek(this.scope.tenantId) : null
+        const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
         let hasEncryptedLabels = false
         let hasDecryptedLabels = false
 
@@ -828,8 +833,8 @@ export class WidgetDataService {
           let labelValue = record[labelProp]
           if (typeof labelValue === 'string' && this.isEncryptedPayload(labelValue)) {
             hasEncryptedLabels = true
-            if (dek?.key) {
-              const decrypted = this.decryptWithDek(labelValue, dek.key)
+            if (deks.length) {
+              const decrypted = this.decryptWithDeks(labelValue, deks)
               if (decrypted !== null) {
                 labelValue = decrypted
                 hasDecryptedLabels = true
@@ -874,12 +879,12 @@ export class WidgetDataService {
       const entityId = this.resolveEntityId(meta)
       const encryptionService = resolveTenantEncryptionService(this.em as any)
       const organizationId = this.resolveOrganizationId()
-      const dek = encryptionService?.isEnabled() ? await encryptionService.getDek(this.scope.tenantId) : null
+      const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(this.scope.tenantId) : []
 
       const labelMap = new Map<string, string>()
       for (const row of labelRows as Array<{ id: string; label: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
         let labelValue = row.label
-        if (entityId && encryptionService?.isEnabled() && labelValue != null) {
+        if (entityId && isEncryptedReadEnabled(encryptionService) && labelValue != null) {
           const rowOrgId = row.organization_id ?? organizationId ?? null
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,
@@ -893,8 +898,8 @@ export class WidgetDataService {
           }
         }
 
-        if (labelValue && dek?.key && this.isEncryptedPayload(labelValue)) {
-          const decrypted = this.decryptWithDek(labelValue, dek.key)
+        if (labelValue && deks.length && this.isEncryptedPayload(labelValue)) {
+          const decrypted = this.decryptWithDeks(labelValue, deks)
           if (decrypted !== null) {
             labelValue = decrypted
           }
@@ -972,11 +977,14 @@ export class WidgetDataService {
     return parts.length === 4 && parts[3] === 'v1'
   }
 
-  private decryptWithDek(value: string, dek: string): string | null {
-    const first = decryptWithAesGcm(value, dek)
-    if (first === null) return null
-    if (!this.isEncryptedPayload(first)) return first
-    return decryptWithAesGcm(first, dek) ?? first
+  private decryptWithDeks(value: string, deks: readonly TenantDek[]): string | null {
+    for (const dek of deks) {
+      const first = decryptWithAesGcm(value, dek.key)
+      if (first === null) continue
+      if (!this.isEncryptedPayload(first)) return first
+      return decryptWithAesGcm(first, dek.key) ?? first
+    }
+    return null
   }
 }
 

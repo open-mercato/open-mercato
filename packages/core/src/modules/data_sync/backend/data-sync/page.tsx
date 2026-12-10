@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/data_sync/extension-points'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -202,7 +203,7 @@ export default function SyncRunsDashboardPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [isLoadingOptions, setIsLoadingOptions] = React.useState(true)
@@ -223,6 +224,8 @@ export default function SyncRunsDashboardPage() {
   const { canRunSync, canConfigureSync } = useDataSyncRunAccess()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const searchParams = useSearchParams()
+  const searchQueryRef = React.useRef(searchParams?.toString() ?? '')
+  searchQueryRef.current = searchParams?.toString() ?? ''
   const fromRunId = searchParams?.get('from') ?? null
   /**
    * The seed is applied eagerly AND left for the two pre-existing reset effects
@@ -600,8 +603,11 @@ export default function SyncRunsDashboardPage() {
       setSeedToken(token)
 
       // Drop the parameter so a re-render or a back-navigation cannot re-seed
-      // over edits the operator has since made.
-      router.replace('/backend/data-sync')
+      // over edits the operator has since made, while keeping other params (e.g. ?search).
+      const nextParams = new URLSearchParams(searchQueryRef.current)
+      nextParams.delete('from')
+      const nextQuery = nextParams.toString()
+      router.replace(nextQuery ? `/backend/data-sync?${nextQuery}` : '/backend/data-sync', { scroll: false })
     }
     void seed()
   }, [fromRunId, isLoadingOptions, options, router])
@@ -1431,7 +1437,11 @@ export default function SyncRunsDashboardPage() {
               ...(canRunSync && row.status === 'completed' ? [{
                 id: 'run-again',
                 label: t('data_sync.dashboard.actions.runAgain', 'Run again…'),
-                onSelect: () => { router.push(`/backend/data-sync?from=${encodeURIComponent(row.id)}`) },
+                onSelect: () => {
+                  const params = new URLSearchParams(searchQueryRef.current)
+                  params.set('from', row.id)
+                  router.push(`/backend/data-sync?${params.toString()}`, { scroll: false })
+                },
               }] : []),
             ]} />
           )}

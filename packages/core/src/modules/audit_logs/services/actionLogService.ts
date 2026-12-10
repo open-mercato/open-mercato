@@ -1,3 +1,5 @@
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { raw, type FilterQuery } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -6,10 +8,11 @@ import { z } from 'zod'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import {
   actionLogCreateSchema,
-  actionLogListSchema,
+  actionLogListQuerySchema,
   uuid,
   type ActionLogCreateInput,
   type ActionLogListQuery,
+  type ActionLogScopedFilters,
 } from '@open-mercato/core/modules/audit_logs/data/validators'
 import { isRecord } from '@open-mercato/core/modules/audit_logs/lib/changeRows'
 import {
@@ -18,6 +21,7 @@ import {
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   TenantDataEncryptionService,
@@ -25,7 +29,13 @@ import {
 } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { toOptionalString } from '@open-mercato/shared/lib/string/coerce'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  applyReadScopeToKysely,
+  normalizeReadScopeData,
+  type ReadScope,
+  type ReadScopeData,
+} from '@open-mercato/shared/lib/auth/readScope'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   actionLogBelongsToSubject,
@@ -35,11 +45,6 @@ import {
 const logger = createLogger('audit_logs').child({ component: 'action-log-service' })
 
 const DEFAULT_LIST_PAGE_SIZE = 50
-
-const actionLogListQuerySchema = actionLogListSchema.extend({
-  page: z.number().int().positive().optional(),
-  pageSize: z.number().int().positive().max(200).optional(),
-})
 
 type ParsedActionLogListQuery = z.infer<typeof actionLogListQuerySchema>
 
@@ -236,18 +241,20 @@ export class ActionLogService {
     entry: T,
     options?: { throwOnFailure?: boolean },
   ): Promise<T> {
-    if (!this.tenantEncryptionService?.isEnabled()) return entry
+    if (!isEncryptedReadEnabled(this.tenantEncryptionService)) return entry
 
     try {
       const tenantId = readString(entry, 'tenantId', 'tenant_id')
       const organizationId = readString(entry, 'organizationId', 'organization_id')
-      const dek = await this.tenantEncryptionService.getDek(tenantId)
+      const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
       const deepDecrypt = (value: unknown): unknown => {
-        if (!dek) return value
+        if (!deks.length) return value
         if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
-          const decrypted = decryptWithAesGcm(value, dek.key)
-          if (decrypted === null) return value
-          return parseDecryptedFieldValue(decrypted)
+          for (const dek of deks) {
+            const decrypted = decryptWithAesGcm(value, dek.key)
+            if (decrypted !== null) return parseDecryptedFieldValue(decrypted)
+          }
+          return value
         }
         if (Array.isArray(value)) return value.map((item) => deepDecrypt(item))
         if (value && typeof value === 'object') {
@@ -294,7 +301,7 @@ export class ActionLogService {
 
       return merged as T
     } catch (err) {
-      if (options?.throwOnFailure) throw err
+      if (options?.throwOnFailure || isEncryptionUnavailableError(err)) throw err
       if (!decryptionWarningLogged) {
         decryptionWarningLogged = true
         logger.warn('Failed to decrypt action log entry', { err })
@@ -525,8 +532,8 @@ export class ActionLogService {
     return { page, pageSize, offset, limit: pageSize }
   }
 
-  private async loadEntries(parsed: ParsedActionLogListQuery, options?: { paginate?: boolean }) {
-    let query = (this.buildListQuery(parsed) as any).select('action_logs.id as id')
+  private async loadEntries(scope: ReadScopeData, parsed: ParsedActionLogListQuery, options?: { paginate?: boolean }) {
+    let query = (this.buildListQuery(scope, parsed) as any).select('action_logs.id as id')
 
     if (options?.paginate !== false) {
       const { limit, offset } = this.resolvePagination(parsed)
@@ -554,14 +561,16 @@ export class ActionLogService {
     ))
   }
 
-  private buildListQuery(parsed: ParsedActionLogListQuery): any {
+  private buildListQuery(scope: ReadScopeData, parsed: ParsedActionLogListQuery): any {
     let query = (this.em.getKysely<any>() as any)
       .selectFrom('action_logs')
       .selectAll()
       .where('action_logs.deleted_at', 'is', null) as any
 
-    if (parsed.tenantId) query = query.where('action_logs.tenant_id', '=', parsed.tenantId)
-    if (parsed.organizationId) query = query.where('action_logs.organization_id', '=', parsed.organizationId)
+    query = applyReadScopeToKysely(query, scope, {
+      tenantColumn: 'action_logs.tenant_id',
+      organizationColumn: 'action_logs.organization_id',
+    })
 
     const ids = Array.from(new Set(parsed.ids ?? []))
     if (ids.length > 0) query = query.where('action_logs.id', 'in', ids)
@@ -658,9 +667,36 @@ export class ActionLogService {
     return query
   }
 
-  async count(query: Partial<ActionLogListQuery>) {
-    const parsed = this.parseListQuery(query)
-    const row = await (this.buildListQuery(parsed) as any)
+  /**
+   * Parses scoped filters together with the scope's ids, so a non-UUID tenant or
+   * organization id fails with the same `ZodError` paths (`tenantId` / `organizationId`)
+   * as the deprecated `list`.
+   */
+  private parseScopedQuery(scope: ReadScopeData, filters: ActionLogScopedFilters): ParsedActionLogListQuery {
+    const data = normalizeReadScopeData(scope)
+    if (data.kind === 'none') return this.parseListQuery({ ...filters, tenantId: undefined, organizationId: undefined })
+    const tenantId = data.kind === 'tenant' ? data.tenantId : undefined
+    const organizationIds = data.organizations.kind === 'some' ? data.organizations.ids : [undefined]
+    const [firstOrganizationId, ...otherOrganizationIds] = organizationIds
+    const parsed = this.parseListQuery({ ...filters, tenantId, organizationId: firstOrganizationId })
+    for (const organizationId of otherOrganizationIds) {
+      actionLogListQuerySchema.pick({ organizationId: true }).parse({ organizationId })
+    }
+    return parsed
+  }
+
+  private scopeFromListQuery(parsed: ParsedActionLogListQuery): ReadScopeData {
+    const organizations = parsed.organizationId
+      ? { kind: 'some' as const, ids: [parsed.organizationId] as [string] }
+      : { kind: 'all' as const }
+    return parsed.tenantId
+      ? { kind: 'tenant', tenantId: parsed.tenantId, organizations }
+      : { kind: 'allTenants', organizations }
+  }
+
+  private async countWithScope(scope: ReadScopeData, parsed: ParsedActionLogListQuery): Promise<number> {
+    if (normalizeReadScopeData(scope).kind === 'none') return 0
+    const row = await (this.buildListQuery(scope, parsed) as any)
       .clearSelect()
       .clearOrderBy()
       .select(sql<string>`count(*)`.as('count'))
@@ -671,15 +707,63 @@ export class ActionLogService {
     return typeof rawCount === 'number' ? rawCount : Number.parseInt(rawCount, 10) || 0
   }
 
-  async list(query: Partial<ActionLogListQuery>) {
-    const parsed = this.parseListQuery(query)
+  private async listWithScope(
+    scope: ReadScopeData,
+    parsed: ParsedActionLogListQuery,
+    countEntries: () => Promise<number> = () => this.countWithScope(scope, parsed),
+  ) {
     const { page, pageSize } = this.resolvePagination(parsed)
+    if (normalizeReadScopeData(scope).kind === 'none') {
+      return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
+    }
     const [items, total] = await Promise.all([
-      this.loadEntries(parsed),
-      this.count(parsed),
+      this.loadEntries(scope, parsed),
+      countEntries(),
     ])
     const totalPages = Math.max(1, Math.ceil((total || 0) / (pageSize || 1)))
     return { items, total, page, pageSize, totalPages }
+  }
+
+  /**
+   * True when a subclass customized the deprecated `list` or `count`; reads that used to go
+   * through `list` keep doing so for the compatibility window.
+   */
+  private overridesDeprecatedReads(): boolean {
+    return this.list !== ActionLogService.prototype.list || this.count !== ActionLogService.prototype.count
+  }
+
+  /**
+   * Lists action-log entries inside `scope`. `none` returns an empty page without querying.
+   */
+  async listScoped(scope: ReadScope, filters: ActionLogScopedFilters = {}) {
+    return this.listWithScope(scope, this.parseScopedQuery(scope, filters))
+  }
+
+  /**
+   * Counts action-log entries inside `scope`. `none` returns `0` without querying.
+   */
+  async countScoped(scope: ReadScope, filters: ActionLogScopedFilters = {}) {
+    return this.countWithScope(scope, this.parseScopedQuery(scope, filters))
+  }
+
+  /**
+   * @deprecated Use `countScoped(scope, filters)`. Optional `tenantId` / `organizationId`
+   * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
+   */
+  async count(query: Partial<ActionLogListQuery>) {
+    const parsed = this.parseListQuery(query)
+    return this.countWithScope(this.scopeFromListQuery(parsed), parsed)
+  }
+
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId`
+   * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
+   */
+  async list(query: Partial<ActionLogListQuery>) {
+    const parsed = this.parseListQuery(query)
+    return this.listWithScope(this.scopeFromListQuery(parsed), parsed, () => this.count(parsed))
   }
 
   async listByCorrelationKeys(params: {
@@ -697,13 +781,21 @@ export class ActionLogService {
     if (!params.tenantId || !params.organizationId || keys.length === 0) {
       return { items: [] as ActionLog[], total: 0, page, pageSize, totalPages: 1 }
     }
-    return this.list({
+    if (this.overridesDeprecatedReads()) {
+      return this.list({
+        tenantId: params.tenantId,
+        organizationId: params.organizationId,
+        correlationKeys: keys,
+        page,
+        pageSize,
+      })
+    }
+    const scope: ReadScopeData = {
+      kind: 'tenant',
       tenantId: params.tenantId,
-      organizationId: params.organizationId,
-      correlationKeys: keys,
-      page,
-      pageSize,
-    })
+      organizations: { kind: 'some', ids: [params.organizationId] },
+    }
+    return this.listWithScope(scope, this.parseScopedQuery(scope, { correlationKeys: keys, page, pageSize }))
   }
 
   private classifyApiKeyReplayEntry(entry: ActionLog, actorSubject: string): ApiKeyReplayEntryKind {
@@ -736,7 +828,7 @@ export class ActionLogService {
       return entry
     }
 
-    if (this.tenantEncryptionService?.isEnabled()) {
+    if (isEncryptedReadEnabled(this.tenantEncryptionService)) {
       let legacyEntry: ActionLog | null = null
       let cursor: { id: string; orderedAt: Date } | null = null
       for (let pageIndex = 0; ; pageIndex += 1) {
@@ -941,7 +1033,8 @@ export class ActionLogService {
         snapshotBefore: readAuditHistoryRecord(decrypted.snapshotBefore),
         snapshotAfter: readAuditHistoryRecord(decrypted.snapshotAfter),
       }
-    } catch {
+    } catch (err) {
+      if (isEncryptionUnavailableError(err)) throw err
       getTelemetryRuntime()?.reportError(new Error('[internal] Audit history payload could not be decrypted'), {
         module: 'audit_logs',
         code: 'audit_logs.history_decryption_failed',
@@ -1036,6 +1129,7 @@ export class ActionLogService {
 
     let cursorCreatedAt: Date | null = null
     let cursorId: string | null = null
+    const reportedCodes = new Set<string>()
 
     while (true) {
       let rowsQuery = (this.em.getKysely<any>() as any)
@@ -1135,6 +1229,13 @@ export class ActionLogService {
         } catch (err) {
           result.errors += 1
           logger(`[backfill] Failed for action log ${row.id}: ${err instanceof Error ? err.message : String(err)}`)
+          const code = isEncryptionUnavailableError(err)
+            ? 'audit_logs.projection_backfill_encryption_unavailable'
+            : 'audit_logs.projection_backfill_failed'
+          if (!reportedCodes.has(code)) {
+            reportedCodes.add(code)
+            reportTelemetryError(err, { module: 'audit_logs', code })
+          }
         }
       }
 

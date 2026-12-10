@@ -83,7 +83,7 @@ async function packTree(entries: Record<string, FsEntry>): Promise<string> {
   }
   const tarPath = join(dir, 'archive.tar')
   const archivePath = join(dir, 'archive.tar.gz')
-  tar.c({ cwd: dir, file: tarPath, portable: true, sync: true }, [ROOT])
+  await tar.c({ cwd: dir, file: tarPath, portable: true }, [ROOT])
   writeFileSync(archivePath, gzipSync(readFileSync(tarPath)))
   return archivePath
 }

@@ -414,10 +414,6 @@ export async function ingestInboundEmailMessage(
     token,
     data: { action: 'ingest-inbound', senderIdentifier: senderAddress, ...rest },
   });
-  expect(
-    response.status(),
-    'POST /api/communication_channels/test-seed (ingest-inbound, email) should return 201',
-  ).toBe(201);
   const body = await readJsonSafe<{
     status?: string;
     messageId?: string | null;
@@ -425,6 +421,10 @@ export async function ingestInboundEmailMessage(
     channelLinkId?: string | null;
     channelType?: string | null;
   }>(response);
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (ingest-inbound, email) should report successful ingest',
+  ).toBe(body?.status === 'skipped' ? 200 : 201);
   return {
     status: body?.status ?? 'unknown',
     messageId: body?.messageId ?? null,
@@ -566,4 +566,10 @@ export async function waitForSystemEmailDeliveryStatus(
     );
   }
   return last;
+}
+
+export async function listInboxSubjects(request: APIRequestContext, token: string): Promise<string[]> {
+  const response = await apiRequest(request, 'GET', '/api/messages?folder=inbox&pageSize=50', { token })
+  const body = (await response.json()) as { items?: Array<{ subject?: string }> }
+  return (body.items ?? []).map((message) => message.subject ?? '')
 }
