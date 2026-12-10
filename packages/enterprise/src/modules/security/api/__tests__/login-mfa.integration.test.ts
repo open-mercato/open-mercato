@@ -177,13 +177,13 @@ describe('login route with the registered MFA interceptor and verification servi
     await expectDenied(await login(true))
   })
 
-  test('denies login when the enforced policy excludes every enrolled factor', async () => {
+  test.each([false, true])('denies login when the enforced policy excludes every enrolled factor with remember=%s', async (remember) => {
     mockGetEffectivePolicyForUser.mockResolvedValueOnce({
       isEnforced: true,
       allowedMethods: ['passkey'],
     })
 
-    await expectDenied(await login(true))
+    await expectDenied(await login(remember))
     expect(mockGetEffectivePolicyForUser).toHaveBeenCalledWith(userId)
     expect(mockEm.persist).not.toHaveBeenCalled()
   })

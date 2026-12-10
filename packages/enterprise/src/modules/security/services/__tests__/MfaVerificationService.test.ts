@@ -261,7 +261,7 @@ describe('MfaVerificationService', () => {
     })
 
     await expect(service.createChallenge('user-1')).rejects.toMatchObject({
-      message: 'No configured MFA methods are allowed by the effective policy',
+      message: '[internal] No configured MFA methods are allowed by the effective policy',
       code: undefined,
     })
 
@@ -271,6 +271,22 @@ describe('MfaVerificationService', () => {
     })
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  test('describeChallenge preserves the no-methods error when a policy change excludes the enrolled factor', async () => {
+    const { service, mfaEnforcementService } = createServiceContext()
+    const { challengeId } = await service.createChallenge('user-1')
+    mfaEnforcementService.getEffectivePolicyForUser.mockResolvedValueOnce({
+      id: 'policy-1',
+      isEnforced: true,
+      allowedMethods: ['passkey'],
+    })
+
+    await expect(service.describeChallenge(challengeId, { userId: 'user-1' })).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'No MFA methods configured',
+      code: MFA_NO_METHODS_CONFIGURED_CODE,
+    })
   })
 
   test('prepareChallenge persists provider verification context on the challenge', async () => {
