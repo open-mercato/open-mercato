@@ -102,9 +102,8 @@ export interface AiToolUiPartCollector {
 export interface McpToolAuditCorrelation {
   correlationId: string | null
   apiKeyId: string | null
-  pendingActionId?: string | null
-  requestedByUserId?: string | null
-  channel?: string | null
+  pendingActionId: string
+  requestedByUserId: string
 }
 
 /**

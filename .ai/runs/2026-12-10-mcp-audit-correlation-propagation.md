@@ -8,11 +8,10 @@ Propagate MCP / `/tools/execute` and pending-action audit correlation (`correlat
 
 ## Scope
 
-- `packages/shared/src/lib/ai/tool-types.ts` — allow optional `pendingActionId`, `requestedByUserId`, and `channel` on `McpToolAuditCorrelation` so direct `tool-executor` calls can populate `auditCorrelation` cleanly.
 - `packages/ai-assistant/src/modules/ai_assistant/lib/pending-action-executor.ts` — wrap `tool.handler(...)` in `executePendingActionConfirm` with `withAuditCorrelation(...)` passing non-empty `correlationId`, `apiKeyId`, `pendingActionId`, `requestedByUserId`, and `channel`.
-- `packages/ai-assistant/src/modules/ai_assistant/lib/tool-executor.ts` — wrap `tool.handler(...)` in `executeTool` with `withAuditCorrelation(...)` when correlation context is present, and populate `handlerContext.auditCorrelation` consistently.
-- Unit tests in `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/` for both executors (ambient correlation, cleanup on success/error, omission of null/empty fields, and `CommandBus` `action_logs` persistence).
-- Integration test coverage in `packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-APPROVAL-015-approval-flow.spec.ts` (when appropriate).
+- `packages/ai-assistant/src/modules/ai_assistant/lib/tool-executor.ts` — wrap `tool.handler(...)` in `executeTool` with `withAuditCorrelation(...)` when correlation context is present, while keeping `McpToolAuditCorrelation` and `McpToolContext.auditCorrelation` backward compatible.
+- Unit tests in `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/` for both executors (ambient correlation, cleanup on success/error, omission of null/empty fields, whitespace option fallback, and `CommandBus` `action_logs` persistence).
+- Integration test coverage in `packages/ai-assistant/src/modules/ai_assistant/__integration__/TC-AI-MCP-APPROVAL-015-approval-flow.spec.ts` (with `integrationMeta` declaring `dependsOnModules: ['customers', 'audit_logs']`).
 - Documentation updates in `apps/docs/docs/framework/ai-assistant/mcp.mdx` and `.ai/specs/2026-10-21-mcp-tool-exposure-parity-and-audit.md`.
 
 ## Non-goals

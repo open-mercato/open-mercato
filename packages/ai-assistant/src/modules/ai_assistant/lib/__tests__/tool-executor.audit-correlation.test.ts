@@ -44,7 +44,7 @@ describe('executeTool audit correlation', () => {
     mockRegisteredTools.clear()
   })
 
-  it('propagates correlation fields into ambient scope and handlerContext.auditCorrelation', async () => {
+  it('propagates correlation fields into ambient scope without fabricating handlerContext.auditCorrelation', async () => {
     let observedAmbient: Record<string, string> | null = null
     let observedAuditCorrelation: McpToolContext['auditCorrelation']
     registerTool({
@@ -76,16 +76,11 @@ describe('executeTool audit correlation', () => {
       requestedByUserId: 'req-user-1',
       channel: 'mcp',
     })
-    expect(observedAuditCorrelation).toEqual({
-      correlationId: 'corr-mcp-1',
-      apiKeyId: 'api-key-1',
-      requestedByUserId: 'req-user-1',
-      channel: 'mcp',
-    })
+    expect(observedAuditCorrelation).toBeUndefined()
     expect(getAmbientAuditCorrelation()).toBeNull()
   })
 
-  it('omits null and whitespace-only correlation fields', async () => {
+  it('omits null and whitespace-only correlation fields and falls back past whitespace options', async () => {
     let observedAmbient: Record<string, string> | null = null
     let observedAuditCorrelation: McpToolContext['auditCorrelation']
     registerTool({
@@ -97,10 +92,14 @@ describe('executeTool audit correlation', () => {
       },
     })
 
+    const context: McpToolContext = {
+      ...buildContext(),
+      correlationId: 'ctx-corr-fallback',
+    }
     const result = await executeTool(
       'customers.list_people',
       { id: 'p-1' },
-      buildContext(),
+      context,
       {
         channel: 'tools-api',
         correlationId: '   ',
@@ -110,15 +109,43 @@ describe('executeTool audit correlation', () => {
 
     expect(result.success).toBe(true)
     expect(observedAmbient).toEqual({
+      correlationId: 'ctx-corr-fallback',
       requestedByUserId: 'req-user-2',
       channel: 'tools-api',
     })
-    expect(observedAuditCorrelation).toEqual({
-      correlationId: null,
-      apiKeyId: null,
-      requestedByUserId: 'req-user-2',
-      channel: 'tools-api',
+    expect(observedAuditCorrelation).toBeUndefined()
+    expect(getAmbientAuditCorrelation()).toBeNull()
+  })
+
+  it('preserves existing context.auditCorrelation and uses it as fallback for ambient scope', async () => {
+    let observedAmbient: Record<string, string> | null = null
+    let observedAuditCorrelation: McpToolContext['auditCorrelation']
+    registerTool({
+      name: 'customers.update_person',
+      isMutation: true,
+      handler: async (_input, ctx) => {
+        observedAmbient = getAmbientAuditCorrelation()
+        observedAuditCorrelation = ctx.auditCorrelation
+        return { updated: true }
+      },
     })
+
+    const existingAuditCorrelation = {
+      correlationId: 'pa-corr-9',
+      apiKeyId: 'pa-key-9',
+      pendingActionId: 'pa-id-9',
+      requestedByUserId: 'pa-user-9',
+    }
+    const result = await executeTool(
+      'customers.update_person',
+      { id: 'p-1' },
+      { ...buildContext(), auditCorrelation: existingAuditCorrelation },
+      { mutationMode: 'direct' },
+    )
+
+    expect(result.success).toBe(true)
+    expect(observedAmbient).toEqual(existingAuditCorrelation)
+    expect(observedAuditCorrelation).toBe(existingAuditCorrelation)
     expect(getAmbientAuditCorrelation()).toBeNull()
   })
 

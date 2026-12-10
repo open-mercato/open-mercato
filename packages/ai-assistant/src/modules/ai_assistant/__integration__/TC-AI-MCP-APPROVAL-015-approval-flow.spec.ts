@@ -50,6 +50,8 @@ import {
 
 const mutationMode = resolveIntegrationMcpMutationMode();
 
+export const integrationMeta = { dependsOnModules: ['customers', 'audit_logs'] };
+
 test.describe('TC-AI-MCP-APPROVAL-015: approval mode flow', () => {
   test.skip(mutationMode !== 'approval', 'requires the app server to run with OM_MCP_MUTATION_MODE=approval');
 

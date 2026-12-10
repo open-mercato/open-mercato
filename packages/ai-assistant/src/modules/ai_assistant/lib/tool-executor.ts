@@ -160,27 +160,40 @@ function normalizeCorrelationValue(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-function buildExecutionCorrelation(
+function firstNormalizedCorrelationValue(...values: unknown[]): string | null {
+  for (const value of values) {
+    const normalized = normalizeCorrelationValue(value)
+    if (normalized) return normalized
+  }
+  return null
+}
+
+function buildAmbientCorrelation(
   context: McpToolContext,
   options: ExecuteToolOptions,
-): {
-  auditCorrelation: McpToolContext['auditCorrelation']
-  ambientCorrelation: Record<string, string>
-} {
-  const correlationId = normalizeCorrelationValue(
-    options.correlationId ?? context.correlationId ?? context.auditCorrelation?.correlationId,
+): Record<string, string> {
+  const correlationId = firstNormalizedCorrelationValue(
+    options.correlationId,
+    context.correlationId,
+    context.auditCorrelation?.correlationId,
   )
-  const apiKeyId = normalizeCorrelationValue(
-    options.requester?.apiKeyId ?? context.apiKeyId ?? context.auditCorrelation?.apiKeyId,
+  const apiKeyId = firstNormalizedCorrelationValue(
+    options.requester?.apiKeyId,
+    context.apiKeyId,
+    context.auditCorrelation?.apiKeyId,
   )
-  const requestedByUserId = normalizeCorrelationValue(
-    options.requester?.userId ?? context.requesterUserId ?? context.auditCorrelation?.requestedByUserId,
+  const requestedByUserId = firstNormalizedCorrelationValue(
+    options.requester?.userId,
+    context.requesterUserId,
+    context.auditCorrelation?.requestedByUserId,
   )
-  const channel = normalizeCorrelationValue(
-    options.channel ?? context.channel ?? context.auditCorrelation?.channel,
+  const channel = firstNormalizedCorrelationValue(
+    options.channel,
+    context.channel,
   )
-  const pendingActionId = normalizeCorrelationValue(
-    context.approvedPendingActionId ?? context.auditCorrelation?.pendingActionId,
+  const pendingActionId = firstNormalizedCorrelationValue(
+    context.approvedPendingActionId,
+    context.auditCorrelation?.pendingActionId,
   )
 
   const ambientCorrelation: Record<string, string> = {}
@@ -189,29 +202,13 @@ function buildExecutionCorrelation(
   if (pendingActionId) ambientCorrelation.pendingActionId = pendingActionId
   if (requestedByUserId) ambientCorrelation.requestedByUserId = requestedByUserId
   if (channel) ambientCorrelation.channel = channel
-
-  if (Object.keys(ambientCorrelation).length === 0) {
-    return { auditCorrelation: context.auditCorrelation, ambientCorrelation }
-  }
-
-  return {
-    auditCorrelation: {
-      ...(context.auditCorrelation ?? {}),
-      correlationId,
-      apiKeyId,
-      ...(pendingActionId ? { pendingActionId } : {}),
-      ...(requestedByUserId ? { requestedByUserId } : {}),
-      ...(channel ? { channel } : {}),
-    },
-    ambientCorrelation,
-  }
+  return ambientCorrelation
 }
 
 function buildHandlerContext(
   context: McpToolContext,
   tool: McpToolDefinition,
   options: ExecuteToolOptions,
-  auditCorrelation: McpToolContext['auditCorrelation'],
 ): McpToolContext {
   const handlerContext: McpToolContext = { ...context, tool }
   if (options.channel) handlerContext.channel = options.channel
@@ -219,7 +216,6 @@ function buildHandlerContext(
   if (options.correlationId) handlerContext.correlationId = options.correlationId
   if (options.requester && options.requester.apiKeyId) handlerContext.apiKeyId = options.requester.apiKeyId
   if (options.requester && options.requester.userId) handlerContext.requesterUserId = options.requester.userId
-  if (auditCorrelation) handlerContext.auditCorrelation = auditCorrelation
   return handlerContext
 }
 
@@ -282,8 +278,8 @@ export async function executeTool(
   // Execute tool. Attach `tool` to the context so handlers that build an
   // `AiToolExecutionContext` (e.g. via `createAiApiOperationRunner`) keep their
   // route-gate coverage check working.
-  const { auditCorrelation, ambientCorrelation } = buildExecutionCorrelation(context, options)
-  const handlerContext = buildHandlerContext(context, tool, options, auditCorrelation)
+  const ambientCorrelation = buildAmbientCorrelation(context, options)
+  const handlerContext = buildHandlerContext(context, tool, options)
   try {
     const runHandler = () => tool.handler(parseResult.data, handlerContext)
     const result =
