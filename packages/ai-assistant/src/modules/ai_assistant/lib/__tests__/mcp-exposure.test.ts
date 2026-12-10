@@ -112,6 +112,35 @@ describe('resolveMcpExposureConfig', () => {
   it('normalizes mutation mode case', () => {
     expect(resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: ' DENY ' }, {}).mutationMode).toBe('deny')
   })
+
+  it('defaults mutation mode to approval when NODE_ENV=production and unset', () => {
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, {})).toEqual({
+      ...baseConfig,
+      mutationMode: 'approval',
+    })
+    expect(resolveMcpExposureConfig({ NODE_ENV: ' PRODUCTION ', OM_MCP_MUTATION_MODE: '  ' }, {}).mutationMode).toBe(
+      'approval',
+    )
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'development' }, {}).mutationMode).toBe('direct')
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'test' }, {}).mutationMode).toBe('direct')
+  })
+
+  it('honors explicit env and CLI overrides in production', () => {
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production', OM_MCP_MUTATION_MODE: 'deny' }, {}).mutationMode).toBe(
+      'deny',
+    )
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production', OM_MCP_MUTATION_MODE: 'direct' }, {})).toEqual({
+      ...baseConfig,
+      mutationMode: 'direct',
+      explicitDirectMode: true,
+    })
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'direct' })).toEqual({
+      ...baseConfig,
+      mutationMode: 'direct',
+      explicitDirectMode: true,
+    })
+    expect(resolveMcpExposureConfig({ NODE_ENV: 'production' }, { 'mutation-mode': 'deny' }).mutationMode).toBe('deny')
+  })
 })
 
 describe('explicit direct tool exposure', () => {
