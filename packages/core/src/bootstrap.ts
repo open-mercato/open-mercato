@@ -30,6 +30,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   registerSearchModule,
@@ -266,8 +267,9 @@ export async function bootstrap(container: AwilixContainer) {
     logger.error("Failed to register module subscribers:", { err });
   }
 
-  // KMS + tenant encryption
+  // KMS + tenant encryption + search-token provider
   await prepareSelectedKmsDriver()
+  await prepareSearchTokenProvider()
   const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
   if (
@@ -425,6 +427,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
+  await prepareSearchTokenProvider()
   const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
   if (

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -366,6 +367,78 @@ describe('findGeneratedFile', () => {
 })
 
 describe('compileAndImportGenerated', () => {
+  it('reloads a bundled registry after direct and transitive app source edits in Node', () => {
+    const appRoot = makeTempAppRoot()
+    try {
+      const generatedDir = path.join(appRoot, '.mercato', 'generated')
+      const sourceDir = path.join(appRoot, 'src')
+      const packageDir = path.join(appRoot, 'node_modules', 'registry-fixture')
+      fs.mkdirSync(generatedDir, { recursive: true })
+      fs.mkdirSync(sourceDir, { recursive: true })
+      fs.mkdirSync(packageDir, { recursive: true })
+      fs.writeFileSync(path.join(packageDir, 'package.json'), '{"exports":"./index.mjs"}')
+      const packageEntry = path.join(packageDir, 'index.mjs')
+      fs.writeFileSync(packageEntry, 'export const marker = {}\n')
+
+      const generatedPath = path.join(generatedDir, 'ai-tools.generated.ts')
+      fs.writeFileSync(generatedPath, [
+        'import { tool } from "../../src/ai-tools"',
+        'export const aiToolConfigEntries = [{ moduleId: "example", tools: [tool] }]',
+      ].join('\n'))
+
+      const loaderUrl = pathToFileURL(path.resolve(__dirname, '../generated-registry-loader.ts')).href
+      const script = `
+        import assert from 'node:assert/strict'
+        import { rmSync, writeFileSync } from 'node:fs'
+        import { join } from 'node:path'
+        import { compileAndImportGenerated } from ${JSON.stringify(loaderUrl)}
+        import { marker } from ${JSON.stringify(pathToFileURL(packageEntry).href)}
+
+        delete process.env.JEST_WORKER_ID
+        const [generatedPath, sourceDir] = process.argv.slice(1)
+        const directPath = join(sourceDir, 'ai-tools.ts')
+        const helperPath = join(sourceDir, 'label.ts')
+        const writeTool = (name) => writeFileSync(directPath, [
+          'import { marker } from "registry-fixture"',
+          'import { label } from "@/label"',
+          'export const tool = { name: ' + JSON.stringify(name) + ', label, marker }',
+        ].join('\\n'))
+        const load = () => compileAndImportGenerated(generatedPath, { bundleLocalModules: true })
+        const expectTool = (registry, name, label) => {
+          const tool = registry.aiToolConfigEntries[0].tools[0]
+          assert.deepEqual(tool, { name, label, marker })
+          assert.strictEqual(tool.marker, marker)
+        }
+
+        writeTool('example.first')
+        writeFileSync(helperPath, 'export const label = "first"\\n')
+        const initial = await load()
+        expectTool(initial, 'example.first', 'first')
+        assert.strictEqual(await load(), initial)
+
+        writeTool('example.second')
+        expectTool(await load(), 'example.second', 'first')
+
+        writeFileSync(helperPath, 'export const label = "second"\\n')
+        expectTool(await load(), 'example.second', 'second')
+
+        rmSync(helperPath)
+        await assert.rejects(load, /Build failed/)
+      `
+      execFileSync(
+        process.execPath,
+        ['--import', 'tsx', '--input-type=module', '-e', script, generatedPath, sourceDir],
+        {
+          cwd: path.resolve(__dirname, '../../../../..'),
+          env: { ...process.env },
+          timeout: 15_000,
+        },
+      )
+    } finally {
+      fs.rmSync(appRoot, { recursive: true, force: true })
+    }
+  })
+
   it('uses a Jest-safe CJS artifact instead of an existing ESM .mjs artifact', async () => {
     const appRoot = makeTempAppRoot()
     const generatedDir = path.join(appRoot, '.mercato', 'generated')
