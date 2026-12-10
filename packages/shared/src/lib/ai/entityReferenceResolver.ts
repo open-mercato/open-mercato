@@ -181,10 +181,10 @@ export function createEntityReferenceResolver<TEntity extends object>(
         : { id: { $in: Array.from(uuidIds) } }
 
       const where: Record<string, unknown> = {
-        ...scopeFilter,
-        [softDeleteField]: null,
         ...(options.extraWhere ?? {}),
         ...idWhere,
+        ...scopeFilter,
+        [softDeleteField]: null,
       }
 
       const rows = await findWithDecryption(
