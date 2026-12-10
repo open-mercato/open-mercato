@@ -3580,12 +3580,14 @@ export class HybridQueryEngine implements QueryEngine {
       .select(sql<number>`1`.as('one'))
       .where('entity_type', '=', entity)
       .where('indexed_count', '>', 0)
+      .limit(1)
       .executeTakeFirst()
     if (coverage) return true
     const exists = await db
       .selectFrom('entity_indexes')
       .select('entity_id')
       .where('entity_type', '=', entity)
+      .limit(1)
       .executeTakeFirst()
     return !!exists
   }
