@@ -64,4 +64,4 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 
 ### Phase 4: Offline CI starter & documentation
 
-- [ ] 4.1 Add `starters/ci/agent-evals.yml` and update `agent-eval-ci.mdx`
+- [x] 4.1 Add `starters/ci/agent-evals.yml` and update `agent-eval-ci.mdx` — 1e08849e37
