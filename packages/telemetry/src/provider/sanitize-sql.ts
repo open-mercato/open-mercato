@@ -255,9 +255,13 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
 
   let lastKeyword: 'none' | 'in' | 'array' = 'none'
 
-  const flushLiteralList = () => {
+  const flushLiteralList = (isTruncated = false) => {
     if (literalList.state !== 'none') {
-      output += literalList.buffer
+      if (isTruncated && literalList.count > 0) {
+        output += literalList.count > 1 ? `${LITERAL_PLACEHOLDER}${VALUES_COLLAPSE_MARKER}` : LITERAL_PLACEHOLDER
+      } else {
+        output += literalList.buffer
+      }
       literalList.buffer = ''
       literalList.state = 'none'
       literalList.closeChar = ''
@@ -603,7 +607,6 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
         ((char === '(' && lastKeyword === 'in') || (char === '[' && lastKeyword === 'array')) &&
         literalList.state === 'none'
       ) {
-        cancelValuesWaitBeforeToken()
         output += char
         literalList.state = 'expect_placeholder'
         literalList.closeChar = char === '(' ? ')' : ']'
@@ -673,7 +676,7 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
   }
 
   const didTruncate = truncated || isBounded
-  flushLiteralList()
+  flushLiteralList(didTruncate)
   finishValuesClause(!didTruncate)
   if (didTruncate) {
     const trimmed = output.trimEnd()
