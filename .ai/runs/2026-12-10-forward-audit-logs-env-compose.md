@@ -36,6 +36,8 @@ Forward all `AUDIT_LOGS_*` retention and pending-operation environment variables
 
 ## Progress
 
+PR: #12144
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Forward AUDIT_LOGS_* in Docker Compose
