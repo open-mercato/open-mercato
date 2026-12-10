@@ -69,6 +69,6 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 
 ### Phase 3: Decoupling, documentation, and validation
 
-- [ ] 3.1 Add decoupling verification covering zero enterprise imports and optional-module safety
-- [ ] 3.2 Update `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` and the output-integrity spec changelog
+- [x] 3.1 Add decoupling verification covering zero enterprise imports and optional-module safety — 7198691615
+- [x] 3.2 Update `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` and the output-integrity spec changelog — fe6a7c4b47
 - [ ] 3.3 Run the full configured validation gate (`validation.commands`)
