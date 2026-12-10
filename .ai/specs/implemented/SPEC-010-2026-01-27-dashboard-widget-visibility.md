@@ -423,6 +423,13 @@ const scope = {
 - Respect `organizationId` when provided
 - Never expose cross-tenant data
 
+Role widget assignment reads and writes use the role tenant for superadmins.
+When the role is in the session tenant, an organization selection in that
+tenant can still be used. When the role is in a different tenant, the editor
+uses its tenant-wide defaults. Scoped administrators continue to use their
+authenticated tenant and organization. The request and storage formats are unchanged.
+
+
 ---
 
 ## Testing

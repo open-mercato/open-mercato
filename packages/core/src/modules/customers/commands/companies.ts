@@ -1,4 +1,6 @@
 import { redactRestoredNextInteractionName } from '../lib/interactionProjection'
+import { readAddressCustomValues } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { sealCustomerAddressCustomValues } from '../lib/addressCustomValues'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -196,6 +198,7 @@ type CompanyAddressSnapshot = {
   latitude: number | null
   longitude: number | null
   isPrimary: boolean
+  addressCustomValues?: CustomerAddress['customValues']
 }
 
 type CompanyCommentSnapshot = {
@@ -319,7 +322,7 @@ async function loadCompanySnapshot(
   em: EntityManager,
   id: string,
   ctx: CommandRuntimeContext,
-  options: { includeInteractionRestoreDetails?: boolean } = {},
+  options: { includeRestoreDetails?: boolean } = {},
 ): Promise<CompanySnapshot | null> {
   const entity = await findScopedCustomerCommandTarget(em, CustomerEntity, { id, deletedAt: null }, undefined, ctx)
   if (!entity || entity.kind !== 'company') return null
@@ -347,7 +350,10 @@ async function loadCompanySnapshot(
     em,
     CustomerAddress,
     { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
+    {
+      orderBy: { createdAt: 'asc' },
+      ...(options.includeRestoreDetails && ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : {}),
+    },
     scope,
   )
   const comments = await findWithDecryption(
@@ -446,6 +452,7 @@ async function loadCompanySnapshot(
       latitude: address.latitude ?? null,
       longitude: address.longitude ?? null,
       isPrimary: address.isPrimary,
+      ...(options.includeRestoreDetails && address.customValues != null ? { addressCustomValues: readAddressCustomValues(address.customValues) } : {}),
     })),
     comments: comments.map((comment) => ({
       id: comment.id,
@@ -506,7 +513,7 @@ async function loadCompanySnapshot(
         createdAt: interaction.createdAt,
         updatedAt: interaction.updatedAt,
         deletedAt: interaction.deletedAt ?? null,
-        ...(options.includeInteractionRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
+        ...(options.includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
         custom: await loadCustomFieldSnapshot(em, {
           entityId: INTERACTION_ENTITY_ID,
           recordId: interaction.id,
@@ -1215,27 +1222,30 @@ const updateCompanyCommand = {
   },
 } satisfies CommandHandler<CompanyUpdateInput, { entityId: string }>
 
+const companiesDeleteSnapshots = new WeakMap<EntityManager, CompanySnapshot>()
+
 type DeleteCompanyInput = { body?: Record<string, unknown>; query?: Record<string, unknown> }
 type DeleteCompanyResult = { entityId: string; labelAssignments?: LabelAssignmentRestoreSnapshot[]; dependencies?: CustomerDeleteDependenciesSnapshot }
 type CompanyDeleteContactLog = Extract<ParentContactLog, { rows: ContactPointSnapshot[] }>
 
 const deleteCompanyCommand = {
     id: 'customers.companies.delete',
+    prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Company id required')
-      const em = (ctx.container.resolve('em') as EntityManager)
-      const snapshot = await loadCompanySnapshot(em, id, ctx, { includeInteractionRestoreDetails: true })
+      const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+      const snapshot = await loadCompanySnapshot(em, id, ctx, { includeRestoreDetails: true })
+      if (snapshot && ctx.transactionalEm) companiesDeleteSnapshots.set(ctx.transactionalEm, snapshot)
       return snapshot ? { before: snapshot } : {}
     },
     async execute(input: DeleteCompanyInput, ctx: CommandRuntimeContext, replay?: CompanyDeleteContactLog): Promise<DeleteCompanyResult> {
       const id = requireId(input, 'Company id required')
       const baseEm = (ctx.container.resolve('em') as EntityManager).fork()
-      const snapshot = await loadCompanySnapshot(baseEm, id, ctx)
+      const target = await findScopedCustomerCommandTarget(baseEm, CustomerEntity, { id, kind: 'company', deletedAt: null }, {
+        fields: ['id', 'tenantId', 'organizationId'],
+      }, ctx)
 
-      const { record, profile, labelAssignments, dependencies, contactPoints } = await withParentContactTransaction(baseEm, async (em, eventEm) => {
-        const target = snapshot?.entity ?? await findScopedCustomerCommandTarget(
-          em, CustomerEntity, { id, kind: 'company', deletedAt: null }, undefined, ctx,
-        )
+      const { record, profile, labelAssignments, dependencies, contactPoints, snapshot } = await withParentContactTransaction(baseEm, async (em, eventEm) => {
         if (!target) throw await companyNotFound()
         const record = await lockCompanyHierarchyThenParent(em, {
           parentId: id, tenantId: target.tenantId, organizationId: target.organizationId,
@@ -1250,6 +1260,8 @@ const deleteCompanyCommand = {
         }
         const verifiedRows = replay ? await assertDeleteRedoSafe(em, record, replay) : undefined
         await assertCompanyHasNoBlockingDependents(em, record)
+        await ctx.beforeTransactionalWrite?.(em, input)
+        const snapshot = companiesDeleteSnapshots.get(em) ?? await loadCompanySnapshot(em, id, ctx)
         await assertContactProjectionReadable(record, 'email')
         await assertContactProjectionReadable(record, 'phone')
         const rows = verifiedRows ?? await snapshotParentContactPoints(em, record)
@@ -1288,7 +1300,7 @@ const deleteCompanyCommand = {
           { tenantId: record.tenantId, organizationId: record.organizationId },
         )
         if (txEntity) em.remove(txEntity)
-        return { record, profile, labelAssignments, dependencies, contactPoints: { version: 1 as const, rows, projection } }
+        return { record, profile, labelAssignments, dependencies, snapshot, contactPoints: { version: 1 as const, rows, projection } }
       })
 
       const indexDeletes: QueryIndexEventEntry[] = []
@@ -1415,6 +1427,10 @@ const deleteCompanyCommand = {
       const beforeActivities = (before as { activities?: CompanyActivitySnapshot[] }).activities ?? []
       const beforeComments = (before as { comments?: CompanyCommentSnapshot[] }).comments ?? []
       const beforeAddresses = (before as { addresses?: CompanyAddressSnapshot[] }).addresses ?? []
+      const addressCustomValues = new Map(await Promise.all(beforeAddresses.map(async (address) => [
+        address.id,
+        await sealCustomerAddressCustomValues(ctx.container, before.entity, address.addressCustomValues),
+      ] as const)))
       const beforeTodos = (before as { todos?: CompanyTodoSnapshot[] }).todos ?? []
       const beforeInteractions = (before as { interactions?: CompanyInteractionSnapshot[] }).interactions ?? []
 
@@ -1543,6 +1559,7 @@ const deleteCompanyCommand = {
               latitude: address.latitude,
               longitude: address.longitude,
               isPrimary: address.isPrimary,
+              customValues: addressCustomValues.get(address.id) ?? undefined,
             })
             em.persist(restoredAddress)
           }
