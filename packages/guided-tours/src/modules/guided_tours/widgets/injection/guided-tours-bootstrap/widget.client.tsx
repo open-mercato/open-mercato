@@ -1,15 +1,17 @@
 "use client"
 
 import * as React from 'react'
+import { useRouter } from 'next/navigation'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
+import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import {
   guidedToursConfigResponseSchema,
   type GuidedToursConfigResponse,
 } from '../../../data/validators'
-import type { GuidedTourRuntimeCleanup } from '../../../runtime/embedded/mount'
+import type { EmbeddedRuntimeOptions, GuidedTourRuntimeCleanup } from '../../../runtime/embedded/mount'
 import { isFramed } from '../../../runtime/core/framing'
 
 export const GUIDED_TOURS_CONFIG_PATH = '/api/guided_tours/config'
@@ -56,10 +58,11 @@ export function resolveGuidedTourDriver(
 async function mountDriver(
   driver: GuidedTourDriver,
   config: GuidedToursConfigResponse,
+  embeddedOptions: EmbeddedRuntimeOptions,
 ): Promise<GuidedTourRuntimeCleanup> {
   if (driver === 'embedded') {
     const runtime = await import('../../../runtime/embedded/mount')
-    return runtime.mountEmbeddedRuntime(config)
+    return runtime.mountEmbeddedRuntime(config, embeddedOptions)
   }
   const runtime = await import('../../../runtime/standalone/mount')
   return runtime.mountStandaloneRuntime(config)
@@ -68,6 +71,14 @@ async function mountDriver(
 export default function GuidedToursBootstrapWidget(
   _props: InjectionWidgetComponentProps<Record<string, unknown>, Record<string, unknown>>,
 ) {
+  const router = useRouter()
+  const t = useOptionalT()
+  const routerRef = React.useRef(router)
+  routerRef.current = router
+  const closeLabel = t ? t('guided_tours.popover.close', 'Close') : 'Close'
+  const closeLabelRef = React.useRef(closeLabel)
+  closeLabelRef.current = closeLabel
+
   React.useEffect(() => {
     let disposed = false
     let cleanup: GuidedTourRuntimeCleanup | null = null
@@ -78,7 +89,10 @@ export default function GuidedToursBootstrapWidget(
         if (disposed || !config) return
         const driver = resolveGuidedTourDriver(config, isFramed())
         if (!driver) return
-        const dispose = await mountDriver(driver, config)
+        const dispose = await mountDriver(driver, config, {
+          labels: { close: closeLabelRef.current },
+          navigate: (path) => routerRef.current.push(path),
+        })
         if (disposed) {
           dispose()
           return

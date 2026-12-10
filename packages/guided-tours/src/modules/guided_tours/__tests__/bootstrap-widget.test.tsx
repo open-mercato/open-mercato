@@ -11,6 +11,12 @@ const mountStandaloneRuntime = jest.fn()
 const reportTelemetryError = jest.fn()
 let framed = false
 
+const routerPush = jest.fn()
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: routerPush }),
+}))
+
 jest.mock('../runtime/core/framing', () => ({
   isFramed: () => framed,
 }))
@@ -106,7 +112,10 @@ describe('GuidedToursBootstrapWidget', () => {
     apiCallMock.mockResolvedValue({ ok: true, result: config })
     const { unmount } = render(<GuidedToursBootstrapWidget {...widgetProps} />)
     await flush()
-    expect(mountEmbeddedRuntime).toHaveBeenCalledWith(config)
+    expect(mountEmbeddedRuntime).toHaveBeenCalledWith(config, expect.objectContaining({ labels: { close: 'Close' } }))
+    const options = mountEmbeddedRuntime.mock.calls[0][1] as { navigate: (path: string) => void }
+    options.navigate('/backend/customers')
+    expect(routerPush).toHaveBeenCalledWith('/backend/customers')
     expect(mountStandaloneRuntime).not.toHaveBeenCalled()
     unmount()
     expect(cleanup).toHaveBeenCalledTimes(1)
