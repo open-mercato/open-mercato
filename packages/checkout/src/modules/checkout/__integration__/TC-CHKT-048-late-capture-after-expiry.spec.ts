@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createFixedTemplateInput,
   createLinkFixture,
@@ -16,13 +16,19 @@ import {
 
 test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
   test('refunds a captured payment when its checkout transaction is already expired', async ({ request }) => {
+    test.slow()
     let token: string | null = null
     let linkId: string | null = null
 
     try {
-      token = await getAuthToken(request)
+      const authToken = await getAuthToken(request)
+      token = authToken
       const link = await createLinkFixture(request, token, {
-        ...createFixedTemplateInput({ status: 'active', collectCustomerDetails: false }),
+        ...createFixedTemplateInput({
+          status: 'active',
+          collectCustomerDetails: false,
+          gatewayProviderKey: 'mock_processing',
+        }),
         maxCompletions: 1,
       })
       linkId = link.id
@@ -39,24 +45,25 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
       const gatewayTransactionId = await findGatewayTransactionIdForCheckout(request, token, transactionId)
       const gatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
       expect(gatewayTransaction.providerSessionId).toBeTruthy()
+      expect(gatewayTransaction.unifiedStatus).toBe('pending')
 
-      const container = await createRequestContainer()
-      const em = (container.resolve('em') as EntityManager).fork()
-      const checkoutRecord = await em.getConnection().execute(
-        'SELECT organization_id, tenant_id, link_id FROM checkout_transactions WHERE id = ? AND link_id = ?',
-        [transactionId, linkId],
-      )
-      const checkout = checkoutRecord[0] as { organization_id: string; tenant_id: string; link_id: string } | undefined
-      expect(checkout).toBeTruthy()
-      const expiredRows = await em.getConnection().execute(
-        'UPDATE checkout_transactions SET status = ?, payment_status = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        ['expired', 'expired', transactionId, checkout!.organization_id, checkout!.tenant_id],
-      )
-      expect(expiredRows.rowCount).toBe(1)
-      await em.getConnection().execute(
-        'UPDATE checkout_links SET active_reservation_count = ?, is_locked = ? WHERE id = ? AND organization_id = ? AND tenant_id = ?',
-        [0, false, checkout!.link_id, checkout!.organization_id, checkout!.tenant_id],
-      )
+      await withClient(async (client) => {
+        const { rows: [checkout] } = await client.query<{ organization_id: string; tenant_id: string }>(
+          'SELECT organization_id, tenant_id FROM checkout_transactions WHERE id = $1 AND link_id = $2',
+          [transactionId, linkId],
+        )
+        expect(checkout).toBeTruthy()
+        const expiredRows = await client.query(
+          'UPDATE checkout_transactions SET status = $1, payment_status = $2, updated_at = now() WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          ['expired', 'expired', transactionId, checkout.organization_id, checkout.tenant_id],
+        )
+        expect(expiredRows.rowCount).toBe(1)
+        const releasedRows = await client.query(
+          'UPDATE checkout_links SET active_reservation_count = $1, is_locked = $2, updated_at = now() WHERE id = $3 AND organization_id = $4 AND tenant_id = $5',
+          [0, false, linkId, checkout.organization_id, checkout.tenant_id],
+        )
+        expect(releasedRows.rowCount).toBe(1)
+      })
 
       const webhook = await sendMockGatewayWebhook(
         request,
@@ -64,19 +71,18 @@ test.describe('TC-CHKT-048: late gateway capture after checkout expiry', () => {
         gatewayTransaction.providerSessionId!,
         'captured',
         49.99,
+        { providerKey: 'mock_processing' },
       )
       expect(webhook.ok(), `Captured webhook failed: ${webhook.status()} ${await webhook.text()}`).toBeTruthy()
+      await drainIntegrationQueue('events')
 
-      let updatedGatewayTransaction = gatewayTransaction
-      for (let attempt = 0; attempt < 30 && updatedGatewayTransaction.unifiedStatus !== 'refunded'; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 200))
-        updatedGatewayTransaction = await readGatewayTransaction(request, token, gatewayTransactionId)
-      }
-
-      expect(updatedGatewayTransaction.unifiedStatus).toBe('refunded')
-      const checkoutTransaction = await readCheckoutTransaction(request, token, transactionId)
-      expect(checkoutTransaction.status).toBe('expired')
-      expect(checkoutTransaction.paymentStatus).toBe('refunded')
+      await expect.poll(async () => (
+        await readGatewayTransaction(request, authToken, gatewayTransactionId)
+      ).unifiedStatus, { timeout: 30_000 }).toBe('refunded')
+      await expect.poll(async () => {
+        const checkoutTransaction = await readCheckoutTransaction(request, authToken, transactionId)
+        return { status: checkoutTransaction.status, paymentStatus: checkoutTransaction.paymentStatus }
+      }, { timeout: 15_000 }).toEqual({ status: 'expired', paymentStatus: 'refunded' })
     } finally {
       await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
     }

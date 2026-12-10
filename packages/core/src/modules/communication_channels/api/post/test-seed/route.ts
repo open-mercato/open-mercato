@@ -7,6 +7,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
@@ -284,13 +285,11 @@ const logger = createLogger('communication_channels').child({ component: 'test-s
 
 const TEST_SEED_CONVERSATION_PREFIX = 'inbound-seed:'
 
-function ingestFailureResponse(err: unknown): Response {
+async function ingestFailureResponse(err: unknown): Promise<Response> {
   if (err instanceof z.ZodError) {
     return NextResponse.json({ error: err.message, issues: err.issues }, { status: 422 })
   }
-  if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
-  }
+  if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
   logger.error('ingest-inbound failed', { err })
   return NextResponse.json(
     { error: err instanceof Error ? err.message : '[internal] ingest-inbound failed' },
@@ -789,7 +788,7 @@ export async function POST(req: Request): Promise<Response> {
         channelLinkId: result.channelLinkId ?? null,
         channelType: ownedChannel.channelType,
       },
-      { status: 201 },
+      { status: result.status === 'skipped' ? 200 : 201 },
     )
   }
 

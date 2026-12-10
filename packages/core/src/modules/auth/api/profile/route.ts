@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -16,6 +17,8 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/userDataSubject'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 
 const logger = createLogger('auth').child({ component: 'profile' })
 
@@ -125,6 +128,7 @@ export async function GET(req: Request) {
       roles: auth.roles ?? [],
     })
   } catch (err) {
+    if (isEncryptionUnavailableError(err)) throw err
     logger.error('Profile load failed', { err })
     return NextResponse.json({ error: translate('auth.profile.form.errors.load', 'Failed to load profile.') }, { status: 400 })
   }
@@ -170,6 +174,17 @@ export async function PUT(req: Request) {
     const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
       buildCommandContext(container, auth, req)
     if (parsed.data.password || emailChanged) {
+      if (!user.passwordHash) {
+        return NextResponse.json(
+          {
+            error: translate(
+              'auth.profile.form.errors.managedIdentity',
+              'Manage this account’s email and credentials through your identity provider or administrator.',
+            ),
+          },
+          { status: 403 },
+        )
+      }
       const currentPassword = parsed.data.currentPassword ?? ''
       const verified = currentPassword && await authService.verifyPassword(user, currentPassword)
       if (!verified || !user.passwordHash) {
@@ -192,6 +207,12 @@ export async function PUT(req: Request) {
     } else {
       return NextResponse.json({ ok: true, email: user.email })
     }
+    const previousIdentity = {
+      id: String(user.id),
+      email: String(user.email),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      organizationId: user.organizationId ? String(user.organizationId) : null,
+    }
     const commandBus = (container.resolve('commandBus') as CommandBus)
     const { result } = await commandBus.execute<{ id: string; email?: string; password?: string }, User>(
       'auth.users.update',
@@ -204,6 +225,9 @@ export async function PUT(req: Request) {
         ctx,
       },
     )
+    if (emailChanged) {
+      await notifyPreviousEmailAddress(em, previousIdentity, translate)
+    }
     const res = NextResponse.json({ ok: true, email: String(result.email) })
     for (const cookie of ['auth_token', 'session_token']) {
       res.cookies.set(cookie, '', {
@@ -228,6 +252,31 @@ export async function PUT(req: Request) {
   }
 }
 
+async function notifyPreviousEmailAddress(
+  em: EntityManager,
+  previous: { id: string; email: string; tenantId: string | null; organizationId: string | null },
+  translate: (key: string, fallback: string) => string,
+): Promise<void> {
+  try {
+    await sendStaffCredentialEmail(em, previous.id, {
+      to: previous.email,
+      subject: translate('auth.profile.emailChanged.subject', 'Your account email was changed'),
+      text: translate(
+        'auth.profile.emailChanged.body',
+        'Your account email address was changed and existing sessions were signed out. If you did not make this change, contact your administrator immediately.',
+      ),
+      tenantId: previous.tenantId ?? undefined,
+      organizationId: previous.organizationId,
+    })
+  } catch {
+    logger.error('Profile email change notice failed', { code: 'auth.profile_email_notice_failed' })
+    reportTelemetryError(
+      new Error('[internal] Profile email change notice failed'),
+      { module: 'auth', code: 'auth.profile_email_notice_failed' },
+    )
+  }
+}
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Authentication & Accounts',
   summary: 'Profile settings',
@@ -244,7 +293,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Update current profile',
-      description: 'Updates the sign-in email address or password after verification of the current password. A credential change ends existing sessions.',
+      description: 'Updates the sign-in email address or password after verification of the current password. A credential change ends existing sessions and an email change notifies the previous address. Accounts without a local password manage these changes through their identity provider or administrator (403).',
       requestBody: {
         contentType: 'application/json',
         schema: updateSchema,

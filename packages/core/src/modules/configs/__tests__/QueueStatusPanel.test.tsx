@@ -37,6 +37,7 @@ function snapshot(overrides: Partial<QueueStatusSnapshot['queues'][number]> = {}
       failedJobsUnavailable: false,
       inFlight: [],
       agedWaiting: [],
+      agedDelayed: [],
       inFlightUnavailable: false,
       ...overrides,
     }],
@@ -112,5 +113,24 @@ describe('QueueStatusPanel', () => {
     expect(await screen.findByRole('heading', { name: 'q1' })).toBeTruthy()
     // The i18n mock returns the fallback, which is the generic read-failure copy.
     expect(await screen.findByText('Queue status could not be read.')).toBeTruthy()
+  })
+
+  it('renders agedWaiting and agedDelayed in separate sections and omits warning styling on delayed jobs', async () => {
+    mockApi(snapshot({
+      agedWaiting: [{ id: 'wait-1', queue: 'q1', type: 'sync', state: 'waiting', ageMs: 120_000 }],
+      agedDelayed: [{ id: 'delay-1', queue: 'q1', type: 'reminder', state: 'delayed', ageMs: 120_000 }],
+    }))
+    render(<QueueStatusPanel />)
+
+    expect(await screen.findByRole('heading', { name: 'Oldest queued' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Scheduled / delayed' })).toBeTruthy()
+
+    const waitingRow = await screen.findByRole('button', { name: /wait-1/ })
+    const delayedRow = await screen.findByRole('button', { name: /delay-1/ })
+
+    expect(waitingRow.textContent).toContain('wait-1')
+    expect(delayedRow.textContent).toContain('delay-1')
+    expect(waitingRow.querySelector('.text-status-warning-text')).not.toBeNull()
+    expect(delayedRow.querySelector('.text-status-warning-text')).toBeNull()
   })
 })
