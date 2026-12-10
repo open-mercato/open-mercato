@@ -8,7 +8,7 @@ import {
 } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 
-export const integrationMeta = { dependsOnModules: ['documents'] }
+export const integrationMeta = { dependsOnModules: ['attachments', 'documents'] }
 
 /**
  * TC-API-MSG-ATTACH-OWNER-001: linking attachments to a draft applies attachment

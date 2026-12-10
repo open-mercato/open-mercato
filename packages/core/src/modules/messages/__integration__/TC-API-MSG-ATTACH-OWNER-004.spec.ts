@@ -10,7 +10,7 @@ import {
 } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
 
-export const integrationMeta = { dependsOnModules: ['documents'] }
+export const integrationMeta = { dependsOnModules: ['attachments', 'documents'] }
 
 type MessageAttachments = { attachments?: Array<{ id: string }> }
 

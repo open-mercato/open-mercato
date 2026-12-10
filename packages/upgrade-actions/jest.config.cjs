@@ -3,7 +3,9 @@ const base = require('../../jest.config.base.cjs')
 module.exports = {
   ...base,
   rootDir: '.',
+  testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],
   watchman: false,
+  transformIgnorePatterns: ['node_modules/(?!(?:@mikro-orm|kysely|hucre|@tanstack)/)'],
   setupFilesAfterEnv: ['@testing-library/jest-dom'],
   transform: {
     '^.+\\.(t|j)sx?$': [
@@ -12,6 +14,8 @@ module.exports = {
     ],
   },
   moduleNameMapper: {
+    '^#generated/entities\\.ids\\.generated$': '<rootDir>/../core/jest.mocks/entities.ids.generated.js',
+    '^@open-mercato/core/generated/entities\\.ids\\.generated$': '<rootDir>/../core/jest.mocks/entities.ids.generated.js',
     '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1',
     '^@open-mercato/shared/(.*)$': '<rootDir>/../shared/src/$1',
     '^@open-mercato/ui/(.*)$': '<rootDir>/../ui/src/$1',

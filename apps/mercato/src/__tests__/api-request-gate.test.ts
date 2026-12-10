@@ -20,6 +20,7 @@ jest.mock('@/bootstrap', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   resolveAuthFromRequestDetailed: jest.fn(async () => ({ auth: null, status: 'unauthenticated' })),
+  shareDispatcherAuthResolution: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({

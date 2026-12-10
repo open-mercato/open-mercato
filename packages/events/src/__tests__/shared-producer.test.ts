@@ -5,6 +5,12 @@ jest.mock('@open-mercato/queue', () => ({
 }))
 
 import { createEventBus } from '@open-mercato/events/index'
+import { getRegisteredDefaultQueueProviderOptions } from '@open-mercato/queue/driver-runtime'
+
+jest.mock('@open-mercato/queue/driver-runtime', () => ({
+  ...jest.requireActual('@open-mercato/queue/driver-runtime'),
+  getRegisteredDefaultQueueProviderOptions: jest.fn(),
+}))
 
 const PRODUCER_QUEUE_KEY = '__openMercatoEventsProducerQueues__'
 const PRODUCER_SHUTDOWN_KEY = '__openMercatoEventsProducerShutdown__'
@@ -27,6 +33,7 @@ describe('persistent-events producer memoization (#2959)', () => {
 
   beforeEach(() => {
     createQueueMock.mockReset()
+    jest.mocked(getRegisteredDefaultQueueProviderOptions).mockReset()
     let created = 0
     createQueueMock.mockImplementation(() => makeFakeQueue(created++))
     delete (globalThis as Record<string, unknown>)[PRODUCER_QUEUE_KEY]
@@ -57,6 +64,18 @@ describe('persistent-events producer memoization (#2959)', () => {
     expect(registry.size).toBe(1)
     const shared = [...registry.values()][0]
     expect(shared.enqueue).toHaveBeenCalledTimes(2)
+  })
+
+  test('uses the registered BullMQ connection before its lazy provider loads', async () => {
+    const connection = { url: 'redis://configured-queue:6379/2' }
+    jest.mocked(getRegisteredDefaultQueueProviderOptions).mockReturnValueOnce({
+      settings: { connection },
+    })
+    const bus = createEventBus({ resolve, queueStrategy: 'async' })
+
+    await bus.emit('demo.event.happened', { id: 1 }, { persistent: true })
+
+    expect(createQueueMock).toHaveBeenCalledWith('events', 'async', { connection })
   })
 
   test('kill switch OM_EVENTS_SHARED_PRODUCER=0 restores per-bus producers', async () => {

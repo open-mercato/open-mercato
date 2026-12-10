@@ -43,7 +43,10 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     // share your OWN conversation, so the existing `customers.*` admin wildcard
     // grants no escalation).
     expect(facts.events).toHaveLength(51)
-    expect(facts.aclFeatures).toHaveLength(22)
+    expect(facts.aclFeatures).toHaveLength(23)
+    expect(facts.aclFeatures).toContain('sales.reopen')
+    // `customers:customer_entity` and `customers:customer_interaction` are policy-only
+    // (`enabled: false`) entries added for #11831 search field policies.
     expect(facts.searchEntities).toEqual([
       'customers:customer_person_profile',
       'customers:customer_company_profile',
@@ -51,6 +54,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_entity',
+      'customers:customer_interaction',
     ])
     expect(facts.notifications).toEqual(['customers.deal.won', 'customers.deal.lost'])
   })
@@ -62,6 +67,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'seed-stresstest',
       'interactions:backfill',
       'phone-digests:backfill',
+      'lookup-hashes:backfill',
     ])
     expect(facts.hostTokens.tableIds).toEqual([
       'customers.companies.list',
@@ -71,6 +77,14 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     ])
     expect(facts.hostTokens.entityIds).toEqual(['customers:customer_entity'])
     expect(facts.diTokens).toEqual([])
+  })
+
+  it('exposes the pipeline deal card as a bound component override target', () => {
+    expect(facts.extensionSurfaces?.hosts.find((host) => host.id === 'section:customers.deals.pipelineCard')).toMatchObject({
+      family: 'component-handle',
+      resolution: 'exact',
+      bound: true,
+    })
   })
 
   it('omits API route auth and warns when no module registry is provided', () => {

@@ -4,12 +4,12 @@
 
 - Keep the banner opt-in through module registration and use the existing backoffice injection slot.
 - Preserve the `configs.manage` permission, the existing enablement flags, and the upgrade action completion contract.
-- Follow [Core Configs guidance](../core/AGENTS.md#upgrade-actions) for action execution and the [compatibility plan](../../.ai/specs/2026-11-30-optional-upgrade-actions.md) for the deprecated route.
+- Follow the [runtime extraction spec](../../.ai/specs/2026-11-30-optional-upgrade-actions-runtime.md). Use the same scoped runner and completion ledger for the API and CLI.
 - Keep the optional package out of default starter manifests and registries.
 
 ## Never
 
-- Never register a second handler for `/api/configs/upgrade-actions` while Configs owns the compatibility route.
+- Never add a second registration for the legacy Configs URL.
 - Never move tenant-scoped execution into the client banner.
 
 ## Validation Commands

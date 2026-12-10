@@ -42,6 +42,7 @@ const GENERAL_PURPOSE_TOOLS = new Set([
   'attachments.list_record_attachments',
   'attachments.read_attachment',
   'meta.describe_agent',
+  'meta.cite_sources',
 ])
 
 const BASE_CATALOG_READ_TOOLS = new Set([
@@ -167,6 +168,17 @@ describe('catalog.catalog_assistant agent definition', () => {
     expect(attachments?.content).toContain(DOCUMENT_SECTIONS_TOOL)
     expect(attachments?.content).toContain('includeText: false')
     expect(attachments?.content).toContain('catalog:catalog_product')
+  })
+
+  it('offers grounded answer sources through meta.cite_sources', () => {
+    expect(agent.allowedTools).toContain('meta.cite_sources')
+    const merchandising = aiAgents.find((entry) => entry.id === 'catalog.merchandising_assistant')!
+    expect(merchandising.allowedTools).toContain('meta.cite_sources')
+    for (const template of [promptTemplate, merchandisingPromptTemplate]) {
+      const prompt = template.sections.map((section) => section.content).join('\n')
+      expect(prompt).not.toContain('numbered sources')
+      expect(prompt).not.toContain('[1], [2]')
+    }
   })
 
   it('never whitelists a mutation tool from the catalog pack', () => {
@@ -400,10 +412,14 @@ const VALID_UUID_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const VALID_UUID_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 
 function buildContainer(features = ['catalog.products.view']) {
-  const loadAcl = jest.fn().mockResolvedValue({ features, isSuperAdmin: false })
+  const loadAcl = jest.fn().mockResolvedValue({ features, isSuperAdmin: false, organizations: null })
+  const services: Record<string, unknown> = {
+    em: { count: jest.fn() },
+    rbacService: { loadAcl },
+  }
   return {
     loadAcl,
-    resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+    resolve: (name: string) => services[name] ?? null,
   }
 }
 
@@ -457,6 +473,7 @@ describe('catalog.catalog_assistant resolvePageContext hydration (Step 5.2)', ()
       container: buildContainer() as any,
       tenantId: null,
       organizationId: 'org-1',
+      userId: 'user-1',
     })
     expect(result).toBeNull()
     expect(handler).not.toHaveBeenCalled()
@@ -653,6 +670,7 @@ describe('catalog.merchandising_assistant resolvePageContext hydration (Step 5.2
       container: buildContainer() as any,
       tenantId: null,
       organizationId: 'org-1',
+      userId: 'user-1',
     })
     expect(result).toBeNull()
     expect(handler).not.toHaveBeenCalled()

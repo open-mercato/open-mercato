@@ -45,11 +45,13 @@ jest.mock('../../../../lib/conversation-storage', () => ({
 
 const getMock = jest.fn()
 const listMock = jest.fn()
+const resolveFirstConfiguredMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
   llmProviderRegistry: {
     get: (...args: unknown[]) => getMock(...args),
     list: (...args: unknown[]) => listMock(...args),
+    resolveFirstConfigured: (...args: unknown[]) => resolveFirstConfiguredMock(...args),
   },
 }))
 
@@ -57,12 +59,14 @@ const readBaseurlAllowlistMock = jest.fn()
 const isBaseurlAllowlistedMock = jest.fn()
 
 jest.mock('../../../../lib/baseurl-allowlist', () => ({
+  ...jest.requireActual('../../../../lib/baseurl-allowlist'),
   readBaseurlAllowlist: (...args: unknown[]) => readBaseurlAllowlistMock(...args),
   isBaseurlAllowlisted: (...args: unknown[]) => isBaseurlAllowlistedMock(...args),
 }))
 
 const tenantAllowlistGetSnapshotMock = jest.fn()
 const agentRuntimeOverrideGetExactMock = jest.fn()
+const agentRuntimeOverrideGetDefaultMock = jest.fn()
 
 jest.mock('../../../../data/repositories/AiTenantModelAllowlistRepository', () => ({
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
@@ -73,6 +77,7 @@ jest.mock('../../../../data/repositories/AiTenantModelAllowlistRepository', () =
 jest.mock('../../../../data/repositories/AiAgentRuntimeOverrideRepository', () => ({
   AiAgentRuntimeOverrideRepository: jest.fn().mockImplementation(() => ({
     getExact: (...args: unknown[]) => agentRuntimeOverrideGetExactMock(...args),
+    getDefault: (...args: unknown[]) => agentRuntimeOverrideGetDefaultMock(...args),
   })),
 }))
 
@@ -144,6 +149,7 @@ describe('POST /api/ai/chat', () => {
     })
     tenantAllowlistGetSnapshotMock.mockResolvedValue(null)
     agentRuntimeOverrideGetExactMock.mockResolvedValue(null)
+    agentRuntimeOverrideGetDefaultMock.mockResolvedValue(null)
     createOrGetConversationMock.mockResolvedValue({})
     appendConversationMessageMock.mockResolvedValue({})
     resolveToolPrincipalIdsMock.mockResolvedValue({})
@@ -379,7 +385,7 @@ describe('POST /api/ai/chat', () => {
     expect(callArg.trace?.correlationId).not.toBe(callArg.runId)
   })
 
-  it('persists the user message before dispatch and the assistant message after the stream finishes', async () => {
+  it('persists the accepted user message and the assistant message after the stream finishes', async () => {
     seedAgentRegistryForTests([
       makeAgent({
         id: 'customers.assistant',
@@ -476,6 +482,60 @@ describe('POST /api/ai/chat', () => {
     )
   })
 
+
+  it('persists the end-of-turn citations chunk as a citations ui part', async () => {
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    const payload = {
+      citations: [{ kind: 'record', ref: 'customers:customer_deal:a', label: 'Deal A' }],
+      read: [{ kind: 'record', ref: 'customers:customer_deal:a', label: 'Deal A' }],
+      readTotal: 1,
+    }
+    runAiAgentTextMock.mockResolvedValueOnce(
+      new Response(
+        [
+          'data: {"type":"text-delta","delta":"Deal A"}\n\n',
+          `data: ${JSON.stringify({ type: 'data-ai-citations', data: payload })}\n\n`,
+          'data: {"type":"finish"}\n\n',
+          'data: [DONE]\n\n',
+        ].join(''),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    )
+    const response = await POST(
+      buildRequest({
+        agent: 'customers.assistant',
+        body: {
+          conversationId: 'conv-citations-1',
+          messages: [{ id: 'msg-user-c', role: 'user', content: 'Which deal?' }],
+        },
+      }) as any,
+    )
+    await response.text()
+    expect(appendConversationMessageMock).toHaveBeenNthCalledWith(
+      2,
+      'conv-citations-1',
+      expect.objectContaining({
+        role: 'assistant',
+        content: 'Deal A',
+        uiParts: [{ componentId: 'ai_assistant:citations', payload, key: 'turn-citations' }],
+      }),
+      expect.anything(),
+    )
+  })
+
+  it('does not persist a user message when runtime provider validation rejects after the precheck', async () => {
+    const { RuntimeBaseurlNotAllowlistedError } = await import('../../../../lib/baseurl-allowlist')
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    runAiAgentTextMock.mockRejectedValueOnce(new RuntimeBaseurlNotAllowlistedError())
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { conversationId: 'rejected-provider-turn', messages: [{ id: 'rejected-message', role: 'user', content: 'hello' }] },
+    }) as Parameters<typeof POST>[0])
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
+    expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
   it('maps AgentPolicyError thrown by the runtime to the canonical HTTP status', async () => {
     const { AgentPolicyError } = await import('../../../../lib/agent-tools')
     seedAgentRegistryForTests([
@@ -525,6 +585,34 @@ describe('POST /api/ai/chat', () => {
       expect(response.status).toBe(400)
       const json = await response.json()
       expect(json.code).toBe('runtime_override_disabled')
+    })
+
+    it('honors the deprecated allowRuntimeModelOverride: false alias when the canonical flag is absent', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'customers.assistant', moduleId: 'customers', allowRuntimeModelOverride: false }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'openai' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('runtime_override_disabled')
+    })
+
+    it('lets the canonical allowRuntimeOverride: true win over allowRuntimeModelOverride: false', async () => {
+      getMock.mockReturnValue(null)
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.assistant',
+          moduleId: 'customers',
+          allowRuntimeOverride: true,
+          allowRuntimeModelOverride: false,
+        }),
+      ])
+
+      const response = await POST(buildRequestWithOverrides({ provider: 'unknown-provider' }) as any)
+
+      expect(response.status).toBe(400)
+      expect((await response.json()).code).toBe('provider_unknown')
     })
 
     it('returns 400 with code provider_unknown when provider is not registered', async () => {
@@ -656,6 +744,62 @@ describe('POST /api/ai/chat', () => {
         expect(response.status).toBe(200)
         const callArg = runAiAgentTextMock.mock.calls[0][0] as { requestOverride?: { baseURL?: string | null } }
         expect(callArg.requestOverride?.baseURL).toBe(baseUrl)
+      })
+
+      describe('provider-scoped entries', () => {
+        const baseUrl = 'https://model-proxy.example.invalid/v1'
+        const providers = ['fixture-primary', 'fixture-secondary'].map((id) => ({
+          id,
+          defaultModel: 'fixture-model',
+          isConfigured: () => true,
+          createModel: jest.fn(),
+          resolveApiKey: jest.fn(),
+        }))
+
+        beforeEach(() => {
+          process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'fixture-primary=https://model-proxy.example.invalid'
+          listMock.mockReturnValue(providers)
+          getMock.mockImplementation((id: string) => providers.find((provider) => provider.id === id))
+          resolveFirstConfiguredMock.mockImplementation(({ order }: { order?: readonly string[] }) =>
+            providers.find((provider) => provider.id === order?.[0]) ?? providers[0],
+          )
+        })
+
+        it('allows a URL without an explicit provider when the saved default matches', async () => {
+          agentRuntimeOverrideGetDefaultMock.mockResolvedValue({ providerId: 'fixture-primary' })
+
+          const response = await POST(buildRequestWithOverrides({ baseUrl }) as Parameters<typeof POST>[0])
+
+          expect(response.status).toBe(200)
+          expect(runAiAgentTextMock).toHaveBeenCalledWith(expect.objectContaining({
+            requestOverride: expect.objectContaining({ baseURL: baseUrl }),
+          }))
+          expect(providers[0].createModel).not.toHaveBeenCalled()
+        })
+
+        it('rejects a URL for a different effective provider before persisting or dispatching', async () => {
+          const response = await POST(buildRequestWithOverrides({
+            baseUrl,
+            provider: 'fixture-primary',
+            model: 'fixture-secondary/fixture-model',
+          }) as Parameters<typeof POST>[0])
+
+          expect(response.status).toBe(400)
+          expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
+          expect(appendConversationMessageMock).not.toHaveBeenCalled()
+          expect(runAiAgentTextMock).not.toHaveBeenCalled()
+          expect(providers[1].createModel).not.toHaveBeenCalled()
+        })
+
+        it('fails closed when the saved provider lookup is unavailable', async () => {
+          agentRuntimeOverrideGetDefaultMock.mockRejectedValue(new Error('fixture lookup failure'))
+
+          const response = await POST(buildRequestWithOverrides({ baseUrl }) as Parameters<typeof POST>[0])
+
+          expect(response.status).toBe(503)
+          expect(await response.json()).toMatchObject({ code: 'tenant_allowlist_unavailable' })
+          expect(runAiAgentTextMock).not.toHaveBeenCalled()
+        })
       })
     })
   })

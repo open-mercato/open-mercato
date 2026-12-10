@@ -77,13 +77,46 @@ export default setup
 - **Legacy namespace exception:** `legacyStorageNamespace: 'vector'` is reserved exclusively for `search`'s `auto_index_enabled` entry so existing `vector.auto_index_enabled` rows and `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING` / `DISABLE_VECTOR_SEARCH_AUTOINDEXING` precedence stay backward-compatible. All other cross-namespace writes and duplicate normalized keys are rejected before any database write.
 - Environment flags can override values. Example: `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true` forces the `vector.auto_index_enabled` toggle off and prevents the API/UI from re-enabling it. The legacy alias `DISABLE_VECTOR_SEARCH_AUTOINDEXING=1` still works for older deployments.
 
-## Usage example: vector search auto-indexing
-
-The vector module reads `moduleConfigService.getValue('vector', 'auto_index_enabled', { defaultValue: true })` inside its subscribers before running expensive embedding work. A backend settings page at `/backend/vector-search` exposes the toggle through `/api/vector/settings`, so operators can pause real-time indexing without redeploying the app.
-
 ## Upgrade actions
 
-The upgrade-action banner lives in the optional `@open-mercato/upgrade-actions` package. The default app does not include it. To show the banner, install the package at the platform version and register it in `src/modules.ts` with `configs` and `directory` enabled:
+Upgrade actions are one-time data changes a module ships with a release, such as seeding a dictionary that older tenants lack. The optional upgrade-actions module records completion in `upgrade_action_runs` for the selected tenant and organization. The server API and CLI require `UPGRADE_ACTIONS_ENABLED`.
+
+### Declaring an action
+
+The owning module declares its actions in a server-only `upgrades.ts` manifest, with one action per file under `upgrades/`. `yarn generate` adds the manifest to the server and CLI registries.
+
+```ts
+// src/modules/inventory/upgrades/1.4.0-seed-reason-codes.ts
+import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-actions'
+
+export default defineUpgradeAction({
+  id: 'inventory.seed-reason-codes',
+  version: '1.4.0',
+  messageKey: 'inventory.upgradeActions.reasonCodes.message',
+  ctaKey: 'inventory.upgradeActions.reasonCodes.cta',
+  successKey: 'inventory.upgradeActions.reasonCodes.success',
+  async run({ em, tenantId, organizationId }) {
+    const { seedReasonCodes } = await import('../lib/reasonCodes')
+    await seedReasonCodes(em, { tenantId, organizationId })
+  },
+})
+
+// src/modules/inventory/upgrades.ts
+import type { ModuleUpgradeActions } from '@open-mercato/shared/modules/upgrade-actions'
+import seedReasonCodes from './upgrades/1.4.0-seed-reason-codes'
+
+export const upgradeActions: ModuleUpgradeActions = [seedReasonCodes]
+```
+
+- Prefix the ID with the module ID and use a new ID for every new action. The `(id, version)` pair is the completion key, so never change it after release.
+- The owning module is always required. List only peer modules the handler needs in `requiredModules`. An action is hidden and refused while any of them is disabled.
+- Write through `ctx.em`: it is the transaction that also records completion. Put effects outside the database, such as cache invalidation, in `ctx.deferAfterCommit`.
+- Set `scope: 'tenant'` when the handler writes tenant-wide state, for example a tenant-scoped schedule. Register schedules through `schedulerService.register(registration, { em: ctx.em, afterCommit: ctx.deferAfterCommit })` so they roll back with the action.
+- Add `down(ctx)` only when the inverse can tell this action's effects apart from pre-existing data and later edits. Without it the action is forward-only.
+
+### Showing the banner
+
+Install the optional `@open-mercato/upgrade-actions` package at the platform version to enable the banner, API and CLI. Register it in `src/modules.ts` with `configs` and `directory` enabled.
 
 ```ts
 { id: 'upgrade_actions', from: '@open-mercato/upgrade-actions' },
@@ -91,4 +124,23 @@ The upgrade-action banner lives in the optional `@open-mercato/upgrade-actions` 
 
 Keep `UPGRADE_ACTIONS_ENABLED=true` for the server and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build, then run `yarn generate` and rebuild. The banner is shown to operators with `configs.manage`.
 
-During the compatibility bridge, Configs keeps serving `GET` and `POST` at `/api/configs/upgrade-actions` with the same permission, payloads and completion history. Both operations are deprecated in OpenAPI, and the route moves to the optional package after at least one minor release. The `canManageUpgradeActions` AppShell prop and the direct `UpgradeActionBanner` import are deprecated. They render the banner only when the `upgrade_actions` module is enabled. An explicit `canManageUpgradeActions={false}` still hides it.
+Use `GET` and `POST` at `/api/upgrade_actions/actions`. The deprecated Configs URL forwards both operations when the module is enabled. With the module disabled, the Configs URL returns an empty list for GET and HTTP 403 for POST. Both URLs use the same permission, payloads and completion history. The `canManageUpgradeActions` AppShell prop and the direct `UpgradeActionBanner` import are deprecated. They render the banner only when the `upgrade_actions` module is enabled. An explicit `canManageUpgradeActions={false}` still hides it.
+
+### Running actions from the CLI
+
+The CLI is registered by the optional module. Pass the UUIDs of an active tenant and one of its active organizations.
+
+```bash
+yarn mercato upgrade_actions actions list --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid>
+yarn mercato upgrade_actions actions up --tenant <uuid> --organization <uuid> --action <id> --version <version> [--allow-tenant-wide]
+yarn mercato upgrade_actions actions down --tenant <uuid> --organization <uuid> --action <id> --version <version>
+```
+
+`list` shows each action's module, state, scope and whether it can be reverted. `up` applies pending organization-scoped actions in version order, commits each one separately and stops at the first failure. It skips tenant-wide actions and names them; run those one at a time with `--action`, `--version` and `--allow-tenant-wide`. `down` reverts one applied action that declares `down` and makes it pending again. Every command exits nonzero on failure.
+
+If an action commits but a post-commit step fails, the CLI reports the action as applied and exits nonzero. Running `up` again does not repeat the action. For a failed schedule sync, restart the scheduler: `BullMQSchedulerService.syncAll()` restores queue registrations from the committed schedule rows.
+
+## Usage example: vector search auto-indexing
+
+The vector module reads `moduleConfigService.getValue('vector', 'auto_index_enabled', { defaultValue: true })` inside its subscribers before running expensive embedding work. A backend settings page at `/backend/vector-search` exposes the toggle through `/api/vector/settings`, so operators can pause real-time indexing without redeploying the app.
