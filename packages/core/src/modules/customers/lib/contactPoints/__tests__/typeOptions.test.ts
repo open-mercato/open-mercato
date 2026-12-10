@@ -24,7 +24,8 @@ const scope = { tenantId, organizationId }
 const parent = { ...scope, parentKind: 'person' as const }
 const company = { ...scope, parentKind: 'company' as const }
 const count = jest.fn(async () => 0)
-const em = { count } as unknown as EntityManager
+const execute = jest.fn()
+const em = { count, execute } as unknown as EntityManager
 const resolveAncestorIds = jest.fn<Promise<string[] | null>, [typeof scope]>()
 const hierarchy = jest.fn((_em: EntityManager) => ({ resolveAncestorIds }))
 const container = createContainer().register({
@@ -40,16 +41,32 @@ const invalidType = {
 
 function entry(value: string, label: string, org = organizationId) {
   return Object.assign(new CustomerDictionaryEntry(), {
-    value, normalizedValue: value.toLowerCase(), label, organizationId: org, tenantId, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND,
+    id: org + '-' + value, value, normalizedValue: value.toLowerCase(), label, organizationId: org, tenantId, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND,
     icon: null, color: null,
   })
 }
 
 function stored(...rows: CustomerDictionaryEntry[]) {
-  find.mockImplementation(async (_em, _entity, where) => {
-    const filter = (where as { $or?: Array<{ normalizedValue?: { $in: string[] }; value?: { $in: string[] } }> }).$or
-    return rows.filter(row => !filter || filter.some(({ normalizedValue, value }) =>
-      normalizedValue?.$in.includes(row.normalizedValue) || value?.$in.includes(row.value)))
+  find.mockImplementation(async (_em, _entity, where, options) => {
+    const filter = where as Record<PropertyKey, { $in?: string[] }>
+    if (filter.id) return rows.filter(row => filter.id.$in?.includes(row.id))
+    const normalized = Reflect.ownKeys(filter).find(key => !['tenantId', 'organizationId', 'kind', 'value'].includes(String(key)))
+    if (normalized) {
+      return rows.filter(row => filter[normalized].$in?.includes(row.normalizedValue?.trim() || row.value.trim().toLowerCase()))
+    }
+    if (filter.value) return rows.filter(row => filter.value.$in?.includes(row.value))
+    return options?.limit ? rows.slice(0, options.limit) : rows
+  })
+  const ordered = [...rows].sort((left, right) => ['leaf', 'middle', 'root'].indexOf(left.organizationId) - ['leaf', 'middle', 'root'].indexOf(right.organizationId)
+    || left.label.localeCompare(right.label))
+  const nearest = ordered.filter((row, index) => ordered.findIndex(other => (other.normalizedValue?.trim() || other.value.toLowerCase())
+    === (row.normalizedValue?.trim() || row.value.toLowerCase())) === index)
+  execute.mockImplementation(async (_sql: string, params: unknown[]) => {
+    const query = String(params[6])
+    const offset = Number(params[9])
+    const size = Number(params[8])
+    const matching = nearest.filter(row => row.label.toLowerCase().includes(query) || row.value.toLowerCase().includes(query))
+    return [{ ids: matching.slice(offset, offset + size).map(row => row.id), total: matching.length, hasEntries: nearest.length > 0 }]
   })
   count.mockImplementation(async () => rows.length)
 }
@@ -58,6 +75,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   resolveAncestorIds.mockResolvedValue(['root', 'middle'])
   find.mockResolvedValue([])
+  execute.mockResolvedValue([{ ids: [], total: 0, hasEntries: false }])
   count.mockResolvedValue(0)
   localize.mockImplementation(async (entries) => entries)
 })
@@ -94,11 +112,11 @@ describe('contact type chain', () => {
 
 describe('type options', () => {
   it('paginates by distance then label and filters label or value after shadowing', async () => {
-    find.mockResolvedValue([
+    stored(
       entry('night', 'After hours', 'root'), entry('z', 'Zulu'),
       entry('a', 'Alpine'), entry('z', 'Obsolete', 'middle'),
       entry('case-code', 'Afternoon', 'middle'),
-    ])
+    )
     const list = (q: string, page: number, pageSize: number) => listContactPointTypeOptions(em, container, { ...parent, q, page, pageSize })
     expect((await list('', 1, 2)).items.map(({ value }) => value)).toEqual(['a', 'z'])
     expect(await list('', 2, 2)).toEqual({
@@ -112,9 +130,21 @@ describe('type options', () => {
     expect((await list('obsolete', 1, 1)).total).toBe(0)
   })
 
+  it('hydrates only the requested page of a large dictionary', async () => {
+    const pageRow = entry('desk', 'Desk')
+    execute.mockResolvedValue([{ ids: [pageRow.id], total: 4000, hasEntries: true }])
+    find.mockResolvedValue([pageRow])
+    const page = await listContactPointTypeOptions(em, container, { ...parent, page: 20, pageSize: 1 })
+    expect(page.total).toBe(4000)
+    expect(execute).toHaveBeenCalledWith(expect.stringMatching(/limit \? offset \?/i), expect.arrayContaining([1, 19]))
+    expect(find).toHaveBeenCalledWith(em, CustomerDictionaryEntry, expect.objectContaining({ id: { $in: [pageRow.id] } }), undefined, scope)
+    expect(localize.mock.calls[0][0]).toHaveLength(1)
+  })
+
   it('inherits a populated chain and offers translated virtual defaults once its last entry disappears', async () => {
-    find.mockResolvedValueOnce([entry('inherited', 'Root', 'root')])
+    stored(entry('inherited', 'Root', 'root'))
     expect((await listContactPointTypeOptions(em, container, parent)).items.map(({ value }) => value)).toEqual(['inherited'])
+    stored()
     const personOptions = await listContactPointTypeOptions(em, container, parent)
     expect(personOptions.items).toEqual(['mobile', 'private', 'work'].map((value) => ({
       value, label: `DE ${value[0].toUpperCase()}${value.slice(1)}`, icon: null, color: null, isDefault: true,
@@ -144,14 +174,16 @@ describe('type options', () => {
     }
   })
 
-  it('resolves exact page and primary tokens in one scoped lookup, including retired values', async () => {
+  it('resolves exact page and primary tokens in scoped lookups, including retired values', async () => {
     const row = Object.assign(entry('hotline', 'Hotline', 'root'), { color: '#ffffff', icon: 'phone' })
-    stored(row, entry('desk', 'Desk'), entry('unrelated', 'Unrelated'))
+    stored(row, entry('desk', 'Desk'), ...Array.from({ length: 1500 }, (_, index) => entry('other-' + index, 'Unrelated')))
     const map = await resolveTypeEntries(em, container, { ...parent, tokens: ['desk', null, 'hotline', 'desk', 'retired', 'work', 'DESK'] })
-    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(2)
     expect(find).toHaveBeenCalledWith(em, CustomerDictionaryEntry, {
-      tenantId, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND, organizationId: { $in: ['leaf', 'middle', 'root'] },
+      value: { $in: ['desk', 'hotline', 'retired', 'work', 'DESK'] }, tenantId, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND, organizationId: { $in: ['leaf', 'middle', 'root'] },
     }, undefined, scope)
+    const fetched = await Promise.all(find.mock.results.map(call => call.value))
+    expect(fetched.map(rows => rows.length)).toEqual([2, 2])
     expect(count).not.toHaveBeenCalled()
     expect(resolveAncestorIds).toHaveBeenCalledTimes(1)
     expect(map).toEqual(new Map([
@@ -160,20 +192,20 @@ describe('type options', () => {
     ]))
   })
 
-  it('resolves only the matching parent kind’s virtual defaults with one chain read', async () => {
+  it('resolves only the matching parent kind’s virtual defaults with a bounded existence check', async () => {
     expect(await resolveTypeEntries(em, container, { ...company, tokens: ['billing', 'mobile'] })).toEqual(new Map([
       ['billing', { label: 'DE Billing', icon: null, color: null }], ['mobile', null],
     ]))
-    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(2)
     expect(find).toHaveBeenCalledWith(em, CustomerDictionaryEntry, expect.objectContaining({ kind: COMPANY_CONTACT_TYPE_DICTIONARY_KIND }), undefined, scope)
     expect(count).not.toHaveBeenCalled()
   })
 
-  it('validates tokens with one chain read and keeps nearest-organization shadowing', async () => {
+  it('validates tokens with a bounded existence check and keeps nearest-organization shadowing', async () => {
     stored(entry('Work', 'Root work', 'root'), entry('work', 'Leaf work'), entry('desk', 'Desk', 'middle'))
     const map = await resolveTypeEntries(em, container, { ...parent, tokens: ['Work', 'work'] })
     expect(map).toEqual(new Map([['Work', null], ['work', { label: 'Leaf work', icon: null, color: null }]]))
-    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(2)
     expect(count).not.toHaveBeenCalled()
   })
 

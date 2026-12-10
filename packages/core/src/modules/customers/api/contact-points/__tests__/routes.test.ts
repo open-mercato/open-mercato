@@ -263,6 +263,19 @@ describe('validation and target binding', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['list', 'entityId'], ['options', 'entityId'], ['delete', 'id'],
+  ] as const)('rejects repeated scalar parameters on %s', async (route, key) => {
+    const { execute } = fixture()
+    const original = request(route)
+    const url = new URL(original.url)
+    url.searchParams.append(key, id)
+    const response = await cases[route].run(new Request(url, { method: original.method }))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ details: [expect.objectContaining({ path: [key] })] })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('accepts a DELETE whose body is an empty stream, as the Next.js runtime delivers it', async () => {
     const { execute } = fixture()
     const response = await DELETE(new Request(`http://localhost/api/customers/contact-points?${new URLSearchParams(cases.delete.query)}`, {

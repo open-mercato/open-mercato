@@ -1,3 +1,4 @@
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -127,7 +128,7 @@ export async function withContactPointRoute<TInput>(
     }
     const read = req.method === 'GET'
     if (req.method === 'DELETE') z.literal('').parse((await req.text()).trim())
-    const raw = read || req.method === 'DELETE' ? Object.fromEntries(new URL(req.url).searchParams) : await readJsonSafe(req)
+    const raw = read || req.method === 'DELETE' ? buildQueryParams(new URL(req.url).searchParams) : await readJsonSafe(req)
     const input = schema.parse(raw)
     const container = await createRequestContainer()
     const scope = await resolveContactPointRequestScope(container, auth, req, read ? 'read' : 'write')

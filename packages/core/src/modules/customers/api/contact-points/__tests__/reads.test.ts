@@ -42,7 +42,7 @@ function setup(kind: 'person' | 'company' = 'person') {
   }) as CustomerEntity
   const snapshot = { findOne: jest.fn(), find: jest.fn(), count: jest.fn(), flush: jest.fn(), persist: jest.fn() }
   const transactional = jest.fn(async (work: (em: EntityManager) => Promise<unknown>) => work(snapshot as unknown as EntityManager))
-  const requestEm = { transactional, findOne: jest.fn(), find: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+  const requestEm = { transactional, execute: jest.fn().mockResolvedValue([{ ids: [], total: 0, hasEntries: false }]), findOne: jest.fn(), find: jest.fn(), persist: jest.fn(), flush: jest.fn() }
   const resolveAncestorIds = jest.fn(async () => [ancestorId])
   const container = createContainer().register({
     em: asValue({ fork: () => requestEm }),
@@ -115,7 +115,7 @@ describe('GET contact-points', () => {
       expect(snapshot.findOne).toHaveBeenCalledWith(CustomerContactPoint, { ...base, kind, isPrimary: true }, { exclude: ['deliverySource'] })
     }
     expect(snapshot.count.mock.calls).toEqual([[CustomerContactPoint, base]])
-    expect(snapshot.find).toHaveBeenCalledTimes(2)
+    expect(snapshot.find).toHaveBeenCalledTimes(3)
     const [entity, where, pageQuery] = snapshot.find.mock.calls[0]
     expect(entity).toBe(CustomerContactPoint)
     expect(where).toEqual(base)
@@ -207,9 +207,10 @@ describe.each([
       items: defaults.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1), icon: null, color: null, isDefault: true })),
       total: 3, page: 1, pageSize: 50,
     })
-    expect(requestEm.find).toHaveBeenCalledWith(CustomerDictionaryEntry, {
-      tenantId: scope.tenantId, organizationId: { $in: [scope.organizationId, ancestorId] }, kind: storedKind,
-    }, undefined)
+    expect(requestEm.execute).toHaveBeenCalledWith(expect.stringContaining('customer_dictionary_entries'), expect.arrayContaining([
+      scope.tenantId, [scope.organizationId, ancestorId], storedKind,
+    ]))
+    expect(requestEm.find).not.toHaveBeenCalled()
     expect(resolveAncestorIds).toHaveBeenCalledWith(scope)
     expect(requestEm.flush).not.toHaveBeenCalled()
     expect(requestEm.persist).not.toHaveBeenCalled()
@@ -217,12 +218,9 @@ describe.each([
 
   it('pages and searches label and token after nearest-organization deduplication', async () => {
     const { requestEm } = setup(kind)
-    requestEm.find.mockResolvedValue([
-      dictionary('after-hours', 'Emergency office', ancestorId),
-      dictionary('office-line', 'Main desk'),
-      dictionary('office-line', 'Old office', ancestorId),
-      dictionary('personal', 'Mobile'),
-    ])
+    const row = dictionary('after-hours', 'Emergency office', ancestorId)
+    requestEm.execute.mockResolvedValue([{ ids: [row.id], total: 2, hasEntries: true }])
+    requestEm.find.mockResolvedValue([row])
     const response = await listTypeOptions(request({ q: 'OFFICE', page: '2', pageSize: '1' }, true))
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({
