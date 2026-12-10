@@ -44,6 +44,7 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 - `EvalSetImportDialog.tsx` must stay DS-compliant (`Alert status="warning"`, zero hardcoded colors, all 5 locales synchronized).
 
 ## Progress
+PR: #12211
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -51,6 +52,7 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 
 - [x] 1.1 Propagate `source` via `ActiveAgentRunContext` in `delegate_agent` — 7cba4efee6
 - [x] 1.2 Add `'mocks'` to `CASE_KEY_ORDER` in `evalSetYaml.ts` — 579a246050
+- [x] Post-review fix: report telemetry errors on `activeAgent.ts` fallback catches — 363e2f567b
 
 ### Phase 2: Omitted `fixtures`/`mocks` warnings on import
 
