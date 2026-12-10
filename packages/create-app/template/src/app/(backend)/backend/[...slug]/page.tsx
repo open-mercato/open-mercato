@@ -86,7 +86,8 @@ async function renderBackendCatchAll(props: BackendParams) {
       if (!ok) return renderAccessDenied()
     }
     const features = match.route.requireFeatures
-    if (features && features.length) {
+    const anyFeatures = match.route.requireAnyFeatures
+    if ((features && features.length) || (anyFeatures && anyFeatures.length)) {
       const scopeContainer = await ensureContainer()
       const rbac = scopeContainer.resolve('rbacService') as RbacService
       let organizationIdForCheck: string | null = auth.orgId ?? null
@@ -104,8 +105,21 @@ async function renderBackendCatchAll(props: BackendParams) {
         organizationIdForCheck = auth.orgId ?? null
         tenantIdForCheck = auth.tenantId ?? null
       }
-      const ok = await rbac.userHasAllFeatures(auth.sub, features, { tenantId: tenantIdForCheck, organizationId: organizationIdForCheck })
-      if (!ok) return renderAccessDenied()
+      const featureScope = { tenantId: tenantIdForCheck, organizationId: organizationIdForCheck }
+      if (features && features.length) {
+        const ok = await rbac.userHasAllFeatures(auth.sub, features, featureScope)
+        if (!ok) return renderAccessDenied()
+      }
+      if (anyFeatures && anyFeatures.length) {
+        let matchedAny = false
+        for (const feature of anyFeatures) {
+          if (await rbac.userHasAllFeatures(auth.sub, [feature], featureScope)) {
+            matchedAny = true
+            break
+          }
+        }
+        if (!matchedAny) return renderAccessDenied()
+      }
     }
   }
   const middlewareRedirect = await resolvePageMiddlewareRedirect({
@@ -117,6 +131,7 @@ async function renderBackendCatchAll(props: BackendParams) {
         requireAuth: match.route.requireAuth,
         requireRoles: match.route.requireRoles,
         requireFeatures: match.route.requireFeatures,
+        requireAnyFeatures: match.route.requireAnyFeatures,
       },
       auth,
       ensureContainer,

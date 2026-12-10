@@ -235,6 +235,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },

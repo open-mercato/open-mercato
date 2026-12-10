@@ -2,19 +2,31 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  EnforcementAudience,
   EnforcementScope,
   MfaEnforcementPolicy,
+  PrincipalType,
   UserMfaMethod,
 } from '../data/entities'
-import type {
-  EnforcementPolicyInput,
-  UpdateEnforcementPolicyInput,
+import {
+  ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE,
+  type EnforcementPolicyInput,
+  type UpdateEnforcementPolicyInput,
 } from '../data/validators'
 import { emitSecurityEvent } from '../events'
+import {
+  isCustomerPrincipal,
+  principalFilter,
+  toMfaPrincipal,
+  type MfaPrincipal,
+} from '../lib/mfa-principal'
 import {
   resolveEffectiveEnforcement,
   type EnforcementPolicyLayer,
 } from '../lib/enforcement-precedence'
+import { mfaProviderSupportsAudience } from '../lib/mfa-provider-interface'
+import type { MfaProviderRegistry } from '../lib/mfa-provider-registry'
+import { mfaProviders as defaultMfaProviders } from '../security.mfa-providers'
 
 function readStringList(value: unknown): string[] {
   const parsed = typeof value === 'string' ? safeParseJson(value) : value
@@ -69,8 +81,26 @@ type ComplianceReport = {
   overdue: number
 }
 
+const ALL_ENFORCEMENT_AUDIENCES: EnforcementAudience[] = Object.values(EnforcementAudience)
+
+export type CustomerComplianceUserScope = {
+  tenantId: string | null
+  organizationId: string | null
+}
+
+export type CustomerComplianceUserSource = {
+  isAvailable(): boolean
+  listActiveCustomerUserIds(scope: CustomerComplianceUserScope): Promise<string[]>
+}
+
 type EnforcementPolicyListFilters = {
   scope?: EnforcementScope
+  audience?: EnforcementAudience
+}
+
+export type MfaPrincipalComplianceScope = {
+  tenantId: string
+  organizationId?: string | null
 }
 
 export type EnforcementActorContext = {
@@ -110,19 +140,72 @@ export class MfaEnforcementServiceError extends Error {
   }
 }
 
-export class MfaEnforcementService {
-  constructor(private readonly em: EntityManager) {}
+function findPolicyByScope(
+  em: EntityManager,
+  scope: EnforcementScope,
+  tenantId: string | undefined,
+  organizationId: string | undefined,
+  audience: EnforcementAudience,
+): Promise<MfaEnforcementPolicy | null> {
+  return findOneWithDecryption(
+    em,
+    MfaEnforcementPolicy,
+    {
+      audience,
+      scope,
+      tenantId: tenantId ?? null,
+      organizationId: organizationId ?? null,
+      deletedAt: null,
+    },
+    {
+      orderBy: { updatedAt: 'desc' },
+    },
+    { tenantId: tenantId ?? null, organizationId: organizationId ?? null },
+  )
+}
 
-  async isEnforced(tenantId: string, orgId?: string): Promise<EnforcementResult> {
-    const policy = await this.resolveEffectivePolicy(tenantId, orgId)
+export async function resolveEffectivePortalPolicy(
+  em: EntityManager,
+  tenantId: string,
+  orgId?: string | null,
+): Promise<MfaEnforcementPolicy | null> {
+  const audience = EnforcementAudience.PORTAL
+  if (orgId) {
+    const organizationPolicy = await findPolicyByScope(em, EnforcementScope.ORGANISATION, tenantId, orgId, audience)
+    if (organizationPolicy) return organizationPolicy
+  }
+
+  const tenantPolicy = await findPolicyByScope(em, EnforcementScope.TENANT, tenantId, undefined, audience)
+  return tenantPolicy ?? findPolicyByScope(em, EnforcementScope.PLATFORM, undefined, undefined, audience)
+}
+
+export class MfaEnforcementService {
+  constructor(
+    private readonly em: EntityManager,
+    private readonly mfaProviderRegistry?: MfaProviderRegistry,
+  ) {}
+
+  async isEnforced(
+    tenantId: string,
+    orgId?: string,
+    audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
+  ): Promise<EnforcementResult> {
+    const policy = await this.resolveEffectivePolicy(tenantId, orgId, audience)
     if (!policy || !policy.isEnforced) {
       return { enforced: false, policy: policy ?? undefined }
     }
     return { enforced: true, policy }
   }
 
-  async getPolicyById(id: string): Promise<MfaEnforcementPolicy | null> {
-    return this.em.findOne(MfaEnforcementPolicy, { id, deletedAt: null })
+  async getPolicyById(
+    id: string,
+    audience?: EnforcementAudience,
+  ): Promise<MfaEnforcementPolicy | null> {
+    return this.em.findOne(MfaEnforcementPolicy, {
+      id,
+      audience: audience ?? { $in: ALL_ENFORCEMENT_AUDIENCES },
+      deletedAt: null,
+    })
   }
 
   async listPolicies(
@@ -134,6 +217,7 @@ export class MfaEnforcementService {
       MfaEnforcementPolicy,
       {
         deletedAt: null,
+        audience: filters?.audience ?? { $in: ALL_ENFORCEMENT_AUDIENCES },
         ...(filters?.scope ? { scope: filters.scope } : {}),
         ...tenantConstraint,
       },
@@ -156,16 +240,51 @@ export class MfaEnforcementService {
       ...(organizationId ? { organizationId } : {}),
     })
 
-    const total = users.length
+    return this.buildComplianceReport(
+      users.map((user) => user.id),
+      PrincipalType.USER,
+      await this.findPolicyByScope(scope, tenantId, organizationId, EnforcementAudience.BACKOFFICE),
+    )
+  }
+
+  async getPortalComplianceReport(
+    scope: EnforcementScope,
+    scopeId: string | undefined,
+    customerUsers: CustomerComplianceUserSource | null,
+    actor?: EnforcementActorContext,
+  ): Promise<ComplianceReport> {
+    const { tenantId, organizationId } = this.resolveScopeFilters(scope, scopeId)
+    this.assertActorOwnsScopeFilters(actor, scope, tenantId)
+    if (!customerUsers?.isAvailable()) {
+      return { total: 0, enrolled: 0, pending: 0, overdue: 0 }
+    }
+
+    const customerUserIds = await customerUsers.listActiveCustomerUserIds({
+      tenantId: tenantId ?? null,
+      organizationId: organizationId ?? null,
+    })
+
+    return this.buildComplianceReport(
+      customerUserIds,
+      PrincipalType.CUSTOMER_USER,
+      await this.findPolicyByScope(scope, tenantId, organizationId, EnforcementAudience.PORTAL),
+    )
+  }
+
+  private async buildComplianceReport(
+    principalIds: string[],
+    principalType: PrincipalType,
+    policy: MfaEnforcementPolicy | null,
+  ): Promise<ComplianceReport> {
+    const total = principalIds.length
     if (total === 0) {
       return { total: 0, enrolled: 0, pending: 0, overdue: 0 }
     }
 
-    const userIds = users.map((user) => user.id)
-    const policy = await this.findPolicyByScope(scope, tenantId, organizationId)
     const methodFilter = this.buildAllowedMethodsFilter(policy?.allowedMethods ?? null)
     const methods = await this.em.find(UserMfaMethod, {
-      userId: { $in: userIds },
+      principalType,
+      userId: { $in: principalIds },
       isActive: true,
       deletedAt: null,
       ...methodFilter,
@@ -209,14 +328,17 @@ export class MfaEnforcementService {
     scope?: MfaEnforcementAuthScope,
   ): Promise<MfaEnforcementPolicy> {
     const normalized = this.normalizePolicyInput(data)
+    const audience = data.audience ?? EnforcementAudience.BACKOFFICE
     const effectiveScope: MfaEnforcementAuthScope = scope ?? { tenantId: null, isSuperAdmin: false }
     this.assertCreatePolicyScope(normalized, effectiveScope)
+    this.assertAllowedMethodsSupported(audience, normalized.allowedMethods)
 
 
     const existing = await this.findPolicyByScope(
       normalized.scope,
       normalized.tenantId ?? undefined,
       normalized.organizationId ?? undefined,
+      audience,
     )
 
     if (existing) {
@@ -231,6 +353,7 @@ export class MfaEnforcementService {
         adminId,
         policyId: existing.id,
         scope: existing.scope,
+        audience: existing.audience ?? audience,
       })
       await this.emitDeadlineReminderRequest(existing.id)
       return existing
@@ -238,6 +361,7 @@ export class MfaEnforcementService {
 
     const now = new Date()
     const policy = this.em.create(MfaEnforcementPolicy, {
+      audience,
       scope: normalized.scope,
       tenantId: normalized.tenantId,
       organizationId: normalized.organizationId,
@@ -255,6 +379,7 @@ export class MfaEnforcementService {
       adminId,
       policyId: policy.id,
       scope: policy.scope,
+      audience: policy.audience ?? audience,
     })
     await this.emitDeadlineReminderRequest(policy.id)
     return policy
@@ -288,10 +413,15 @@ export class MfaEnforcementService {
 
     const policy = await this.em.findOne(MfaEnforcementPolicy, {
       id,
+      audience: { $in: ALL_ENFORCEMENT_AUDIENCES },
       deletedAt: null,
     })
     if (!policy) {
       throw new MfaEnforcementServiceError('Enforcement policy not found', 404)
+    }
+    const audience = policy.audience ?? EnforcementAudience.BACKOFFICE
+    if (data.audience !== undefined && data.audience !== audience) {
+      throw new MfaEnforcementServiceError(ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE, 400)
     }
 
     const mergedInput = this.normalizePolicyInput({
@@ -299,7 +429,7 @@ export class MfaEnforcementService {
       tenantId: data.tenantId ?? policy.tenantId ?? undefined,
       organizationId: data.organizationId ?? policy.organizationId ?? undefined,
       isEnforced: data.isEnforced ?? policy.isEnforced,
-      allowedMethods: data.allowedMethods ?? policy.allowedMethods ?? null,
+      allowedMethods: data.allowedMethods === undefined ? (policy.allowedMethods ?? null) : data.allowedMethods,
       enforcementDeadline:
         data.enforcementDeadline === undefined
           ? (policy.enforcementDeadline ?? null)
@@ -307,6 +437,7 @@ export class MfaEnforcementService {
     })
 
     this.assertUpdatePolicyScope(policy, mergedInput, effectiveScope)
+    this.assertAllowedMethodsSupported(audience, mergedInput.allowedMethods)
 
     if (
       mergedInput.scope !== policy.scope ||
@@ -317,6 +448,7 @@ export class MfaEnforcementService {
         mergedInput.scope,
         mergedInput.tenantId ?? undefined,
         mergedInput.organizationId ?? undefined,
+        audience,
       )
       if (conflict && conflict.id !== policy.id) {
         throw new MfaEnforcementServiceError('Enforcement policy already exists for this scope', 409)
@@ -337,6 +469,7 @@ export class MfaEnforcementService {
       adminId,
       policyId: policy.id,
       scope: policy.scope,
+      audience: policy.audience ?? audience,
     })
     await this.emitDeadlineReminderRequest(policy.id)
     return policy
@@ -356,6 +489,7 @@ export class MfaEnforcementService {
 
     const policy = await this.em.findOne(MfaEnforcementPolicy, {
       id,
+      audience: { $in: ALL_ENFORCEMENT_AUDIENCES },
       deletedAt: null,
     })
     if (!policy) {
@@ -385,7 +519,7 @@ export class MfaEnforcementService {
                from (
                  select distinct on (scope) scope, is_enforced, allowed_methods, enforcement_deadline
                  from mfa_enforcement_policies
-                 where account.tenant_id is not null and deleted_at is null and (
+                 where account.tenant_id is not null and deleted_at is null and audience = ? and (
                    (scope = ? and tenant_id = account.tenant_id and organization_id = account.organization_id)
                    or (scope = ? and tenant_id = account.tenant_id and organization_id is null)
                    or (scope = ? and tenant_id is null and organization_id is null)
@@ -397,6 +531,7 @@ export class MfaEnforcementService {
                select jsonb_agg(distinct method.type)
                from user_mfa_methods as method
                where method.user_id = account.id
+                 and method.principal_type = ?
                  and method.tenant_id = account.tenant_id
                  and method.is_active = true
                  and method.deleted_at is null
@@ -404,9 +539,11 @@ export class MfaEnforcementService {
       from users as account
       where account.id = ? and account.deleted_at is null
     `, [
+      EnforcementAudience.BACKOFFICE,
       EnforcementScope.ORGANISATION,
       EnforcementScope.TENANT,
       EnforcementScope.PLATFORM,
+      PrincipalType.USER,
       userId,
     ])
     if (!row) {
@@ -438,17 +575,27 @@ export class MfaEnforcementService {
     }
     if (!user.tenantId) return null
 
-    return this.resolveEffectivePolicy(user.tenantId, user.organizationId ?? undefined)
+    return this.resolveEffectivePolicy(
+      user.tenantId,
+      user.organizationId ?? undefined,
+      EnforcementAudience.BACKOFFICE,
+    )
   }
 
-  private async resolveEffectivePolicy(
+  async resolveEffectivePolicy(
     tenantId: string,
-    orgId?: string,
+    orgId?: string | null,
+    audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
+    em: EntityManager = this.em,
   ): Promise<MfaEnforcementPolicy | null> {
+    if (audience === EnforcementAudience.PORTAL) {
+      return resolveEffectivePortalPolicy(em, tenantId, orgId)
+    }
+
     const [organizationPolicy, tenantPolicy, platformPolicy] = await Promise.all([
-      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId) : Promise.resolve(null),
-      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined),
-      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined),
+      orgId ? this.findPolicyByScope(EnforcementScope.ORGANISATION, tenantId, orgId, audience, em) : Promise.resolve(null),
+      this.findPolicyByScope(EnforcementScope.TENANT, tenantId, undefined, audience, em),
+      this.findPolicyByScope(EnforcementScope.PLATFORM, undefined, undefined, audience, em),
     ])
     const effective = resolveEffectiveEnforcement([platformPolicy, tenantPolicy, organizationPolicy])
     const policy = effective.policy
@@ -464,6 +611,7 @@ export class MfaEnforcementService {
     Object.assign(view, {
       id: policy.id,
       scope: policy.scope,
+      audience,
       tenantId: policy.tenantId ?? null,
       organizationId: policy.organizationId ?? null,
       isEnforced: true,
@@ -475,6 +623,42 @@ export class MfaEnforcementService {
       deletedAt: policy.deletedAt ?? null,
     })
     return view
+  }
+
+  async checkPrincipalCompliance(
+    principalInput: string | MfaPrincipal,
+    scope?: MfaPrincipalComplianceScope,
+  ): Promise<UserCompliance> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!isCustomerPrincipal(principal)) {
+      return this.checkUserCompliance(principal.id)
+    }
+    if (!scope?.tenantId) {
+      throw new MfaEnforcementServiceError('Tenant is required for portal MFA compliance', 400)
+    }
+
+    const policy = await this.resolveEffectivePolicy(
+      scope.tenantId,
+      scope.organizationId ?? undefined,
+      EnforcementAudience.PORTAL,
+    )
+    if (!policy?.isEnforced) {
+      return { compliant: true, enforced: false }
+    }
+
+    const enrolledCount = await this.em.count(UserMfaMethod, {
+      ...principalFilter(principal),
+      tenantId: scope.tenantId,
+      isActive: true,
+      deletedAt: null,
+      ...this.buildAllowedMethodsFilter(policy.allowedMethods ?? null),
+    })
+
+    return {
+      compliant: enrolledCount > 0,
+      enforced: true,
+      ...(policy.enforcementDeadline ? { deadline: policy.enforcementDeadline } : {}),
+    }
   }
 
   private assertCreatePolicyScope(
@@ -590,21 +774,12 @@ export class MfaEnforcementService {
 
   private async findPolicyByScope(
     scope: EnforcementScope,
-    tenantId?: string,
-    organizationId?: string,
+    tenantId: string | undefined,
+    organizationId: string | undefined,
+    audience: EnforcementAudience,
+    em: EntityManager = this.em,
   ): Promise<MfaEnforcementPolicy | null> {
-    return this.em.findOne(
-      MfaEnforcementPolicy,
-      {
-        scope,
-        tenantId: tenantId ?? null,
-        organizationId: organizationId ?? null,
-        deletedAt: null,
-      },
-      {
-        orderBy: { updatedAt: 'desc' },
-      },
-    )
+    return findPolicyByScope(em, scope, tenantId, organizationId, audience)
   }
 
   private assertActorOwnsScopeFilters(
@@ -716,7 +891,34 @@ export class MfaEnforcementService {
     if (!allowedMethods || allowedMethods.length === 0) {
       return null
     }
-    return Array.from(new Set(allowedMethods.map((method) => method.trim()).filter(Boolean)))
+    const normalized = Array.from(new Set(allowedMethods.map((method) => method.trim()).filter(Boolean)))
+    return normalized.length > 0 ? normalized : null
+  }
+
+  private getSupportedMethodTypesForAudience(audience: EnforcementAudience): Set<string> {
+    if (this.mfaProviderRegistry) {
+      return new Set(this.mfaProviderRegistry.listForAudience(audience).map((provider) => provider.type))
+    }
+    return new Set(
+      defaultMfaProviders
+        .filter((provider) => mfaProviderSupportsAudience(provider, audience))
+        .map((provider) => provider.type),
+    )
+  }
+
+  private assertAllowedMethodsSupported(
+    audience: EnforcementAudience,
+    allowedMethods: string[] | null,
+  ): void {
+    if (!allowedMethods || allowedMethods.length === 0) return
+    const supported = this.getSupportedMethodTypesForAudience(audience)
+    const unsupported = allowedMethods.filter((method) => !supported.has(method))
+    if (unsupported.length > 0) {
+      throw new MfaEnforcementServiceError(
+        `Unsupported MFA method(s) for audience '${audience}': ${unsupported.join(', ')}`,
+        400,
+      )
+    }
   }
 
   private buildAllowedMethodsFilter(

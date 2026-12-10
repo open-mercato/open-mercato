@@ -1,24 +1,38 @@
-import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { OptionalProps } from '@mikro-orm/core'
+import { Entity, Enum, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 import {
   ChallengeMethod,
+  EnforcementAudience,
   EnforcementScope,
+  MfaChallengeFlow,
+  MfaChallengeStep,
   MfaMethodType,
+  PrincipalType,
   SudoChallengeMethodUsed,
 } from './constants'
 
 export {
   ChallengeMethod,
+  EnforcementAudience,
   EnforcementScope,
+  MfaChallengeFlow,
+  MfaChallengeStep,
   MfaMethodType,
+  PrincipalType,
   SudoChallengeMethodUsed,
 } from './constants'
 
 @Entity({ tableName: 'user_mfa_methods' })
-@Index({ name: 'idx_user_mfa_methods_user_type', properties: ['userId', 'type', 'isActive'] })
+@Index({ name: 'idx_user_mfa_methods_principal_type', properties: ['principalType', 'userId', 'type', 'isActive'] })
 @Index({ name: 'idx_user_mfa_methods_tenant', properties: ['tenantId'] })
 export class UserMfaMethod {
+  [OptionalProps]?: 'principalType'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
+
+  @Enum({ items: Object.values(PrincipalType), type: 'text', name: 'principal_type', default: PrincipalType.USER })
+  principalType: PrincipalType = PrincipalType.USER
 
   @Property({ name: 'user_id', type: 'uuid' })
   userId!: string
@@ -61,10 +75,15 @@ export class UserMfaMethod {
 }
 
 @Entity({ tableName: 'mfa_recovery_codes' })
-@Index({ name: 'idx_mfa_recovery_codes_user', properties: ['userId', 'isUsed'] })
+@Index({ name: 'idx_mfa_recovery_codes_principal', properties: ['principalType', 'userId', 'isUsed'] })
 export class MfaRecoveryCode {
+  [OptionalProps]?: 'principalType'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
+
+  @Enum({ items: Object.values(PrincipalType), type: 'text', name: 'principal_type', default: PrincipalType.USER })
+  principalType: PrincipalType = PrincipalType.USER
 
   @Property({ name: 'user_id', type: 'uuid' })
   userId!: string
@@ -86,10 +105,15 @@ export class MfaRecoveryCode {
 }
 
 @Entity({ tableName: 'mfa_enforcement_policies' })
-@Index({ name: 'idx_mfa_enforcement_scope', properties: ['scope', 'tenantId'] })
+@Index({ name: 'idx_mfa_enforcement_audience_scope', properties: ['audience', 'scope', 'tenantId'] })
 export class MfaEnforcementPolicy {
+  [OptionalProps]?: 'audience'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
+
+  @Enum({ items: Object.values(EnforcementAudience), type: 'text', name: 'audience', default: EnforcementAudience.BACKOFFICE })
+  audience: EnforcementAudience = EnforcementAudience.BACKOFFICE
 
   @Property({ type: 'text' })
   scope!: EnforcementScope
@@ -211,14 +235,28 @@ export class SudoSession {
 @Entity({ tableName: 'mfa_challenges' })
 @Index({ name: 'idx_mfa_challenges_lookup', properties: ['id', 'expiresAt'] })
 export class MfaChallenge {
+  [OptionalProps]?: 'principalType' | 'step'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
+
+  @Enum({ items: Object.values(PrincipalType), type: 'text', name: 'principal_type', default: PrincipalType.USER })
+  principalType: PrincipalType = PrincipalType.USER
 
   @Property({ name: 'user_id', type: 'uuid' })
   userId!: string
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Enum({ items: Object.values(MfaChallengeFlow), type: 'text', name: 'flow', nullable: true })
+  flow?: MfaChallengeFlow | null
+
+  @Enum({ items: Object.values(MfaChallengeStep), type: 'text', name: 'step', default: MfaChallengeStep.CHALLENGE })
+  step: MfaChallengeStep = MfaChallengeStep.CHALLENGE
 
   @Property({ name: 'otp_code_hash', type: 'text', nullable: true })
   otpCodeHash?: string | null
@@ -246,10 +284,15 @@ export class MfaChallenge {
 }
 
 @Entity({ tableName: 'mfa_verification_states' })
-@Unique({ properties: ['tenantId', 'userId'] })
+@Unique({ name: 'mfa_verification_states_tenant_principal_user_unique', properties: ['tenantId', 'principalType', 'userId'] })
 export class MfaVerificationState {
+  [OptionalProps]?: 'principalType'
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
+
+  @Enum({ items: Object.values(PrincipalType), type: 'text', name: 'principal_type', default: PrincipalType.USER })
+  principalType: PrincipalType = PrincipalType.USER
 
   @Property({ name: 'user_id', type: 'uuid' })
   userId!: string

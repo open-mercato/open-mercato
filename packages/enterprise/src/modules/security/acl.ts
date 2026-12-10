@@ -24,6 +24,16 @@ export const features = [
     module: 'security',
     dependsOn: ['security.profile.view', 'auth.users.list'],
   },
+  {
+    id: 'security.portal_mfa.manage',
+    title: 'Manage portal MFA policies',
+    module: 'security',
+  },
+  {
+    id: 'security.portal_mfa.reset',
+    title: 'Reset customer user MFA',
+    module: 'security',
+  },
   { id: 'security.sudo.view', title: 'View sudo protection', module: 'security' },
   {
     id: 'security.sudo.manage',

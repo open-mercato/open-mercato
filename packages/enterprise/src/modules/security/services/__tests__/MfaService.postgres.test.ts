@@ -315,7 +315,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     expect(results.filter((result) => result.status === 'fulfilled' && !result.value)).toHaveLength(3)
     expect(await orm.em.fork().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
     expect(emitted).toHaveBeenCalledTimes(1)
-    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, remaining: 1 })
+    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, principalType: 'user', remaining: 1 })
     expect(await service().verifyRecoveryCode(randomUUID(), 'ABCDE12345')).toBe(false)
   })
 

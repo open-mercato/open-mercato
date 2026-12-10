@@ -9,7 +9,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
 import type {
   EnforcementActorContext,
   MfaEnforcementServiceError,
@@ -158,6 +158,7 @@ export async function mapEnforcementError(error: unknown): Promise<NextResponse>
 
 export function toPolicyResponse(policy: MfaEnforcementPolicy): {
   id: string
+  audience: EnforcementAudience
   scope: string
   tenantId: string | null
   tenantName: string | null
@@ -172,6 +173,7 @@ export function toPolicyResponse(policy: MfaEnforcementPolicy): {
 } {
   return {
     id: policy.id,
+    audience: policy.audience ?? EnforcementAudience.BACKOFFICE,
     scope: policy.scope,
     tenantId: policy.tenantId ?? null,
     tenantName: null,

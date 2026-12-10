@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
-import { ChallengeMethod, EnforcementScope } from './entities'
+import { ChallengeMethod, EnforcementAudience, EnforcementScope } from './entities'
 import { readSecurityModuleConfig } from '../lib/security-config'
 
 const passwordSchema = buildPasswordSchema()
@@ -10,6 +10,11 @@ export const mfaEmergencyBypassEventSchema = z.object({
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid(),
   observedAt: z.string().datetime(),
+})
+
+export const customerUserDeletedEventSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid(),
 })
 
 export const changePasswordSchema = z.object({
@@ -29,7 +34,70 @@ export const removeMfaMethodSchema = z.object({
 
 export const regenerateRecoveryCodesSchema = z.object({})
 
+export const PORTAL_MFA_REAUTH_METHOD_TYPES = ['totp'] as const
+
+export const portalMfaReauthSchema = z.union([
+  z.object({ currentPassword: z.string().min(1).max(1024) }),
+  z.object({
+    methodType: z.enum(PORTAL_MFA_REAUTH_METHOD_TYPES),
+    payload: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
+    methodType: z.literal('passkey'),
+    challengeToken: z.string().min(1).max(2048),
+    payload: z.record(z.string(), z.unknown()),
+  }),
+])
+
+export const portalMfaSetupRequestSchema = z.object({
+  reauth: portalMfaReauthSchema.optional(),
+}).passthrough()
+
+export const portalMfaConfirmRequestSchema = z.object({
+  setupId: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const portalMfaRemoveMethodRequestSchema = z.object({
+  reauth: portalMfaReauthSchema,
+})
+
+export const portalMfaRegenerateRecoveryCodesRequestSchema = z.object({
+  reauth: portalMfaReauthSchema.optional(),
+})
+
+export const portalMfaPrepareRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  methodType: z.string().min(1).max(64),
+})
+
+export const portalMfaVerifyRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  methodType: z.string().min(1).max(64),
+  payload: z.record(z.string(), z.unknown()).default({}),
+})
+
+export const portalMfaRecoveryRequestSchema = z.object({
+  challengeId: z.string().min(1).max(128).optional(),
+  code: z.string().trim().min(1).max(64),
+})
+
+export const PORTAL_MFA_ADMIN_RESET_REASON_MAX_LENGTH = 500
+
+export const portalMfaAdminResetSchema = z.object({
+  reason: z.string().trim().min(1).max(PORTAL_MFA_ADMIN_RESET_REASON_MAX_LENGTH),
+})
+
+export type PortalMfaAdminResetInput = z.infer<typeof portalMfaAdminResetSchema>
+
+export type PortalMfaReauthInput = z.infer<typeof portalMfaReauthSchema>
+
+export const ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE = 'The audience of an existing enforcement policy cannot be changed'
+
+export const enforcementAudienceSchema = z.nativeEnum(EnforcementAudience)
+
 export const enforcementPolicySchema = z.object({
+  audience: enforcementAudienceSchema.optional(),
   scope: z.nativeEnum(EnforcementScope),
   tenantId: z.string().uuid().nullable().optional(),
   organizationId: z.string().uuid().nullable().optional(),

@@ -612,6 +612,10 @@ STABLE HTTP private bytes require `attachments.view`; a bridge preserves the byp
 [Migration/spec](.ai/specs/2026-11-05-private-attachment-read-permission.md).
 Steps 1–3 [waived by @pkarw](https://github.com/open-mercato/open-mercato/pull/8774#issuecomment-6829115158).
 
+## Portal MFA (2026-12-02)
+
+ADDITIVE sign-in and extension contracts. [Migration](UPGRADE_NOTES.md#customer-portal-second-factor-sign-in-branch).
+
 ## 2026-12-02 — #11545
 
 STABLE: message attachments require participant access. A bridge leaks private files. [Migration][up]. Named waiver pending.

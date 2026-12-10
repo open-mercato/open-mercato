@@ -7,6 +7,7 @@ export type PageRouteMeta = {
   /** @deprecated Use `requireFeatures` instead — role names are mutable and can be spoofed */
   requireRoles?: string[]
   requireFeatures?: string[]
+  requireAnyFeatures?: string[]
 }
 
 export type PageMiddlewareContainer = {

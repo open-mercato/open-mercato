@@ -157,7 +157,7 @@ function isValueImport(node: ts.ImportDeclaration): boolean {
 
 function parseFileReferences(file: ParsedFile): Reference[] {
   const results: Reference[] = []
-  const featureProperties = new Set(['requireFeatures', 'requireCustomerFeatures', 'features', 'requiredFeatures'])
+  const featureProperties = new Set(['requireFeatures', 'requireAnyFeatures', 'requireCustomerFeatures', 'features', 'requiredFeatures'])
   function add(kind: ReferenceKind, node: ts.Node | undefined, value: string | undefined, partial = false): void {
     if (node && value) results.push({ kind, value, file: file.absolute, line: lineOf(file, node), partial })
   }
@@ -281,7 +281,7 @@ function guardEvidence(file: ParsedFile, target: string, features: Set<string>, 
       for (const entry of node.initializer.elements) {
         const value = literalValue(entry)
         if (key === 'requiredModules' && value === target) evidence = true
-        if ((key === 'requiredFeatures' || key === 'requireFeatures' || key === 'features') && value && features.has(value)) evidence = true
+        if ((key === 'requiredFeatures' || key === 'requireFeatures' || key === 'requireAnyFeatures' || key === 'features') && value && features.has(value)) evidence = true
       }
     }
     ts.forEachChild(node, visit)
