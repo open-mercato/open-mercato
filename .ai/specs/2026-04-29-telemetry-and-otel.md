@@ -342,7 +342,7 @@ When `TELEMETRY_BACKEND` is set, `initTelemetry()` registers:
 
 > **AI SDK spans are a follow-up owned by `ai-assistant`, not part of this package.** Open Mercato ships the Vercel AI SDK (`ai@^6`) across `core`/`search`/`ai-assistant`, and the OTLP provider installs a global tracer the AI SDK can emit into — but the SDK only emits `ai.*` spans when a call passes `experimental_telemetry: { isEnabled: true }`, which no call site does today. Enabling it is per-call-site (or chokepoint) opt-in, concentrates the prompt/completion PII-review burden, and is module-owned. The clean home is the **model-factory chokepoint** (`packages/ai-assistant/.../model-factory.ts` / `packages/shared/src/lib/ai/llm-provider.ts`): enable telemetry once there with `recordInputs`/`recordOutputs` **forced off** so prompts/completions never reach spans, rather than editing all 15 call sites. Tracked as a follow-up; this PR ships no AI instrumentation.
 
-Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments where one exists, reserve `om.*` for what has none **or** for a name an auto-instrumentation registered by the OTLP provider already emits (two instruments must never share a name). Under OTLP, every histogram recorded in seconds is created with explicit second-scaled bucket boundaries (`SECONDS_HISTOGRAM_BUCKETS`, 1 ms … 10 s) so percentiles survive aggregation:
+Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments where one exists, reserve `om.*` for what has none **or** for a name an auto-instrumentation registered by the OTLP provider already emits (two instruments must never share a name). Under OTLP, every histogram recorded in seconds is created with explicit second-scaled bucket boundaries (`SECONDS_HISTOGRAM_BUCKETS`, 1 ms … 300 s) so percentiles survive aggregation:
 
 | Metric | Type | Labels | Notes |
 |---|---|---|---|
@@ -359,7 +359,10 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.audit_logs.pending_writes` | gauge (`{task}`) | `stage=crud_dispatch` or `stage=service_write` | sampled accepted access-log tasks at each independently bounded stage |
 | `om.audit_logs.oldest_pending_age` | gauge (`s`) | `stage=crud_dispatch` or `stage=service_write` | monotonic age of the oldest accepted task; zero when empty |
 | `om.audit_logs.dropped` | counter (`{task}`) | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` | immediate capacity rejections before async work starts |
-| `om.queue.jobs` / `om.queue.duration` | counter / histogram | queue, status | partial — RED is also derivable by the backend from queue spans |
+| `om.queue.wait_time` | histogram (`s`) | `queue.name` | time from runnable (`availableAt ?? createdAt` / `timestamp + delay`) to worker start; covers all attempts on local and first delivery on BullMQ/external drivers (brokers do not expose a per-retry ready timestamp) |
+| `om.queue.job.duration` | histogram (`s`) | `queue.name`, `outcome=ok\|failed` | worker handler execution time across local, BullMQ (with or without `bullmq-otel`), and external drivers; skips quarantine, concurrency refusal, and payload-open deferral |
+| `om.queue.job.retries` | counter (`{job}`) | `queue.name` | retried executions (`attemptNumber > 1`) across all queue drivers |
+| `om.queue.job.stalled` | counter (`{job}`) | `queue.name` | BullMQ stalled-job redelivery signal |
 | `om.queue.depth` | gauge | queue | needs a core queue hook |
 | `om.event.subscribers.duration` | histogram | event_id | |
 | `om.enricher.duration` | histogram (`s`) | `enricher.id` | response-enricher execution time, list and detail paths |
@@ -377,6 +380,8 @@ The legacy `newrelic.js` agent and the new facade are not mutually exclusive:
 - **Modern New Relic ingests OTLP** (`otlp.nr-data.net`), so NR is reachable as a plain OTLP backend — a one-env-var switch, **no adapter and no proprietary SDK**. The pluggable provider model keeps a custom NR-API adapter possible via `registerProvider()` if a deployment ever needs the agent's proprietary feature set, but it is not required.
 
 Long-term, retiring the legacy `newrelic.js` host agent in favor of the OTLP provider (which ships to NR via OTLP) is a follow-up spec, not part of this work.
+
+**Deprecated (#12102, 2026-12-10):** the `NEW_RELIC_LICENSE_KEY` → `-r newrelic` preload, the bundled `newrelic` dependency and the repository `newrelic.js` are deprecated with `earliest-removal=0.12.0`. The bridge keeps working throughout 0.11.x and prints a one-time CLI warning. Migration lives in `UPGRADE_NOTES.md`. The removal PR must reference a spec with a Migration & Backward Compatibility section (`BACKWARD_COMPATIBILITY.md` step 5).
 
 ### S8 — Error reporting and issue #60 integration
 
@@ -652,6 +657,9 @@ Touched areas (cross-package wiring, for reviewer awareness):
 ---
 
 ## Changelog
+
+- **2026-12-10 (#12102, legacy New Relic agent deprecation)** — Deprecated the `NEW_RELIC_LICENSE_KEY` agent preload, the bundled `newrelic` dependency and `newrelic.js` (`earliest-removal=0.12.0`); the bridge stays functional through 0.11.x with a one-time CLI warning. See S7 and `UPGRADE_NOTES.md`.
+- **2026-12-10 (#12174, queue execution metrics)** — Added `@open-mercato/queue-provider-kit/metrics` (`recordJobExecution`) and instrumented all three queue dispatch sites (local, BullMQ both `bullmq-otel` and `runJobInTrace` branches, and external `driver-runtime`) to emit `om.queue.wait_time` (`s`, `queue.name`), `om.queue.job.duration` (`s`, `queue.name`, `outcome=ok|failed`), and `om.queue.job.retries` (`{job}`, `queue.name`, when `attemptNumber > 1`). Added optional `availableAt` to `QueueDriverEnvelope` for delayed external jobs (omitted for zero delay or when it would exceed the provider’s payload limit; consumers fall back to `createdAt` if the optional timestamp is missing or invalid). Drivers can specify an optional `delayGranularityMs` capability to account for native delay rounding. Extended `SECONDS_HISTOGRAM_BUCKETS` with `30`, `60`, and `300` s boundaries.
 
 - **2026-11-18 (#9805, credential URLs)** — Remove embedded authority credentials and redact every URL query value and token-shaped path segment of 32+ characters (preserving UUIDs), including URL-bearing span names, Next.js mirrored `next.span_name` attributes, and raw Next.js/OpenTelemetry spans. Wrap default and injected server processors and the browser batch processor before export; preserve processor lifecycle and source spans. Regression coverage includes raw API exports, browser processor wiring, absolute/scheme-relative authority credentials, encoded paths, reset tokens, OAuth codes, and search values. No startup, configuration, dependency, or provider-interface changes.
 
