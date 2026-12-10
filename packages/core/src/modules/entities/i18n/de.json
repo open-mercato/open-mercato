@@ -176,6 +176,7 @@
   "entities.encryption.errors.loadEntities": "Entitäten konnten nicht geladen werden",
   "entities.encryption.errors.loadMap": "Verschlüsselungszuordnung konnte nicht geladen werden",
   "entities.encryption.errors.noFields": "Fügen Sie mindestens ein zu verschlüsselndes Feld hinzu",
+  "entities.encryption.errors.organizationRequired": "Wählen Sie eine Organisation aus, um die Verschlüsselungszuordnung zu speichern",
   "entities.encryption.errors.save": "Verschlüsselungszuordnung konnte nicht gespeichert werden",
   "entities.encryption.errors.selectEntity": "Bitte vor dem Speichern eine Entität auswählen",
   "entities.encryption.fields.actions": "Aktionen",
