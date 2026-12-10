@@ -33,6 +33,8 @@ Add optional, exception-safe operation and fallback observability to `@open-merc
 
 ## Progress
 
+PR: #12188
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Cache observer contract and instrumentation
@@ -48,5 +50,5 @@ Add optional, exception-safe operation and fallback observability to `@open-merc
 
 ### Phase 3: Documentation and verification
 
-- [ ] 3.1 Update runtime telemetry docs, telemetry spec table, and packages/cache/AGENTS.md
-- [ ] 3.2 Run console-backend manual check and full validation gate
+- [x] 3.1 Update runtime telemetry docs, telemetry spec table, and packages/cache/AGENTS.md — 53c5ac79fc
+- [x] 3.2 Run console-backend manual check and full validation gate — ec12d56854
