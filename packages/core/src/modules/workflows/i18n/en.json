@@ -660,6 +660,7 @@
   "workflows.errors.executionAuthorRequired": "Only the original author can change this workflow’s execution without an authorized grant.",
   "workflows.errors.fetchFailed": "Failed to fetch workflow",
   "workflows.errors.invokeAgent.triggerGrantRequired": "Grant this workflow the features the agent needs before running it from an event trigger.",
+  "workflows.errors.invokeAgent.unresolvedInput": "INVOKE_AGENT could not resolve the input reference \"{reference}\". Check the workflow context and input mapping.",
   "workflows.errors.loadFailed": "Failed to load workflow. Please try again.",
   "workflows.errors.notFound": "Workflow not found.",
   "workflows.errors.subWorkflowNesting": "Sub-workflow nesting is too deep or contains a cycle.",

@@ -89,6 +89,64 @@ beforeEach(() => {
 })
 
 describe('executeInvokeAgent (enqueue + park)', () => {
+  it.each([
+    ['strict', undefined],
+    ['lenient', undefined],
+    ['lenient', 'branch-1'],
+  ] as const)('refuses unresolved %s input without retrying (branch %s)', async (interpolationMode, branchInstanceId) => {
+    const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'research', data: {} })
+    const em = {} as EntityManager
+    const container = {
+      resolve: jest.fn((name: string) => name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow } : em),
+    } as unknown as AwilixContainer
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: {
+        agentId: 'a',
+        input: { deals: [{ id: '{{context.dealId}}' }] },
+        onResult: { alwaysAsk: true },
+      },
+      retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+    }, { ...makeContext(), interpolationMode, branchInstanceId })
+
+    expect(result).toMatchObject({
+      success: false,
+      retryCount: 1,
+      error: expect.stringContaining('context.dealId'),
+    })
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(invokeAgentForWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('passes resolved context values as data even when they contain template syntax', async () => {
+    const em = {} as EntityManager
+    const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
+    const context = {
+      ...makeContext(),
+      workflowContext: { notes: 'Keep {{literal.example}} in the notes' },
+    }
+
+    const result = await executeActivity(em, container, {
+      activityId: 'invoke',
+      activityName: 'Invoke',
+      activityType: 'INVOKE_AGENT',
+      config: {
+        agentId: 'a',
+        input: { notes: '{{context.notes}}', status: '{{context.status | default("open")}}' },
+        onResult: { alwaysAsk: true },
+      },
+    }, context)
+
+    expect(result.success).toBe(true)
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { notes: context.workflowContext.notes, status: 'open' } }),
+      expect.anything(),
+    )
+  })
+
   it('does not retry an invoke-agent activity without a traceable principal', async () => {
     const context = makeContext()
     context.workflowInstance.metadata = {}
