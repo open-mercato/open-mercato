@@ -13,6 +13,7 @@
  */
 import * as React from 'react'
 import { render } from '@testing-library/react'
+import * as injectionSpot from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { AddressDataAdapter, AddressTypesAdapter } from '@open-mercato/ui/backend/detail'
@@ -41,11 +42,22 @@ jest.mock('@open-mercato/ui/backend/conflicts', () => ({
   surfaceRecordConflict: (...args: unknown[]) => surfaceRecordConflictMock(...(args as [])),
 }))
 
+jest.mock('../hooks/useCustomerAddressCustomFields', () => ({
+  useCustomerAddressCustomFields: () => ({ structure: { status: 'ready', definitions: [], fields: [] } }),
+}))
+
+const mockChrome = { isReady: true, payload: { grantedFeatures: ['customers.activities.manage'] as string[] } }
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockChrome,
+}))
+let capturedReadOnly: boolean | undefined
+
 // Capture the data adapter the customers section hands to the shared section.
 let capturedAdapter: AddressDataAdapter | null = null
 let capturedTypesAdapter: AddressTypesAdapter | null = null
 jest.mock('@open-mercato/ui/backend/detail', () => ({
-  AddressesSection: (props: { dataAdapter: AddressDataAdapter; addressTypesAdapter: AddressTypesAdapter }) => {
+  AddressesSection: (props: { dataAdapter: AddressDataAdapter; addressTypesAdapter: AddressTypesAdapter; readOnly: boolean }) => {
+    capturedReadOnly = props.readOnly
     capturedAdapter = props.dataAdapter
     capturedTypesAdapter = props.addressTypesAdapter
     return null
@@ -73,6 +85,9 @@ function renderSection() {
 }
 
 beforeEach(() => {
+  mockChrome.isReady = true
+  mockChrome.payload.grantedFeatures = ['customers.activities.manage']
+  capturedReadOnly = undefined
   capturedAdapter = null
   capturedTypesAdapter = null
   apiCallOrThrowMock.mockReset()
@@ -96,6 +111,19 @@ describe('customers AddressesSection adapter — optimistic-lock header', () => 
     country: null,
     isPrimary: false,
   }
+
+  test.each([
+    { ready: true, grants: ['customers.companies.view'], readOnly: true },
+    { ready: true, grants: ['customers.activities.view', 'customers.people.view'], readOnly: true },
+    { ready: true, grants: ['customers.activities.manage'], readOnly: false },
+    { ready: true, grants: ['customers.activities.*'], readOnly: false },
+    { ready: false, grants: ['customers.activities.manage'], readOnly: true },
+  ])('sets address actions for grants $grants when chrome is ready=$ready', ({ ready, grants, readOnly }) => {
+    mockChrome.isReady = ready
+    mockChrome.payload.grantedFeatures = grants
+    render(sectionElement())
+    expect(capturedReadOnly).toBe(readOnly)
+  })
 
   test('update attaches the version header from the address updatedAt', async () => {
     const adapter = renderSection()
@@ -128,6 +156,47 @@ describe('customers AddressesSection adapter — optimistic-lock header', () => 
 
     expect(withScopedApiRequestHeadersMock).not.toHaveBeenCalled()
     expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('the detail mutation guard receives custom field keys without their values', async () => {
+    const events: Record<string, unknown>[] = []
+    render(sectionElement(async (operation, event) => {
+      if (event) events.push(event)
+      return operation()
+    }))
+    if (!capturedAdapter) throw new Error('[internal] data adapter not captured')
+
+    const customValues = { delivery_instructions: 'Private address details' }
+    await capturedAdapter.update({ id: 'addr-1', payload: { ...payload, customValues }, updatedAt: UPDATED_AT })
+
+    expect(events).toEqual([{
+      addressId: 'addr-1',
+      operation: 'updateAddress',
+      customValueKeys: ['delivery_instructions'],
+    }])
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/addresses',
+      expect.objectContaining({ body: expect.stringContaining(JSON.stringify(customValues)) }),
+      expect.any(Object),
+    )
+  })
+
+  test('loading mutation widgets preserves the address adapters and uses the new guard', async () => {
+    const triggerEvent = jest.fn().mockResolvedValue({ ok: true })
+    const hook = jest.spyOn(injectionSpot, 'useInjectionSpotEvents').mockReturnValue({ widgets: [], triggerEvent })
+    try {
+      const { rerender } = render(sectionElement())
+      const adapter = capturedAdapter
+      if (!adapter) throw new Error('[internal] address adapter not captured')
+      const hydratedGuard = jest.fn().mockResolvedValue({ ok: false, message: 'Address write blocked' })
+      hook.mockReturnValue({ widgets: [], triggerEvent: hydratedGuard })
+      rerender(sectionElement())
+      expect(capturedAdapter).toBe(adapter)
+      await expect(adapter.create({ entityId: 'entity-1', payload })).rejects.toThrow('Address write blocked')
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    } finally {
+      hook.mockRestore()
+    }
   })
 
   test('adapters keep their identity and use the latest mutation guard', async () => {

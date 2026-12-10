@@ -23,6 +23,7 @@ import { useCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/bac
 import { Plus, Save, Trash2 } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getEntityFields } from '#generated/entity-fields-registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -283,6 +284,10 @@ export function EncryptionManager() {
     },
     onError: (err: unknown) => {
       if (surfaceRecordConflict(err, t, { onRefresh: () => { void refetchMap() } })) return
+      if (typeof err === 'object' && err !== null && 'code' in err && err.code === ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE) {
+        flash(t('entities.encryption.errors.organizationRequired'), 'error')
+        return
+      }
       const message = err instanceof Error && err.message
         ? err.message
         : t('entities.encryption.errors.save', 'Failed to save encryption map')

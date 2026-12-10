@@ -42,6 +42,12 @@ export function createTenantBoundaryAdapter(
     runFresh: runWithFreshTenantBoundary,
     currentContext: () => currentTenantBoundaryScope()?.context,
     runDetached: runOutsideTenantBoundary,
+    currentReadVisibilityKey: () => {
+      const context = currentTenantBoundaryScope()?.context
+      // The runtime pool sets the same tenant GUC for these invocations. Other
+      // authorities and implicitly resolved contexts keep their own reads.
+      return context?.kind === 'tenant' ? context.tenantId : undefined
+    },
     connectionUrl: (purpose, defaultUrl) => purpose === 'maintenance'
       ? resolveTenantMaintenanceUrl(env, defaultUrl) : defaultUrl,
     configurePool: (value: object, descriptor: DatabasePoolDescriptor) => {

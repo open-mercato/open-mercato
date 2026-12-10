@@ -8,6 +8,7 @@ export function formatDealDuplicateTitle(title: string, formatTitle: (title: str
 }
 
 export type DealDuplicateSource = {
+  dealType?: string | null
   pipelineId?: string | null
   pipelineStageId?: string | null
   valueAmount?: number | null
@@ -30,6 +31,7 @@ export function buildDealDuplicatePayload(
   title: string,
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = { title, status: 'open' }
+  if (source.dealType?.trim()) payload.dealType = source.dealType
   if (source.pipelineId) payload.pipelineId = source.pipelineId
   if (source.pipelineStageId && source.pipelineStageId !== '__unassigned') {
     payload.pipelineStageId = source.pipelineStageId
