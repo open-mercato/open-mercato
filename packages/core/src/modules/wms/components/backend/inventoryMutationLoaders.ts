@@ -373,10 +373,10 @@ async function loadLocationPage(
     search: filters.search?.trim() || undefined,
   })
   const call = await apiCall<PagedResponse<LocationListRow>>(`/api/wms/locations?${params}`)
-  if (!call.ok) {
-    throw new BalanceLookupError('Failed to load warehouse locations.')
+  if (!call.ok || !call.result || !Array.isArray(call.result.items)) {
+    throw new BalanceLookupError('[internal] Failed to load warehouse locations.')
   }
-  return call.result ?? { items: [], total: 0, totalPages: 0 }
+  return call.result
 }
 
 export async function loadLocationOptions(
@@ -403,6 +403,22 @@ export async function loadBinLocationOptions(
   } catch {
     return []
   }
+}
+
+// Mirrors FORBIDDEN_PUTAWAY_TARGET_TYPES in ../../lib/putaway.ts (server-only module, not importable
+// from this client-side loader) — keep both in sync if the server rule changes.
+const PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES = new Set(['staging', 'dock'])
+
+export async function loadPutawayTargetLocationOptions(
+  warehouseId: string,
+  query?: string,
+): Promise<CrudFieldOption[]> {
+  if (!warehouseId) return []
+  const page = await loadLocationPage(warehouseId, { search: query })
+  const items = (page.items ?? []).filter(
+    (item) => !PUTAWAY_FORBIDDEN_TARGET_LOCATION_TYPES.has((item.type ?? '').trim()),
+  )
+  return mapLocationOptions(items)
 }
 
 export async function loadStagingLocationOptions(

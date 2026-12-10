@@ -3,9 +3,6 @@
 Every listed surface is a **public contract**. Changes MUST follow the deprecation protocol or block merge as **breaking changes**.
 
 [up]: UPGRADE_NOTES.md
-[reg]: .ai/specs/2026-08-12-module-registry-registration-listeners.md
-[oauth]: UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12
-[sec]: .ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility
 [p2]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-2-2026-12-04
 [p3]: UPGRADE_NOTES.md#kms-unavailable-policy-phase-3-2026-12-06
 
@@ -108,7 +105,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - `ModuleOverrides`: `overrides.ai.agents`, `overrides.ai.tools`, and `overrides.ai.extensions` shapes are STABLE; other domain keys are reserved by the unified override contract and may be wired additively. `nav` was wired 2026-07-30 under that clause (see [spec](.ai/specs/2026-07-30-nav-group-order-override-domain.md)): `overrides.nav.groupOrder` **prepends** sidebar nav group ids ahead of the built-in `defaultGroupOrder`, and ids it does not name keep their existing position. It is a default applied *beneath* role and per-user sidebar preferences, so an operator's own arrangement still wins. With no override configured, group ordering is byte-identical to before — that guarantee MUST hold for any future change to this domain.
 - `CrudFormProps` keeps optional `formVariant`, `formOperation`, `resourceId`, `sectionDescriptors`, `compositionValidator`, `sectionCustomFieldDefinitionSets`. `CrudFormSubmitContext` can expose `sectionPayload` and `mutation`. `CrudFormDeleteContext` can expose bound `mutation`. Groups/widgets can expose `runSectionMutation`. Unconfigured forms keep values, validation, routes and widgets.
 - Ambient command completion requires owned `transactionalEm` and `transactionLifetime`. Preserve context and `beforeTransactionalWrite` signatures, ordinary commands, and atomic replay.
-- `ModulesRegisteredListener` (`@open-mercato/shared/lib/modules/registry`): added 2026-08-12 as `(modules: Module[]) => void | PromiseLike<void>` (see [spec][reg]). The listener MUST keep receiving the reconciled module list, and the return type MUST NOT be narrowed back to `void` — a subscriber returning a promise is supported and its rejection is observed and logged rather than escaping into bootstrap.
+- `ModulesRegisteredListener` (`@open-mercato/shared/lib/modules/registry`): added 2026-08-12 as `(modules: Module[]) => void | PromiseLike<void>` (see [spec](.ai/specs/2026-08-12-module-registry-registration-listeners.md)). The listener MUST keep receiving the reconciled module list, and the return type MUST NOT be narrowed back to `void` — a subscriber returning a promise is supported and its rejection is observed and logged rather than escaping into bootstrap.
 - `WorkerMeta.queue` STABLE; coalescing OPTIONAL/active-no-drop; BullMQ ≥5.72.
 - `TelemetryProvider` (`@open-mercato/telemetry`): `name`, `supports`, `start`, `shutdown`, `runInSpan`, `activeSpan`, `activeTraceContext`, `inject`, `runInRemoteSpan`, `emitLog`, `recordMetric` — MUST NOT remove. `reportError?()` was added 2026-09-08 as an additive OPTIONAL method (see [spec](.ai/specs/2026-09-08-error-reporting-policy.md)); it **MUST stay optional** — third parties implement this interface and a required method would break every existing provider. The facade calls it as `provider.reportError?.(…)` *in addition to* the span/log/metric path, so a provider that omits it loses nothing.
 - `ReportErrorContext` (`@open-mercato/telemetry`) and the `reportError` context of `TelemetryRuntime` (`@open-mercato/shared/lib/telemetry/runtime`): `module?` and `attributes?` — MUST NOT remove. `code?: string` was added 2026-09-08 as an additive optional field carrying the enumerated `module.reason` fingerprint the backend groups on; it MUST stay optional so existing callers (the API dispatcher, the CRUD factory) keep compiling and keep emitting exactly what they emit today. `om.errors` gains an `error.code` label only when a caller supplies one — the same attribute name the span and the log record use, so one query works against all three.
@@ -158,7 +155,7 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 |`runAiAgentText(input)` / `runAiAgentObject(input)`|`@open-mercato/ai-assistant`|MUST NOT remove existing input fields or narrow output shape|
 |`applyModuleOverridesFromEnabledModules(modules)`|`@open-mercato/shared/modules/overrides`|MUST keep dispatching `entry.overrides.<domain>` by module-load order|
 |`registerModuleOverrideApplier(domain, applier)`|`@open-mercato/shared/modules/overrides`|MUST NOT change registration semantics|
-|`onModulesRegistered(listener)`|`@open-mercato/shared/lib/modules/registry`|MUST keep accepting a single listener and returning an unsubscribe function; MUST keep notifying synchronously after `setGlobalModules()`; MUST stay fail-soft for a listener that throws or rejects; notifies only when the registered set changed, and change detection MAY become more sensitive without deprecation but MUST NOT become less sensitive. Tests calling `registerModules()` MUST clear `__openMercatoModulesRegistrySnapshot__` with the other registry globals. Full contract: [spec][reg]|
+|`onModulesRegistered(listener)`|`@open-mercato/shared/lib/modules/registry`|MUST keep accepting a single listener and returning an unsubscribe function; MUST keep notifying synchronously after `setGlobalModules()`; MUST stay fail-soft for a listener that throws or rejects; notifies only when the registered set changed, and change detection MAY become more sensitive without deprecation but MUST NOT become less sensitive. Tests calling `registerModules()` MUST clear `__openMercatoModulesRegistrySnapshot__` with the other registry globals. Full contract: [spec](.ai/specs/2026-08-12-module-registry-registration-listeners.md)|
 |`apiCall` / `apiCallOrThrow` / `readApiResultOrThrow`|`@open-mercato/ui/backend/utils/apiCall`|MUST NOT change|
 |`useT()`|`@open-mercato/shared/lib/i18n/context`|MUST NOT change return type|
 |`resolveTranslations()`|`@open-mercato/shared/lib/i18n/server`|MUST NOT change|
@@ -252,7 +249,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
 - `tenantEncryptionService` ([record][p2]): with encryption on and no usable key, encrypt/decrypt throw `EncryptionUnavailableError` (503), never write plaintext or return ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A `getDek`/`createDek`- or `getWriteDek`-only replacement, or a `getDek` override, keeps legacy key selection via the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST use it, not require Phase 2 methods.
 
-**OAuth2 grant core** ([full record][oauth]):
+**OAuth2 grant core** ([full record](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)):
 
 - Binding: every surface in the record's table, with the class given there — import paths, types, functions, response and widget context fields, and DI `integrationOAuthGrantService` (DI overrides of `integrationCredentialsService` don't apply to grant rows).
 - Reserved: third-party modules MUST NOT register an integration or bundle id ending in `__oauth_grant`.
@@ -381,7 +378,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [Organization Update Preserves Omitted Hierarchy Fields (2026-10-01)](UPGRADE_NOTES.md#organization-update-preserves-omitted-hierarchy-fields-2026-10-01)
 - [Arbitrary-Precision Money and FX Rates (2026-10-08)](UPGRADE_NOTES.md#arbitrary-precision-money-and-fx-rates-2026-10-08)
 - [Staff Logout Runs Without A Valid Access Token (2026-10-13)](UPGRADE_NOTES.md#staff-logout-runs-without-a-valid-access-token-2026-10-13)
-- [OAuth2 Grant Lifecycle Core (2026-10-12)][oauth]
+- [OAuth2 Grant Lifecycle Core (2026-10-12)](UPGRADE_NOTES.md#oauth2-grant-lifecycle-core-2026-10-12)
 - [Staff Logout Uses Post/Redirect/Get (2026-11-05)](UPGRADE_NOTES.md#staff-logout-uses-postredirectget-2026-11-05)
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
@@ -633,15 +630,11 @@ STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up]
 
 ## Workflow milestone browser event (2026-12-07, #11886)
 
-FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
-
-Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification][sec]. Named core-team acknowledgment of the Emergency Security Exception is pending.
+FROZEN event payload (§5). Browser stream for `workflows.instance.milestone_reached` omits `data` (may carry private workflow output; bridge would continue disclosing it). Server subscribers retain full events. Clients read details via authorized workflow API; update custom listeners before deploy. No DB/config changes. [Upgrade notes][up] · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
 
 ## Search reindex conflict progress (2026-12-07, #11886)
 
-STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
-
-Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification][sec]. Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.
+STABLE API (§7). `POST /api/search/reindex` `409` omits `lock` when the job is outside caller's org scope (bridge would disclose foreign progress; authorized jobs keep shape). Clients must treat `lock` as optional; deploy updated consumers first. Rollback restoring foreign progress is not a bridge. No DB/config changes. [Upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
 
 ## 2026-12-08 — #11831
 
