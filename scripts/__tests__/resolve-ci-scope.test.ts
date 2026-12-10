@@ -22,7 +22,7 @@ import {
   type CiScopeInput,
 } from '../ci/resolve-ci-scope.mts'
 import { parse as parseYaml } from 'yaml'
-import { REPOSITORY, jobScopeStep, runCiScopeStep, runJobScopeStep, runShardPlanStep, scopeStep, shardPlanStep, turboLsOutput } from './fixtures/ci-scope-step.mjs'
+import { REPOSITORY, jobScopeStep, runCiScopeStep, runShardPlanStep, scopeStep, shardPlanStep } from './fixtures/ci-scope-step.mjs'
 
 type RealPr = {
   number: number
@@ -673,7 +673,7 @@ test('extractChangedModules mirrors grep -oP over every path', () => {
 })
 
 const workflow = parseYaml(fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')) as {
-  jobs: Record<string, { if?: string; env?: Record<string, string>; services?: Record<string, { image: string }>; steps: { name: string; id?: string; if?: string; env?: Record<string, string>; run?: string }[] }>
+  jobs: Record<string, { if?: string; env?: Record<string, string>; services?: Record<string, { image: string }>; steps: { name: string; id?: string; if?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string }[] }>
 } & { jobs: { prepare: { outputs: Record<string, string> } } }
 const packageScopedJobIds = Object.keys(config.packageScopedJobs)
 const WORKSPACE_RUN_PATTERN = /yarn workspace ((?:@[a-z0-9-]+\/)?[a-z0-9][a-z0-9._-]*)/g
@@ -683,6 +683,77 @@ const outputKey = (jobId: string) => jobId.replaceAll('-', '_')
 
 function jobScope(overrides: { level?: string; changedFiles?: string[]; affectedPackages?: string[] | null; areaModules?: string[] }) {
   return resolveJobScope({ level: 'scoped', changedFiles: [], affectedPackages: [], ...overrides }, config)
+}
+
+const baseJobScopeFiles = {
+  'packages/core/package.json': '{"name":"@open-mercato/core"}',
+  'packages/core/src/modules/sales/index.ts': '',
+  'packages/core/src/modules/messages/index.ts': '',
+  'packages/checkout/package.json': '{"name":"@open-mercato/checkout"}',
+  'packages/checkout/src/modules/checkout/index.ts': '',
+  'packages/documents/package.json': '{"name":"@open-mercato/documents"}',
+  'packages/cache/package.json': '{"name":"@open-mercato/cache"}',
+}
+
+function runJobScopeStep({
+  eventName = 'pull_request',
+  level = 'scoped',
+  areaModules = [] as string[],
+  changes = {} as Record<string, string | null>,
+  baseFiles = baseJobScopeFiles as Record<string, string>,
+  baseCommitPresent = true,
+  resolverSource = fs.readFileSync(new URL('../ci/resolve-ci-scope.mts', import.meta.url), 'utf8'),
+} = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-'))
+  try {
+    const workspace = path.join(directory, 'repo')
+    const scope = path.join(directory, 'ci-scope')
+    fs.mkdirSync(workspace)
+    fs.mkdirSync(scope)
+    const env = {
+      ...process.env,
+      PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}`,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      EVENT_NAME: eventName,
+      RUNNER_TEMP: directory,
+      SCOPE_LEVEL: level,
+      SCOPE_AREA_MODULES: areaModules.join(','),
+      GITHUB_OUTPUT: path.join(directory, 'outputs'),
+      GITHUB_STEP_SUMMARY: path.join(directory, 'summary'),
+    }
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', args, { cwd: workspace, env, encoding: 'utf8', timeout: 5000 })
+      assert.equal(result.status, 0, result.stderr)
+    }
+    const commit = (files: Record<string, string | null>, title: string) => {
+      for (const [file, contents] of Object.entries(files)) {
+        const target = path.join(workspace, file)
+        if (contents === null) {
+          fs.rmSync(target)
+        } else {
+          fs.mkdirSync(path.dirname(target), { recursive: true })
+          fs.writeFileSync(target, contents)
+        }
+      }
+      git('add', '--all')
+      git('-c', 'user.name=CI Test', '-c', 'user.email=ci-test@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', title)
+    }
+    git('init', '--quiet')
+    commit(baseFiles, 'base')
+    if (baseCommitPresent) commit(changes, 'head')
+    fs.writeFileSync(path.join(scope, 'resolve-ci-scope.mts'), resolverSource)
+    fs.writeFileSync(path.join(scope, 'ci-scope.json'), JSON.stringify(rawConfig))
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', jobScopeStep.run], { cwd: workspace, env, encoding: 'utf8', timeout: 10000 })
+    assert.equal(result.status, 0, result.stderr)
+    const output = fs.existsSync(env.GITHUB_OUTPUT) ? fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').trim() : ''
+    return {
+      values: Object.fromEntries(output.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
+      summary: fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 test('packageScopedJobs scopes core-timezone and documents-multi-instance', () => {
@@ -800,18 +871,19 @@ test('prepare exposes run_<job> and <job>_reason for every package-scoped job', 
   }
   const steps = workflow.jobs.prepare.steps
   const jobScopeIndex = steps.findIndex((step) => step.id === 'job-scope')
-  assert.ok(jobScopeIndex > steps.findIndex((step) => step.name === 'Install dependencies'), 'job-scope needs turbo installed')
-  assert.ok(jobScopeIndex > steps.findIndex((step) => step.id === 'integration-scope'), 'job-scope reads the integration-scope level')
+  const integrationScopeIndex = steps.findIndex((step) => step.id === 'integration-scope')
+  assert.ok(integrationScopeIndex >= 0 && integrationScopeIndex < jobScopeIndex)
+  for (const stepName of ['Enable Corepack', 'Cache Yarn packages', 'Cache node_modules', 'Cache Turbo build outputs', 'Install dependencies', 'Plan integration shards']) {
+    assert.ok(jobScopeIndex < steps.findIndex((step) => step.name === stepName), stepName)
+  }
+  assert.ok(steps.findIndex((step) => step.uses?.startsWith('actions/cache@')) > jobScopeIndex)
+  assert.equal(steps.find((step) => step.uses?.startsWith('actions/setup-node@'))?.with?.['package-manager-cache'], false)
   assert.deepEqual(jobScopeStep.env, {
     EVENT_NAME: '${{ github.event_name }}',
     SCOPE_LEVEL: '${{ steps.integration-scope.outputs.level }}',
     SCOPE_AREA_MODULES: '${{ steps.integration-scope.outputs.area_modules }}',
-    NM_CACHE_HIT: '${{ steps.nm-cache.outputs.cache-hit }}',
   })
-  assert.equal(steps.find((step) => step.name === 'Cache node_modules')?.id, 'nm-cache')
-  assert.doesNotMatch(String(jobScopeStep.run), /\$\{\{/)
-  assert.doesNotMatch(String(jobScopeStep.run), /yarn turbo/)
-  assert.match(String(jobScopeStep.run), /\.\/node_modules\/\.bin\/turbo ls --filter='\[HEAD\^1\]\.\.\.' --output=json/)
+  assert.doesNotMatch(String(jobScopeStep.run), /\$\{\{|node_modules|affected-packages\.json|\bturbo\b|\byarn\b/)
   assert.match(String(jobScopeStep.run), /import\('\.\/resolve-ci-scope\.mts'\)/)
 })
 
@@ -847,83 +919,46 @@ test('documents-multi-instance starts no sidecars when out of scope', () => {
   }
 })
 
-test('the job-scope step turns a docs-only PR into no-op outputs and says so', () => {
-  const step = runJobScopeStep({ changedFiles: ['README.md', 'scripts/ci/pr-triage-labels.mts'], affectedPackages: [] })
-  assert.equal(step.status, 0, step.stderr)
+test('the job-scope step scopes a docs-only PR out even before dependencies are present', () => {
+  const step = runJobScopeStep({ changes: { 'README.md': 'updated docs' } })
   assert.equal(step.values.run_core_timezone, 'false')
   assert.equal(step.values.run_documents_multi_instance, 'false')
-  assert.match(step.values.core_timezone_reason, /^out of scope · /)
-  assert.ok(step.calls.includes('turbo ls --filter=[HEAD^1]... --output=json'), step.calls.join('\n'))
-  assert.ok(!step.calls.some((call) => call.startsWith('yarn')), step.calls.join('\n'))
   assert.match(step.summary, /Package-scoped job core-timezone: no-op · out of scope/)
 })
 
-test('the job-scope step runs both jobs when turbo reports @open-mercato/core', () => {
-  const step = runJobScopeStep({ changedFiles: ['packages/core/src/modules/sales/a.ts'], affectedPackages: ['@open-mercato/core', '@open-mercato/app'] })
-  assert.equal(step.status, 0, step.stderr)
-  assert.equal(step.values.run_core_timezone, 'true')
-  assert.equal(step.values.run_documents_multi_instance, 'true')
-})
-
-test('the job-scope step tolerates noise around turbo JSON', () => {
-  const step = runJobScopeStep({ turboOutput: `turbo 2.10.12\n${turboLsOutput(['@open-mercato/documents'])}\n` })
-  assert.equal(step.status, 0, step.stderr)
-  assert.equal(step.values.run_core_timezone, 'false')
-  assert.equal(step.values.run_documents_multi_instance, 'true')
-})
-
-for (const [name, options] of [
-  ['turbo fails', { turboFails: true }],
-  ['turbo prints no JSON', { turboOutput: 'not json' }],
-  ['turbo prints JSON without packages.items', { turboOutput: '{"packageManager":"yarn","packages":[]}' }],
-  ['turbo prints items without names', { turboOutput: '{"packages":{"count":1,"items":[{"path":"packages/core"}]}}' }],
-  ['turbo prints a JSON array', { turboOutput: '[]' }],
-  ['HEAD^1 is missing', { baseCommitPresent: false }],
+for (const [name, options, summary] of [
+  ['the integration scope level is missing', { level: '' }, /integration scope level unavailable/],
+  ['the first parent is unavailable', { baseCommitPresent: false }, /Git scope data unavailable/],
+  ['a base manifest is unreadable', { baseFiles: { ...baseJobScopeFiles, 'packages/core/package.json': '{' } }, /Git scope data unavailable/],
+  ['a workspace is new', { changes: { 'packages/new/package.json': '{"name":"@open-mercato/new"}' } }, /base workspace metadata incomplete/],
+  ['the base resolver only supports affected package lists', {
+    resolverSource: 'export function resolveJobScope() { return {} }\n',
+  }, /base resolver predates direct workspace scoping/],
 ] as const) {
-  test(`the job-scope step fails open when ${name}`, () => {
-    const step = runJobScopeStep({ changedFiles: ['README.md'], ...options })
-    assert.equal(step.status, 0, step.stderr)
-    assert.equal(step.values.run_core_timezone, 'true')
-    assert.equal(step.values.run_documents_multi_instance, 'true')
+  test(`the job-scope step runs every suite when ${name}`, () => {
+    const step = runJobScopeStep(options)
+    assert.deepEqual(step.values, {}, 'only explicit false or a package list narrows the jobs')
+    assert.match(step.summary, summary)
   })
 }
 
 test('the job-scope step runs both jobs at the full level', () => {
-  const step = runJobScopeStep({ level: 'full', changedFiles: ['.github/workflows/ci.yml'], affectedPackages: [] })
-  assert.equal(step.status, 0, step.stderr)
+  const step = runJobScopeStep({ level: 'full', changes: { '.github/workflows/ci.yml': 'workflow edit' } })
   assert.equal(step.values.run_core_timezone, 'true')
   assert.equal(step.values.run_documents_multi_instance, 'true')
+  assert.equal(step.values.documents_multi_instance_packages, 'all')
 })
 
 test('the job-scope step emits nothing on push, so both jobs run in full', () => {
-  const step = runJobScopeStep({ eventName: 'push' })
-  assert.equal(step.status, 0, step.stderr)
+  const step = runJobScopeStep({ eventName: 'push', baseCommitPresent: false })
   assert.deepEqual(step.values, {})
-  assert.deepEqual(step.calls, [])
   assert.equal(step.summary, 'Package-scoped jobs: all run · push event\n')
-})
-
-test('the job-scope step runs every job when the base resolver predates job scoping', () => {
-  const step = runJobScopeStep({ resolverSource: 'export function parseCiScopeConfig(raw) { return raw }\n' })
-  assert.equal(step.status, 0, step.stderr)
-  assert.deepEqual(step.values, {})
-  assert.equal(step.summary, 'Package-scoped jobs: all run · the base resolver predates job scoping\n')
 })
 
 test('parseCiScopeConfig rejects malformed packageScopedJobs', () => {
   assert.throws(() => parseCiScopeConfig({ ...rawConfig, packageScopedJobs: { 'core-timezone': { packages: [], paths: [] } } }), /packages must not be empty/)
   assert.throws(() => parseCiScopeConfig({ ...rawConfig, packageScopedJobs: { 'core-timezone': { packages: ['@open-mercato/core'], paths: [], extra: 1 } } }), /unknown key "extra"/)
   assert.throws(() => parseCiScopeConfig({ ...rawConfig, packageScopedJobs: { Core_TZ: { packages: ['x'], paths: [] } } }), /kebab-case/)
-})
-
-test('the job-scope step trusts nothing after a node_modules cache miss', () => {
-  for (const nmCacheHit of ['', 'false']) {
-    const step = runJobScopeStep({ changedFiles: ['README.md'], nmCacheHit })
-    assert.equal(step.status, 0, step.stderr)
-    assert.deepEqual(step.values, {}, 'no outputs: both jobs run in full')
-    assert.deepEqual(step.calls, [], 'neither turbo nor the resolver copy may run')
-    assert.equal(step.summary, 'Package-scoped jobs: all run · node_modules cache miss (install ran PR code)\n')
-  }
 })
 
 test('root manifests and jest helpers put both jobs in scope', () => {
@@ -948,12 +983,9 @@ for (const [name, input, expectedLevel, expectedRun] of [
     const step = runJobScopeStep({
       level: scope.values.level,
       areaModules: (scope.values.area_modules ?? '').split(',').filter(Boolean),
-      changedFiles: [...input.changedFiles],
-      affectedPackages: [],
-      workspacePackages: { 'packages/core': '@open-mercato/core', 'packages/enterprise': '@open-mercato/enterprise' },
-      workspaceModules: { 'packages/core': ['customer_accounts', 'portal', 'sales'], 'packages/enterprise': ['agent_orchestrator'] },
+      changes: Object.fromEntries(input.changedFiles.map((file) => [file, 'changed'])),
+      baseFiles: { ...baseJobScopeFiles, 'packages/core/src/modules/portal/index.ts': '' },
     })
-    assert.equal(step.status, 0, step.stderr)
     assert.equal(step.values.run_core_timezone, expectedRun)
     assert.equal(step.values.run_documents_multi_instance, expectedRun)
   })
@@ -1424,13 +1456,10 @@ test('shard-plan emits a single shard ["1/1"] when SCOPE_SPECS is non-empty', ()
 
 test('job-scope marks package-scoped jobs as no-ops when only integration specs changed without area modules', () => {
   const step = runJobScopeStep({
-    changedFiles: ['packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts'],
-    affectedPackages: ['@open-mercato/core', '@open-mercato/documents'],
+    changes: { 'packages/core/src/modules/configs/__integration__/TC-CONF-011.spec.ts': '' },
   })
-  assert.equal(step.status, 0, step.stderr)
   assert.equal(step.values.run_core_timezone, 'false')
   assert.equal(step.values.run_documents_multi_instance, 'false')
-  assert.equal(step.values.core_timezone_reason, 'out of scope · no runtime or unit-test package files changed')
 })
 
 test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_specs, and run_* flags across jobs', () => {
@@ -1620,57 +1649,50 @@ test('documents-multi-instance core modules cover every module the core Postgres
 })
 
 test('the job-scope step scopes by directly changed workspaces and emits the matched packages', () => {
-  const workspacePackages = { 'packages/core': '@open-mercato/core', 'packages/cache': '@open-mercato/cache', 'packages/documents': '@open-mercato/documents' }
-  const audit = runJobScopeStep({
-    changedFiles: ['packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts'],
-    affectedPackages: ['@open-mercato/core', '@open-mercato/documents'],
-    workspacePackages,
-  })
-  assert.equal(audit.status, 0, audit.stderr)
+  const audit = runJobScopeStep({ changes: { 'packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts': '' } })
   assert.equal(audit.values.run_core_timezone, 'true')
   assert.equal(audit.values.core_timezone_packages, '@open-mercato/core')
   assert.equal(audit.values.run_documents_multi_instance, 'false')
 
-  const cache = runJobScopeStep({ changedFiles: ['packages/cache/src/index.ts'], affectedPackages: ['@open-mercato/cache', '@open-mercato/core'], workspacePackages })
+  const cache = runJobScopeStep({ changes: { 'packages/cache/src/index.ts': '' } })
   assert.equal(cache.values.run_core_timezone, 'false')
 
-  const lockfile = runJobScopeStep({ changedFiles: ['yarn.lock'], affectedPackages: [], workspacePackages })
+  const lockfile = runJobScopeStep({ changes: { 'yarn.lock': 'lockfile edit' } })
   assert.equal(lockfile.values.run_documents_multi_instance, 'true')
   assert.equal(lockfile.values.documents_multi_instance_packages, 'all')
-
-  const turboFailed = runJobScopeStep({ changedFiles: ['README.md'], turboFails: true, workspacePackages })
-  assert.equal(turboFailed.values.run_core_timezone, 'true', 'fails open when turbo fails')
 })
 
-test('the job-scope step reads workspace names from the base commit, not the PR checkout', () => {
-  const renamed = { 'packages/core': '@pr/renamed-core', 'packages/documents': '@open-mercato/documents' }
+test('the job-scope step uses base workspace metadata when a package name changes', () => {
   const step = runJobScopeStep({
-    changedFiles: ['packages/core/src/modules/sales/api/orders.ts'],
-    affectedPackages: ['@pr/renamed-core'],
-    workspacePackages: renamed,
-    baseWorkspacePackages: { 'packages/core': '@open-mercato/core', 'packages/documents': '@open-mercato/documents' },
+    changes: {
+      'packages/core/package.json': '{"name":"@open-mercato/renamed-core"}',
+      'packages/core/src/modules/sales/api/orders.ts': '',
+    },
   })
-  assert.equal(step.status, 0, step.stderr)
-  assert.equal(step.values.run_core_timezone, 'true', 'git show HEAD^1:packages/core/package.json names it @open-mercato/core')
+  assert.equal(step.values.core_timezone_packages, '@open-mercato/core')
   assert.equal(step.values.documents_multi_instance_packages, '@open-mercato/core')
-
-  const withoutBase = runJobScopeStep({ changedFiles: ['packages/core/src/modules/sales/api/orders.ts'], affectedPackages: ['@pr/renamed-core'], workspacePackages: renamed })
-  assert.equal(withoutBase.values.run_core_timezone, 'false', 'without a base commit the checkout manifest is the fallback')
 })
 
-test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host those modules', () => {
-  const workspacePackages = { 'packages/core': '@open-mercato/core', 'packages/checkout': '@open-mercato/checkout', 'packages/documents': '@open-mercato/documents' }
-  const workspaceModules = { 'packages/core': ['sales', 'messages'], 'packages/checkout': ['checkout'] }
-  const commerce = runJobScopeStep({ areaModules: ['sales', 'checkout'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
-  assert.equal(commerce.status, 0, commerce.stderr)
+test('the job-scope step includes deleted paths and handles non-ASCII filenames', () => {
+  const oldFile = 'packages/core/src/modules/sales/café.ts'
+  const step = runJobScopeStep({
+    baseFiles: { ...baseJobScopeFiles, [oldFile]: 'file moved' },
+    changes: { [oldFile]: null, 'packages/cache/src/café.ts': 'file moved' },
+  })
+  assert.equal(step.values.core_timezone_packages, '@open-mercato/core')
+  assert.equal(step.values.documents_multi_instance_packages, '@open-mercato/core')
+})
+
+test('the job-scope step turns SCOPE_AREA_MODULES into the packages that host those modules in the base tree', () => {
+  const commerce = runJobScopeStep({ areaModules: ['sales', 'checkout'], changes: { 'README.md': 'updated docs' } })
   assert.equal(commerce.values.core_timezone_packages, '@open-mercato/core')
   assert.equal(commerce.values.documents_multi_instance_packages, '@open-mercato/core,@open-mercato/checkout')
 
-  const crm = runJobScopeStep({ areaModules: ['messages'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  const crm = runJobScopeStep({ areaModules: ['messages'] })
   assert.equal(crm.values.run_core_timezone, 'true')
   assert.equal(crm.values.documents_multi_instance_packages, '@open-mercato/core')
 
-  const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'], changedFiles: ['README.md'], affectedPackages: [], workspacePackages, workspaceModules })
+  const unhosted = runJobScopeStep({ areaModules: ['inbox_ops'] })
   assert.equal(unhosted.values.run_core_timezone, 'false')
 })
 
