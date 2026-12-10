@@ -175,6 +175,7 @@ export type ObservablePool = PoolEventSource & {
   idleCount: number
   waitingCount: number
   connect: PoolConnect
+  ended?: boolean
 }
 
 type RecoverablePoolClient = {
@@ -199,20 +200,26 @@ type PrimaryPoolInstrumentation = {
 }
 
 type PrimaryPoolInstrumentationStore = {
-  active?: PrimaryPoolInstrumentation
+  entries: Map<ObservablePool, PrimaryPoolInstrumentation>
+  collector?: () => void
+  disposeCollector?: () => void
 }
 
 function primaryPoolInstrumentationStore(): PrimaryPoolInstrumentationStore {
   const globalStore = globalThis as unknown as Record<
     symbol,
-    PrimaryPoolInstrumentationStore | undefined
+    (Partial<PrimaryPoolInstrumentationStore> & { active?: PrimaryPoolInstrumentation }) | undefined
   >
-  let current = globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
-  if (!current) {
-    current = {}
-    globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY] = current
+  const existing = globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY]
+  if (existing) {
+    if (!(existing.entries instanceof Map)) {
+      existing.entries = new Map()
+    }
+    return existing as PrimaryPoolInstrumentationStore
   }
-  return current
+  const created: PrimaryPoolInstrumentationStore = { entries: new Map() }
+  globalStore[GLOBAL_PRIMARY_POOL_INSTRUMENTATION_KEY] = created
+  return created
 }
 
 // Postgres can terminate a connection at any moment (admin termination, network
@@ -276,10 +283,40 @@ function readPoolMaximum(pool: ObservablePool): number | undefined {
  * semantic-convention `db.client.connection.*` names are left to
  * `@opentelemetry/instrumentation-pg`, which emits them as UpDownCounters in
  * OTLP mode; reusing them here would export two conflicting streams per name.
+ *
+ * Aggregates across all currently active (non-ended) instrumented primary pools
+ * in the process so duplicated Next.js App Router production chunks cannot
+ * silence another chunk's active pool by overwriting a single global slot.
  */
-function recordPoolState(pool: ObservablePool): void {
-  const idle = Math.max(0, pool.idleCount)
-  const used = Math.max(0, pool.totalCount - idle)
+function recordPrimaryPoolsState(instrumentationStore: PrimaryPoolInstrumentationStore): void {
+  let idle = 0
+  let used = 0
+  let pending = 0
+  let maximumTotal = 0
+  let hasMaximum = false
+  let activePools = 0
+
+  for (const [pool, instrumentation] of Array.from(instrumentationStore.entries.entries())) {
+    if (pool.ended) {
+      instrumentation.dispose()
+      continue
+    }
+    activePools += 1
+    const poolIdle = Math.max(0, pool.idleCount)
+    const poolUsed = Math.max(0, pool.totalCount - poolIdle)
+    idle += poolIdle
+    used += poolUsed
+    pending += Math.max(0, pool.waitingCount)
+
+    const maximum = readPoolMaximum(pool)
+    if (maximum !== undefined) {
+      hasMaximum = true
+      maximumTotal += maximum
+    }
+  }
+
+  if (activePools === 0) return
+
   recordTelemetryMetric({
     kind: 'gauge',
     name: 'om.db.pool.connections',
@@ -297,21 +334,29 @@ function recordPoolState(pool: ObservablePool): void {
   recordTelemetryMetric({
     kind: 'gauge',
     name: 'om.db.pool.pending_requests',
-    value: Math.max(0, pool.waitingCount),
+    value: pending,
     labels: { pool: 'primary' },
     unit: '{request}',
   })
 
-  const maximum = readPoolMaximum(pool)
-  if (maximum !== undefined) {
+  if (hasMaximum) {
     recordTelemetryMetric({
       kind: 'gauge',
       name: 'om.db.pool.max',
-      value: maximum,
+      value: maximumTotal,
       labels: { pool: 'primary' },
       unit: '{connection}',
     })
   }
+}
+
+function ensurePrimaryPoolCollector(instrumentationStore: PrimaryPoolInstrumentationStore): void {
+  if (!instrumentationStore.collector) {
+    instrumentationStore.collector = () => recordPrimaryPoolsState(instrumentationStore)
+  }
+  instrumentationStore.disposeCollector = registerTelemetryMetricCollector(
+    instrumentationStore.collector,
+  )
 }
 
 export function instrumentPrimaryPool(
@@ -319,9 +364,12 @@ export function instrumentPrimaryPool(
   now: () => number = () => performance.now(),
 ): () => void {
   const instrumentationStore = primaryPoolInstrumentationStore()
-  instrumentationStore.active?.dispose()
+  instrumentationStore.entries.get(pool)?.dispose()
+  if (pool.ended) {
+    return () => {}
+  }
+
   const originalConnect = pool.connect
-  const disposeCollector = registerTelemetryMetricCollector(() => recordPoolState(pool))
   let metricFailureLogged = false
 
   const recordWait = (startedAt: number) => {
@@ -381,14 +429,18 @@ export function instrumentPrimaryPool(
   const dispose = () => {
     if (disposed) return
     disposed = true
-    disposeCollector()
     if (pool.connect === instrumentedConnect) pool.connect = originalConnect
-    if (instrumentationStore.active === instrumentation) {
-      instrumentationStore.active = undefined
+    if (instrumentationStore.entries.get(pool) === instrumentation) {
+      instrumentationStore.entries.delete(pool)
+    }
+    if (instrumentationStore.entries.size === 0) {
+      instrumentationStore.disposeCollector?.()
+      instrumentationStore.disposeCollector = undefined
     }
   }
   instrumentation.dispose = dispose
-  instrumentationStore.active = instrumentation
+  instrumentationStore.entries.set(pool, instrumentation)
+  ensurePrimaryPoolCollector(instrumentationStore)
   return dispose
 }
 

@@ -10,7 +10,7 @@ import {
   resetKmsDriverStateForTests,
   setKmsDriverRegistrations,
 } from '../kms-driver'
-import { createKmsService } from '../kms'
+import { createKmsService, resetKmsServiceForTests } from '../kms'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 
 jest.mock('../../logger', () => {
@@ -105,6 +105,7 @@ beforeAll(() => {
 beforeEach(async () => {
   process.env = { ...savedEnv }
   await resetKmsDriverStateForTests()
+  resetKmsServiceForTests()
 })
 
 afterEach(() => {

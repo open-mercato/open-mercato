@@ -14,11 +14,23 @@ import {
 } from '@open-mercato/cache/provider'
 import { runDeferredOAuthStateCacheWarningCheck } from './modules/communication_channels/lib/oauth-state-cache-warning'
 import { createKmsService, writeKmsBootBanner, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { closeKmsDriver, getSelectedKmsDriverService, prepareKmsDriver } from '@open-mercato/shared/lib/encryption/kms-driver'
+import {
+  closeKmsDriver,
+  getKmsDatabaseBindingChecker,
+  prepareKmsDriver,
+  probeOptionalKmsDatabaseBinding,
+  registerKmsDatabaseBindingChecker,
+  type KmsDatabaseBindingChecker,
+  type KmsDatabaseBindingQueryRow,
+} from '@open-mercato/shared/lib/encryption/kms-driver'
+import { readScopeProvisioningBinding } from '@open-mercato/shared/lib/encryption/scopeProvisioning'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from '@open-mercato/shared/lib/encryption/toggles'
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
   registerSearchModule,
@@ -59,6 +71,25 @@ function isCacheSingletonEnabled(): boolean {
   const normalized = raw.trim().toLowerCase()
   if (!normalized.length) return true
   return !(normalized === '0' || normalized === 'off' || normalized === 'false' || normalized === 'no')
+}
+
+const kmsServicesWarnedUnhealthy = new WeakSet<KmsService>()
+
+/**
+ * `bootstrap()` runs per request under default settings and the KMS is one instance per process
+ * (#11821), so the unhealthy warning is logged once per outage of an instance, not per request.
+ */
+function warnUnhealthyKmsOnce(kmsService: KmsService): void {
+  if (kmsService.isHealthy()) {
+    kmsServicesWarnedUnhealthy.delete(kmsService)
+    return
+  }
+  if (kmsServicesWarnedUnhealthy.has(kmsService)) return
+  kmsServicesWarnedUnhealthy.add(kmsService)
+  logger.warn(
+    'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
+    { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
+  )
 }
 
 /**
@@ -236,10 +267,17 @@ export async function bootstrap(container: AwilixContainer) {
     logger.error("Failed to register module subscribers:", { err });
   }
 
-  // KMS + tenant encryption
+  // KMS + tenant encryption + search-token provider
   await prepareSelectedKmsDriver()
+  await prepareSearchTokenProvider()
   const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   container.register({ kmsService: asValue(kmsService) })
   let defaultEncryptionMaps: ModuleEncryptionMap[] = []
   if (isTenantDataEncryptionEnabled()) {
@@ -275,12 +313,7 @@ export async function bootstrap(container: AwilixContainer) {
       } catch (err) {
         logger.warn('Failed to register MikroORM encryption subscriber', { component: 'encryption', err })
       }
-      if (!kmsService.isHealthy()) {
-        logger.warn(
-          'Vault/KMS unhealthy at boot - tenants with a cached key keep encrypting; other encrypted writes follow OM_ENCRYPTION_UNAVAILABLE_POLICY until it recovers',
-          { component: 'encryption', policy: resolveEncryptionUnavailablePolicy() },
-        )
-      }
+      warnUnhealthyKmsOnce(kmsService)
     }
   } catch (err) {
     logger.warn('Failed to initialize tenant encryption service', { component: 'encryption', err })
@@ -330,7 +363,6 @@ export async function bootstrap(container: AwilixContainer) {
   }
 }
 
-const KMS_GLOBAL_KEY = Symbol.for('@open-mercato/core/process-kms')
 const processEventSetupBuses = new WeakMap<AwilixContainer, EventBus>()
 
 /** @internal Completes generation-local setup after module and app registration. */
@@ -348,7 +380,29 @@ const KMS_DRIVER_SHUTDOWN_KEY = Symbol.for('@open-mercato/core/kms-driver-shutdo
  * A no-op for the legacy selection; a failure propagates so protected work never starts on a
  * substitute key.
  */
+const applicationDatabaseKmsBindingChecker: KmsDatabaseBindingChecker = async ({ env }) => {
+  if (!env.DATABASE_URL?.trim()) return { status: 'absent' }
+  const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+  const orm = await getOrm()
+  const binding = await probeOptionalKmsDatabaseBinding(async (sql, params) =>
+    orm.em.getConnection().execute<KmsDatabaseBindingQueryRow[]>(sql, params ? [...params] : [], 'all'),
+  )
+  const scopeProvisioningIdentity = await readScopeProvisioningBinding(orm.em)
+  return { ...binding, scopeProvisioningIdentity }
+}
+
+/**
+ * Register the provider-neutral deployment binding probe unless a host or Enterprise composition
+ * already supplied one, so a bound or maintenance-fenced database refuses legacy and mismatched
+ * serving processes even when no commercial driver code is installed.
+ */
+function ensureKmsDatabaseBindingChecker(): void {
+  if (getKmsDatabaseBindingChecker()) return
+  registerKmsDatabaseBindingChecker(applicationDatabaseKmsBindingChecker)
+}
+
 async function prepareSelectedKmsDriver(): Promise<void> {
+  ensureKmsDatabaseBindingChecker()
   const prepared = await prepareKmsDriver()
   if (prepared.kind !== 'driver') return
   const state = globalThis as typeof globalThis & { [KMS_DRIVER_SHUTDOWN_KEY]?: boolean }
@@ -367,22 +421,21 @@ async function prepareSelectedKmsDriver(): Promise<void> {
   }
 }
 
-function getProcessKmsService(): KmsService {
-  const selected = getSelectedKmsDriverService()
-  if (selected) return selected
-  const state = globalThis as typeof globalThis & { [KMS_GLOBAL_KEY]?: KmsService }
-  if (!state[KMS_GLOBAL_KEY]) state[KMS_GLOBAL_KEY] = createKmsService()
-  return state[KMS_GLOBAL_KEY]
-}
-
 export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() => void> {
   await prepareCacheProviderSelection()
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
   await prepareSelectedKmsDriver()
-  const kmsService = getProcessKmsService()
+  await prepareSearchTokenProvider()
+  const kmsService = createKmsService()
   writeKmsBootBanner(kmsService)
+  if (
+    process.env.NEXT_PHASE !== 'phase-production-build'
+    && parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true)
+  ) {
+    assertSearchTokenKeyConfigured(kmsService)
+  }
   const rateLimiterService = getCachedRateLimiterService()
   const searchModuleConfigs = getSearchModuleConfigs()
   const modules = getModules()
