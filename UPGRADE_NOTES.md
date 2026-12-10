@@ -1,5 +1,33 @@
 # Upgrade Notes
 
+## CRM deal types (#7700)
+
+**Additive (`customers`).** Deals gain an optional classification, `dealType`, picked from a new built-in dictionary (Settings → Deal types). Spec: `.ai/specs/2026-10-22-crm-deal-types.md`.
+
+**Action:** run `yarn db:migrate`, then run the upgrade action `customers.seed-deal-types` once from each **root** organization.
+
+- **Migration.** `Migration20261207120000_customers` adds the nullable column `customer_deals.deal_type` (`text`) and builds the partial index `customer_deals_type_idx` concurrently, outside a transaction. Existing deals stay `NULL` ("Unspecified"). No query-index rebuild is needed: `deal_type` is a base-table column, so filters read it from `customer_deals` directly.
+- **Default vocabulary.** New tenants get the four defaults (`new_business`, `upsell`, `cross_sell`, `renewal`) at their initial organization during setup. For existing tenants, run `customers.seed-deal-types` from each root organization. Upgrade actions need the optional `upgrade_actions` module (`@open-mercato/upgrade-actions`) enabled in the app and `UPGRADE_ACTIONS_ENABLED`; without them, add the entries in Settings → Deal types at each root organization. `yarn mercato seed:defaults --module customers` also seeds them, but it runs every customers default seeder for every organization of every tenant, and those seeders reset the colors and icons of built-in dictionary entries (customer statuses, lifecycle stages, sources and address types) to their defaults. Use it only when that is acceptable for every tenant. Child organizations inherit their root's entries and can add their own; a run from a child records a completion and writes nothing. A root that already has `deal_type` entries keeps them unchanged and gets no defaults; a root that already has a `deal_type` kind setting is left untouched.
+- **Organization promoted to root.** The runner records one completion per organization, so a child that ran the action and later became a root will not run it again. Add the entries in Settings → Deal types at that organization. Do not reach for `seed:defaults` to repair a single root: it reaches every tenant (see above).
+- **New optional fields and parameters.**
+  - `POST` / `PUT /api/customers/deals` accept `dealType` (or `deal_type`): absent keeps the value, `null` or blank clears it, over 150 characters or containing NUL answers `400`.
+  - `GET /api/customers/deals` items add `deal_type`; `GET /api/customers/deals/{id}` adds `deal.dealType`.
+  - The deals list and `GET /api/customers/deals/aggregate` accept repeated `dealType` (exact, case-sensitive tokens; commas are literal; at most 32 values) and `dealTypeEmpty` (`true` = untyped, `false` = typed). The list also accepts advanced-filter rules on `deal_type`; negations include untyped deals.
+  - `dealTypeEmpty=true` together with `dealType` answers `400`. On the list the envelope carries the new contradiction code `deal_type_empty_with_tokens`; clients that switch over `code` should handle it. The aggregate keeps its `{ error }` envelope.
+  - The AI tool `customers.list_deals` accepts an optional `dealType`; `customers.list_deals` and `customers.get_deal` return `dealType`.
+- **Behaviour change: undoing a deal creation.** Undo of `customers.deals.create` now emits the same deletion side effects as deleting the deal, so cached deal lists, aggregates and the search index drop the undone deal. This applies to every deal, typed or not.
+- **Reserved dictionary kinds.** The stored kind `deal_type` and the route kind `deal_types` now belong to the platform, as `activity_type` and `deal_loss_reason` do. Before this release neither could be read or written over HTTP; entries could only exist if an extension called the `customers.dictionaryEntries.create` command directly. Existing rows are never modified: `deal_type` entries at a root become its deal-type vocabulary, a `deal_type` kind setting counts as already initialized, and `deal_types` rows stay unreachable as before. Both spellings are hidden from tag-category dialogs. **An extension that stored its own data under `deal_type` or `deal_types` must move it to its own kind before upgrading.**
+- **Custom `deal-types` dictionaries.** The hyphenated custom kind `deal-types` is not reserved. Existing `deal-types` dictionaries and their tag assignments keep working unchanged, next to the built-in deal types.
+- **Rollback.** Keep the column: `down()` drops only the index, and older versions ignore `deal_type`. Seeded dictionary entries and the `deal_type` kind setting can stay as well.
+
+## PostgreSQL search-token provider package extraction (#11895)
+
+**Additive, no database migration.** Runtime PostgreSQL search-token storage-mode detection, dictionary lookup/allocation, positive/negative query predicates, ranked token search, and writer/maintenance SQL now live in the dedicated MIT package `@open-mercato/search-token-provider-postgres` (`open-mercato/postgres`), behind the logical server contract `@open-mercato/shared/lib/search/tokenProvider`. Spec: `.ai/specs/2026-12-07-search-token-providers.md`. Compatibility record: [PostgreSQL Search-Token Provider (2026-12-09)](#postgresql-search-token-provider-2026-12-09).
+
+- **Existing deployments & upgrades:** No schema migrations, no backfill beyond `#11831`, and no new environment variables are required. Existing imports from `@open-mercato/shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` stay supported as thin host facades, and all `mercato query_index search-tokens:*` commands and `query_index.search_token.{swapped,rekeyed}` events keep their existing behavior across `legacy_v1`, `legacy_v1_with_shadow`, and `compact_v2`.
+- **App registration (optional for existing apps, included in stock app & template):** Apps may register `@open-mercato/search-token-provider-postgres` explicitly in `src/providers/search-token.ts` exporting `searchTokenProviders` (generated into `.mercato/generated/search-token-providers.generated.ts` by `yarn generate` and wired in `src/bootstrap-common.ts`). Apps without `src/providers/search-token.ts` continue to use the stock PostgreSQL provider by default; a malformed explicit registration fails fast at bootstrap with `SearchTokenProviderError`.
+- **Standalone apps upgrading manually:** Add `"@open-mercato/search-token-provider-postgres"` to `package.json`, copy `src/providers/search-token.ts` and the `setSearchTokenProviderManifestLoader` line in `src/bootstrap-common.ts`, and run `yarn generate`. Deploy web, workers, scheduler, and CLI with matching package versions.
+
 ## Compact keyed `search_tokens` storage and zero-downtime shadow cutover (#11831)
 
 **Database migration & Emergency Security Exception (§8, §13).** `search_tokens` moves from unkeyed `SHA-256` text hashes + raw `token` text (~66 GB at scale) to a compact per-tenant HKDF-keyed `HMAC-SHA256 → int8` schema (`token_hash bigint`, `entity_id uuid`, `field integer`, `entity_type smallint`, `key_version smallint`, covering `INCLUDE (entity_id)` index) backed by dictionary tables `search_token_entity_types`, `search_token_fields`, and resumable state table `search_token_backfill_state`. Spec: `.ai/specs/2026-12-07-search-tokens-compact-storage.md`.
@@ -113,6 +141,15 @@ An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encr
 ## `createModuleQueue` rejects `enqueue` for an externally routed queue (#11711)
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
+
+## Queue payload encryption (#10178)
+
+Workers can read sealed payloads and legacy jobs from Redis and the local queue store. Deploy
+updated readers with a shared `QUEUE_PAYLOAD_ENCRYPTION_KEY` before setting
+`QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on producers. Existing jobs keep their stored format. See
+the [queue rollout and rollback instructions](packages/queue/README.md#encrypt-persisted-job-payloads).
+
+See the [queue payload compatibility specification](.ai/specs/2026-12-01-queue-payload-encryption.md#migration--backward-compatibility).
 
 ## Request-container memo flag compatibility (#2977)
 
@@ -8555,3 +8592,17 @@ Phase 3 of `.ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-p
 |Event IDs, database schema, ACL features, DI keys, notification types, widget spots|No change|✓ n/a|
 
 **Migration**: follow the [guide](#kms-unavailable-phase3-vault-writes): check the token's `create` capability before upgrading, and choose `reject` or `plaintext` knowingly. Rollback restores derived writes; data written meanwhile stays readable and Vault keys created meanwhile stay preferred.
+
+### PostgreSQL Search-Token Provider (2026-12-09)
+
+Spec: `.ai/specs/2026-12-07-search-token-providers.md` (PR `#11895`, implemented in PR `#12074`). No database migration.
+
+|Surface|Change|Classification|
+|---|---|---|
+|Package & exports (§4)|New MIT workspace package `@open-mercato/search-token-provider-postgres` exporting `searchTokenProvider` (`open-mercato/postgres`), `createPostgresSearchTokenProvider`, `SearchTokenDictionaryOverflowError`, and `POSTGRES_SEARCH_TOKEN_PROVIDER_ID`; new `@open-mercato/shared/lib/search/tokenProvider` export subpath|✓ ADDITIVE (STABLE)|
+|Type interfaces (§2)|New `SearchTokenProvider` (contract version `1`), `SearchTokenPostgresSupport`, `SearchTokenHostCallbacks`, `SearchTokenLogicalProjection`, `SearchTokenReadContext`, `SearchTokenProviderDefinition`, `SearchTokenProviderRegistration`, `SearchTokenProviderManifest`, and `SearchTokenProviderError` (`SearchTokenProviderErrorCode` is additive-only)|✓ ADDITIVE (STABLE)|
+|App provider registration & generated manifest (§14)|New optional app registration file `src/providers/search-token.ts` exporting `searchTokenProviders`; CLI generator emits `.mercato/generated/search-token-providers.generated.ts` exporting `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>`|✓ ADDITIVE (STABLE)|
+|Existing `shared` search facades (§3, §4)|`packages/shared/src/lib/search/{tokenLookup,availability,dictionary,storageMode}` remain thin host facades preserving all existing exports, `<DB = SearchTokenDictionaryDatabase>` generics, `isSearchFilterOp`/`hasSearchFilter`, and `SearchTokenDictionaryOverflowError` identity; `lib/search/config.ts` stays browser-safe and `shared/src/index.ts` stays empty|✓ Preserved|
+|Database schema, CLI commands, events, DI keys, API routes, ACL features|No change; `#11831` Emergency Security Exception and `@deprecated earliest-removal=0.13.0` bridges remain in effect|✓ n/a|
+
+**Migration**: none required for existing apps; standalone apps opting into explicit app registration add `src/providers/search-token.ts`, wire `setSearchTokenProviderManifestLoader` in `src/bootstrap-common.ts`, and run `yarn generate`.

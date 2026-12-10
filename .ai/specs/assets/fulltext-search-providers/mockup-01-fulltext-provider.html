@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Full-Text Search · Open Mercato prototype</title>
+<style>
+:root {
+  color-scheme: light;
+  --background: oklch(1 0 0); --foreground: oklch(.145 0 0); --card: oklch(1 0 0);
+  --border: oklch(.922 0 0); --muted: oklch(.97 0 0); --muted-foreground: oklch(.545 0 0);
+  --primary: oklch(.205 0 0); --primary-foreground: oklch(.985 0 0); --accent-indigo: #6366f1;
+  --sidebar: oklch(.985 0 0); --ring: oklch(.708 0 0);
+  --status-success-bg: oklch(.982 .018 155.826); --status-success-text: oklch(.393 .095 152.535); --status-success-border: oklch(.925 .084 155.995);
+  --status-warning-bg: oklch(.987 .022 95.277); --status-warning-text: oklch(.414 .112 45.904); --status-warning-border: oklch(.924 .12 95.746);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--foreground); font: 0.875rem/1.5 system-ui, sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent-indigo); outline-offset: 3px; }
+button:disabled { cursor: default; opacity: .6; }
+[hidden] { display: none !important; }
+header { min-height: 3.5rem; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: .75rem; padding: .5rem 1.5rem; }
+.brand { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .5rem; background: var(--primary); color: var(--primary-foreground); font-weight: 700; }
+.shell { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); min-height: calc(100vh - 3.5rem); }
+nav { padding: 1.5rem .75rem; background: var(--sidebar); border-right: 1px solid var(--border); }
+nav h2 { font-size: .75rem; color: var(--muted-foreground); margin: 0 0 .75rem .75rem; }
+nav span { display: block; padding: .5rem .75rem; }
+nav [aria-current] { border-radius: .375rem; background: var(--muted); font-weight: 600; }
+main { width: min(100%, 70rem); padding: 1.5rem 2rem 3rem; }
+.path, .muted { color: var(--muted-foreground); }
+h1 { margin: .25rem 0 0; font-size: 1.5rem; line-height: 2rem; }
+h2 { margin: 0; font-size: 1.125rem; line-height: 1.75rem; }
+h3 { margin: 0 0 .5rem; font-size: .875rem; }
+p { margin: .25rem 0 0; }
+.card { margin-top: 1.5rem; padding: 1.25rem; border-radius: .5rem; border: 1px solid var(--border); background: var(--card); }
+.tabs { border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+[role=tab] { border: 0; border-bottom: 2px solid transparent; background: none; padding: .5rem .125rem .625rem; color: var(--muted-foreground); }
+[role=tab][aria-selected=true] { border-bottom-color: var(--accent-indigo); color: var(--foreground); font-weight: 600; }
+.summary, .setting { display: flex; justify-content: space-between; align-items: center; gap: .75rem; border: 1px solid var(--border); border-radius: .375rem; padding: .75rem; }
+.summary { background: var(--sidebar); }
+.setting + .setting { margin-top: .5rem; }
+.setting-list, .adjacent, .alert { margin-top: 1rem; }
+.badge { display: inline-flex; align-items: center; padding: .125rem .5rem; border: 1px solid transparent; border-radius: 999px; font-size: .75rem; font-weight: 600; white-space: nowrap; }
+.good { color: var(--status-success-text); background: var(--status-success-bg); border-color: var(--status-success-border); }
+.warn, .alert { color: var(--status-warning-text); background: var(--status-warning-bg); border-color: var(--status-warning-border); }
+.neutral { background: var(--muted); color: var(--foreground); }
+.alert { padding: .75rem; border-width: 1px; border-style: solid; border-radius: .375rem; }
+code { background: var(--muted); border-radius: .25rem; padding: .125rem .25rem; overflow-wrap: anywhere; }
+.action { margin-top: .75rem; border: 1px solid var(--border); background: var(--background); padding: .5rem .75rem; border-radius: .375rem; }
+.primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+.preview-controls { margin-top: 1.5rem; font-size: .75rem; color: var(--muted-foreground); }
+.preview-controls .action { margin: 0 0 0 .5rem; padding: .25rem .5rem; }
+dialog { width: min(26rem, calc(100% - 2rem)); border: 1px solid var(--border); border-radius: .5rem; color: var(--foreground); background: var(--card); padding: 1.25rem; }
+dialog::backdrop { background: color-mix(in srgb, var(--foreground) 34%, transparent); }
+dialog form { display: flex; justify-content: flex-end; gap: .5rem; }
+progress { width: 100%; margin-top: .5rem; accent-color: var(--accent-indigo); }
+@media (max-width: 42rem) { .shell { display: block; } nav { display: none; } main { padding: 1rem; } .card { padding: 1rem; } .summary, .setting { align-items: start; } }
+</style>
+</head>
+<body>
+<header><span class="brand" aria-hidden="true">M</span><strong>Open Mercato</strong></header>
+<div class="shell">
+<nav aria-label="Settings"><h2>Settings</h2><span>General</span><span>Organizations</span><span>Integrations</span><span aria-current="page">Search</span></nav>
+<main>
+<div class="path">Settings / Search</div>
+<h1>Search Settings</h1>
+<p class="muted">Configure search strategies and view their availability.</p>
+<section class="card" aria-labelledby="section-title">
+<h2 id="section-title">Full-Text Search</h2>
+<p class="muted">Fast, typo-tolerant search across indexed records.</p>
+<div class="tabs" role="tablist" aria-label="Full-Text Search">
+<button type="button" role="tab" id="config-tab" aria-selected="true" aria-controls="config">Configuration</button>
+<button type="button" role="tab" id="index-tab" aria-selected="false" aria-controls="index" tabindex="-1">Index Management</button>
+<button type="button" role="tab" id="activity-tab" aria-selected="false" aria-controls="activity" tabindex="-1">Activity</button>
+</div>
+<div id="config" role="tabpanel" aria-labelledby="config-tab" tabindex="0">
+<div class="summary"><div><strong>Meilisearch</strong><p class="muted">Selected by FULLTEXT_DRIVER · Deployment-managed</p></div><span class="badge good" id="provider-status" role="status">Ready</span></div>
+<div id="connection-alert" class="alert" hidden><strong>Provider is unavailable</strong><p>Check the deployment configuration and backend reachability. Index rebuild is paused.</p></div>
+<div class="setting-list">
+<h3>Provider settings</h3>
+<div class="setting"><div><code>MEILISEARCH_HOST</code><p class="muted">Backend address</p></div><span class="badge neutral">Set</span></div>
+<div class="setting"><div><code>MEILISEARCH_API_KEY</code><p class="muted">Backend authentication</p></div><span class="badge neutral">Set</span></div>
+</div>
+
+</div>
+<div id="index" role="tabpanel" aria-labelledby="index-tab" tabindex="0" hidden>
+<h3>Search index</h3>
+<p class="muted">Destination: Meilisearch · Current tenant</p>
+<p>Rebuild from the current tenant’s records using the active provider.</p>
+<button id="rebuild" class="action primary" type="button">Rebuild index</button>
+<p id="rebuild-blocked" class="muted" hidden>Index rebuild is unavailable until Meilisearch is reachable.</p>
+</div>
+<div id="activity" role="tabpanel" aria-labelledby="activity-tab" tabindex="0" hidden>
+<h3>Indexing activity</h3>
+<p id="activity-label" class="muted" role="status">No rebuild running.</p>
+<progress id="activity-progress" aria-label="Rebuild progress" max="100" value="0" hidden></progress>
+</div>
+</section>
+<div class="preview-controls" aria-label="Prototype controls">Non-live prototype <button id="preview-state" class="action" type="button" aria-pressed="false">Preview provider outage</button></div>
+</main>
+</div>
+<dialog aria-labelledby="dialog-title">
+<h2 id="dialog-title">Rebuild search index?</h2>
+<p>Queue a rebuild for the current tenant on Meilisearch.</p>
+<form method="dialog"><button value="cancel" class="action" autofocus>Cancel</button><button value="rebuild" id="confirm" class="action primary">Rebuild index</button></form>
+</dialog>
+<script>
+const tabs = Array.from(document.querySelectorAll('[role=tab]'));
+const rebuild = document.getElementById('rebuild');
+const dialog = document.querySelector('dialog');
+function activate(tab, focus = true) {
+  tabs.forEach((item) => {
+    const active = item === tab;
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+    document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
+  });
+  if (focus) tab.focus();
+}
+tabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => activate(tab));
+  tab.addEventListener('keydown', (event) => {
+    const moves = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+    if (!(event.key in moves)) return;
+    event.preventDefault();
+    activate(tabs[moves[event.key]]);
+  });
+});
+function setOutage(outage) {
+  const status = document.getElementById('provider-status');
+  const preview = document.getElementById('preview-state');
+  preview.setAttribute('aria-pressed', String(outage));
+  preview.textContent = outage ? 'Preview provider recovery' : 'Preview provider outage';
+  status.textContent = outage ? 'Unavailable' : 'Ready';
+  status.classList.toggle('warn', outage);
+  status.classList.toggle('good', !outage);
+  document.getElementById('connection-alert').hidden = !outage;
+  document.getElementById('rebuild-blocked').hidden = !outage;
+  rebuild.disabled = outage;
+}
+if (new URLSearchParams(location.search).get('state') === 'unavailable') setOutage(true);
+document.getElementById('preview-state').addEventListener('click', (event) => setOutage(event.currentTarget.getAttribute('aria-pressed') !== 'true'));
+rebuild.addEventListener('click', () => { dialog.returnValue = 'cancel'; dialog.showModal(); });
+dialog.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    document.getElementById('confirm').click();
+  }
+});
+dialog.addEventListener('close', () => {
+  if (dialog.returnValue !== 'rebuild') return;
+  activate(document.getElementById('activity-tab'));
+  const progress = document.getElementById('activity-progress');
+  const label = document.getElementById('activity-label');
+  progress.value = 25;
+  progress.hidden = false;
+  label.textContent = 'Rebuild queued · Current tenant';
+  setTimeout(() => { progress.value = 100; label.textContent = 'Rebuild complete · Current tenant'; }, 1000);
+});
+</script>
+</body>
+</html>
