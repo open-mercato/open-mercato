@@ -7,6 +7,7 @@ const emFind = jest.fn()
 const emFindOne = jest.fn()
 const emPersist = jest.fn()
 const emFlush = jest.fn()
+const emNativeUpdate = jest.fn()
 const findWithDecryption = jest.fn()
 
 jest.mock('next/headers', () => ({
@@ -58,6 +59,7 @@ const em = {
     return { flush: (...flushArgs: unknown[]) => emFlush(...flushArgs) }
   },
   flush: (...args: unknown[]) => emFlush(...args),
+  nativeUpdate: (...args: unknown[]) => emNativeUpdate(...args),
 }
 
 describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
@@ -71,6 +73,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     findWithDecryption.mockResolvedValue([])
     emPersist.mockReturnValue(undefined)
     emFlush.mockResolvedValue(undefined)
+    emNativeUpdate.mockResolvedValue(1)
     const { resetSharedApiKeyAuthCacheForTests } = await import('@open-mercato/shared/lib/auth/apiKeyAuthCache')
     resetSharedApiKeyAuthCacheForTests()
   })
@@ -81,9 +84,16 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     })
   }
 
-  it('serves repeated requests from cache without re-hitting findApiKeyBySecret', async () => {
+  it.each(['succeeds', 'fails'])('serves repeated requests from cache when the last-used write %s', async (outcome) => {
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+<<<<<<< HEAD
     findApiKeyBySecret.mockResolvedValue({
+=======
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    emFindOne.mockResolvedValue({ expiresAt: null })
+    if (outcome === 'fails') emNativeUpdate.mockRejectedValueOnce(new Error('timestamp write failed'))
+    const record = {
+>>>>>>> 256a7ca36d (fix(auth): isolate API key last-used writes (#3813) (#11865))
       id: 'key-cache-1',
       name: 'cached',
       tenantId: null,
@@ -93,7 +103,8 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       createdBy: null,
       expiresAt: null,
       lastUsedAt: null,
-    })
+    }
+    findApiKeyBySecret.mockResolvedValue(record)
 
     const first = await getAuthFromRequest(buildRequest('cache-secret-1'))
     const second = await getAuthFromRequest(buildRequest('cache-secret-1'))
@@ -104,7 +115,15 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     expect(third).toEqual(first)
     expect(findApiKeyBySecret).toHaveBeenCalledTimes(1)
     expect(findWithDecryption).not.toHaveBeenCalled()
-    expect(emFlush).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledWith(
+      ApiKey,
+      { id: record.id, tenantId: null, organizationId: null, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
+    expect(record.lastUsedAt).toBeNull()
+    expect(emPersist).not.toHaveBeenCalled()
+    expect(emFlush).not.toHaveBeenCalled()
   })
 
   it('immediately removes revoked session roles and super-admin status while retaining issued roles still held', async () => {
@@ -172,7 +191,12 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       expect(emFindOne.mock.calls.filter(([entity]) => entity === ApiKey)).toHaveLength(1 + requestNumber)
     }
     expect(findWithDecryption).toHaveBeenCalledTimes(4)
-    expect(emFlush).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledTimes(1)
+    expect(emNativeUpdate).toHaveBeenCalledWith(
+      ApiKey,
+      { id: record.id, tenantId: record.tenantId, organizationId: record.organizationId, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
   })
 
   it.each(['deleted key', 'expired key', 'deleted owner', 'changed tenant', 'changed organization'])(
@@ -787,7 +811,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         expect(auth).toMatchObject({ keyId: 'key-tenant-liveness', tenantId: 'tenant-1' })
       } else {
         expect(auth).toBeNull()
-        expect(emPersist).not.toHaveBeenCalled()
+        expect(emNativeUpdate).not.toHaveBeenCalled()
       }
     })
 

@@ -273,8 +273,12 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
 
     if (cache.shouldWriteLastUsed(record.id)) {
       try {
-        record.lastUsedAt = new Date()
-        await em.persist(record).flush()
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
       } catch {
         // best-effort update; ignore write failures
       }
