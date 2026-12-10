@@ -6,7 +6,7 @@
 |---|---|---|
 | `gcp-valkey-cluster-enabled-iam-tls` — Memorystore for Valkey · cluster mode enabled · IAM · TLS with server CA | **passed** (2026-12-09) | Live harness on an authorized non-production deployment (with `NODE_OPTIONS='--experimental-vm-modules'` for Jest ESM dynamic `import()`; tracked in [#12132](https://github.com/open-mercato/open-mercato/issues/12132)): probe + v1 conformance kit, 15 passed, 0 failed, 0 skipped. See [Hosted GCP run (Stage 1) 2026-12-09](#hosted-gcp-run-stage-1-2026-12-09). |
 
-`gcp-valkey-cluster-enabled-iam-tls` meets the RUNBOOK.md promotion rule (`passed`, zero failed or skipped) when run with `NODE_OPTIONS='--experimental-vm-modules'`; unmodified stock `yarn workspace @open-mercato/enterprise-cache-provider-google-memorystore test:live` requires the Jest ESM fix tracked in [#12132](https://github.com/open-mercato/open-mercato/issues/12132).
+The Stage 1 conformance run met the zero-failed, zero-skipped test threshold with `NODE_OPTIONS='--experimental-vm-modules'` on the revision recorded below. The profile remains unverified in the [supported matrix](README.md#supported-matrix) pending qualification on the current package revision. The stock live test command still requires the Jest ESM fix tracked in [#12132](https://github.com/open-mercato/open-mercato/issues/12132).
 
 ## Hosted GCP run (Stage 1) 2026-12-09
 
