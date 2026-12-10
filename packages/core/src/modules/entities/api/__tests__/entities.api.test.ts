@@ -168,6 +168,15 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     })
   })
 
+  it.each([true, false])('preserves an existing restriction of %s when metadata omits the field', async (accessRestricted) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await POST(buildRequest())).status).toBe(200)
+    expect(entity.accessRestricted).toBe(accessRestricted)
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
   it.each([
     [{}, true],
     [{ accessRestricted: false }, false],

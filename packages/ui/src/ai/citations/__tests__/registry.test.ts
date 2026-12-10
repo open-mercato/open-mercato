@@ -9,7 +9,7 @@ import {
   resolveCitation,
   unregisterCitationResolver,
 } from '../registry'
-import { mergeConsecutiveCitationParts, readCitationsPayload } from '../merge'
+import { collectMessageCitations, mergeConsecutiveCitationParts, readCitationsPayload } from '../merge'
 import {
   NON_STRING_CITATION_HREFS,
   SAFE_CITATION_HREFS,
@@ -137,20 +137,96 @@ describe('mergeConsecutiveCitationParts', () => {
     })
   })
 
-  it('does not merge citations parts separated by another part', () => {
+  it('is a deprecated alias of collectMessageCitations (merges across other parts)', () => {
     const other = { key: 'x', componentId: 'mutation-result-card', payload: {} }
-    const merged = mergeConsecutiveCitationParts([
-      citationsPart('a', ['one']),
-      other,
-      citationsPart('b', ['two']),
-    ])
-    expect(merged.map((part) => part.key)).toEqual(['a', 'x', 'b'])
+    const parts = [citationsPart('a', ['one']), other, citationsPart('b', ['two'])]
+    expect(mergeConsecutiveCitationParts(parts)).toEqual(collectMessageCitations(parts))
   })
 
   it('reads payloads defensively', () => {
     expect(readCitationsPayload(null)).toEqual({ citations: [] })
+    expect(readCitationsPayload({ citations: [], read: 'nope', readTotal: 4 })).toEqual({ citations: [] })
+    expect(
+      readCitationsPayload({ citations: [], read: [{ kind: 'record', ref: 'a' }, { kind: 'record', ref: 'a' }], readTotal: 7 }),
+    ).toEqual({ citations: [], read: [{ kind: 'record', ref: 'a' }], readTotal: 7 })
+    expect(readCitationsPayload({ citations: [], read: [{ kind: 'record', ref: 'a' }], readTotal: -1 })).toEqual({
+      citations: [],
+      read: [{ kind: 'record', ref: 'a' }],
+    })
+    expect(readCitationsPayload({ citations: [], read: [{ kind: 'record', ref: 'a' }], readTotal: 0 })).toEqual({
+      citations: [],
+      read: [{ kind: 'record', ref: 'a' }],
+      readTotal: 1,
+    })
     expect(
       readCitationsPayload({ citations: [{ kind: 'kb' }, 'bad', { kind: 'kb', ref: 'r', steps: ['S1', 2] }] }),
     ).toEqual({ citations: [{ kind: 'kb', ref: 'r', steps: ['S1'] }] })
+  })
+})
+
+describe('collectMessageCitations', () => {
+  const record = (ref: string) => ({ kind: 'record', ref })
+  const legacyPart = (key: string, refs: string[], title?: string) => ({
+    key,
+    componentId: 'ai_assistant:citations',
+    payload: { citations: refs.map(record), ...(title ? { title } : {}) },
+  })
+  const turnPart = (citations: string[], read: string[], readTotal?: number) => ({
+    key: 'turn-citations',
+    componentId: 'ai_assistant:citations',
+    payload: {
+      citations: citations.map(record),
+      read: read.map(record),
+      ...(readTotal !== undefined ? { readTotal } : {}),
+    },
+  })
+  const other = (key: string) => ({ key, componentId: 'mutation-result-card', payload: {} })
+
+  it('returns parts unchanged (as a copy) when there is no citations part', () => {
+    const parts = [other('x'), other('y')]
+    const result = collectMessageCitations(parts)
+    expect(result).toEqual(parts)
+    expect(result).not.toBe(parts)
+  })
+
+  it('merges every legacy part into one Sources block placed after the other parts', () => {
+    const merged = collectMessageCitations([
+      legacyPart('a', ['one', 'two'], 'First'),
+      other('x'),
+      legacyPart('b', ['two', 'three'], 'Second'),
+      other('y'),
+    ])
+    expect(merged.map((part) => part.key)).toEqual(['x', 'y', 'a'])
+    expect(merged[2].payload).toEqual({
+      citations: [record('one'), record('two'), record('three')],
+      title: 'First',
+    })
+  })
+
+  it('moves legacy entries into Records read when the message has a turn part', () => {
+    const merged = collectMessageCitations([
+      legacyPart('a', ['legacy-1', 'b']),
+      other('x'),
+      turnPart(['b'], ['a', 'b'], 2),
+    ])
+    expect(merged.map((part) => part.key)).toEqual(['x', 'turn-citations'])
+    expect(merged[1].payload).toEqual({
+      citations: [record('b')],
+      read: [record('a'), record('b'), record('legacy-1')],
+      readTotal: 3,
+    })
+  })
+
+  it('keeps readTotal undefined when the turn part did not carry one', () => {
+    const merged = collectMessageCitations([turnPart([], ['a'])])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].payload).toEqual({ citations: [], read: [record('a')] })
+  })
+
+  it('treats a payload with an empty read array as a turn part', () => {
+    const merged = collectMessageCitations([legacyPart('a', ['legacy']), turnPart(['x'], [])])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].key).toBe('turn-citations')
+    expect(merged[0].payload).toEqual({ citations: [record('x')], read: [record('legacy')] })
   })
 })

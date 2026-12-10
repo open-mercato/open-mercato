@@ -1,8 +1,24 @@
 import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { deleteAgentRunsWithTraceByIds } from './helpers/agentPerfFixtures'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteAgentRunsWithTraceByIds, insertAgentRunFixtures } from './helpers/agentPerfFixtures'
+import {
+  createExternalAgentClient,
+  deleteExternalAgentClient,
+  mintAgentToken,
+  type ExternalAgentClient,
+} from './helpers/agentIdentityFixtures'
 import {
   hasConfiguredLlmProvider,
   isModelUnavailableResponse,
@@ -75,6 +91,99 @@ test.describe('TC-AGENT-RUN-CALLSETTINGS-001: call-time model settings on AO run
     expect(response.status(), await response.text()).toBe(422)
     const body = await readJsonSafe<{ code?: string }>(response)
     expect(body?.code).toBe('agent_call_settings_unsupported')
+  })
+
+  test('a pinned SDK agent rejects callSettings through the run endpoints', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const { tenantId } = getTokenScope(adminToken)
+    const agentId = 'support.integration_pinned_triage'
+    const feature = 'agent_orchestrator.agents.run'
+    const name = `qa-runtime-override-${randomUUID()}`
+    const password = `Aa1!${randomUUID()}`
+    const email = `${name}@example.com`
+    const callSettings = { temperature: 0.2 }
+    const data = { input: { subject: 'Policy regression', body: 'Test fixture' }, callSettings }
+    let organizationId: string | null = null
+    let roleId: string | null = null
+    let userId: string | null = null
+    let client: ExternalAgentClient | null = null
+    let token: string | null = null
+
+    try {
+      organizationId = await createOrganizationFixture(request, superadminToken, { name, tenantId })
+      roleId = await createRoleFixture(request, superadminToken, { name, tenantId })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: [
+          feature,
+          'auth.roles.manage',
+          'auth.acl.manage',
+          'auth.users.create',
+          'auth.users.delete',
+          'api_keys.create',
+          'api_keys.delete',
+        ],
+        organizations: [organizationId],
+      })
+      userId = await createUserFixture(request, superadminToken, { email, password, organizationId, roles: [roleId] })
+      token = await getAuthToken(request, email, password)
+      const [sourceRunId] = await insertAgentRunFixtures([{ tenantId, organizationId, agentId, createdAt: new Date() }])
+
+      const run = await apiRequest(request, 'POST', runPath(agentId), { token, data })
+      expect(run.status(), await run.text()).toBe(400)
+      expect(await readJsonSafe(run)).toMatchObject({ code: 'runtime_override_disabled' })
+
+      const rerun = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${sourceRunId}/rerun`, {
+        token,
+        data: { callSettings },
+      })
+      expect(rerun.status(), await rerun.text()).toBe(400)
+      expect(await readJsonSafe(rerun)).toMatchObject({ code: 'runtime_override_disabled' })
+
+      const agentApiPath = `/api/agent_orchestrator/agent-api/agents/${agentId}/run`
+      const probe = await apiRequest(request, 'POST', agentApiPath, { token: 'invalid-test-token', data })
+      if (probe.status() !== 404) {
+        client = await createExternalAgentClient(request, token, { tenantId, organizationId }, {
+          label: 'runtime-override',
+          roleFeatures: [feature],
+          scopes: [`agent:${agentId}`],
+          organizations: [organizationId],
+        })
+        const minted = await mintAgentToken(request, client)
+        expect(minted.status).toBe(200)
+        expect(minted.accessToken).toBeTruthy()
+        const externalRun = await apiRequest(request, 'POST', agentApiPath, { token: minted.accessToken!, data })
+        expect(externalRun.status(), await externalRun.text()).toBe(400)
+        expect(await readJsonSafe(externalRun)).toMatchObject({ code: 'runtime_override_disabled' })
+      }
+    } finally {
+      if (organizationId) {
+        const runIds = await withClient(async (connection) => {
+          const result = await connection.query<{ id: string }>(
+            'select id from agent_runs where tenant_id = $1 and organization_id = $2 and agent_id = $3',
+            [tenantId, organizationId, agentId],
+          )
+          return result.rows.map((row) => row.id)
+        })
+        await deleteAgentRunsWithTraceByIds(runIds)
+      }
+      await deleteExternalAgentClient(request, token, client)
+      await deleteUserIfExists(request, superadminToken, userId)
+      await deleteRoleIfExists(request, superadminToken, roleId)
+      await deleteOrganizationIfExists(request, superadminToken, organizationId)
+    }
+  })
+
+  test('chat gives the canonical runtime override flag precedence', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin')
+    const query = 'agent=agent_examples.integration_runtime_precedence&provider=integration-test-unknown'
+    const response = await apiRequest(request, 'POST', `/api/ai_assistant/ai/chat?${query}`, {
+      token,
+      data: { messages: [{ role: 'user', content: 'Hello' }] },
+    })
+    expect(response.status(), await response.text()).toBe(400)
+    expect(await readJsonSafe(response)).toMatchObject({ code: 'provider_unknown' })
   })
 
   test('a native run applies and records the sent callSettings', async ({ request }) => {
