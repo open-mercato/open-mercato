@@ -81,6 +81,7 @@
     "@open-mercato/queue-provider-local": "{{PACKAGE_VERSION}}",
     "@open-mercato/scheduler": "{{PACKAGE_VERSION}}",
     "@open-mercato/search": "{{PACKAGE_VERSION}}",
+    "@open-mercato/search-token-provider-postgres": "{{PACKAGE_VERSION}}",
     "@open-mercato/shared": "{{PACKAGE_VERSION}}",
     "@open-mercato/telemetry": "{{PACKAGE_VERSION}}",
     "@open-mercato/tillio": "{{PACKAGE_VERSION}}",
