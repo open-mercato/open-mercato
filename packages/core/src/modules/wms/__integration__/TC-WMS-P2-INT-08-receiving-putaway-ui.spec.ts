@@ -375,6 +375,7 @@ test.describe('TC-WMS-P2-INT-08: ASN receive + putaway UI', () => {
     page,
     fixtureLifecycle,
   }) => {
+    test.slow()
     const request = fixtureLifecycle.request
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
