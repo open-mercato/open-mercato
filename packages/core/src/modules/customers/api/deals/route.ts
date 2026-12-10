@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal, CustomerDealPersonLink, CustomerDealCompanyLink } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -576,7 +576,12 @@ const DEAL_MONEY_FIELDS = ['valueAmount'] as const
 async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
   const { translate } = await resolveTranslations()
   try {
-    return withExactAmounts(parseScopedCommandInput(schema, raw ?? {}, ctx, translate), raw, DEAL_MONEY_FIELDS)
+    const input = parseScopedCommandInput(schema, raw ?? {}, ctx, translate, {
+      organizationForbiddenError: schema === dealUpdateSchema
+        ? () => notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+        : undefined,
+    })
+    return withExactAmounts(input, raw, DEAL_MONEY_FIELDS)
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error
     if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error
