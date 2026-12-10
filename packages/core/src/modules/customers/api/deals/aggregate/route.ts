@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager as CoreEntityManager } from '@mikro-orm/core'
-import type { EntityManager as PgEntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -25,7 +24,7 @@ import {
 import { readQueryParamList } from '@open-mercato/shared/lib/crud/query-params'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { fetchStuckDealIds } from '../../../lib/stuckDeals'
+import { buildDealTimingSql } from '../../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterValues } from '../../../lib/dealTypeConstants'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
@@ -182,12 +181,12 @@ function readArrayParam(searchParams: URLSearchParams, key: string): string[] | 
 
 function restrictToIds(where: string[], values: Array<string | number | null>, ids: string[]) {
   if (ids.length === 0) {
-    where.push('id = ?')
+    where.push('customer_deals.id = ?')
     values.push('00000000-0000-0000-0000-000000000000')
     return
   }
   const placeholders = ids.map(() => '?').join(',')
-  where.push(`id IN (${placeholders})`)
+  where.push(`customer_deals.id IN (${placeholders})`)
   values.push(...ids)
 }
 
@@ -292,9 +291,9 @@ export async function GET(req: Request) {
   // Build WHERE clause shared between count + sum queries
   const orgPlaceholders = orgFilterIds.map(() => '?').join(',')
   const where: string[] = [
-    'tenant_id = ?',
-    `organization_id IN (${orgPlaceholders})`,
-    'deleted_at IS NULL',
+    'customer_deals.tenant_id = ?',
+    `customer_deals.organization_id IN (${orgPlaceholders})`,
+    'customer_deals.deleted_at IS NULL',
   ]
   const values: Array<string | number | null> = [effectiveTenantId, ...orgFilterIds]
 
@@ -384,13 +383,6 @@ export async function GET(req: Request) {
       where.push("expected_close_at < CURRENT_DATE AND status = 'open'")
     }
   }
-  if (parsed.data.isStuck) {
-    // Reuse the list endpoint's stuck-deal lookup so kanban headers, lane counts, and the
-    // cards rendered inside each lane agree on the same definition of "stuck". Empty result
-    // → narrow to a sentinel UUID so the WHERE clause collapses to zero rows.
-    const stuckIds = await fetchStuckDealIds(em as unknown as PgEntityManager, orgFilterIds[0], effectiveTenantId)
-    restrictToIds(where, values, stuckIds)
-  }
   if (parsed.data.personId && parsed.data.personId.length) {
     const placeholders = parsed.data.personId.map(() => '?').join(',')
     where.push(`EXISTS (SELECT 1 FROM customer_deal_people dp WHERE dp.deal_id = customer_deals.id AND dp.person_entity_id IN (${placeholders}))`)
@@ -400,6 +392,20 @@ export async function GET(req: Request) {
     const placeholders = parsed.data.companyId.map(() => '?').join(',')
     where.push(`EXISTS (SELECT 1 FROM customer_deal_companies dc WHERE dc.deal_id = customer_deals.id AND dc.company_entity_id IN (${placeholders}))`)
     values.push(...parsed.data.companyId)
+  }
+
+  // The legacy aggregate checks stuck only in the first resolved organization.
+  const firstOrganizationId = orgFilterIds[0]
+  const timing = parsed.data.isStuck ? buildDealTimingSql({
+    mode: 'stuck',
+    groupedHistoryScope: parsed.data.pipelineId ? undefined : {
+      tenantId: effectiveTenantId,
+      organizationIds: [firstOrganizationId],
+    },
+  }) : undefined
+  if (timing) {
+    where.push('customer_deals.organization_id = ?', timing.predicate)
+    values.push(firstOrganizationId, ...timing.predicateValues)
   }
 
   const whereSql = where.join(' AND ')
@@ -421,9 +427,10 @@ export async function GET(req: Request) {
         COUNT(*) AS count,
         COUNT(*) FILTER (WHERE status = 'open') AS open_count
       FROM customer_deals
+      ${timing?.joins ?? ''}
       WHERE ${whereSql}
       GROUP BY pipeline_stage_id, UPPER(COALESCE(value_currency, ''))`,
-    values,
+    [...(timing?.joinValues ?? []), ...values],
   )
 
   // Reduce to per-stage aggregates

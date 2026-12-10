@@ -10,7 +10,6 @@ const executeMock = jest.fn()
 const getRatesMock = jest.fn()
 const resolveBaseCurrencyMock = jest.fn()
 const findMatchingEntityIdsBySearchTokensAcrossSourcesMock = jest.fn()
-const fetchStuckDealIdsMock = jest.fn()
 
 const em = {
   getConnection: () => ({ execute: executeMock }),
@@ -47,10 +46,6 @@ jest.mock('../../../utils', () => ({
   ) => findMatchingEntityIdsBySearchTokensAcrossSourcesMock(...args),
 }))
 
-jest.mock('../../../../lib/stuckDeals', () => ({
-  fetchStuckDealIds: (...args: unknown[]) => fetchStuckDealIdsMock(...args),
-}))
-
 import { GET } from '../route'
 
 describe('customers deals aggregate route', () => {
@@ -60,7 +55,6 @@ describe('customers deals aggregate route', () => {
     resolveBaseCurrencyMock.mockResolvedValue({ status: 'resolved', code: 'USD' })
     getRatesMock.mockResolvedValue(new Map())
     findMatchingEntityIdsBySearchTokensAcrossSourcesMock.mockResolvedValue([dealId])
-    fetchStuckDealIdsMock.mockResolvedValue([])
   })
 
   it('applies search-token matches to aggregate counts and does not coerce false booleans to true', async () => {
@@ -71,7 +65,6 @@ describe('customers deals aggregate route', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(fetchStuckDealIdsMock).not.toHaveBeenCalled()
 
     const aggregateCall = executeMock.mock.calls[0]
     const sql = String(aggregateCall[0])
@@ -80,6 +73,7 @@ describe('customers deals aggregate route', () => {
     expect(sql).toContain('pipeline_id = ?')
     expect(sql).toContain('id IN (?)')
     expect(sql).not.toContain('CURRENT_DATE')
+    expect(sql).not.toContain('customer_deal_stage_transitions')
     expect(values).toContain(pipelineId)
     expect(values).toContain(dealId)
   })

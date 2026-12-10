@@ -34,6 +34,9 @@ export async function GET(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const container = await createRequestContainer()
   const service = container.resolve('formsSubmissionService') as SubmissionService
@@ -74,6 +77,9 @@ export async function PATCH(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   let raw: unknown
   try {
