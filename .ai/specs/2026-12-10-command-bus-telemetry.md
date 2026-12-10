@@ -8,13 +8,13 @@ Operators and performance engineers currently cannot attribute server-side domai
 
 ## 📝 Problem Statement
 
-Domain writes in Open Mercato flow through `CommandBus.execute()` and `CommandBus.undo()` (`packages/shared/src/lib/commands/command-bus.ts`), covering roughly 550 `registerCommand` sites and ~314 distinct command IDs such as `customers.people.create`. Today `CommandBus` calls `reportTelemetryError` only in three failure paths and creates no spans or latency metrics.
+Domain writes in Open Mercato flow through `CommandBus.execute()` and `CommandBus.undo()` (`packages/shared/src/lib/commands/command-bus.ts`), covering roughly 550 `registerCommand` sites and ~314 distinct command IDs such as `customers.people.create`. Today `CommandBus` reports telemetry errors in three existing failure paths and creates no spans or latency metrics.
 
 Under OpenTelemetry or load testing, this creates two blind spots:
 1. **No trace structure for domain writes.** SQL spans (`pg`) sit directly under the HTTP span with no boundary showing which command executed, redid, or undid the work, or how nested commands relate to each other.
 2. **No per-command latency ranking.** Without a duration histogram keyed by registered `command.id`, teams cannot compute per-command p50/p95/p99 latency or rank slow commands under load.
 
-Instrumenting `CommandBus` at the single bus chokepoint provides uniform observability for all existing and future domain commands without per-module boilerplate. Existing `reportTelemetryError` calls in `command-bus.ts` (ambient completion failures and undo-claim release failures) remain unchanged.
+Instrumenting `CommandBus` at the single bus chokepoint provides uniform observability for all existing and future domain commands without per-module boilerplate. Preserve telemetry error reporting for ambient completion, undo-claim release, and redo-claim release failures.
 
 ## 📝 Proposed Solution
 
@@ -40,19 +40,21 @@ Instrument `CommandBus.execute()` and `CommandBus.undo()` in `packages/shared/sr
    - Measure elapsed duration with `performance.now()` and record `(performance.now() - startedAt) / 1000` in a `finally` block using unit `'s'`. In `OtlpProvider` (`packages/telemetry/src/provider/otlp-provider.ts`), `histogramOptions(unit)` automatically applies `SECONDS_HISTOGRAM_BUCKETS` strictly when `unit === 's'`, so no `OtlpProvider` code registration is required.
    - Wrap `getTelemetryRuntime()?.recordHistogram?.(...)` in `try/catch` with a per-command throttled `logger.warn` (30 s throttle window, mirroring `packages/shared/src/lib/crud/enricher-runner.ts`), so metric failures never fail a succeeding command or mask a failing command's error.
    - Guard all `span?.setAttributes?.(...)` calls in `try/catch` as well so an older or faulty span implementation can never alter a return value or mask an error in `catch`.
+   - Make the command promise authoritative. Memoize its creation inside the span callback. If the span wrapper fails or completes without entering the callback, start the command untraced through the same memoized entry point. Once the callback starts, propagate the original command promise's outcome even if exception recording or span teardown fails. The untraced fallback still attempts to record the histogram when the runtime supports it. Handle rejection from the provider wrapper separately.
+   - With no registered runtime, call the command body directly before allocating span options or reading the clock.
 4. **Deferred post-commit scope.**
    - In `execute()` when running inside an ambient transaction or a joined ambient atomic replay (`ambient || ambientReplay?.joinsAmbient`), and in `undo()` when joining an ambient atomic replay (`ambientReplay?.joinsAmbient`), `runPostCommit()` (after-interceptors, cache invalidation, CRUD side effects) is deferred to `onTransactionLifetimeComplete`.
-   - The span and histogram measure the **synchronous command execution phase only** and do not extend into the deferred callback; deferred `runPostCommit()` work after `execute()`/`undo()` returns is excluded from both span lifetime and `om.command.duration`. When post-commit is deferred, set `command.post_commit = 'deferred'` on the span before returning.
+   - The span and histogram measure the **awaited command invocation** and do not extend into the deferred callback; deferred `runPostCommit()` work after `execute()`/`undo()` returns is excluded from both span lifetime and `om.command.duration`. When post-commit is deferred, set `command.post_commit = 'deferred'` on the span before returning.
 5. **Re-entrant nesting.**
    - Commands can invoke `CommandBus` re-entrantly (for example `messages`, `warranty_claims`, `agent_orchestrator`). Provider-owned span delegation nests child spans automatically under the active parent span.
-   - Each command records its own histogram sample; a parent command's measured duration includes its synchronous child commands.
+   - Each command records its own histogram sample; a parent command's measured duration includes its awaited child commands.
 6. **Outcome and span-only `error.type`.**
    - Any thrown error (including `CrudHttpError` 409 conflicts and `CommandInterceptorError` rejections) sets histogram `outcome = 'error'` and is rethrown unchanged.
    - Attach a bounded `error.type` attribute on the **span only** (never on the histogram):
-     - `isCrudHttpError(err)` → `http_${err.status}`
-     - `isCommandInterceptorError(err)` → `typeof err.status === 'number' ? \`http_${err.status}\` : 'command_interceptor_error'`
-     - Any other `Error` → `err.name || 'Error'`
-     - Non-`Error` thrown value → `'unknown_error'`
+     - `isCrudHttpError(err)` with an integer status from 400 through 599 → `http_${err.status}`. Other CRUD statuses → `Error`.
+     - `isCommandInterceptorError(err)` → use the status returned by `getCommandInterceptorHttpRejection(err)` when available, otherwise `command_interceptor_error`.
+     - Any other `Error` → `EvalError`, `RangeError`, `ReferenceError`, `SyntaxError`, `TypeError`, `URIError`, or `AggregateError` when the name matches. Use `Error` otherwise.
+     - Non-`Error` thrown value or an error whose properties cannot be safely inspected → `unknown_error`.
 7. **Non-goals.**
    - No tenant, organization, user, or record IDs in metric labels (strictly prohibited by the telemetry cardinality policy).
    - No per-interceptor or per-phase sub-spans.
@@ -68,7 +70,7 @@ Instrument `CommandBus.execute()` and `CommandBus.undo()` in `packages/shared/sr
 ### Capability: command-bus-telemetry
 
 #### ADDED Requirement: CommandBus span and duration histogram for execute, redo, and undo
-When a telemetry runtime is active, the system SHALL emit an internal telemetry span named `command <commandId>` with attributes `command.id` and `command.mode` (`execute`, `redo`, or `undo`), record the `om.command.duration` histogram in seconds with labels `command.id`, `command.mode`, and `outcome` (`ok` or `error`), and attach a bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, `Error.name`, or `unknown_error`) on the span only when a resolved `CommandBus.execute()` or `CommandBus.undo()` throws. When telemetry is disabled (no active runtime), the system SHALL execute commands with no span allocation and no metric emission.
+When a telemetry runtime is active, the system SHALL emit an internal telemetry span named `command <commandId>` with attributes `command.id` and `command.mode` (`execute`, `redo`, or `undo`), record the `om.command.duration` histogram in seconds with labels `command.id`, `command.mode`, and `outcome` (`ok` or `error`), and attach a bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, an allowlisted standard error name, or `unknown_error`) on the span only when a resolved `CommandBus.execute()` or `CommandBus.undo()` throws. When telemetry is disabled (no active runtime), the system SHALL execute commands with no span allocation and no metric emission.
 
 ##### Scenario: Successful command execution
 - WHEN telemetry is active and `CommandBus.execute('customers.people.create', options)` runs without `options.redoLogEntry` and succeeds
@@ -88,7 +90,7 @@ When a telemetry runtime is active, the system SHALL emit an internal telemetry 
 
 ##### Scenario: Throwing command preserves error and records error outcome
 - WHEN telemetry is active and a resolved command handler, interceptor, or write guard throws an error (including `CrudHttpError` or `CommandInterceptorError`)
-- THEN `om.command.duration` is recorded with `outcome = 'error'` and no `error.type` label, the span receives the bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, `Error.name`, or `unknown_error`), and the original error is rethrown unchanged
+- THEN `om.command.duration` is recorded with `outcome = 'error'` and no `error.type` label, the span receives the bounded `error.type` attribute (`http_<status>`, `command_interceptor_error`, an allowlisted standard error name, or `unknown_error`), and the original error is rethrown unchanged
 
 ##### Scenario: Telemetry disabled
 - WHEN no telemetry runtime is registered
@@ -106,18 +108,18 @@ The system SHALL NOT emit a `command <id>` span or an `om.command.duration` hist
 - THEN no span and no `om.command.duration` histogram point is emitted
 
 #### ADDED Requirement: Re-entrant nesting and deferred post-commit annotation
-The system SHALL nest spans for re-entrant `CommandBus` calls under the active parent span while recording independent histogram points (with outer duration including synchronous child commands), and SHALL mark spans with `command.post_commit = 'deferred'` while excluding deferred `runPostCommit()` work from span lifetime and `om.command.duration`.
+The system SHALL nest spans for re-entrant `CommandBus` calls under the active parent span while recording independent histogram points (with outer duration including awaited child commands), and SHALL mark spans with `command.post_commit = 'deferred'` while excluding deferred `runPostCommit()` work from span lifetime and `om.command.duration`.
 
 ##### Scenario: Nested command invocation
 - WHEN an outer command invokes an inner command via `CommandBus.execute()`
-- THEN the inner span runs inside the outer span's active scope, both commands emit their own `om.command.duration` histogram points, and the outer duration includes the inner synchronous execution
+- THEN the inner span runs inside the outer span's active scope, both commands emit their own `om.command.duration` histogram points, and the outer duration includes the inner awaited execution
 
 ##### Scenario: Ambient or joined atomic-replay deferred post-commit
 - WHEN `execute()` or `undo()` defers `runPostCommit()` to `onTransactionLifetimeComplete`
-- THEN the span receives attribute `command.post_commit = 'deferred'`, the span and `om.command.duration` finish when the synchronous `execute()`/`undo()` call returns, and subsequent deferred `runPostCommit()` execution is excluded from both
+- THEN the span receives attribute `command.post_commit = 'deferred'`, the span and `om.command.duration` finish when the `execute()`/`undo()` invocation settles, and subsequent deferred `runPostCommit()` execution is excluded from both
 
 #### ADDED Requirement: Telemetry fault isolation
-The system SHALL isolate histogram recording and span-attribute mutation failures inside `CommandBus` so throwing `recordHistogram` or `span.setAttributes` hooks never fail a succeeding command or mask a failing command's error, logging at most one warning per command ID per 30-second window for metric failures.
+The system SHALL run each command exactly once and preserve its original result or rejection across telemetry failures. Log at most one warning per command ID per 30-second window for metric failures.
 
 ##### Scenario: Histogram recording throws on a succeeding command
 - WHEN `recordHistogram` throws during a successful command execution
@@ -135,6 +137,10 @@ The system SHALL isolate histogram recording and span-attribute mutation failure
 - WHEN `span.setAttributes` throws (or is absent on an older/custom runtime span)
 - THEN command return values and thrown command errors are unaffected
 
+##### Scenario: Span provider fails
+- WHEN the provider throws before callback entry, or throws or rejects after callback entry during exception recording or teardown
+- THEN the command runs once and its original successful result or rejection reaches the caller
+
 ## 📝 Architecture
 
 ```
@@ -143,7 +149,9 @@ Caller (API route / worker / nested command)
   ▼
 CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/command-bus.ts]
   ├─ resolveHandler(commandId)             (throws on unknown ID → no telemetry emitted)
+  ├─ no runtime → run command directly
   └─ withTelemetrySpan('command <id>', …, { kind: 'internal', attributes })
+       ├─ memoize the command promise and preserve its outcome across provider failures
        ├─ startedAt = performance.now()
        ├─ try: run command lifecycle
        │    ├─ on deferred post-commit → safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })
@@ -152,7 +160,7 @@ CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/com
                    catch { throttled logger.warn }
 ```
 
-- **Package boundary preserved:** `packages/shared` depends only on its own `./telemetry/runtime` bridge (`withTelemetrySpan`, `getTelemetryRuntime`). When telemetry is off, `withTelemetrySpan` executes `fn` directly with one `globalThis` lookup and `recordHistogram` is a no-op.
+- **Package boundary preserved:** `packages/shared` depends only on its own `./telemetry/runtime` bridge (`withTelemetrySpan`, `getTelemetryRuntime`). When telemetry is off, the command body runs directly after one runtime lookup.
 - **Bucket boundaries:** Passing `'s'` as the unit causes `OtlpProvider` (`packages/telemetry/src/provider/otlp-provider.ts:263-266`) to automatically apply `SECONDS_HISTOGRAM_BUCKETS` (1 ms … 10 s); no `OtlpProvider` code change is needed.
 - **Testing scope:** No new or modified HTTP API routes or UI screens are introduced; Playwright API/UI integration tests are therefore N/A. Verification relies on unit tests against `registerTelemetryRuntime` plus the existing `commands/__tests__` suite and optional manual smoke with `TELEMETRY_BACKEND=console`.
 - **Documentation alignment:**
@@ -165,7 +173,7 @@ CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/com
 
 | Scenario | Expected behavior |
 | --- | --- |
-| Telemetry disabled (`getTelemetryRuntime() === undefined`) | `withTelemetrySpan` invokes callback directly with `NOOP_SPAN`; `recordHistogram` skipped; zero allocations or overhead. |
+| Telemetry disabled (`getTelemetryRuntime() === undefined`) | The command body runs directly after the runtime lookup. Skip span allocation, timing, and histogram recording. |
 | Older telemetry runtime without `withSpan`, `recordHistogram`, or `span.setAttributes` | Optional chaining and `safeSetSpanAttributes` degrade cleanly to untraced execution / no metric without error. |
 | Unknown `commandId` in `execute()` | `resolveHandler()` throws before span/histogram starts; no telemetry emitted with raw ID. |
 | Expired/missing `undoToken` in `undo()` | `findByUndoToken()` returns `null` and throws before span/histogram starts; no telemetry emitted. |
@@ -173,8 +181,8 @@ CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/com
 | `recordHistogram()` throws repeatedly (on ok or error path) | Caught in `finally`; command result or original error is preserved; `logger.warn` throttled to once per 30 s per command ID; `@internal` test hook `resetCommandTelemetryWarningsForTests()` clears throttle state between tests. |
 | `span.setAttributes()` throws | Caught by `safeSetSpanAttributes`; command result or original error is preserved. |
 | `withTelemetrySpan` callback throws synchronously or rejects | Provider `runSpan` records exception and sets span status `'error'`; `catch` sets `outcome = 'error'` and span `error.type`; `finally` records histogram; original error is rethrown unchanged. |
-| Ambient / joined atomic replay defers `runPostCommit` | Span carries `command.post_commit = 'deferred'`, ends when the synchronous `execute()`/`undo()` returns; deferred hook is untouched and excluded from measured time. |
-| Nested commands | Inner span nests under outer span via active trace context; both emit independent `om.command.duration` samples; outer duration includes inner synchronous execution. |
+| Ambient / joined atomic replay defers `runPostCommit` | Span carries `command.post_commit = 'deferred'`, ends when the `execute()`/`undo()` invocation settles; deferred hook is untouched and excluded from measured time. |
+| Nested commands | Inner span nests under outer span via active trace context; both emit independent `om.command.duration` samples; outer duration includes inner awaited execution. |
 
 ## 📝 Risks & Impact Review
 
@@ -194,10 +202,10 @@ CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/com
 
 1. Add private telemetry helpers in `packages/shared/src/lib/commands/command-bus.ts`:
    - `COMMAND_DURATION_METRIC = 'om.command.duration'` and per-command 30 s throttled warning map (`logCommandMetricFailure`, plus `@internal` `resetCommandTelemetryWarningsForTests()`).
-   - `classifyCommandErrorType(err)` returning `http_${status}` for `CrudHttpError`, `http_${status}` / `'command_interceptor_error'` for `CommandInterceptorError`, `err.name || 'Error'` for `Error`, or `'unknown_error'`.
+   - `classifyCommandErrorType(err)` applying the bounded categories in design rule 6 with guarded property access.
    - `safeSetSpanAttributes(span, attributes)` guarding `span?.setAttributes?.(...)` in `try/catch`.
    - `recordCommandDuration(commandId, mode, outcome, elapsedMs, finishedAt)` calling `getTelemetryRuntime()?.recordHistogram?.(...)` inside `try/catch`.
-   - `runObservedCommand(commandId, mode, fn)` wrapping `withTelemetrySpan(\`command ${commandId}\`, ..., { kind: 'internal', attributes: { 'command.id': commandId, 'command.mode': mode } })`, timing with `performance.now()`, tagging `error.type` on span on catch via `safeSetSpanAttributes`, and recording the histogram in `finally`.
+   - `runObservedCommand(commandId, mode, fn)` wrapping `withTelemetrySpan(\`command ${commandId}\`, ..., { kind: 'internal', attributes: { 'command.id': commandId, 'command.mode': mode } })`, timing with `performance.now()`, tagging `error.type` on span on catch via `safeSetSpanAttributes`, and recording the histogram in `finally`. Preserve the memoized command promise across provider failures and take the direct path without a runtime as specified in design rule 3.
 2. Wrap `CommandBus.execute()` after `resolveHandler(commandId)` succeeds, deriving `mode = options.redoLogEntry ? 'redo' : 'execute'` (so non-redo ambient/atomic executions use `'execute'`) and annotating `safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })` on the ambient and joined-atomic-replay return branches.
 3. Wrap `CommandBus.undo()` after `resolveHandler(log.commandId)` succeeds (including the `isUndoable` check and `runWithContainerWritePin`) with `mode = 'undo'` and annotating `safeSetSpanAttributes(span, { 'command.post_commit': 'deferred' })` on the joined-atomic-replay return branch.
 
@@ -210,8 +218,8 @@ CommandBus.execute() / CommandBus.undo()   [packages/shared/src/lib/commands/com
    - `undo` → `command.mode='undo'`, including registered non-undoable command (`outcome='error'`).
    - Deferred post-commit (`command.post_commit='deferred'`) for both `execute()` (ambient and joined atomic replay) and `undo()` (joined atomic replay), verifying deferred `runPostCommit()` is excluded from the recorded duration.
    - Unknown `commandId` in `execute` and expired/missing token or unknown command in `undo` → no span and no histogram label carrying the raw ID.
-   - Nested commands → inner span runs inside outer span scope, two histogram points emitted, outer duration includes inner synchronous execution.
-   - Fault isolation: throwing `recordHistogram` on both succeeding and failing commands, 30 s per-command warning throttling + expiry + cross-command independence, throwing/absent `span.setAttributes`, and older runtime missing `withSpan`/`recordHistogram`.
+   - Nested commands → inner span runs inside outer span scope, two histogram points emitted, outer duration includes inner awaited execution.
+   - Fault isolation: provider failure before callback entry and after success or rejection, exactly-once execution, original error identity, bounded classification of invalid statuses and custom error names, throwing property access, throwing `recordHistogram` on both succeeding and failing commands, 30 s per-command warning throttling + expiry + cross-command independence, throwing/absent `span.setAttributes`, and older runtime missing `withSpan`/`recordHistogram`.
 5. Run all existing `packages/shared/src/lib/commands/__tests__/` tests (`command-bus.ambient.test.ts`, `command-bus.atomic-replay.test.ts`, `command-bus.redo-claim.test.ts`, `undo*.test.ts`, etc.) and verify they pass unchanged.
 
 ### Phase 3: Documentation and Delta archive
