@@ -635,3 +635,7 @@ Clients must treat `lock` as optional and display the generic conflict error whe
 ## 2026-12-08 — #11831
 
 ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].
+
+## 2026-12-10 — #12135
+
+STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Bridge keeps unattended writes. Waiver pending. [Guide][up].
