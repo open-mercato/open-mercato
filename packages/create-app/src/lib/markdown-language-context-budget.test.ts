@@ -52,7 +52,7 @@ test('Markdown customization measures its complete context within tightly bounde
     const initialBytes = sumBytes(fixture, initialPaths)
     context.diagnostic(`${paths.length} files / ${bytes} total bytes; ${initialPaths.length} initial files / ${initialBytes} initial bytes`)
     assert.equal(record.maxInitialContextBytes, 74_752)
-    assert.equal(record.maxTotalContextBytes, 349_833)
+    assert.equal(record.maxTotalContextBytes, 352_410)
     assert.ok(bytes <= record.maxTotalContextBytes)
     assert.ok(record.maxTotalContextBytes - bytes <= 4096)
     assert.ok(initialPaths.length <= record.maxContextFiles)
@@ -111,7 +111,7 @@ test('Markdown customization budgets cover exact example and installed contracts
     const declaration = record.context.exampleRoots?.[0]
     assert.ok(declaration)
     assert.equal(declaration.maxFiles, 9)
-    assert.equal(declaration.maxBytes, 222_367)
+    assert.equal(declaration.maxBytes, 222_623)
     assert.equal(paths.length, declaration.maxFiles)
     const bytes = sumBytes(fixture, paths)
     context.diagnostic(`${paths.length} example and installed files / ${bytes} bytes`)

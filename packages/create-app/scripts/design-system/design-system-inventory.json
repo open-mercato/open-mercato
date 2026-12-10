@@ -8415,6 +8415,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -8539,6 +8545,12 @@
           "entryId": "rich-editor",
           "importPath": "@open-mercato/ui/primitives/rich-editor",
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
+        },
+        {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
         },
         {
           "familyId": "overlays",
@@ -8723,6 +8735,12 @@
           "entryId": "rich-editor",
           "importPath": "@open-mercato/ui/primitives/rich-editor",
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
+        },
+        {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
         },
         {
           "familyId": "overlays",
@@ -9373,6 +9391,12 @@
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
         },
         {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
+        },
+        {
           "familyId": "overlays",
           "entryId": "dialog",
           "importPath": "@open-mercato/ui/primitives/dialog",
@@ -9520,6 +9544,12 @@
           "entryId": "rich-editor",
           "importPath": "@open-mercato/ui/primitives/rich-editor",
           "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/inputs.tsx"
+        },
+        {
+          "familyId": "feedback",
+          "entryId": "alert",
+          "importPath": "@open-mercato/ui/primitives/alert",
+          "entrySource": "node_modules/@open-mercato/core/src/modules/design_system/gallery/entries/feedback.tsx"
         },
         {
           "familyId": "overlays",
