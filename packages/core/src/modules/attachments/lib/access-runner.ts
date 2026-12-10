@@ -16,11 +16,18 @@ import {
 } from './access-registry'
 import type {
   AttachmentAccessAction, AttachmentAccessDecision, AttachmentAccessPartition,
-  AttachmentAccessRecord, AttachmentAccessSubject,
+  AttachmentAccessRecord, AttachmentAccessRequirement, AttachmentAccessSubject,
 } from './access-types'
 
 const logger = createLogger('attachments').child({ component: 'access' })
 const DEFAULT_TIMEOUT_MS = 1500
+
+// Keep established byte policies enforceable even on legacy partitions that
+// have not persisted their requirements and when the owner module is disabled.
+const BYTE_OWNER_REQUIREMENTS: readonly AttachmentAccessRequirement[] = [
+  { resolverId: 'documents.document-attachments', targetEntity: 'documents:document' },
+  { resolverId: 'messages.message-attachments', targetEntity: 'messages:message' },
+]
 
 type RbacProjectionService = {
   loadAcl(subject: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<{
@@ -121,13 +128,15 @@ export async function evaluateAttachmentAccess(input: {
   const parsedRequirements = attachmentAccessRequirementsSchema.safeParse(partition.accessResolverRequirements ?? [])
   if (!parsedRequirements.success) return deny(403, 'invalid_requirements')
   const targets = collectAttachmentAccessTargets(attachment)
-  const requirements = [...parsedRequirements.data, ...registry.protectedTargets.filter((target) => (
-    matchesAttachmentAccessSelector(target.targetPartition, partition.code)
-  ))].filter((requirement) => matchesAttachmentAccessTargets(requirement.targetEntity, targets))
+  const isByteRead = input.requirePrivateReadFeature === true && (action === 'read' || action === 'render')
+  const requirements = [
+    ...(isByteRead ? BYTE_OWNER_REQUIREMENTS : []),
+    ...parsedRequirements.data,
+    ...registry.protectedTargets.filter((target) => matchesAttachmentAccessSelector(target.targetPartition, partition.code)),
+  ].filter((requirement) => matchesAttachmentAccessTargets(requirement.targetEntity, targets))
   const resolvers = registry.resolvers.filter((resolver) => matchesAttachmentAccessResolver(resolver, partition.code, targets, action))
   const hasOwnerPolicy = requirements.length > 0 || resolvers.length > 0
-  const requiresReadFeature = input.requirePrivateReadFeature === true && !partition.isPublic
-    && (action === 'read' || action === 'render')
+  const requiresReadFeature = isByteRead && !partition.isPublic
   if (!hasOwnerPolicy && !requiresReadFeature) return { ok: true, protected: false }
   if (!auth) return deny(401, 'authentication_required')
   for (const requirement of requirements) {
