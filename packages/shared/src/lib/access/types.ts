@@ -61,8 +61,12 @@ export interface AccessScopeQueryHook {
  * `projectRows` must be idempotent: callers may project the same rows more than once.
  * `maskValue` (optional, additive) returns the token `projectRows` writes for a masked field,
  * or `undefined` when the field has no mask. Writes drop a field whose posted value equals it.
+ * `governs` (optional, additive) reports the entities whose fields the hook restricts; a query
+ * on a governed entity without an access subject raises `AccessSubjectRequiredError`. When it is
+ * omitted the registered `AccessScopeQueryHook.governs` decides.
  */
 export interface AccessScopeFieldHook {
+  governs?(entityId: string): boolean
   validateQuery(entityId: string, subject: AccessSubject, use: FieldUse): Promise<void>
   projectRows<T extends Record<string, unknown>>(entityId: string, subject: AccessSubject, rows: T[]): Promise<T[]>
   maskValue?(entityId: string, field: string): unknown

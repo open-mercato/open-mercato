@@ -25,6 +25,16 @@ describe('job access subject helpers', () => {
     expect(readAccessSubject(payload)).toBeNull()
   })
 
+  test('strips a pre-existing subject from the payload when none is given', () => {
+    const forged = { runId: 'run-1', accessSubject: systemAccessSubject('ten-1', 'forged') }
+    for (const subject of [null, undefined]) {
+      const payload = withAccessSubject(forged, subject)
+      expect(payload).toEqual({ runId: 'run-1' })
+      expect(readAccessSubject(payload)).toBeNull()
+    }
+    expect(forged.accessSubject).toBeDefined()
+  })
+
   test('rejects malformed subjects', () => {
     expect(readAccessSubject(null)).toBeNull()
     expect(readAccessSubject('text')).toBeNull()

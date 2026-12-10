@@ -28,7 +28,11 @@ export function withAccessSubject<Payload extends object>(
   payload: Payload,
   subject: AccessSubject | null | undefined,
 ): AccessSubjectJobPayload<Payload> {
-  if (!subject) return { ...payload }
+  if (!subject) {
+    const stripped: AccessSubjectJobPayload<Payload> = { ...payload }
+    delete stripped[ACCESS_SUBJECT_PAYLOAD_KEY]
+    return stripped
+  }
   return { ...payload, [ACCESS_SUBJECT_PAYLOAD_KEY]: subject }
 }
 

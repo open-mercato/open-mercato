@@ -2,7 +2,7 @@ import { sql, type Kysely } from 'kysely'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { tryResolve } from '../di/tryResolve'
-import { AccessSubjectRequiredError } from './errors'
+import { AccessHookContractError, AccessSubjectRequiredError } from './errors'
 import { accessSubjectFingerprint } from './subject'
 import { assertAccessIdentifier, compileRowAccessTermsSql } from './terms'
 import {
@@ -153,14 +153,24 @@ export function createKyselyIdQueryRunner(
 
 const facadeCache = new WeakMap<object, RecordAccess>()
 
+function resolveRegisteredHook<T>(
+  container: AwilixContainer,
+  key: string,
+  matchesContract: (value: unknown) => value is T,
+): T | null {
+  const raw = tryResolve<unknown>(container, key)
+  if (matchesContract(raw)) return raw
+  const registered = typeof container.hasRegistration === 'function' && container.hasRegistration(key)
+  if (!registered) return null
+  throw new AccessHookContractError(key)
+}
+
 export function getRecordAccess(container: AwilixContainer): RecordAccess {
   const cached = facadeCache.get(container)
   if (cached) return cached
-  const rawQueryHook = tryResolve<unknown>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
-  const rawFieldHook = tryResolve<unknown>(container, ACCESS_SCOPE_FIELD_HOOK_DI_KEY)
   const facade = createRecordAccess({
-    queryHook: isQueryHook(rawQueryHook) ? rawQueryHook : null,
-    fieldHook: isFieldHook(rawFieldHook) ? rawFieldHook : null,
+    queryHook: resolveRegisteredHook(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY, isQueryHook),
+    fieldHook: resolveRegisteredHook(container, ACCESS_SCOPE_FIELD_HOOK_DI_KEY, isFieldHook),
     runIdQuery: createKyselyIdQueryRunner(() => tryResolve<RecordAccessEntityManager>(container, 'em')),
   })
   facadeCache.set(container, facade)

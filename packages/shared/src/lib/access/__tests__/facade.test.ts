@@ -1,7 +1,7 @@
 import { asValue, createContainer } from 'awilix'
 import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type Driver, type QueryResult } from 'kysely'
 import { createKyselyIdQueryRunner, createRecordAccess, getRecordAccess, type RecordAccessEntityManager, type RecordAccessIdQuery } from '../facade'
-import { AccessSubjectRequiredError } from '../errors'
+import { AccessHookContractError, AccessSubjectRequiredError } from '../errors'
 import { systemAccessSubject } from '../subject'
 import { createRecordAccessFixture, RECORD_ACCESS_FIXTURE_MASK } from '../__fixtures__/recordAccessFixture'
 import type { AccessSubject } from '../types'
@@ -40,10 +40,27 @@ describe('getRecordAccess without providers', () => {
     expect(getRecordAccess(createContainer())).not.toBe(getRecordAccess(container))
   })
 
-  test('ignores registrations that do not implement the hook contract', () => {
+  test('fails closed when a registered query hook does not implement the contract', () => {
     const container = createContainer()
-    container.register({ accessScopeQueryHook: asValue({}), accessScopeFieldHook: asValue({ validateQuery: () => {} }) })
-    expect(getRecordAccess(container).isActive).toBe(false)
+    container.register({ accessScopeQueryHook: asValue({}) })
+    expect(() => getRecordAccess(container)).toThrow(AccessHookContractError)
+  })
+
+  test('fails closed when a registered field hook does not implement the contract', () => {
+    const container = createContainer()
+    container.register({ accessScopeFieldHook: asValue({ validateQuery: () => {} }) })
+    expect(() => getRecordAccess(container)).toThrow(AccessHookContractError)
+  })
+
+  test('a resolver without registration metadata stays inert when values do not match the contract', () => {
+    const stub = { resolve: () => ({}) } as unknown as Parameters<typeof getRecordAccess>[0]
+    expect(getRecordAccess(stub).isActive).toBe(false)
+  })
+
+  test('fails closed when a hook is registered as an empty value', () => {
+    const container = createContainer()
+    container.register({ accessScopeQueryHook: asValue(null) })
+    expect(() => getRecordAccess(container)).toThrow(AccessHookContractError)
   })
 })
 

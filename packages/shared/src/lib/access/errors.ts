@@ -1,5 +1,17 @@
 export const ACCESS_SUBJECT_REQUIRED_CODE = 'ACCESS_SUBJECT_REQUIRED'
 export const ACCESS_FIELD_QUERY_DENIED_CODE = 'ACCESS_FIELD_QUERY_DENIED'
+export const ACCESS_HOOK_CONTRACT_CODE = 'ACCESS_HOOK_CONTRACT'
+
+export class AccessHookContractError extends Error {
+  readonly code = ACCESS_HOOK_CONTRACT_CODE
+  readonly registrationKey: string
+
+  constructor(registrationKey: string) {
+    super(`[internal] ${registrationKey} is registered but does not implement the hook contract`)
+    this.name = 'AccessHookContractError'
+    this.registrationKey = registrationKey
+  }
+}
 
 export class AccessSubjectRequiredError extends Error {
   readonly code = ACCESS_SUBJECT_REQUIRED_CODE

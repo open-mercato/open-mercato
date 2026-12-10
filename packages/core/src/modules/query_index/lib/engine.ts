@@ -628,7 +628,12 @@ export class HybridQueryEngine implements QueryEngine {
   }
 
   async query<T = unknown>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    await validateQueryFieldAccess(resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver), String(entity), opts)
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.accessScopeFieldHookResolver),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.accessScopeQueryHookResolver)?.governs(entityId) === true,
+    )
     const ext: QueryExtensionsConfig | undefined = opts.extensions
     let hybridExtCtx: QueryExtensionContext | null = null
     const noopDi = { resolve: <R = unknown>(_name: string): R => { throw new Error('No DI context') } }

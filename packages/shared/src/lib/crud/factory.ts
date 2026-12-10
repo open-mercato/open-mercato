@@ -1535,7 +1535,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const subject = buildAccessSubject({
       auth: ctx.auth ?? undefined,
       requiredFeatures: metadata.GET?.requireFeatures ?? [],
-      effectiveOrganizationId: routeContext ? routeContext.effectiveOrganizationId : ctx.selectedOrganizationId ?? null,
+      effectiveOrganizationId: routeContext?.effectiveOrganizationId ?? ctx.selectedOrganizationId ?? null,
     })
     const entityId = opts.list?.entityId ? String(opts.list.entityId) : null
     const decision = entityId && queryHook?.governs(entityId)

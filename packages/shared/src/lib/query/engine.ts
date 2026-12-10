@@ -549,7 +549,12 @@ export class BasicQueryEngine implements QueryEngine {
   }
 
   async query<T = any>(entity: EntityId, opts: QueryOptions = {}): Promise<QueryResult<T>> {
-    await validateQueryFieldAccess(resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn), String(entity), opts)
+    await validateQueryFieldAccess(
+      resolveAccessScopeFieldHook(this.resolveAccessScopeFieldHookFn),
+      String(entity),
+      opts,
+      (entityId) => resolveAccessScopeQueryHook(this.resolveAccessScopeQueryHookFn)?.governs(entityId) === true,
+    )
     // --- UMES query extension: before-query pipeline ---
     const ext = opts.extensions
     let effectiveOpts = opts

@@ -2,7 +2,7 @@ import { BasicQueryEngine, clearColumnExistsCache } from '../engine'
 import type { QueryOptions } from '../types'
 import { collectQueryFieldUse } from '../field-access'
 import { createRecordAccessFixture, type RecordAccessFixture } from '../../access/__fixtures__/recordAccessFixture'
-import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '../../access/errors'
+import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError, isAccessSubjectRequiredError } from '../../access/errors'
 import type { AccessScopeFieldHook, PrincipalAccessSubject } from '../../access/types'
 import { createCaptureDb, type CaptureDb } from '../../testing/captureKysely'
 
@@ -12,6 +12,7 @@ const ORG = '00000000-0000-4000-8000-000000000002'
 
 const COLUMNS: Record<string, string[]> = {
   widgets: ['id', 'tenant_id', 'organization_id', 'deleted_at', 'name', 'salary', 'secret'],
+  others: ['id', 'tenant_id', 'organization_id', 'deleted_at', 'name', 'salary', 'secret'],
 }
 
 const subject: PrincipalAccessSubject = {
@@ -107,8 +108,34 @@ describe('BasicQueryEngine field access hook', () => {
     expect(fixture.validateCalls[0].use.filter).toEqual(['name'])
   })
 
-  test('without an access subject the hook is not called', async () => {
-    await engineFor(fixture.fieldHook).query(WIDGET, baseOptions({ filters: { secret: { $eq: 'x' } } }))
+  test('without an access subject a governed entity raises before any SQL runs', async () => {
+    const error = await captureError(() => engineFor(fixture.fieldHook).query(WIDGET, baseOptions({ filters: { secret: { $eq: 'x' } } })))
+    expect(isAccessSubjectRequiredError(error)).toBe(true)
     expect(fixture.validateCalls).toHaveLength(0)
+    expect(capture.statements()).toHaveLength(0)
+  })
+
+  test('without an access subject an ungoverned entity runs unvalidated', async () => {
+    await engineFor(fixture.fieldHook).query('test:other', baseOptions({ filters: { secret: { $eq: 'x' } } }))
+    expect(fixture.validateCalls).toHaveLength(0)
+  })
+
+  test('a field hook without governs defers to the query hook', async () => {
+    const fieldHookWithoutGoverns: AccessScopeFieldHook = {
+      validateQuery: fixture.fieldHook.validateQuery,
+      projectRows: fixture.fieldHook.projectRows,
+    }
+    const governedByQueryHook = createRecordAccessFixture({ decisions: { [WIDGET]: { kind: 'unrestricted' } } })
+    const engine = new BasicQueryEngine(
+      {} as never,
+      () => capture.db as never,
+      undefined,
+      () => governedByQueryHook.queryHook,
+      () => fieldHookWithoutGoverns,
+    )
+    const error = await captureError(() => engine.query(WIDGET, baseOptions()))
+    expect(isAccessSubjectRequiredError(error)).toBe(true)
+    const ungoverned = await captureError(() => engineFor(fieldHookWithoutGoverns).query(WIDGET, baseOptions()))
+    expect(ungoverned).toBeNull()
   })
 })

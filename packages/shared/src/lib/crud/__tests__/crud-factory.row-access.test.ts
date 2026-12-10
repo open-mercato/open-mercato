@@ -209,6 +209,15 @@ describe('CRUD factory row access', () => {
     })
   })
 
+  test('a null pre-bound effective organization falls back to the selected organization', async () => {
+    fixture = createRecordAccessFixture({ decisions: { [ENTITY]: ownerTerms } })
+    const request = new Request('http://x/api/example/todos')
+    bindRouteFeatureContext(request, { requireFeatures: ['example.todos.view'], effectiveOrganizationId: null })
+    const response = await engineRoute.GET(request)
+    expect(response.status).toBe(200)
+    expect(queryCalls[0].accessSubject).toMatchObject({ effectiveOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })
+  })
+
   test('full export passes the subject on every page and returns the same ids as the list', async () => {
     fixture = createRecordAccessFixture({ decisions: { [ENTITY]: ownerTerms } })
     const listResponse = await engineRoute.GET(new Request('http://x/api/example/todos'))

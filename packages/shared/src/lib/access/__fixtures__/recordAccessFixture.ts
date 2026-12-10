@@ -59,6 +59,9 @@ export function createRecordAccessFixture(config: RecordAccessFixtureConfig = {}
   }
 
   const fieldHook: AccessScopeFieldHook = {
+    governs(entityId) {
+      return fieldLevels.has(entityId)
+    },
     async validateQuery(entityId, subject, use) {
       validateCalls.push({ entityId, subject, use })
       const levels = fieldLevels.get(entityId)
