@@ -28,6 +28,9 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 - **Dashboard widget data uses `getConnection('read')`.** The service ran aggregations through `em.getConnection()` (a write-connection request). `getConnection('read')` is the primary unless the request is replica-eligible, so behavior without replicas is unchanged. A replica-served widget result is not cached, mirroring the list-cache rule.
 - **No `packages/shared/AGENTS.md` row.** The shared instruction chain is over budget and may only shrink; guidance lives in the docs page and `UPGRADE_NOTES.md`.
 
+- **Scope extension (requested by the PR owner on 2026-12-10): per-module read replicas.** `DATABASE_READ_URL__<MODULE_ID>` gives a module its own replica set. It is not part of spec #11924. Per-module *write* databases were explicitly left out: modules share FKs, the query engines join shared tables (custom fields, query index, search tokens), and one EntityManager/transaction spans modules.
+- **Post-review fixes** (independent review: 3 majors): ACL/org-scope lookups stay on the primary, probes run detached from the request context, ping failures only restart the cooldown, re-verification recycles the pool — `75afaaca4b`.
+
 ## Risks
 
 - MikroORM internals (`createReplicas`, `resolveConnectionType`, `AbstractSqlConnection.execute`) may change in a minor version — unit tests pin each assumption.
@@ -93,3 +96,8 @@ Sharding, multi-primary, write routing, cross-request stickiness, logical-replic
 ### Phase 5: Docs
 
 - [x] 5.1 Deployment docs, env example, template sync, upgrade notes — f2aa66df7b
+
+### Phase 6: Per-module read replicas (scope extension)
+
+- [x] 6.1 Per-module replica config, driver groups and call-site module ids — f55e3d737b
+- [x] 6.2 Per-module replica docs, env examples and upgrade note — 0df3008bd8
