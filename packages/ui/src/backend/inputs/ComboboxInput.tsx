@@ -344,7 +344,8 @@ export function ComboboxInput({
     blurCloseTimerRef.current = null
     if (disabled) return
     blurClosePendingRef.current = false
-    confirmSelection(input)
+    if (userTypedRef.current) confirmSelection(input)
+    userTypedRef.current = false
     setShowSuggestions(false)
     setSelectedIndex(-1)
   }, [confirmSelection, disabled, input])
@@ -483,7 +484,6 @@ export function ComboboxInput({
               // Delay closing so clicks on the popup can resolve first. If async
               // suggestions are still loading, keep the dropdown open instead of
               // closing before the first payload arrives.
-              userTypedRef.current = false
               blurClosePendingRef.current = true
               clearBlurCloseTimer()
               if (loadingRef.current) {
