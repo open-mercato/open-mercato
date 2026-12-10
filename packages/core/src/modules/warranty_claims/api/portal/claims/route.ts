@@ -509,7 +509,23 @@ export async function POST(req: Request) {
           organizationId: context.organizationId,
         })
       }
+<<<<<<< HEAD
       throw submitError
+=======
+
+      await guarded.runAfterSuccess(claimId)
+
+      return NextResponse.json({ ok: true, claimId }, { status: 201 })
+    } catch (err) {
+      if (isCrudHttpError(err)) {
+        return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      }
+      const interceptorRejection = getCommandInterceptorHttpRejection(err)
+      if (interceptorRejection) {
+        return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+      }
+      throw err
+>>>>>>> 99ce3797ad (fix(api): pass committed IDs to create guard callbacks (#7461) (#12030))
     }
 
     await guarded.runAfterSuccess()
