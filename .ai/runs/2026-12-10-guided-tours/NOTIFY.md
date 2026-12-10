@@ -26,3 +26,7 @@
 ## 2026-12-10 — step 2.8
 - Embedded Playwright suite (`TC-GUIDED-TOURS-EMBED-001`) added but could not be run locally (no DB/browser); verified only via `--list` and tsc.
 - It self-skips in CI: default integration env has the feature off (`embedded.enabled !== true`), and no existing mechanism sets app env vars for integration runs, so CI config was left untouched.
+
+## 2026-12-10T13:38:18Z — checkpoint 3 (steps 2.6..2.9, Phase 2 close)
+- Protocol schemas (public @open-mercato/guided-tours/protocol), embedded driver, Playwright spec (self-skipping, not executable here), docs landed; checks green (see checkpoint-3-checks.md).
+- Delegations: group B (2.6–2.7) at capable tier, 2.8 standard, 2.9 cheap. All verified clean + pushed.
