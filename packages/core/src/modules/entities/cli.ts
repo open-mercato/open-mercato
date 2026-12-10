@@ -1,5 +1,6 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import { parseRotationFieldValue } from '@open-mercato/shared/lib/encryption/rotationJson'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import { getCliModules, getDefaultEncryptionMaps, type Module, type ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CacheStrategy } from '@open-mercato/cache/types'
@@ -20,8 +21,10 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { ENTER_MAINTENANCE_FLAG, EXIT_MAINTENANCE_FLAG, runEncryptionMaintenance } from '@open-mercato/shared/lib/maintenance/cli'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
-import { createKmsService, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resolveReadDeks, type KmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import {
   decryptWithAesGcm,
   decryptWithAesGcmStrict,
@@ -46,7 +49,10 @@ import crypto from 'node:crypto'
 import { z } from 'zod'
 import type { RotationProtectionService, RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
 import { rotationNotice, protectKeyRotation, UNPROTECTED_ROTATION_ACKNOWLEDGMENT } from './lib/rotation-protection'
-import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, quoteMaintenanceIdentifier } from './lib/rotation-maintenance'
+import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, quoteMaintenanceIdentifier, type MaintenanceConnection, type MaintenanceScope } from './lib/rotation-maintenance'
+import { isStaleSalesRotationField, rotationMapExclusion } from './lib/rotation-stock-maps'
+import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
+import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -291,8 +297,8 @@ async function resolveEncryptionMapModules(): Promise<Module[]> {
  *
  * Their ciphertext is sealed under a `system:<entityId>` DEK that has no tenant, so every
  * tenant-scoped command here MUST leave them alone: re-wrapping such a value under a tenant
- * DEK produces a payload runtime decryption can never read again. `backfill-system-encryption`
- * is the one command that handles them.
+ * DEK produces a payload runtime decryption can never read again. Deployment-wide rotation
+ * and plaintext system backfills resolve the declared system key explicitly.
  */
 async function getSystemScopedEntityIds(): Promise<Set<string>> {
   return new Set(
@@ -399,6 +405,19 @@ class DerivedKeyKmsService implements KmsService {
   async createTenantDek(tenantId: string): Promise<TenantDek | null> {
     return this.getTenantDek(tenantId)
   }
+}
+
+function decryptStrictWithReadDeks(payload: string, deks: readonly TenantDek[]): string {
+  let lastError: unknown = null
+  for (const dek of deks) {
+    try {
+      return decryptWithAesGcmStrict(payload, dek.key)
+    } catch (error: unknown) {
+      if (!(error instanceof TenantDataEncryptionError) || error.code !== TenantDataEncryptionErrorCode.AUTH_FAILED) throw error
+      lastError = error
+    }
+  }
+  throw lastError ?? new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] No read key available')
 }
 
 function decryptWithOldKey(
@@ -531,6 +550,29 @@ function resolveMapsOrFail(
   return resolved
 }
 
+function resolveRotationMaps(
+  maps: EncryptionMap[],
+  metaByEntityId: ReturnType<typeof buildEntityMetaRegistry>,
+  translate: TranslateWithFallbackFn,
+) {
+  const applicable = maps.flatMap((map) => {
+    if (!Array.isArray(map.fieldsJson) || !map.fieldsJson.length) return [map]
+    const meta = metaByEntityId.get(map.entityId)
+    const exclusion = rotationMapExclusion(map.entityId, map.fieldsJson, meta?.tableName, Boolean(resolveProperty(meta, 'tenant_id').columnName))
+    if (exclusion) {
+      rotationNotice(exclusion === 'vector'
+        ? translate('entities.rotation.skipVectorProjection', 'Skipping {entityId}: search projection outside the ORM. Rebuild it after rotation.', { entityId: map.entityId })
+        : translate('entities.rotation.skipCustomerSession', 'Skipping {entityId}: the session table has no tenant column. Historical session metadata is outside this rotation.', { entityId: map.entityId }))
+      return []
+    }
+    const fieldsJson = map.fieldsJson.filter((rule) =>
+      !isStaleSalesRotationField(map.entityId, rule) || !meta || resolveProperty(meta, rule.field).columnName,
+    )
+    return [fieldsJson.length === map.fieldsJson.length ? map : { ...map, fieldsJson }]
+  })
+  return resolveMapsOrFail(applicable, metaByEntityId, rotationNotice)
+}
+
 function formatValueForColumn(prop: any, value: unknown): unknown {
   if (value === null || value === undefined) return value
   const types = Array.isArray(prop?.columnTypes) ? prop.columnTypes : []
@@ -637,8 +679,12 @@ const rotateEncryptionKey: ModuleCli = {
     const oldKey = oldKeyEnvironment || oldKeyArgument
     const dryRun = Boolean(args['dry-run'] || args.dry)
     const debug = Boolean(args.debug)
+    const includeSystem = parseBooleanToken(String(args['include-system'] ?? args.includeSystem ?? '')) === true
+    if (includeSystem && (tenantIdArg || organizationIdArg)) {
+      failCli('--include-system cannot be combined with --tenant or --org because system-scoped records are deployment-wide.')
+    }
+    const { translate } = await resolveTranslations()
     if (oldKey && !tenantIdArg) {
-      const { translate } = await resolveTranslations()
       rotationNotice(
         '⚠️  ' + translate('entities.rotation.allTenantsDerivedRootWarning', 'All selected tenants must share the declared previous derived root. Use --tenant when previous roots differ.'),
       )
@@ -651,7 +697,11 @@ const rotateEncryptionKey: ModuleCli = {
     const { resolve } = container
     const em = resolve('em') as any
     const protection = resolve<RotationProtectionService | undefined>('rotationProtectionService', { allowUnregistered: true })
-    const protectedSystemEntities = protection ? await getSystemScopedEntityIds() : undefined
+    const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
+    const tenantMaps = declaredMaps.filter(map => map.keyScope !== 'system')
+    const systemMaps = declaredMaps.filter(map => map.keyScope === 'system')
+    const systemRotationMaps = includeSystem ? systemMaps : []
+    const systemScopedEntityIds = new Set(systemMaps.map(map => map.entityId))
     return runEncryptionMaintenance(
       container,
       {
@@ -661,7 +711,7 @@ const rotateEncryptionKey: ModuleCli = {
         exitMaintenance: parseBooleanToken(String(args[EXIT_MAINTENANCE_FLAG] ?? '')) === true,
       },
       async (maintenance) => protectKeyRotation(
-      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, ...(protectedSystemEntities ? { systemScopedEntityIds: [...protectedSystemEntities] } : {}) },
+      { tenantId: tenantIdArg, organizationId: organizationIdArg, dryRun, entityManager: em, previousKey: oldKey, systemScopedEntityIds: [...systemScopedEntityIds], systemRotationMaps },
       args[UNPROTECTED_ROTATION_ACKNOWLEDGMENT],
       protection,
       async (providers?: RotationKeyProviders) => {
@@ -674,13 +724,15 @@ const rotateEncryptionKey: ModuleCli = {
       failCli('Unable to access raw connection; aborting.')
     }
 
-    const tenantMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules()).filter((map) => map.keyScope !== 'system')
+    const rotationKms = providers?.kms ?? createKmsService()
     const encryptionService = new TenantDataEncryptionService(em, {
-      kms: providers?.kms ?? createKmsService(),
+      kms: rotationKms,
       isolatedKeyCache: Boolean(providers),
-      defaultEncryptionMaps: tenantMaps,
+      strictProvider: true,
+      defaultEncryptionMaps: declaredMaps,
     })
     const oldKms = providers ? providers.previousKms : rotate && oldKey ? new DerivedKeyKmsService(oldKey) : null
+    const usesVaultWriteKeys = !providers && typeof rotationKms.resolveTenantWriteDek === 'function'
     if (!encryptionService.isEnabled()) {
       failCli('Encryption service is not enabled (KMS unhealthy or no DEK). Aborting.')
     }
@@ -689,6 +741,7 @@ const rotateEncryptionKey: ModuleCli = {
       console.log('[rotate-encryption-key]', {
         hasOldKey: Boolean(oldKey),
         rotate,
+        includeSystem,
         tenantId: tenantIdArg ?? null,
         organizationId: organizationIdArg ?? null,
       })
@@ -698,19 +751,44 @@ const rotateEncryptionKey: ModuleCli = {
 
     const where: any = { deletedAt: null }
     if (tenantIdArg) where.tenantId = tenantIdArg
-    if (organizationIdArg) where.organizationId = organizationIdArg
+    if (organizationIdArg) where.$or = [{ organizationId: organizationIdArg }, { organizationId: null }]
     const allMaps = await em.find(EncryptionMap, where, { limit: 5001, ...(providers ? { refresh: true } : {}), ...(providers?.signal ? { signal: providers.signal, inflightQueryAbortStrategy: 'cancel query' } : {}) })
     if (allMaps.length > 5000) failCli('[internal] Encryption map scope exceeds supported maintenance bound')
-    const systemScopedEntityIds = protectedSystemEntities ?? await getSystemScopedEntityIds()
     const maps = allMaps.filter((map: EncryptionMap) => {
       if (!systemScopedEntityIds.has(String(map.entityId))) return true
       rotationNotice(
-        `Skipping ${map.entityId}: system-scoped entity. Its ciphertext is sealed under a system key and cannot be rotated with a tenant key — use "mercato entities backfill-system-encryption" instead.`,
+        `Skipping ${map.entityId}: system-scoped entity. System records use the declared system key.`,
       )
       return false
     })
-    const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId, rotationNotice)
+    const resolvedMaps = resolveRotationMaps(maps, metaByEntityId, translate)
     await maintenance.assertLive()
+    if (rotate) {
+      const unmapped = await findRotationMapGaps(conn, tenantMaps, metaByEntityId, tenantIdArg, organizationIdArg)
+      if (unmapped.length) {
+        for (const entityField of unmapped) rotationNotice(entityField)
+        failCli(translate(
+          'entities.rotation.mapCoverageMissing',
+          'Some stored encrypted values lack a tenant encryption map. Review the listed fields and restore their maps before rotating. No rows were changed.',
+        ))
+      }
+    }
+    const systems = []
+    for (const map of rotate ? systemRotationMaps : []) {
+      const { entityId, fields } = map
+      const meta = metaByEntityId.get(entityId)
+      const keyId = resolveEncryptionKeyId(entityId, 'system', null)
+      if (!meta?.tableName || !keyId || fields.some(rule =>
+        !resolveProperty(meta, rule.field).columnName || (rule.hashField && !resolveProperty(meta, rule.hashField).columnName),
+      )) failCli('[internal] A declared system encryption map is not supported by rotation')
+      const table = `${quoteMaintenanceIdentifier(meta.schema ?? 'public')}.${quoteMaintenanceIdentifier(meta.tableName)}`
+      const scopes = await conn.execute(
+        `SELECT DISTINCT tenant_id::text AS "tenantId", organization_id::text AS "organizationId" FROM ${table} ORDER BY 1, 2 LIMIT 1001`,
+        [],
+      ) as MaintenanceScope[]
+      if (scopes.length > 1000) failCli('[internal] System encryption scope exceeds supported bound')
+      systems.push({ entityId, fields, meta, keyId, scopes })
+    }
     const customDocuments = await rotateCustomEntityDocuments(em, {
       beforeBatch: () => maintenance.assertLive(),
       encryptionService,
@@ -728,8 +806,69 @@ const rotateEncryptionKey: ModuleCli = {
     if (customDocuments > 0) {
       console.log(`${dryRun ? '[dry-run] ' : ''}Encrypted ${customDocuments} custom entity document(s).`)
     }
-    if (!maps.length) {
+    // A dry run must not provision key material. `encryptEntityPayload` creates and
+    // persists a tenant DEK in KMS/Vault the first time it runs for a tenant, so a
+    // read-only preview would silently mutate KMS state (#5950). Probe read-only
+    // once per key and report what a real run would rewrite.
+    const dekAvailability = new Map<string, boolean>()
+    const hasExistingDek = async (keyId: string): Promise<boolean> => {
+      const cached = dekAvailability.get(keyId)
+      if (cached !== undefined) return cached
+      let available = false
+      let unreachable = false
+      try {
+        available = Boolean(await encryptionService.getWriteDek(keyId))
+      } catch (err) {
+        if (!usesVaultWriteKeys) throw err
+        unreachable = true
+      }
+      dekAvailability.set(keyId, available)
+      const isSystemKey = keyId.startsWith('system:')
+      const scopeLabel = isSystemKey ? `System key ${keyId}` : `Tenant ${keyId}`
+      const subject = isSystemKey ? 'this key' : 'this tenant'
+      if (unreachable) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel}: no write key available (Vault unreachable or denied). Reporting the rows a real run would rewrite; the real run stops for ${subject} until Vault answers.`,
+        )
+      } else if (!available && usesVaultWriteKeys) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel} has no Vault key yet, created on the real run. Reporting the rows a real run would rewrite; no key material was provisioned.`,
+        )
+      } else if (!available) {
+        rotationNotice(
+          `[dry-run] ${scopeLabel} has no data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
+        )
+      }
+      return available
+    }
+    if (oldKms) {
+      const updated = await rotateUnmappedStores({
+        scope: { tenantId: tenantIdArg, organizationId: organizationIdArg },
+        connection: conn,
+        dryRun,
+        previousKey: async id => (await oldKms.getTenantDek(id))?.key,
+        targetKey: async id => {
+          if (dryRun && !(await hasExistingDek(id))) return undefined
+          return (await encryptionService.requireWriteDek(id, { createIfMissing: !dryRun }))?.key
+        },
+        providers,
+        ownsColumn: (table, scope, column) => resolvedMaps.some(({ map, mapMeta }) =>
+          mapMeta.meta.tableName === table && (mapMeta.meta.schema ?? 'public') === 'public'
+          && mapMeta.tenantId === scope.tenantId
+          && (!map.organizationId || map.organizationId === scope.organizationId)
+          && mapMeta.fields.some(field => resolveProperty(mapMeta.meta, field.field).columnName === column),
+        ),
+        beforeBatch: () => maintenance.assertLive(),
+      })
+      if (updated) console.log(translate(
+        'entities.rotation.unmappedRotated',
+        '{count} rows with standalone encrypted values matched the rotation scope.',
+        { count: updated },
+      ))
+    }
+    if (!maps.length && !systems.length) {
       if (!customDocuments) console.log('No encryption maps found for the selected scope.')
+      if (rotate) noticeRotationReindex(tenantIdArg, organizationIdArg, dryRun, translate)
       return
     }
     const resolveScopes = async (tenantId: string, organizationId: string | null) => {
@@ -750,33 +889,18 @@ const rotateEncryptionKey: ModuleCli = {
     // operator does not have to grep console.warn output for a batch of thousands.
     const unrecoverableRows: Array<{ entityId: string; field: string }> = []
     let unrecoverableCount = 0
-    // A dry run must not provision key material. `encryptEntityPayload` creates and
-    // persists a tenant DEK in KMS/Vault the first time it runs for a tenant, so a
-    // read-only preview would silently mutate KMS state (#5950). Probe read-only
-    // once per tenant instead, and report what a real run would rewrite.
-    //
-    // The tenant id IS the key id here: this command skips every system-scoped
-    // entity above, and its service receives only tenant-scoped module declarations, so
-    // no map it sees can resolve to a `system:<entityId>` key.
-    const dekAvailability = new Map<string, boolean>()
-    const hasExistingDek = async (tenantId: string): Promise<boolean> => {
-      const cached = dekAvailability.get(tenantId)
-      if (cached !== undefined) return cached
-      const available = Boolean(await encryptionService.getDek(tenantId))
-      dekAvailability.set(tenantId, available)
-      if (!available) {
-        rotationNotice(
-          `[dry-run] Tenant ${tenantId} has no data-encryption key yet. Reporting the rows a real run would encrypt; no key material was provisioned.`,
-        )
-      }
-      return available
+    const recordUnrecoverable = (entityId: string, field: string, notice: string) => {
+      unrecoverableCount += 1
+      if (unrecoverableRows.length < 20) unrecoverableRows.push({ entityId, field })
+      rotationNotice(notice)
     }
     const processScope = async (
       operationId: string,
       entityId: string,
       meta: any,
       fields: Array<{ field: string; hashField?: string | null }>,
-      scope: { tenantId: string; organizationId: string | null },
+      scope: MaintenanceScope,
+      keyId: string,
     ): Promise<number> => {
       const primaryKeys: string[] = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length
         ? meta.primaryKeys.map((key: string) => resolveProperty(meta, key).columnName ?? key)
@@ -792,19 +916,48 @@ const rotateEncryptionKey: ModuleCli = {
       const resumedCursor = providers?.resumeCursor ? await providers.resumeCursor(operationId) : null
       for await (const batch of readMaintenanceBatches(conn, qualifiedTable, columns, primaryKeys, scope, providers?.batchSize, resumedCursor)) {
       const committedWrites: Array<{ row: Record<string, unknown>; updates: Record<string, unknown> }> = []
-      const dekAvailable = dryRun ? await hasExistingDek(scope.tenantId) : true
+      const dekAvailable = dryRun ? await hasExistingDek(keyId) : true
       // The scope pins one tenant, so the current DEK is the same for every row here.
-      const currentDek = rotate && oldKms ? await encryptionService.getDek(scope.tenantId) : null
+      const currentDek = rotate && oldKms && dekAvailable ? await encryptionService.getWriteDek(keyId) : null
+      if (rotate && oldKms && !oldDekCache.has(keyId)) {
+        oldDekCache.set(keyId, await oldKms.getTenantDek(keyId))
+      }
+      const oldDek = oldDekCache.get(keyId) ?? null
       for (const originalRow of batch) {
         providers?.signal?.throwIfAborted()
         const row = decodeEncryptionRow(originalRow, columns)
         const payload: Record<string, unknown> = {}
+        const updates: Record<string, unknown> = {}
         const lookupOverrides = new Map<string, string>()
+        let wouldRotateCredentials = false
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
           const col = resolved?.columnName
           if (!col) continue
           const rawValue = row[col]
+          const originalValue = originalRow[col]
+          if (rotate && oldKms && entityId === 'integrations:integration_credentials' && col === 'credentials' && !rule.hashField) {
+            const result = await rotateIntegrationCredentialEnvelope(
+              columns.get(col) && typeof rawValue === 'object' ? originalValue : rawValue,
+              currentDek?.key,
+              oldDek?.key,
+              dryRun ? undefined : async () => {
+                const targetDek = await encryptionService.requireWriteDek(keyId, { secret: true })
+                return targetDek?.key ?? failCli('[internal] No target key available for integration credential rotation.')
+              },
+            )
+            if (result.kind === 'rotated') updates[col] = formatValueForColumn(resolved.prop, result.ciphertext)
+            if (result.kind === 'unreadable') {
+              const field = `${rule.field} (inner blob)`
+              recordUnrecoverable(entityId, field, translate(
+                'entities.rotation.unreadableCredential',
+                'Skipping the inner credential blob in {entityId}.{field}: the envelope could not be opened and validated with the previous or current tenant key.',
+                { entityId, field: rule.field },
+              ))
+            }
+            if (result.kind === 'preview') wouldRotateCredentials = true
+            if (result.kind !== 'unhandled') continue
+          }
           // Rotate mode only touches values that look like an envelope (candidates to
           // re-key); encrypt mode only touches values that do not (plaintext to seal).
           // A shape-valid envelope encountered in encrypt mode is either already
@@ -814,7 +967,6 @@ const rotateEncryptionKey: ModuleCli = {
           if (isCiphertext(rawValue) ? !rotate : rotate) {
             continue
           }
-          const originalValue = originalRow[col]
           const isStructuredJson = Boolean(columns.get(col)) && rawValue !== null && typeof rawValue === 'object'
           payload[rule.field] = isStructuredJson && typeof originalValue === 'string' ? originalValue.trim() : rawValue
           if (rule.hashField) {
@@ -823,15 +975,10 @@ const rotateEncryptionKey: ModuleCli = {
             if (hashCol) payload[rule.hashField] = row[hashCol]
           }
         }
-        if (rotate && !Object.keys(payload).length) {
+        if (rotate && !Object.keys(payload).length && !Object.keys(updates).length && !wouldRotateCredentials) {
           continue
         }
         if (rotate && oldKms) {
-          let oldDek = oldDekCache.get(scope.tenantId) ?? null
-          if (!oldDekCache.has(scope.tenantId)) {
-            oldDek = await oldKms.getTenantDek(scope.tenantId)
-            oldDekCache.set(scope.tenantId, oldDek)
-          }
           for (const rule of fields) {
             const value = payload[rule.field]
             if (typeof value !== 'string' || !isCiphertext(value)) continue
@@ -852,11 +999,8 @@ const rotateEncryptionKey: ModuleCli = {
             if (currentDek && decryptWithAesGcm(value, currentDek.key) !== null) continue
             delete payload[rule.field]
             if (rule.hashField) delete payload[rule.hashField]
-            unrecoverableCount += 1
-            if (unrecoverableRows.length < 20) unrecoverableRows.push({ entityId, field: rule.field })
-            rotationNotice(
-              `Skipping ${entityId}.${rule.field}: its ciphertext opens under neither the previous nor the current tenant key. Re-run with the key that sealed it.`,
-            )
+            recordUnrecoverable(entityId, rule.field,
+              `Skipping ${entityId}.${rule.field}: its ciphertext opens under neither the previous nor the current tenant key. Re-run with the key that sealed it.`)
           }
         }
         if (!dekAvailable) {
@@ -870,7 +1014,7 @@ const rotateEncryptionKey: ModuleCli = {
             if (value === null || value === undefined) return false
             return rotate ? isCiphertext(value) : !isCiphertext(value)
           })
-          if (wouldChange) updated += 1
+          if (wouldChange || wouldRotateCredentials) updated += 1
           continue
         }
         const encrypted = await encryptionService.encryptEntityPayload(
@@ -880,7 +1024,6 @@ const rotateEncryptionKey: ModuleCli = {
           scope.organizationId,
           { createMissingDek: !dryRun },
         )
-        const updates: Record<string, unknown> = {}
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
           const col = resolved?.columnName
@@ -900,7 +1043,7 @@ const rotateEncryptionKey: ModuleCli = {
             }
           }
         }
-        if (!Object.keys(updates).length) continue
+        if (!Object.keys(updates).length && !wouldRotateCredentials) continue
         if (!dryRun) {
           await writeMaintenanceRow(conn, qualifiedTable, primaryKeys, originalRow, updates, scope, false, columns)
           if (providers) committedWrites.push({ row: originalRow, updates })
@@ -916,11 +1059,11 @@ const rotateEncryptionKey: ModuleCli = {
     let total = 0
     for (const { map, mapMeta } of resolvedMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
-      const scopes = await resolveScopes(tenantId, map.organizationId ? String(map.organizationId) : null)
+      const scopes = await resolveScopes(tenantId, organizationIdArg ?? (map.organizationId ? String(map.organizationId) : null))
       for (const scope of scopes) {
         await maintenance.assertLive()
         const operationId = JSON.stringify(['mapped-v1', String(map.id), meta.schema ?? 'public', meta.tableName, scope.tenantId, scope.organizationId])
-        const updated = await processScope(operationId, entityId, meta, fields, scope)
+        const updated = await processScope(operationId, entityId, meta, fields, scope, scope.tenantId)
         if (updated > 0) {
           console.log(
             `${dryRun ? '[dry-run] ' : ''}Encrypted ${updated} record(s) for ${entityId} org=${scope.organizationId ?? 'null'}`
@@ -930,6 +1073,12 @@ const rotateEncryptionKey: ModuleCli = {
       }
     }
 
+    for (const { entityId, fields, meta, keyId, scopes } of systems) {
+      for (const scope of scopes) {
+        const operationId = JSON.stringify(['system-v1', entityId, scope.tenantId, scope.organizationId])
+        total += await processScope(operationId, entityId, meta, fields, scope, keyId)
+      }
+    }
     if (total > 0) {
       console.log(`Encrypted ${total} record(s) across mapped entities.`)
     } else {
@@ -952,9 +1101,77 @@ const rotateEncryptionKey: ModuleCli = {
         `${unrecoverableCount} encrypted field(s) could not be rotated. The command left them untouched and did not complete successfully.`,
       )
     }
+    if (rotate) noticeRotationReindex(tenantIdArg, organizationIdArg, dryRun, translate)
       },
     ))
   },
+}
+
+async function findRotationMapGaps(
+  connection: MaintenanceConnection,
+  maps: readonly ModuleEncryptionMap[],
+  metadata: ReturnType<typeof buildEntityMetaRegistry>,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<string[]> {
+  const missing: string[] = []
+  const envelope = '^[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1$'
+  for (const map of maps) {
+    const meta = metadata.get(map.entityId)
+    if (!meta?.tableName || !resolveProperty(meta, 'tenant_id').columnName || !resolveProperty(meta, 'organization_id').columnName) continue
+    const table = `${quoteMaintenanceIdentifier(meta.schema ?? 'public')}.${quoteMaintenanceIdentifier(meta.tableName)}`
+    for (const rule of map.fields) {
+      const { columnName, prop } = resolveProperty(meta, rule.field)
+      if (!columnName) continue
+      const names = [...new Set([rule.field, columnName, prop?.name].filter((name): name is string => typeof name === 'string'))]
+      const column = quoteMaintenanceIdentifier(columnName)
+      const ciphertextPredicates = [`trim(both '"' from candidate.${column}::text) ~ ?`]
+      const ciphertextParameters = [envelope]
+      if (map.entityId === 'integrations:integration_credentials' && columnName === 'credentials') {
+        ciphertextPredicates.push(`candidate.${column}::jsonb ->> ? ~ ?`)
+        ciphertextParameters.push(ENCRYPTED_CREDENTIALS_BLOB_KEY, envelope)
+      }
+      const candidates = await connection.execute(
+        `SELECT 1 FROM ${table} AS candidate
+          WHERE candidate.tenant_id IS NOT NULL
+            AND (?::uuid IS NULL OR candidate.tenant_id = ?::uuid)
+            AND (?::uuid IS NULL OR candidate.organization_id = ?::uuid)
+            AND (${ciphertextPredicates.join(' OR ')})
+            AND NOT EXISTS (
+              SELECT 1 FROM encryption_maps AS map
+              WHERE map.entity_id = ? AND map.tenant_id = candidate.tenant_id
+                AND (map.organization_id IS NULL OR map.organization_id = candidate.organization_id)
+                AND map.deleted_at IS NULL AND map.is_active
+                AND EXISTS (SELECT 1 FROM jsonb_array_elements(map.fields_json) rule WHERE rule->>'field' IN (SELECT jsonb_array_elements_text(?::jsonb)))
+            )
+          LIMIT 1`,
+        [tenantId, tenantId, organizationId, organizationId, ...ciphertextParameters, map.entityId, JSON.stringify(names)],
+      )
+      if (!Array.isArray(candidates)) throw new Error('[internal] Invalid encryption map coverage result')
+      if (candidates.length) missing.push(`${map.entityId}.${rule.field}`)
+    }
+  }
+  return missing
+}
+
+function noticeRotationReindex(
+  tenantId: string | null,
+  organizationId: string | null,
+  dryRun: boolean,
+  translate: TranslateWithFallbackFn,
+): void {
+  const scope = (tenantId ? ` --tenant ${tenantId}` : '') + (organizationId ? ` --org ${organizationId}` : '')
+  const tenantScope = tenantId ? ` --tenant ${tenantId}` : ''
+  const notice = translate(
+    'entities.rotation.reindex',
+    'After rotation, rebuild entity index documents with "{queryIndexCommand}" and verify compact search token key versions with "{searchTokensStatusCommand}". If vector search is enabled, run "{vectorCommand}" and wait for its vector jobs before retiring the previous key.',
+    {
+      queryIndexCommand: `mercato query_index reindex${scope} --force`,
+      searchTokensStatusCommand: `mercato query_index search-tokens:status${tenantScope}`,
+      vectorCommand: `mercato search reindex${scope} --force`,
+    },
+  )
+  rotationNotice(`${dryRun ? '[dry-run] ' : ''}${notice}`)
 }
 
 const decryptDatabase: ModuleCli = {
@@ -1068,12 +1285,13 @@ const decryptDatabase: ModuleCli = {
 
 
     const kms = createKmsService()
-    const dekCache = new Map<string, TenantDek | null>()
-    const getDek = async (tenantId: string): Promise<TenantDek | null> => {
-      if (dekCache.has(tenantId)) return dekCache.get(tenantId) ?? null
-      const dek = await kms.getTenantDek(tenantId)
-      dekCache.set(tenantId, dek)
-      return dek
+    const readDekCache = new Map<string, TenantDek[]>()
+    const getReadDeks = async (tenantId: string): Promise<TenantDek[]> => {
+      const cached = readDekCache.get(tenantId)
+      if (cached) return cached
+      const deks = await resolveReadDeks(kms, tenantId)
+      readDekCache.set(tenantId, deks)
+      return deks
     }
 
     if (checkMode) {
@@ -1089,8 +1307,8 @@ const decryptDatabase: ModuleCli = {
       const failedSampleScopes: string[] = []
       for (const { mapMeta, scope } of processingMaps) {
         const { entityId, meta, fields, tenantId } = mapMeta
-        const dek = await getDek(tenantId).catch(() => null)
-        if (!dek) {
+        const deks = await getReadDeks(tenantId).catch((): TenantDek[] => [])
+        if (!deks.length) {
           console.warn(`⚠ No DEK available for tenant ${tenantId}; cannot inspect ${entityId}.`)
           uninspectableEntityIds.push(entityId)
           continue
@@ -1128,7 +1346,7 @@ const decryptDatabase: ModuleCli = {
               const rawValue = row[col]
               if (rawValue === null || rawValue === undefined) continue
               try {
-                decryptWithAesGcmStrict(String(rawValue), dek.key)
+                decryptStrictWithReadDeks(String(rawValue), deks)
                 rowHasEncrypted = true
               } catch (error: unknown) {
                 if (isEncryptedPayloadShape(rawValue)) throw error
@@ -1171,19 +1389,19 @@ const decryptDatabase: ModuleCli = {
     const malformedByLocation = new Map<string, number>()
     let totalEntitiesProcessed = 0
 
-    const deksByTenantId = new Map<string, TenantDek>()
+    const deksByTenantId = new Map<string, TenantDek[]>()
     for (const { mapMeta } of resolvedMaps) {
       if (deksByTenantId.has(mapMeta.tenantId)) continue
-      const dek = await getDek(mapMeta.tenantId)
-      if (!dek) {
+      const deks = await getReadDeks(mapMeta.tenantId)
+      if (!deks.length) {
         failCli(`No DEK available for tenant ${mapMeta.tenantId}. No rows were changed.`)
       }
-      deksByTenantId.set(mapMeta.tenantId, dek)
+      deksByTenantId.set(mapMeta.tenantId, deks)
     }
 
     for (const { mapMeta, scope } of processingMaps) {
       const { entityId, meta, fields, tenantId } = mapMeta
-      const dek = deksByTenantId.get(tenantId)!
+      const deks = deksByTenantId.get(tenantId)!
       const pk = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length ? meta.primaryKeys[0] : 'id'
       const tableName = meta.tableName
       const schema = meta?.schema
@@ -1232,7 +1450,7 @@ const decryptDatabase: ModuleCli = {
                 const rawValue = row[col]
                 if (rawValue === null || rawValue === undefined) continue
                 try {
-                  const decrypted = decryptWithAesGcmStrict(String(rawValue), dek.key)
+                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks)
                   updates[col] = formatDecryptedValueForColumn(decrypted, Boolean(columns.get(col)))
                   rowDecrypted = true
                 } catch (error: unknown) {
@@ -1519,7 +1737,7 @@ const backfillSystemEncryption: ModuleCli = {
       // Same dry-run guarantee as rotate-encryption-key: previewing must not make
       // the KMS provision this entity's system DEK as a side effect (#5950).
       const systemDekAvailable = dryRun
-        ? Boolean(await encryptionService.getDek(resolveEncryptionKeyId(entityId, 'system', null)))
+        ? Boolean(await encryptionService.getWriteDek(resolveEncryptionKeyId(entityId, 'system', null)))
         : true
       if (!systemDekAvailable) {
         console.warn(

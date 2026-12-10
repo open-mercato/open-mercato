@@ -127,6 +127,14 @@ function scaffoldFixture(): ModuleEntry[] {
     "export const defaultEncryptionMaps = [{ entityId: 'orders:sales_order', fields: [{ field: 'customer_email' }] }]\nexport default defaultEncryptionMaps\n",
   )
   touchFile(
+    pkgModulePath('orders', 'data-exit.ts'),
+    "export const dataExit = { exclude: { 'orders:order_cache': { reason: 'derived cache' } } }\nexport default dataExit\n",
+  )
+  touchFile(
+    pkgModulePath('orders', 'privacy.ts'),
+    "export const privacy = { dataClasses: [{ id: 'orders.orders', subjectKinds: ['customers:person'], tables: ['sales_orders'], handler: 'ordersPrivacyHandler', eraseMode: 'anonymize', identifierKinds: ['person_id'] }] }\nexport default privacy\n",
+  )
+  touchFile(
     pkgModulePath('orders', 'integration.ts'),
     "export const integration = { id: 'orders.shipping', label: 'Shipping' }\nexport const bundle = { id: 'orders.bundle', label: 'Bundle' }\n",
   )
