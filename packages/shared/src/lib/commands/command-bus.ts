@@ -147,9 +147,11 @@ function safeSetSpanAttributes(span: TelemetrySpan | undefined, attributes: Tele
 }
 
 function classifyCommandErrorType(err: unknown): string {
-  if (isCrudHttpError(err)) return `http_${err.status}`
+  if (isCrudHttpError(err)) {
+    return Number.isInteger(err.status) ? `http_${err.status}` : 'CrudHttpError'
+  }
   if (isCommandInterceptorError(err)) {
-    return typeof err.status === 'number' ? `http_${err.status}` : 'command_interceptor_error'
+    return Number.isInteger(err.status) ? `http_${err.status}` : 'command_interceptor_error'
   }
   if (err instanceof Error) return err.name || 'Error'
   return 'unknown_error'

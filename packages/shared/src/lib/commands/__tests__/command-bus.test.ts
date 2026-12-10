@@ -971,7 +971,7 @@ describe('CommandBus', () => {
     it('records outcome=error, sets span-only error.type, and rethrows throwing handlers unchanged', async () => {
       const { runtime, spans, recordHistogram } = createFakeTelemetry()
       registerTelemetryRuntime(runtime)
-      mockPerformanceNow([10, 60, 100, 140, 200, 230, 300, 320])
+      mockPerformanceNow([10, 60, 100, 140, 200, 230, 250, 270, 300, 320])
 
       const conflictErr = new CrudHttpError(409, { error: 'stale_record' })
       registerCommand({
@@ -988,31 +988,44 @@ describe('CommandBus', () => {
         execute: jest.fn(async () => ({ ok: true })),
       })
       registerCommand({
+        id: 'test.telemetry.interceptor-blocked-no-status',
+        execute: jest.fn(async () => ({ ok: true })),
+      })
+      registerCommand({
         id: 'test.telemetry.non-error',
         execute: jest.fn(async () => { throw 'raw-string-error' }),
       })
       registerCommandInterceptors([{
         moduleId: 'test',
-        interceptors: [{
-          id: 'test.telemetry.blocker',
-          targetCommand: 'test.telemetry.interceptor-blocked',
-          beforeExecute: async () => ({ ok: false, message: 'blocked', status: 422 }),
-        }],
+        interceptors: [
+          {
+            id: 'test.telemetry.blocker',
+            targetCommand: 'test.telemetry.interceptor-blocked',
+            beforeExecute: async () => ({ ok: false, message: 'blocked', status: 422 }),
+          },
+          {
+            id: 'test.telemetry.blocker-no-status',
+            targetCommand: 'test.telemetry.interceptor-blocked-no-status',
+            beforeExecute: async () => ({ ok: false, message: 'blocked without status' }),
+          },
+        ],
       }])
 
       const bus = new CommandBus()
       await expect(bus.execute('test.telemetry.conflict', { input: {}, ctx: makeCtx() })).rejects.toBe(conflictErr)
       await expect(bus.execute('test.telemetry.type-error', { input: {}, ctx: makeCtx() })).rejects.toBe(boomErr)
       await expect(bus.execute('test.telemetry.interceptor-blocked', { input: {}, ctx: makeCtx() })).rejects.toThrow('blocked')
+      await expect(bus.execute('test.telemetry.interceptor-blocked-no-status', { input: {}, ctx: makeCtx() })).rejects.toThrow('blocked without status')
       await expect(bus.execute('test.telemetry.non-error', { input: {}, ctx: makeCtx() })).rejects.toBe('raw-string-error')
 
       expect(spans.map((s) => s.attributes['error.type'])).toEqual([
         'http_409',
         'TypeError',
         'http_422',
+        'command_interceptor_error',
         'unknown_error',
       ])
-      expect(recordHistogram).toHaveBeenCalledTimes(4)
+      expect(recordHistogram).toHaveBeenCalledTimes(5)
       for (const [, , labels, unit] of recordHistogram.mock.calls) {
         expect(labels).toMatchObject({ 'command.mode': 'execute', outcome: 'error' })
         expect(labels).not.toHaveProperty('error.type')
@@ -1465,7 +1478,7 @@ describe('CommandBus', () => {
       expect(recordHistogram).toHaveBeenCalledTimes(5)
     })
 
-    it('isolates throwing span.setAttributes and older runtimes missing optional hooks', async () => {
+    it('isolates throwing span.setAttributes and older or absent telemetry runtimes', async () => {
       registerCommand({
         id: 'test.telemetry.partial-runtime',
         execute: jest.fn(async (input: { fail?: boolean }) => {
@@ -1473,6 +1486,12 @@ describe('CommandBus', () => {
           return { ok: true }
         }),
       })
+
+      const bus = new CommandBus()
+
+      // Disabled telemetry (no active runtime)
+      resetTelemetryRuntime()
+      await expect(bus.execute('test.telemetry.partial-runtime', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
 
       // Older runtime without withSpan or recordHistogram
       registerTelemetryRuntime({
@@ -1483,7 +1502,6 @@ describe('CommandBus', () => {
         reportError: jest.fn(),
         shutdown: jest.fn(async () => undefined),
       })
-      const bus = new CommandBus()
       await expect(bus.execute('test.telemetry.partial-runtime', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
 
       // Runtime whose span.setAttributes throws
