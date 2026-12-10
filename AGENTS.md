@@ -33,7 +33,7 @@
 
 - Never expose cross-tenant data or skip tenant/organization scoping.
 - Never edit generated files by hand.
-- Never add one-off upgrade commands to the CLI. Use upgrade actions or `UPGRADE_NOTES.md` with a script or AI skill.
+- Never add one-off upgrade commands to the CLI. Use upgrade actions or `upgrade-notes/unreleased/` fragments (see `UPGRADE_NOTES.md`) with a script or AI skill.
 - Never put app source outside its [allowed locations](#where-to-put-code).
 - Never create direct ORM relationships between modules.
 - Never bypass mutation guards, command side effects, encryption helpers, RBAC wildcard matching, or shared UI data-call helpers.
@@ -213,7 +213,7 @@ Each package's AGENTS.md is the cheat sheet for its own imports (`ui`/`ui:backen
 
 Third-party module developers depend on stable platform APIs. Any change to a **contract surface** is a breaking change that blocks merge unless the deprecation protocol is followed.
 
-**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in UPGRADE_NOTES.md, (5) reference a spec with "Migration & Backward Compatibility" section.
+**Deprecation protocol** (summary): (1) never remove in one release, (2) add `@deprecated` JSDoc with `earliest-removal=X.Y.Z`, (3) provide a bridge (re-export/alias/dual-emit) for ≥1 minor version, (4) document in `upgrade-notes/unreleased/` (see `UPGRADE_NOTES.md`), (5) reference a spec with "Migration & Backward Compatibility" section.
 
 ## Boundary Labels for Agent Rules
 
