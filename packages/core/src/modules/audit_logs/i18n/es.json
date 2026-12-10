@@ -38,6 +38,8 @@
   "audit_logs.access.outcome.mutation_denied": "Escritura bloqueada",
   "audit_logs.access.outcome.ok": "Correcto",
   "audit_logs.access.outcome.pending_approval": "Pendiente de aprobación",
+  "audit_logs.access.retention.notice": "Las escrituras correctas activan la limpieza. Plazos de conservación: {coreDays} días para recursos principales ({coreKinds}), {nonCoreHours} horas para el resto de recursos.",
+  "audit_logs.access.retention.notice_no_kinds": "Las escrituras correctas activan la limpieza. Plazos de conservación: {coreDays} días para recursos principales, {nonCoreHours} horas para el resto de recursos.",
   "audit_logs.access.title": "Registro de accesos",
   "audit_logs.actions.columns.action": "Acción",
   "audit_logs.actions.columns.controls": "Controles",

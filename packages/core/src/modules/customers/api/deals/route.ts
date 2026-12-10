@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { createEnricherRecordScope } from '@open-mercato/shared/lib/crud/enricher-scope'
 import { withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerDeal } from '../../data/entities'
 import { dealCreateSchema, dealUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -26,7 +26,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
+import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
@@ -40,7 +40,6 @@ const logger = createLogger('customers')
 const rawBodySchema = z.object({}).passthrough()
 
 const stringOrStringArray = z.union([z.string(), z.array(z.string())])
-const OPEN_DEAL_STATUSES = ['open', 'in_progress'] as const
 const ALIAS_TREE_OPERATORS = new Set([
   'is',
   'equals',
@@ -188,41 +187,6 @@ async function fetchDealIdsMatchingAssociations(
     values,
   )
   return rows.map((row) => row.id)
-}
-
-async function fetchNeedAttentionDealIds(
-  em: EntityManager,
-  organizationIds: string[] | null,
-  tenantId: string,
-): Promise<string[]> {
-  const connection = em.getConnection()
-  const { where, values } = buildDealIdScope(organizationIds, tenantId)
-  const scopedWhere = where.join(' AND ')
-  const overdueRows = await connection.execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals
-      WHERE ${scopedWhere}
-        AND status = 'open'
-        AND expected_close_at IS NOT NULL
-        AND expected_close_at < CURRENT_DATE`,
-    values,
-  )
-
-  const attentionIds = new Set(overdueRows.map((row) => row.id))
-  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
-  if (stuckIds.length > 0) {
-    const idPlaceholders = stuckIds.map(() => '?').join(',')
-    const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
-    const openStuckRows = await connection.execute<Array<{ id: string }>>(
-      `SELECT id FROM customer_deals
-        WHERE ${scopedWhere}
-          AND status IN (${statusPlaceholders})
-          AND id IN (${idPlaceholders})`,
-      [...values, ...OPEN_DEAL_STATUSES, ...stuckIds],
-    )
-    for (const row of openStuckRows) attentionIds.add(row.id)
-  }
-
-  return Array.from(attentionIds)
 }
 
 function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
@@ -636,8 +600,12 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     } else {
       const em = ctx.container.resolve<EntityManager>('em')
       if (filterByTiming) {
-        const findTimingMatches = query.needsAttention ? fetchNeedAttentionDealIds : fetchScopedStuckDealIds
-        intersectIds(await findTimingMatches(em, organizationIds, tenantId))
+        intersectIds(await fetchScopedTimingDealIds(
+          em,
+          { organizationIds, tenantId },
+          query.needsAttention ? 'attention' : 'stuck',
+          { id: query.id, pipelineIds, pipelineStageId: query.pipelineStageId, ownerUserIds },
+        ))
       }
       if (filterByAssociation) {
         intersectIds(await fetchDealIdsMatchingAssociations(
@@ -680,7 +648,12 @@ const DEAL_MONEY_FIELDS = ['valueAmount'] as const
 async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
   const { translate } = await resolveTranslations()
   try {
-    return withExactAmounts(parseScopedCommandInput(schema, raw ?? {}, ctx, translate), raw, DEAL_MONEY_FIELDS)
+    const input = parseScopedCommandInput(schema, raw ?? {}, ctx, translate, {
+      organizationForbiddenError: schema === dealUpdateSchema
+        ? () => notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+        : undefined,
+    })
+    return withExactAmounts(input, raw, DEAL_MONEY_FIELDS)
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error
     if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error

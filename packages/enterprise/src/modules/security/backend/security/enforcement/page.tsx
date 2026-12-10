@@ -11,7 +11,9 @@ import { Pencil, Trash2 } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -57,6 +59,8 @@ export default function SecurityEnforcementPage() {
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [policies, setPolicies] = React.useState<EnforcementPolicyDto[]>([])
+  const [canManageBackoffice, setCanManageBackoffice] = React.useState(false)
+  const [permissionsError, setPermissionsError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
@@ -98,12 +102,68 @@ export default function SecurityEnforcementPage() {
     void loadPolicies()
   }, [loadPolicies])
 
+  const permissionsRequestIdRef = React.useRef(0)
+
+  const loadPermissions = React.useCallback(async () => {
+    const requestId = ++permissionsRequestIdRef.current
+    setPermissionsError(null)
+    try {
+      const res = await apiCall<{ granted?: string[] }>('/api/auth/feature-check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ features: ['security.admin.manage', 'security.portal_mfa.manage'] }),
+      })
+      if (requestId !== permissionsRequestIdRef.current) return
+      if (!res.ok || !Array.isArray(res.result?.granted)) {
+        const lookupError = new Error(
+          `Enforcement audience feature check failed with status ${res.status}`,
+        )
+        reportTelemetryError(lookupError, {
+          module: 'security',
+          code: 'security.enforcement.feature_check_failed',
+        })
+        setCanManageBackoffice(false)
+        setPermissionsError(
+          t(
+            'security.admin.enforcement.errors.permissions',
+            'Failed to verify enforcement permissions.',
+          ),
+        )
+        return
+      }
+      const granted = res.result.granted
+      setCanManageBackoffice(granted.includes('security.admin.manage'))
+    } catch (lookupError) {
+      if (requestId !== permissionsRequestIdRef.current) return
+      reportTelemetryError(lookupError, {
+        module: 'security',
+        code: 'security.enforcement.feature_check_failed',
+      })
+      setCanManageBackoffice(false)
+      setPermissionsError(
+        t(
+          'security.admin.enforcement.errors.permissions',
+          'Failed to verify enforcement permissions.',
+        ),
+      )
+    }
+  }, [t])
+
+  React.useEffect(() => {
+    void loadPermissions()
+    return () => {
+      permissionsRequestIdRef.current += 1
+    }
+  }, [loadPermissions])
+
   const filteredPolicies = React.useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase()
+    const selectedAudience = typeof filterValues.audience === 'string' ? filterValues.audience : ''
     const selectedScope = typeof filterValues.scope === 'string' ? filterValues.scope : ''
     const selectedStatus = typeof filterValues.status === 'string' ? filterValues.status : ''
 
     return policies.filter((policy) => {
+      if (selectedAudience && (policy.audience ?? 'backoffice') !== selectedAudience) return false
       if (selectedScope && policy.scope !== selectedScope) return false
       if (selectedStatus === 'enforced' && !policy.isEnforced) return false
       if (selectedStatus === 'disabled' && policy.isEnforced) return false
@@ -120,7 +180,7 @@ export default function SecurityEnforcementPage() {
       ]
       return searchableChunks.some((chunk) => chunk.toLowerCase().includes(normalizedSearch))
     })
-  }, [filterValues.scope, filterValues.status, policies, search, t])
+  }, [filterValues.audience, filterValues.scope, filterValues.status, policies, search, t])
 
   const total = filteredPolicies.length
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
@@ -136,31 +196,54 @@ export default function SecurityEnforcementPage() {
     return filteredPolicies.slice(start, start + PAGE_SIZE)
   }, [filteredPolicies, page])
 
-  const filterDefs = React.useMemo<FilterDef[]>(() => [
-    {
-      id: 'scope',
-      label: t('security.admin.enforcement.list.scope', 'Scope'),
-      type: 'select',
-      options: [
-        { value: '', label: t('ui.filters.all', 'All') },
-        { value: 'platform', label: t('security.admin.enforcement.scope.platform', 'Platform') },
-        { value: 'tenant', label: t('security.admin.enforcement.scope.tenant', 'Tenant') },
-        { value: 'organisation', label: t('security.admin.enforcement.scope.organisation', 'Organisation') },
-      ],
-    },
-    {
-      id: 'status',
-      label: t('security.admin.enforcement.list.status', 'Status'),
-      type: 'select',
-      options: [
-        { value: '', label: t('ui.filters.all', 'All') },
-        { value: 'enforced', label: t('security.admin.enforcement.status.enforced', 'Enforced') },
-        { value: 'disabled', label: t('security.admin.enforcement.status.disabled', 'Disabled') },
-      ],
-    },
-  ], [t])
+  const filterDefs = React.useMemo<FilterDef[]>(() => {
+    const defs: FilterDef[] = []
+    if (canManageBackoffice) {
+      defs.push({
+        id: 'audience',
+        label: t('security.admin.enforcement.list.audience', 'Audience'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'backoffice', label: t('security.admin.enforcement.audience.backoffice', 'Backoffice users') },
+          { value: 'portal', label: t('security.admin.enforcement.audience.portal', 'Customer portal users') },
+        ],
+      })
+    }
+    defs.push(
+      {
+        id: 'scope',
+        label: t('security.admin.enforcement.list.scope', 'Scope'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'platform', label: t('security.admin.enforcement.scope.platform', 'Platform') },
+          { value: 'tenant', label: t('security.admin.enforcement.scope.tenant', 'Tenant') },
+          { value: 'organisation', label: t('security.admin.enforcement.scope.organisation', 'Organisation') },
+        ],
+      },
+      {
+        id: 'status',
+        label: t('security.admin.enforcement.list.status', 'Status'),
+        type: 'select',
+        options: [
+          { value: '', label: t('ui.filters.all', 'All') },
+          { value: 'enforced', label: t('security.admin.enforcement.status.enforced', 'Enforced') },
+          { value: 'disabled', label: t('security.admin.enforcement.status.disabled', 'Disabled') },
+        ],
+      },
+    )
+    return defs
+  }, [canManageBackoffice, t])
 
   const columns = React.useMemo<ColumnDef<EnforcementPolicyDto>[]>(() => [
+    {
+      id: 'audience',
+      header: t('security.admin.enforcement.list.audience', 'Audience'),
+      cell: ({ row }) => row.original.audience === 'portal'
+        ? t('security.admin.enforcement.audience.portal', 'Customer portal users')
+        : t('security.admin.enforcement.audience.backoffice', 'Backoffice users'),
+    },
     {
       accessorKey: 'scope',
       header: t('security.admin.enforcement.list.scope', 'Scope'),
@@ -231,7 +314,17 @@ export default function SecurityEnforcementPage() {
 
   return (
     <Page>
-      <PageBody>
+      <PageBody className="space-y-4">
+        {permissionsError ? (
+          <ErrorMessage
+            label={permissionsError}
+            action={(
+              <Button type="button" variant="outline" size="sm" onClick={() => void loadPermissions()}>
+                {t('ui.actions.retry', 'Retry')}
+              </Button>
+            )}
+          />
+        ) : null}
         <DataTable<EnforcementPolicyDto>
           title={t('security.admin.enforcement.list.title', 'Existing policies')}
           titleHeadingLevel={1}
