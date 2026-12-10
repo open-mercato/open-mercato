@@ -17,7 +17,7 @@ The no-probe rule is deliberate and correct: a live probe calls the adapter, and
 | `searxng` | `free` | `GET {baseUrl}/healthz` (`web-research-searxng/src/adapter.ts:125-133`) | **free** — own infrastructure |
 | `serp-html` | `free` | *no `healthCheck`* → engine returns `ok` (`engine.ts:555`) | **free** |
 | `browser` | `metered` | spawns the sidecar, `ping` (`web-research-browser/src/adapter.ts:170-178`) | free in money, **costs a process** |
-| `firecrawl` | `metered` | `POST /v1/search` with a real query (`web-research-firecrawl/src/adapter.ts:161-169`) | **billable** |
+| `firecrawl` | `metered` | `POST /v2/search` with a real query (`web-research-firecrawl/src/adapter.ts`) | **billable** |
 | `tavily` | `metered` | `POST /search` with a real query (`web-research-tavily/src/adapter.ts:109-124`) | **billable** |
 
 Five of seven can be verified for free. In the reported installation the enabled set is `model-native, firecrawl` — so **one free probe would have proven web search works**, and the page instead reports nothing.

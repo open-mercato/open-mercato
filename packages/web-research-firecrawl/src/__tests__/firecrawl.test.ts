@@ -3,16 +3,18 @@ import { createFirecrawlAdapter, firecrawlAdapterModule } from '../adapter'
 
 const SEARCH_BODY = JSON.stringify({
   success: true,
-  data: [
-    {
-      url: 'https://example.com/a',
-      title: 'Alpha',
-      description: 'Alpha snippet',
-      markdown: '# Alpha\n\nBody text.',
-      publishedDate: '2026-01-01',
-    },
-    { url: 'https://example.com/b', title: 'Beta', description: 'Beta snippet' },
-  ],
+  data: {
+    web: [
+      {
+        url: 'https://example.com/a',
+        title: 'Alpha',
+        description: 'Alpha snippet',
+        markdown: '# Alpha\n\nBody text.',
+        publishedDate: '2026-01-01',
+      },
+      { url: 'https://example.com/b', title: 'Beta', description: 'Beta snippet' },
+    ],
+  },
 })
 
 describe('firecrawl adapter', () => {
@@ -67,7 +69,7 @@ describe('firecrawl adapter', () => {
   })
 
   it('reports a truncated response explicitly instead of unrecognized shape', async () => {
-    const http = createStubHttpClient(() => ({ body: '{"success":true,"data":[', truncated: true }))
+    const http = createStubHttpClient(() => ({ body: '{"success":true,"data":{"web":[', truncated: true }))
     const adapter = createFirecrawlAdapter({ apiKey: 'k' })
 
     const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext({ http }))
@@ -77,7 +79,7 @@ describe('firecrawl adapter', () => {
   })
 
   it('returns empty rather than ok when the vendor found nothing', async () => {
-    const http = createStubHttpClient(() => ({ body: JSON.stringify({ success: true, data: [] }) }))
+    const http = createStubHttpClient(() => ({ body: JSON.stringify({ success: true, data: { web: [] } }) }))
     const adapter = createFirecrawlAdapter({ apiKey: 'k' })
 
     const outcome = await adapter.search({ query: 'x', limit: 5 }, createTestContext({ http }))
@@ -85,20 +87,25 @@ describe('firecrawl adapter', () => {
     expect(outcome.status).toBe('empty')
   })
 
-  it('scrapes a page into readable text', async () => {
-    const http = createStubHttpClient(() => ({
-      body: JSON.stringify({
-        success: true,
-        data: {
-          markdown: 'Rendered content',
-          metadata: { title: 'Title', sourceURL: 'https://example.com/a', statusCode: 200 },
-        },
-      }),
-    }))
+  it('scrapes a page into readable text via /v2/scrape', async () => {
+    const urls: string[] = []
+    const http = createStubHttpClient((url) => {
+      urls.push(url)
+      return {
+        body: JSON.stringify({
+          success: true,
+          data: {
+            markdown: 'Rendered content',
+            metadata: { title: 'Title', sourceURL: 'https://example.com/a', statusCode: 200 },
+          },
+        }),
+      }
+    })
     const adapter = createFirecrawlAdapter({ apiKey: 'k' })
 
     const outcome = await adapter.fetch?.({ url: 'https://example.com/a' }, createTestContext({ http }))
 
+    expect(urls[0]).toMatch(/\/v2\/scrape$/)
     expect(outcome).toMatchObject({
       status: 'ok',
       page: { title: 'Title', text: 'Rendered content', renderedWith: 'browser' },

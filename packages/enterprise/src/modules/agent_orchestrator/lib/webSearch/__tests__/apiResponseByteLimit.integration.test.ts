@@ -43,12 +43,14 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
     })
     const firecrawlPayload = JSON.stringify({
       success: true,
-      data: Array.from({ length: 10 }, (_, idx) => ({
-        url: `https://docs-${idx}.example.test/fc-${idx}`,
-        title: `Firecrawl ${idx}`,
-        description: `Description ${idx}`,
-        markdown: largeRawContent,
-      })),
+      data: {
+        web: Array.from({ length: 10 }, (_, idx) => ({
+          url: `https://docs-${idx}.example.test/fc-${idx}`,
+          title: `Firecrawl ${idx}`,
+          description: `Description ${idx}`,
+          markdown: largeRawContent,
+        })),
+      },
     })
     const oversizedPayload = JSON.stringify({
       results: [{ url: 'https://docs.example.test/huge', title: 'Huge', raw_content: 'z'.repeat(4 * 1024 * 1024 + 4096) }],
@@ -64,7 +66,7 @@ describe('web search API response byte limit vs page-fetch guardrail', () => {
         res.end(tavilyPayload)
         return
       }
-      if (req.url === '/firecrawl/v1/search') {
+      if (req.url === '/firecrawl/v2/search') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(firecrawlPayload)
         return
