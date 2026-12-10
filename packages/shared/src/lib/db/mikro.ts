@@ -133,7 +133,7 @@ export function resolvePoolConfig(env: NodeJS.ProcessEnv = process.env): Resolve
   return {
     poolMin: parseInt(env.DB_POOL_MIN || '2'),
     poolMax: parseInt(env.DB_POOL_MAX || '20'),
-    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '3000'),
+    poolIdleTimeout: parseInt(env.DB_POOL_IDLE_TIMEOUT || '30000'),
     poolAcquireTimeout: parseInt(env.DB_POOL_ACQUIRE_TIMEOUT || '6000'),
     idleSessionTimeoutMs: Number.isFinite(idleSessionTimeoutEnv)
       ? idleSessionTimeoutEnv
