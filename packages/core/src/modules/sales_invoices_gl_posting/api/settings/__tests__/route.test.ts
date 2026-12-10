@@ -7,6 +7,7 @@ const mockAfterSuccess = jest.fn()
 const mockRead = jest.fn()
 const mockSave = jest.fn()
 const mockInvalidate = jest.fn()
+const mockAssertConfigs = jest.fn()
 const mockReportError = jest.fn()
 const em = { name: 'em' }
 
@@ -42,6 +43,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 
 jest.mock('../../../lib/moduleConfig', () => ({
   SETTINGS_RESOURCE_KIND: 'sales_invoices_gl_posting.settings',
+  assertConfigsEnabled: (...args: unknown[]) => mockAssertConfigs(...args),
   readSettingsSnapshot: (...args: unknown[]) => mockRead(...args),
   saveSettings: (...args: unknown[]) => mockSave(...args),
 }))
@@ -124,6 +126,33 @@ describe('GET /api/sales_invoices_gl_posting/settings', () => {
     const { GET } = await import('../route')
     expect((await GET(get())).status).toBe(403)
     expect(mockRead).not.toHaveBeenCalled()
+  })
+})
+
+describe('settings storage without the configs module', () => {
+  const unavailable = () => {
+    mockAssertConfigs.mockImplementation(() => {
+      throw new CrudHttpError(503, { error: 'Posting settings cannot be stored.', code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    })
+  }
+
+  it('answers GET with 503 SETTINGS_STORAGE_UNAVAILABLE before reading', async () => {
+    unavailable()
+    const { GET } = await import('../route')
+    const response = await GET(get())
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    expect(mockRead).not.toHaveBeenCalled()
+  })
+
+  it('answers PUT with 503 SETTINGS_STORAGE_UNAVAILABLE before guards and writes', async () => {
+    unavailable()
+    const { PUT } = await import('../route')
+    const response = await PUT(put(body))
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toMatchObject({ code: 'SETTINGS_STORAGE_UNAVAILABLE' })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockSave).not.toHaveBeenCalled()
   })
 })
 

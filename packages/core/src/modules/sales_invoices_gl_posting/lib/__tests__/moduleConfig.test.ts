@@ -4,6 +4,7 @@ import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
 import { LedgerAccount } from '@open-mercato/core/modules/ledger/data/entities'
 import {
   SETTINGS_MODULE_ID,
+  assertConfigsEnabled,
   organizationConfigKey,
   readSettingsSnapshot,
   saveSettings,
@@ -49,6 +50,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     }
     return []
   },
+}))
+
+const mockIsModuleEnabled = jest.fn()
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  isModuleEnabled: (...args: unknown[]) => mockIsModuleEnabled(...args),
 }))
 
 const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -218,5 +225,22 @@ describe('saveSettings', () => {
       saveSettings(em, scopeA, { ...input, roundingAccountId: ROUNDING }, null, { translate }),
     ).rejects.toMatchObject({ status: 422 })
     expect(store.configs).toHaveLength(0)
+  })
+})
+
+describe('assertConfigsEnabled', () => {
+  const translate = (_key: string, fallback: string) => fallback
+
+  it('passes when the configs module is enabled', () => {
+    mockIsModuleEnabled.mockReturnValue(true)
+    expect(() => assertConfigsEnabled(translate)).not.toThrow()
+    expect(mockIsModuleEnabled).toHaveBeenCalledWith('configs')
+  })
+
+  it('throws a 503 SETTINGS_STORAGE_UNAVAILABLE when the configs module is disabled', () => {
+    mockIsModuleEnabled.mockReturnValue(false)
+    expect(() => assertConfigsEnabled(translate)).toThrow(
+      expect.objectContaining({ status: 503, body: expect.objectContaining({ code: 'SETTINGS_STORAGE_UNAVAILABLE' }) }),
+    )
   })
 })
