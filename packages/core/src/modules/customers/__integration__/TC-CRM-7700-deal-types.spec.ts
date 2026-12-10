@@ -228,12 +228,12 @@ class FixtureScopes {
 }
 
 const test = base.extend<{ scopes: FixtureScopes; api: DealApi }>({
-  scopes: async ({ request }, use) => {
+  scopes: async ({ request }, provideFixture) => {
     const root = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'superadmin'))
     const admin = await withCredentialIsolatedRequest((login) => getAuthToken(login, 'admin'))
     const cleanups: Array<() => Promise<unknown>> = []
     try {
-      await use(new FixtureScopes(request, root, getTokenContext(admin).tenantId, (cleanup) => cleanups.push(cleanup)))
+      await provideFixture(new FixtureScopes(request, root, getTokenContext(admin).tenantId, (cleanup) => cleanups.push(cleanup)))
     } finally {
       const failures: unknown[] = []
       for (const cleanup of cleanups.reverse()) {
@@ -246,7 +246,7 @@ const test = base.extend<{ scopes: FixtureScopes; api: DealApi }>({
       expect(failures, 'Fixture cleanup failures').toEqual([])
     }
   },
-  api: async ({ scopes }, use) => use(await scopes.user(await scopes.organization())),
+  api: async ({ scopes }, provideFixture) => provideFixture(await scopes.user(await scopes.organization())),
 })
 
 test.describe('TC-CRM-7700-DT-01 writes and reads', () => {
@@ -662,7 +662,7 @@ test.describe('TC-CRM-7700-DT-07 dictionary administration', () => {
 })
 
 const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> }>({
-  upgradeOrg: async ({ scopes }, use) => {
+  upgradeOrg: async ({ scopes }, provideFixture) => {
     const inventory = await json(await apiRequest(scopes.request, 'GET', '/api/configs/modules', { token: scopes.root }), z.object({
       modules: z.array(z.object({ id: z.string() })),
     }))
@@ -670,7 +670,7 @@ const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> 
     const probe = await apiRequest(scopes.request, 'POST', '/api/configs/upgrade-actions', { token: scopes.root, data: { actionId: '' } })
     expect([400, 403]).toContain(probe.status())
     test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
-    await use(async (parent) => {
+    await provideFixture(async (parent) => {
       const scope = await scopes.organization(parent?.tenantId, parent?.organizationId)
       scopes.cleanup(() => withClient((client) => client.query(
         'delete from upgrade_action_runs where tenant_id = $1 and organization_id = $2',

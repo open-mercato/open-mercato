@@ -3,10 +3,10 @@ import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration
 import { acceptanceEndpoint, capturedInvitationLink, createInvitationCompanyFixture, invitationEndpoint, type InvitationCompanyFixture } from './invitationCompany'
 
 export const test = base.extend<{ invitationCompany: InvitationCompanyFixture }>({
-  invitationCompany: async ({ request }, use) => {
+  invitationCompany: async ({ request }, provideFixture) => {
     const fixture = await createInvitationCompanyFixture(request)
     try {
-      await use(fixture)
+      await provideFixture(fixture)
     } finally {
       await fixture.cleanup()
     }
