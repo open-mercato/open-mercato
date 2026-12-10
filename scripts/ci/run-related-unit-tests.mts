@@ -498,14 +498,50 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function deletedFileSpecifierPattern(deletedFile: string): RegExp | null {
-  const segments = normalizePath(deletedFile).split('/')
+const SPECIFIER_QUOTE = `['"\`]`
+const SPECIFIER_BODY = `[^'"\`\\n]*`
+const SOURCE_EXTENSION = '\\.[cm]?[jt]sx?'
+
+function readWorkspacePackageName(repoRoot: string, workspaceDir: string): string | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, workspaceDir, 'package.json'), 'utf8')) as { name?: unknown }
+    return typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : null
+  } catch {
+    return null
+  }
+}
+
+export function deletedFileSpecifierPattern(deletedFile: string, repoRoot?: string): RegExp | null {
+  const normalized = normalizePath(deletedFile)
+  const segments = normalized.split('/')
   const fileName = segments[segments.length - 1] ?? ''
   const extension = path.extname(fileName)
-  let stem = extension ? fileName.slice(0, -extension.length) : fileName
-  if (stem === 'index' && segments.length > 1) stem = segments[segments.length - 2]
+  const stem = extension ? fileName.slice(0, -extension.length) : fileName
   if (!stem) return null
-  return new RegExp(`['"\`][^'"\`\\n]*\\/${escapeRegExp(stem)}(?:\\.[cm]?[jt]sx?|${escapeRegExp(extension)})?['"\`]`)
+  const extensionSuffix = `(?:${SOURCE_EXTENSION}|${escapeRegExp(extension)})?`
+  const quoted = (body: string): string => `${SPECIFIER_QUOTE}${body}${SPECIFIER_QUOTE}`
+
+  if (stem !== 'index' || segments.length < 2) {
+    return new RegExp(quoted(`${SPECIFIER_BODY}\\/${escapeRegExp(stem)}${extensionSuffix}`))
+  }
+
+  const indexSuffix = `(?:\\/index${extensionSuffix})?`
+  const alternatives = [`(?:\\.\\.?\\/)+index${extensionSuffix}`]
+  const workspaceDir = workspaceDirForFile(normalized)
+  const isWorkspaceEntry = workspaceDir !== null && normalized.slice(workspaceDir.length + 1, -fileName.length) === 'src/'
+  if (isWorkspaceEntry) {
+    const packageName =
+      (repoRoot ? readWorkspacePackageName(repoRoot, workspaceDir) : null) ??
+      `@open-mercato/${workspaceDir.split('/').pop()}`
+    alternatives.push(
+      escapeRegExp(packageName),
+      `(?:\\.\\.?\\/)+src`,
+      `${SPECIFIER_BODY}\\/src\\/index${extensionSuffix}`,
+    )
+  } else {
+    alternatives.push(`${SPECIFIER_BODY}\\/${escapeRegExp(segments[segments.length - 2])}${indexSuffix}`)
+  }
+  return new RegExp(quoted(`(?:${alternatives.join('|')})`))
 }
 
 /**
@@ -521,7 +557,7 @@ export function findTestsReferencingDeletedFiles(
   if (deletedFiles.length === 0) return []
   const patterns = deletedFiles
     .filter((file) => !TEST_FILE_PATTERN.test(file))
-    .map(deletedFileSpecifierPattern)
+    .map((file) => deletedFileSpecifierPattern(file, repoRoot))
     .filter((pattern): pattern is RegExp => pattern !== null)
   if (patterns.length === 0) return []
 

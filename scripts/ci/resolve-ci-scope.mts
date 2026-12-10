@@ -493,6 +493,8 @@ export const ROOT_UNIT_TEST_INFRA_PATHS: readonly (string | RegExp)[] = [
   'jest.dom.setup.ts',
   'scripts/jest-mikroorm-transformer.cjs',
   'scripts/jest-typescript-resolver.cjs',
+  '.github/workflows/ci.yml',
+  'scripts/ci/run-related-unit-tests.mts',
   ROOT_TSCONFIG_PATTERN,
 ]
 const TYPECHECK_FILE_PATTERN =
@@ -622,12 +624,14 @@ export function resolveStepScope(input: StepScopeInput, config: CiScopeConfig): 
 
   const allModules = [...input.changedModules, ...input.areaModules]
   const runAuthRateLimit =
+    input.level === fullLevel ||
     runFullUnitTests ||
     allModules.some((moduleId) => AUTH_RATE_LIMIT_MODULES.has(moduleId)) ||
     input.integrationSpecs.some((spec) => spec.includes('TC-AUTH-016'))
 
   const nonIntegrationChangedModules = extractChangedModules(nonIntegrationFiles)
   const runConfigsOmitted =
+    input.level === fullLevel ||
     runFullUnitTests ||
     input.areaModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId)) ||
     nonIntegrationChangedModules.some((moduleId) => CONFIGS_OMITTED_MODULES.has(moduleId))

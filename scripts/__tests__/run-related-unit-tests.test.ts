@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   findDiskScanningGuardTests,
+  findTestsReferencingDeletedFiles,
   isIgnoredForUnitTests,
   isTestMatchAnchoredToRootDir,
   isRootUnitTestInfraPath,
@@ -269,6 +270,64 @@ test('planRelatedUnitTests runs only the owning and consumer tests that still im
         ],
       )
     }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('findTestsReferencingDeletedFiles matches the specifiers that still name a deleted file', () => {
+  const root = createFixtureRepo()
+  try {
+    const tests: Record<string, string> = {
+      'src/modules/configs/foo/__tests__/via-dot-dot-index.test.ts': "import '../index'\n",
+      'src/modules/configs/foo/via-dot-index.test.ts': "import './index'\n",
+      'src/modules/configs/__tests__/via-directory.test.ts': "import '../foo'\n",
+      'src/modules/configs/__tests__/via-explicit-index.test.ts': "import '../foo/index'\n",
+      'src/modules/configs/__tests__/via-explicit-index-ext.test.ts': "import '../foo/index.ts'\n",
+      'src/modules/configs/__tests__/via-package.test.ts': "jest.mock('@open-mercato/core/modules/configs/foo')\n",
+      'src/modules/configs/__tests__/sibling-name.test.ts': "import '../foobar'\n",
+      'src/modules/configs/__tests__/deleted-module.test.ts': "import '../gone.ts'\n",
+      'src/modules/configs/__tests__/longer-name.test.ts': "import '../gone-v2'\n",
+      'src/__tests__/entry-by-name.test.ts': "import '@open-mercato/core'\n",
+      'src/__tests__/entry-subpath.test.ts': "import '@open-mercato/core/modules/catalog'\n",
+      'src/__tests__/unrelated-src.test.ts': "import '../../../create-app/src/other'\n",
+      'src/modules/catalog/__tests__/catalog.test.ts': "import '../service'\n",
+    }
+    for (const [file, content] of Object.entries(tests)) writeFile(root, `packages/core/${file}`, content)
+
+    assert.deepEqual(
+      [...findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/foo/index.ts'])].sort(),
+      [
+        'src/modules/configs/__tests__/via-directory.test.ts',
+        'src/modules/configs/__tests__/via-explicit-index-ext.test.ts',
+        'src/modules/configs/__tests__/via-explicit-index.test.ts',
+        'src/modules/configs/__tests__/via-package.test.ts',
+        'src/modules/configs/foo/__tests__/via-dot-dot-index.test.ts',
+        'src/modules/configs/foo/via-dot-index.test.ts',
+      ].sort(),
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/gone.ts']),
+      ['src/modules/configs/__tests__/deleted-module.test.ts'],
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/index.ts']).filter((file) =>
+        file.startsWith('src/__tests__/'),
+      ),
+      ['src/__tests__/entry-by-name.test.ts'],
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/create-app/src/index.ts']).filter((file) =>
+        file.startsWith('src/__tests__/'),
+      ),
+      [],
+      'a package entry is matched by its package.json name, never by an arbitrary /src path',
+    )
+    assert.deepEqual(
+      findTestsReferencingDeletedFiles(root, 'packages/core', ['packages/core/src/modules/configs/__tests__/old.test.ts']),
+      [],
+    )
+    assert.deepEqual(findTestsReferencingDeletedFiles(root, 'packages/core', []), [])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
