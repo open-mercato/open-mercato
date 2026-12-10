@@ -1,5 +1,12 @@
 # Upgrade Notes
 
+## Telemetry SQL statement list collapsing and length bound (#12178)
+
+**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
+
+- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
+- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
+
 ## CRM contact points: multiple emails and phones per person and company (#7700)
 
 Run `yarn db:migrate` before deploying the new code. The migration creates one table, `customer_contact_points`, and backfills the `customers:customer_contact_point` encryption map for existing tenants (forward only). It creates no contact points for existing records. Existing columns, routes and request and response fields keep their contracts. A write through the contact-point routes, and an undo or redo of a contact-point command, commits its audit entry in the same transaction as the change. A `customers.contact_points.*` command dispatched directly without an ambient transaction, and a person or company command that changes contact points through `primaryEmail` or `primaryPhone`, keep the existing order: the change commits first and the audit entry is written after it. In those cases a failed audit write does not mean the change rolled back.
