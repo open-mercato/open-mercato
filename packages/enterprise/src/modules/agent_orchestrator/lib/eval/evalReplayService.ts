@@ -547,13 +547,10 @@ async function runCase(
           ...(callSettings ? { callSettings } : {}),
           // Tags THIS run and its proposal at creation, closing the window in which a
           // replay proposal would otherwise be broadcast and rendered as operator work.
-          //
-          // LIMITATION: nested sub-agent delegations do NOT inherit this — the
-          // `delegate_agent` tool builds a fresh ctx and does not forward `source`
-          // (ai-tools.ts). Those child runs are stamped `runtime` and are therefore
-          // counted in the agent's production metric rollups. They cannot produce a
-          // disposable proposal (delegation targets are researcher-only), so the
-          // propose-only guarantee still holds; the labelling does not.
+          // Nested `delegate_agent` calls inherit `source: 'eval'` via
+          // `resolveActiveAgentRunContext` (in-process async context on the native
+          // path, or session store + parent `AgentRun` on the cross-process MCP path),
+          // so delegated sub-runs stay excluded from production metric rollups.
           source: 'eval',
           invoker: { kind: 'user', userId: actingUserId },
           entryPoint: 'eval',
