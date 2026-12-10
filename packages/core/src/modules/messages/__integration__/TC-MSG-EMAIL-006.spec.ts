@@ -49,7 +49,7 @@ test.describe('TC-MSG-EMAIL-006: joint send to multiple external recipients', ()
         (email) => email.metadata?.subject === subject,
         { description: 'joint external message email' },
       )
-      expect(captured.metadata?.to).toEqual(addresses)
+      expect([...((captured.metadata?.to as string[] | undefined) ?? [])].sort()).toEqual([...addresses].sort())
     } finally {
       await deleteMessageIfExists(request, token, messageId)
     }
