@@ -8,7 +8,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
-import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { BACKEND_MUTATION_ERROR_EVENT, type BackendMutationErrorEventDetail } from '@open-mercato/ui/backend/injection/mutationEvents'
 import { registerRecordLockConflictHandler } from '@open-mercato/ui/backend/conflicts'
@@ -650,6 +650,7 @@ export default function RecordLockingWidget({
       recordLockTranslators.delete(registration)
     }
   }, [t])
+  const locale = useLocale()
   const searchParams = useSearchParams()
   const resourceKind = React.useMemo(() => resolveResourceKind(context), [context])
   const resourceId = React.useMemo(() => resolveResourceId(context, data), [context, data])
@@ -1444,8 +1445,8 @@ export default function RecordLockingWidget({
 
   const noneLabel = t('audit_logs.common.none')
   const conflictChangeRows = React.useMemo<ChangedFieldsTableProps['changeRows']>(
-    () => buildConflictChangeRows(state?.conflict, t),
-    [state?.conflict, t],
+    () => buildConflictChangeRows(state?.conflict, t, locale),
+    [locale, state?.conflict, t],
   )
   const canKeepMyChanges = Boolean(
     state?.conflict?.allowIncomingOverride

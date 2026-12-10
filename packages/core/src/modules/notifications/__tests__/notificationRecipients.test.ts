@@ -1,6 +1,13 @@
+const tryGetModules = jest.fn<Array<{ id: string }> | null, []>(() => null)
+
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({
+  tryGetModules: () => tryGetModules(),
+}))
+
 import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
+  getScopedCustomerUserRecipientIds,
   getScopedNotificationRecipientUserIds,
 } from '../lib/notificationRecipients'
 
@@ -80,5 +87,53 @@ describe('getScopedNotificationRecipientUserIds', () => {
     expect(roleAclQuery.where).toHaveBeenCalledWith('user_roles.deleted_at', 'is', null)
     expect(roleAclQuery.where).toHaveBeenCalledWith('roles.deleted_at', 'is', null)
     expect(roleAclQuery.where).toHaveBeenCalledWith('roles.tenant_id', '=', 'tenant-1')
+  })
+})
+
+describe('getScopedCustomerUserRecipientIds', () => {
+  it('filters customer users by id, active and live status, tenant, and organization', async () => {
+    const query: Record<string, jest.Mock> = {}
+    query.where = jest.fn(() => query)
+    query.select = jest.fn(() => query)
+    query.execute = jest.fn().mockResolvedValue([{ customer_user_id: 'customer-1' }])
+    const db = {
+      selectFrom: jest.fn(() => query),
+    }
+
+    const result = await getScopedCustomerUserRecipientIds(db as never, 'tenant-1', 'org-1', ['customer-1', 'user-2'])
+
+    expect(db.selectFrom).toHaveBeenCalledWith('customer_users')
+    expect(query.where).toHaveBeenCalledWith('customer_users.id', 'in', ['customer-1', 'user-2'])
+    expect(query.where).toHaveBeenCalledWith('customer_users.deleted_at', 'is', null)
+    expect(query.where).toHaveBeenCalledWith('customer_users.is_active', '=', true)
+    expect(query.where).toHaveBeenCalledWith('customer_users.tenant_id', '=', 'tenant-1')
+    expect(query.where).toHaveBeenCalledWith('customer_users.organization_id', '=', 'org-1')
+    expect(result).toEqual(['customer-1'])
+  })
+
+  it('queries customer users when the customer_accounts module is enabled', async () => {
+    tryGetModules.mockReturnValueOnce([{ id: 'notifications' }, { id: 'customer_accounts' }])
+    const query = createQuery([{ customer_user_id: 'customer-1' }])
+    const db = { selectFrom: jest.fn(() => query) }
+
+    await expect(getScopedCustomerUserRecipientIds(db as never, 'tenant-1', 'org-1', ['customer-1']))
+      .resolves.toEqual(['customer-1'])
+    expect(db.selectFrom).toHaveBeenCalledWith('customer_users')
+  })
+
+  it('resolves no recipients without touching customer_users when the customer_accounts module is disabled', async () => {
+    tryGetModules.mockReturnValueOnce([{ id: 'notifications' }, { id: 'auth' }])
+    const db = { selectFrom: jest.fn(() => createQuery([{ customer_user_id: 'customer-1' }])) }
+
+    await expect(getScopedCustomerUserRecipientIds(db as never, 'tenant-1', 'org-1', ['customer-1']))
+      .resolves.toEqual([])
+    expect(db.selectFrom).not.toHaveBeenCalled()
+  })
+
+  it('resolves no recipients for an empty id list without a query', async () => {
+    const db = { selectFrom: jest.fn(() => createQuery([])) }
+
+    await expect(getScopedCustomerUserRecipientIds(db as never, 'tenant-1', 'org-1', [])).resolves.toEqual([])
+    expect(db.selectFrom).not.toHaveBeenCalled()
   })
 })

@@ -8,6 +8,7 @@ import {
   resolveChangedFieldLabel,
   translateChangedField,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentHistoryFields'
+import { formatRecurrenceConflictValue } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { RecordLockUiConflict } from './clientLockStore'
 
@@ -39,12 +40,22 @@ function summarizeSalesCollection(value: unknown, field: string, t: TranslateFn)
 export function buildConflictChangeRows(
   conflict: RecordLockUiConflict | null | undefined,
   t: TranslateFn,
+  locale?: string,
 ): ChangedFieldsTableProps['changeRows'] {
   const salesDocument = conflict?.resourceKind === 'sales.order' || conflict?.resourceKind === 'sales.quote'
   return (conflict?.changes ?? []).map((change) => {
     const fallbackLabel = humanizeField(normalizeChangeField(change.field).replaceAll('.', ' / '))
     if (salesDocument) {
       const field = normalizeChangedField(change.field)
+      if (field === 'recurrence') {
+        return {
+          field: change.field,
+          label: t('sales.recurring.section.dialogTitle', 'Recurring schedule'),
+          base: formatRecurrenceConflictValue(change.displayValue, t, locale),
+          from: formatRecurrenceConflictValue(change.incomingValue, t, locale),
+          to: formatRecurrenceConflictValue(change.mineValue, t, locale),
+        }
+      }
       return {
         field: change.field,
         label: resolveChangedFieldLabel(t, change.field) ?? fallbackLabel,

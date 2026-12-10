@@ -1,5 +1,6 @@
 import type { Kysely } from 'kysely'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 
 interface AclRow {
   user_id: string
@@ -54,6 +55,32 @@ export async function getScopedNotificationRecipientUserIds(
     .execute() as Array<{ user_id: string }>
 
   return users.map((user) => user.user_id)
+}
+
+function isCustomerAccountsModuleEnabled(): boolean {
+  const modules = tryGetModules()
+  return modules === null || modules.some((entry) => entry.id === 'customer_accounts')
+}
+
+export async function getScopedCustomerUserRecipientIds(
+  db: Kysely<any>,
+  tenantId: string,
+  organizationId: string,
+  recipientCustomerUserIds: string[],
+): Promise<string[]> {
+  if (!recipientCustomerUserIds.length || !isCustomerAccountsModuleEnabled()) return []
+  const builder: any = db
+  const customerUsers = await builder
+    .selectFrom('customer_users')
+    .where('customer_users.id', 'in', recipientCustomerUserIds)
+    .where('customer_users.deleted_at', 'is', null)
+    .where('customer_users.is_active', '=', true)
+    .where('customer_users.tenant_id', '=', tenantId)
+    .where('customer_users.organization_id', '=', organizationId)
+    .select('customer_users.id as customer_user_id')
+    .execute() as Array<{ customer_user_id: string }>
+
+  return customerUsers.map((row) => row.customer_user_id)
 }
 
 export async function getRecipientUserIdsForRole(
