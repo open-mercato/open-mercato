@@ -281,6 +281,7 @@ describe('wms inventory low stock event profile resolution', () => {
           availableQuantity: '2',
           state: 'below_safety_stock',
         }),
+        { tenantId: TENANT, organizationId: ORG },
       ],
     ])
   })
