@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import Link from 'next/link'
@@ -878,7 +879,13 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   ) : (
                     <div className="space-y-2">
                       {[...milestoneEvents].reverse().map((event, index) => (
-                        <div key={event.id} className="flex items-start gap-3 rounded-lg border bg-muted p-3">
+                        <div
+                          key={event.id}
+                          className="flex items-start gap-3 rounded-lg border bg-muted p-3"
+                          {...(event.eventData?.toStepId
+                            ? tourAnchorProps('workflows.instance.step', { stepKey: event.eventData.toStepId })
+                            : {})}
+                        >
                           <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full border-2 border-border bg-background text-xs font-medium">
                             {index + 1}
                           </div>

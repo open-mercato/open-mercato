@@ -1,5 +1,6 @@
 'use client'
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { WorkflowGraph } from '../../../components/WorkflowGraph'
 import { useLastRunOverlay } from '../../../components/run/useLastRunOverlay'
 // Conditional imports based on feature flag
@@ -3420,6 +3421,7 @@ export default function VisualEditorPage() {
                     onClick={() => setStartOpen(true)}
                     disabled={isSaving}
                     className="h-8 text-xs"
+                    {...tourAnchorProps('workflows.definition.start-button')}
                   >
                     <Play className="mr-1.5 h-4 w-4" />
                     {t('workflows.actions.startInstance')}
@@ -3711,7 +3713,7 @@ export default function VisualEditorPage() {
               separate in-canvas Exit-focus button (avoids two identical controls). */}
           <div className="min-w-0 flex-1 p-6">
             <div className="relative h-full min-h-[480px]">
-              <div className="h-full rounded-lg border bg-card">
+              <div className="h-full rounded-lg border bg-card" {...tourAnchorProps('workflows.definition.steps')}>
                 <WorkflowGraph
                   initialNodes={nodes}
                   initialEdges={edges}

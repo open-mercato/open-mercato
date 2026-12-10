@@ -31,6 +31,7 @@
  *   offers the remedy — reassignment.
  */
 
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -710,7 +711,7 @@ export default function UserTaskDetailPage({ params }: { params: { id: string } 
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center">
-                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto">
+                      <Button type="submit" data-testid="task-complete" disabled={submitting} className="w-full sm:w-auto" {...tourAnchorProps('workflows.tasks.complete-button')}>
                         {submitting
                           ? t('workflows.tasks.detail.submitting')
                           : t('workflows.tasks.detail.completeTask')}
