@@ -26,6 +26,7 @@ const {
 
 const auth = { sub: 'user-1', tenantId: 'tn', orgId: 'org' }
 const originalAppUrl = process.env.APP_URL
+const runAfterSuccess = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -45,7 +46,7 @@ beforeEach(() => {
   })
   runRouteMutationGuards.mockResolvedValue({
     ok: true,
-    runAfterSuccess: jest.fn().mockResolvedValue(undefined),
+    runAfterSuccess,
   })
   resolveEnvironment.mockResolvedValue({
     apiUrl: 'https://provider.example.com',
@@ -113,6 +114,21 @@ describe('Tillio operator API diagnostics', () => {
     expect(execute).toHaveBeenCalledWith('select pg_try_advisory_xact_lock(hashtext(?::text)) as locked', ['tillio:operators:tn:org'])
   })
 
+  it('passes the stored operator ID to the create guard callback', async () => {
+    const operator = { id: 'ringostat-1', plugin: 'Ringostat', tenantDomain: 'tenant.example.test' }
+    attachOperator.mockResolvedValue(operator)
+
+    const response = await POST(new Request('https://example.test/api/tillio/operators', {
+      method: 'POST',
+      body: JSON.stringify({ plugin: 'Ringostat', config: { key: 'fixture-key' } }),
+    }))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true, operator })
+    expect(runAfterSuccess).toHaveBeenCalledTimes(1)
+    expect(runAfterSuccess).toHaveBeenCalledWith(operator.id)
+  })
+
   it('does not expose provider response text when attach fails', async () => {
     const providerMessage = 'provider response from https://internal.example.invalid: token secret-token'
     attachOperator.mockRejectedValue(new TillioApiError(providerMessage, 422, 'raw provider body'))
@@ -131,6 +147,7 @@ describe('Tillio operator API diagnostics', () => {
       message: 'Tillio rejected the request.',
     })
     expect(JSON.stringify(body)).not.toContain(providerMessage)
+    expect(runAfterSuccess).not.toHaveBeenCalled()
   })
 
   it('does not expose provider response text when detach fails', async () => {

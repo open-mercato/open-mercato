@@ -3,7 +3,7 @@
  */
 import * as React from 'react'
 import '@testing-library/jest-dom'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import ConnectGmailWidget from '../widget.client'
 
@@ -68,10 +68,11 @@ describe('Connect Gmail provider readiness', () => {
       renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
     })
 
-    expect(screen.getByText('Could not check provider setup.')).toBeInTheDocument()
+    expect(await screen.findByText('Could not check provider setup.')).toBeInTheDocument()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('button', { name: 'Connect Gmail' })).toBeEnabled()
   })
 
@@ -79,10 +80,12 @@ describe('Connect Gmail provider readiness', () => {
     mockApiCall.mockResolvedValue({ ok: true, result: { configured: true } })
     mockRunMutation.mockResolvedValue({ ok: false, result: { code: 'oauth_client_not_configured' } })
 
-    renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    await act(async () => {
+      renderWithProviders(<ConnectGmailWidget data={{}} context={{}} />)
+    })
 
     const connect = screen.getByRole('button', { name: 'Connect Gmail' })
-    await waitFor(() => expect(connect).toBeEnabled())
+    expect(connect).toBeEnabled()
     fireEvent.click(connect)
 
     expect(await screen.findByText(/Ask an administrator/)).toBeInTheDocument()

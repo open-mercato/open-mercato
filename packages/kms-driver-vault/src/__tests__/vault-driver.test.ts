@@ -131,7 +131,7 @@ describe('strict client (explicit selection)', () => {
   })
 
   it('returns null only for a proven absent slot', async () => {
-    installFetch(() => json(404))
+    installFetch(() => json(404, { errors: [] }))
     await expect(strictClient().getTenantDek('tenant-1')).resolves.toBeNull()
   })
 
@@ -156,7 +156,7 @@ describe('strict client (explicit selection)', () => {
     const calls = installFetch((call) => {
       if (call.init?.method === 'POST') return json(400)
       reads += 1
-      return reads === 1 ? json(404) : json(200, keyBody)
+      return reads === 1 ? json(404, { errors: [] }) : json(200, keyBody)
     })
     const dek = await strictClient().createTenantDek('tenant-1')
     expect(dek).toMatchObject({ tenantId: 'tenant-1', key: KEY })
@@ -166,7 +166,7 @@ describe('strict client (explicit selection)', () => {
   })
 
   it('reconciles an uncertain write by re-reading and throws when the slot stays empty', async () => {
-    installFetch((call) => (call.init?.method === 'POST' ? json(500) : json(404)))
+    installFetch((call) => (call.init?.method === 'POST' ? json(500) : json(404, { errors: [] })))
     await expect(strictClient().createTenantDek('tenant-1')).rejects.toMatchObject({ code: 'not_provisioned' })
   })
 
