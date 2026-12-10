@@ -1,6 +1,15 @@
-import { expect, test, type Page } from '@playwright/test'
-import { login } from '@open-mercato/core/helpers/integration/auth'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { randomUUID } from 'node:crypto'
+import { expect, test as base } from '@playwright/test'
+import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import { apiRequest, getAuthToken, postForm } from '@open-mercato/core/helpers/integration/api'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createProductFixture,
   deleteCatalogProductIfExists,
@@ -8,6 +17,7 @@ import {
 import {
   bumpRecordViaApi,
   CONFLICT_BANNER_TESTID,
+  expectConflictBody,
 } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
 
@@ -21,41 +31,63 @@ import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
  * `ProgressTopBar` with many running jobs would otherwise exceed a short viewport.
  */
 export const integrationMeta = {
-  dependsOnModules: ['catalog', 'progress'],
+  dependsOnModules: ['auth', 'directory', 'catalog', 'progress'],
 }
 
 const PRODUCTS_API_BASE = '/api/catalog/products'
 const TITLE_PLACEHOLDER = /summer sneaker/i
 
-/**
- * With enterprise `record_locks` enabled (CI), a lock acquired before the
- * out-of-band bump snapshots the pre-bump action log, so the stale save is
- * refused by the record_locks "Conflict detected" dialog instead of the OSS
- * banner this spec measures. Holding the acquire until the bump has landed makes
- * the lock baseline include it, leaving the OSS `updated_at` floor as the only
- * conflict signal. Without record_locks the route never fires.
- */
-async function holdRecordLockAcquireUntilReleased(page: Page): Promise<() => void> {
-  let release: () => void = () => undefined
-  const released = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  await page.route('**/api/record_locks/acquire', async (route) => {
-    await released
-    await route.continue()
-  })
-  return release
-}
+const test = base.extend<{ editorToken: string }>({
+  editorToken: async ({ page }, use) => {
+    const administratorToken = await getAuthToken(page.request, 'admin')
+    const scope = getTokenContext(administratorToken)
+    const fixtureId = randomUUID()
+    const credentials = { email: `qa-sticky-conflict-${fixtureId}@example.com`, password: `Test-${fixtureId}!` }
+    let roleId: string | null = null
+    let userId: string | null = null
+
+    try {
+      roleId = await createRoleFixture(page.request, administratorToken, {
+        name: `qa-sticky-conflict-${fixtureId}`,
+        tenantId: scope.tenantId,
+      })
+      await setRoleAclFeatures(page.request, administratorToken, {
+        roleId,
+        features: ['catalog.products.view', 'catalog.products.manage', 'progress.*'],
+        organizations: [scope.organizationId],
+      })
+      userId = await createUserFixture(page.request, administratorToken, {
+        ...credentials,
+        organizationId: scope.organizationId,
+        roles: [roleId],
+      })
+      const response = await postForm(page.request, '/api/auth/login', credentials)
+      expect(response.status(), 'isolated OSS editor login should succeed').toBe(200)
+      const body = await readJsonSafe<{ token?: string }>(response)
+      expect(body?.token).toBeTruthy()
+      const url = new URL(response.url()).origin
+      await page.context().addCookies([
+        { name: 'locale', value: 'en', url, sameSite: 'Lax' },
+        { name: 'om_selected_tenant', value: scope.tenantId, url, sameSite: 'Lax' },
+        { name: 'om_selected_org', value: scope.organizationId, url, sameSite: 'Lax' },
+      ])
+      await acknowledgeGlobalNotices(page)
+      await use(body!.token!)
+    } finally {
+      await deleteUserIfExists(page.request, administratorToken, userId)
+      await deleteRoleIfExists(page.request, administratorToken, roleId)
+    }
+  },
+})
 
 test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scrolled down', () => {
   test('409 conflict triggered while scrolled down stays pinned below the sticky header with clickable Refresh', async ({
-    page,
+    page, editorToken,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 })
-    const token = await getAuthToken(page.request, 'admin')
+    const token = editorToken
     const stamp = Date.now()
     let productId: string | null = null
-    let releaseRecordLockAcquire: () => void = () => undefined
 
     try {
       productId = await createProductFixture(page.request, token, {
@@ -63,8 +95,6 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
         sku: `QA-STICKY-11795-${stamp}`,
       })
 
-      await login(page, 'admin')
-      releaseRecordLockAcquire = await holdRecordLockAcquireUntilReleased(page)
       await page.goto(`/backend/catalog/products/${productId}`)
 
       const titleInput = page.getByPlaceholder(TITLE_PLACEHOLDER).first()
@@ -75,7 +105,6 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
         id: productId,
         title: `QA Sticky Conflict bumped ${stamp}`,
       })
-      releaseRecordLockAcquire()
 
       // Edit the title, then scroll down to the bottom save button so the top
       // of `<main>` is well above the viewport.
@@ -89,7 +118,11 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       const scrollBeforeSave = await page.evaluate(() => window.scrollY)
       expect(scrollBeforeSave, 'page should be scrolled well past the top before saving').toBeGreaterThan(250)
 
+      const staleSave = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === PRODUCTS_API_BASE && response.request().method() === 'PUT',
+      )
       await bottomSaveButton.click()
+      await expectConflictBody(await staleSave)
 
       const banner = page.getByTestId(CONFLICT_BANNER_TESTID)
       await expect(banner).toBeVisible({ timeout: 15_000 })
@@ -136,20 +169,18 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       await refreshButton.click()
       await expect(page.getByTestId(CONFLICT_BANNER_TESTID)).toHaveCount(0, { timeout: 15_000 })
     } finally {
-      releaseRecordLockAcquire()
       await deleteCatalogProductIfExists(page.request, token, productId)
     }
   })
 
   test('expanded progress panel in a short viewport keeps conflict Refresh and Dismiss below header and above progress', async ({
-    page,
+    page, editorToken,
   }) => {
     await page.setViewportSize({ width: 1280, height: 600 })
-    const token = await getAuthToken(page.request, 'admin')
+    const token = editorToken
     const stamp = Date.now()
     let productId: string | null = null
     const progressJobIds: string[] = []
-    let releaseRecordLockAcquire: () => void = () => undefined
 
     try {
       productId = await createProductFixture(page.request, token, {
@@ -173,8 +204,6 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
         progressJobIds.push(jobBody.id as string)
       }
 
-      await login(page, 'admin')
-      releaseRecordLockAcquire = await holdRecordLockAcquireUntilReleased(page)
       await page.goto(`/backend/catalog/products/${productId}`)
 
       const titleInput = page.getByPlaceholder(TITLE_PLACEHOLDER).first()
@@ -190,7 +219,6 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
         id: productId,
         title: `QA Sticky Progress Conflict bumped ${stamp}`,
       })
-      releaseRecordLockAcquire()
 
       await fillControlledInput(titleInput, `QA Sticky Progress Conflict stale ${stamp}`)
       await page.evaluate(() => {
@@ -204,7 +232,11 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       await expect(progressPanel).toBeVisible({ timeout: 10_000 })
 
       const bottomSaveButton = page.getByRole('button', { name: /^save changes$/i }).last()
+      const staleSave = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === PRODUCTS_API_BASE && response.request().method() === 'PUT',
+      )
       await bottomSaveButton.click()
+      await expectConflictBody(await staleSave)
 
       const banner = page.getByTestId(CONFLICT_BANNER_TESTID)
       await expect(banner).toBeVisible({ timeout: 15_000 })
@@ -264,7 +296,6 @@ test.describe('TC-UI-006: optimistic-lock conflict bar stays visible when scroll
       await banner.getByRole('button', { name: /refresh/i }).click()
       await expect(page.getByTestId(CONFLICT_BANNER_TESTID)).toHaveCount(0, { timeout: 15_000 })
     } finally {
-      releaseRecordLockAcquire()
       for (const jobId of progressJobIds) {
         await apiRequest(page.request, 'DELETE', `/api/progress/jobs/${jobId}`, { token }).catch(() => undefined)
       }
