@@ -647,3 +647,7 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 ## 2026-12-10 — #12135
 
 STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Fail-open unset removed; explicit `direct` kept. Steps 1–3 [@kmrosiek decision](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7587288575). [Guide](upgrade-notes/unreleased/2026-12-10-mcp-mutation-mode-production-approval.md).
+
+## 2026-12-10 — #12234
+
+STABLE AO & MCP defaults: unset/malformed `OM_AGENT_TOOL_ACL_MODE` → `intersect` everywhere (was `caller`); in `intersect` mode a declared `principal` missing at runtime now refuses fail-closed (`409 agent_principal_missing`) instead of escalating to caller ACL (undeclared principals keep caller fallback with additive `om.tool_acl.effective_mode` / `fallback_reason`); unset `OM_MCP_MUTATION_MODE` → `approval` everywhere (closing the `NODE_ENV` mismatch on standalone MCP processes; explicit `direct` and `caller` opt-ins kept). Named core-team waiver acknowledgment pending on #12234. [Guide](upgrade-notes/unreleased/2026-12-10-ao-mcp-safe-defaults.md).
