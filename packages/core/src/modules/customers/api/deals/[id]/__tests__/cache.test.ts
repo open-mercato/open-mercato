@@ -160,6 +160,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
 
     expect(response.status).toBe(200)
     expect(body.deal.id).toBe(dealId)
+    expect(body.deal.dealType).toBeNull()
     expect(body.viewer).toEqual({ userId: 'user-1', name: 'Viewer User', email: 'viewer@example.com' })
 
     expect(cache.get).toHaveBeenCalledTimes(1)
@@ -167,11 +168,11 @@ describe('GET /api/customers/deals/[id] caching', () => {
 
     const [key, value, opts] = cache.set.mock.calls[0]
     expect(key).toBe(
-      `customers:deal:detail:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none`,
+      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none`,
     )
     // The request-specific viewer block is never cached.
     expect(value).not.toHaveProperty('viewer')
-    expect((value as { deal: { id: string } }).deal.id).toBe(dealId)
+    expect(value.deal).toMatchObject({ id: dealId, dealType: null })
     expect(opts.ttl).toBe(60_000)
     expect(opts.tags).toEqual([
       `crud:customers.deal:tenant:${tenantId}:org:${organizationId}:collection`,
@@ -185,7 +186,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     const { GET } = await loadRoute()
     const cachedBody = {
-      deal: { id: dealId, title: 'Cached deal', organizationId, tenantId },
+      deal: { id: dealId, title: 'Cached deal', dealType: 'Renewal', organizationId, tenantId },
       people: [{ id: 'p-1', label: 'Ada', subtitle: null, kind: 'person' }],
       companies: [],
       linkedPersonIds: ['p-1'],
@@ -215,20 +216,24 @@ describe('GET /api/customers/deals/[id] caching', () => {
     expect(cache.set).not.toHaveBeenCalled()
   })
 
-  it('keys the cache by tenant, organization, deal, scope, view, and include axes', async () => {
+  it('includes the stored deal type in the lite response and its separate cache entry', async () => {
     process.env.ENABLE_CRUD_API_CACHE = 'true'
     const { GET } = await loadRoute()
     cache.get.mockResolvedValue(null)
+    mockFindOneWithDecryption.mockResolvedValueOnce({ ...makeDealRow(), dealType: 'Expansion,Renewal' })
 
-    await GET(
+    const response = await GET(
       new Request(`http://localhost/api/customers/deals/${dealId}?include=stages&view=lite`),
       routeContext,
     )
 
+    expect(response.status).toBe(200)
+    expect((await response.json()).deal.dealType).toBe('Expansion,Renewal')
     expect(cache.set).toHaveBeenCalledTimes(1)
-    const [key] = cache.set.mock.calls[0]
+    const [key, value] = cache.set.mock.calls[0]
+    expect(value.deal.dealType).toBe('Expansion,Renewal')
     expect(key).toBe(
-      `customers:deal:detail:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages`,
+      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages`,
     )
   })
 

@@ -6,7 +6,7 @@ import type {
 } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
-import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { evaluateVisitAvailability, type VisitAvailabilitySubject } from './visitAvailability'
 import {
   VISIT_INTERACTION_FIELDS,
