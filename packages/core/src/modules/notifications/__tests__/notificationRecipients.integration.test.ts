@@ -96,4 +96,45 @@ describeWithPostgres('notification recipient scope against PostgreSQL', () => {
     await containerless.createForFeature({ ...featureInput, type: 'test.feature-containerless' }, scope)
     expect(await persistedRecipients('test.feature-containerless')).toEqual([])
   }, 30_000)
+
+  it('delivers default organization-scoped fan-out across multiple authorization batches', async () => {
+    if (!orm) throw new Error('[internal] PostgreSQL test ORM unavailable')
+    const em = orm.em.fork()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const otherOrgId = randomUUID()
+    const feature = 'test.notifications.large_fanout'
+    const otherRole = em.create(Role, { tenantId, name: 'other-organization' })
+    em.create(RoleAcl, { tenantId, role: otherRole, organizationsJson: [otherOrgId], featuresJson: [feature] })
+    for (let index = 0; index < 201; index++) {
+      const user = em.create(User, { email: `candidate-${index}@example.test`, tenantId, organizationId: otherOrgId })
+      em.create(UserRole, { user, role: otherRole })
+    }
+
+    const allowed = em.create(User, { email: 'allowed@example.test', tenantId, organizationId })
+    em.create(UserAcl, { tenantId, user: allowed, organizationsJson: [organizationId], featuresJson: [feature] })
+    const restrictedAdminRole = em.create(Role, { tenantId, name: 'selected-organization-admin' })
+    em.create(RoleAcl, { tenantId, role: restrictedAdminRole, organizationsJson: [organizationId], isSuperAdmin: true })
+    const restrictedAdmin = em.create(User, { email: 'restricted-admin@example.test', tenantId, organizationId })
+    em.create(UserRole, { user: restrictedAdmin, role: restrictedAdminRole })
+    const overriddenAdmin = em.create(User, { email: 'overridden-admin@example.test', tenantId, organizationId })
+    em.create(UserRole, { user: overriddenAdmin, role: restrictedAdminRole })
+    em.create(UserAcl, { tenantId, user: overriddenAdmin, organizationsJson: [organizationId], featuresJson: [] })
+    await em.flush()
+
+    const rbac = new RbacService(em)
+    const service = createNotificationService({
+      em,
+      eventBus: { emit: jest.fn().mockResolvedValue(undefined) },
+      container: { resolve: (name: string) => name === 'rbacService' ? rbac : undefined },
+    })
+    const type = 'test.feature-large-fanout'
+
+    statements.length = 0
+    await service.createForFeature({ type, title: 'Scoped feature fan-out', requiredFeature: feature }, { tenantId, organizationId })
+    const ownershipReads = statements.filter((statement) => /select.*from "users"/i.test(statement))
+    expect(ownershipReads).toHaveLength(2)
+    const rows = await orm.em.fork().find(Notification, { tenantId, organizationId, type })
+    expect(rows.map((row) => row.recipientUserId).sort()).toEqual([allowed.id, restrictedAdmin.id].sort())
+  }, 30_000)
 })

@@ -1070,6 +1070,22 @@ export class RbacService {
     userIds: string[],
     scope: { tenantId: string; organizationId: string },
   ): Promise<string[]> {
+    return this.filterUsersByScopedAcl(userIds, scope, [])
+  }
+
+  async filterUsersByOrganizationFeatures(
+    userIds: string[],
+    scope: { tenantId: string; organizationId: string },
+    requiredFeatures: readonly string[],
+  ): Promise<string[]> {
+    return this.filterUsersByScopedAcl(userIds, scope, requiredFeatures)
+  }
+
+  private async filterUsersByScopedAcl(
+    userIds: string[],
+    scope: { tenantId: string; organizationId: string },
+    requiredFeatures: readonly string[],
+  ): Promise<string[]> {
     if (userIds.length === 0) return []
     const { tenantId, organizationId } = scope
     return runWithSealedReadsKept(async () => {
@@ -1095,17 +1111,33 @@ export class RbacService {
         : []
       const globalRoleIds = new Set<string>()
       const eligibleRoleIds = new Set<string>()
+      const featuresByRole = new Map<string, Set<string>>()
       for (const acl of roleAcls) {
         if (acl.isSuperAdmin && roleAclHasGlobalOrganizationScope(acl)) globalRoleIds.add(acl.role.id)
         if (acl.organizationsJson?.includes(organizationId) || roleAclGrantsPrincipalOrganization(acl, roleScope)) {
           eligibleRoleIds.add(acl.role.id)
         }
+        if (requiredFeatures.length && roleAclAllowsOrganization(acl, roleScope)) {
+          const features = featuresByRole.get(acl.role.id) ?? new Set<string>()
+          for (const feature of Array.isArray(acl.featuresJson) ? acl.featuresJson : []) features.add(feature)
+          if (acl.isSuperAdmin && roleScope?.size) features.add('*')
+          featuresByRole.set(acl.role.id, features)
+        }
       }
       const globalUsers = new Set<string>()
       const eligibleUsers = new Set<string>()
+      const featuresByUser = new Map<string, Set<string>>()
       for (const membership of memberships) {
-        if (globalRoleIds.has(membership.role.id)) globalUsers.add(membership.user.id)
-        if (eligibleRoleIds.has(membership.role.id)) eligibleUsers.add(membership.user.id)
+        const roleId = membership.role.id
+        const userId = membership.user.id
+        if (globalRoleIds.has(roleId)) globalUsers.add(userId)
+        if (eligibleRoleIds.has(roleId)) eligibleUsers.add(userId)
+        const roleFeatures = featuresByRole.get(roleId)
+        if (roleFeatures) {
+          const features = featuresByUser.get(userId) ?? new Set<string>()
+          for (const feature of roleFeatures) features.add(feature)
+          featuresByUser.set(userId, features)
+        }
       }
       const directAcls = new Map<string, UserAcl>()
       for (const acl of overrides) {
@@ -1113,12 +1145,17 @@ export class RbacService {
         if (acl.isSuperAdmin && userAclHasGlobalOrganizationScope(acl)) globalUsers.add(acl.user.id)
       }
       return ownedIds.filter((userId) => {
-        if (globalUsers.has(userId)) return true
+        if (globalUsers.has(userId)) {
+          return authorizeFeatures(requiredFeatures, { grantedFeatures: ['*'], unrestricted: true })
+        }
         const directAcl = directAcls.get(userId)
         if (directAcl) {
-          return aclAllowsOrganizationScope(projectUserAcl(directAcl, organizationId, true), organizationId)
+          const acl = projectUserAcl(directAcl, organizationId, true)
+          return aclAllowsOrganizationScope(acl, organizationId)
+            && authorizeFeatures(requiredFeatures, { grantedFeatures: acl.features })
         }
         return eligibleUsers.has(userId)
+          && authorizeFeatures(requiredFeatures, { grantedFeatures: [...(featuresByUser.get(userId) ?? [])] })
       })
     }, { driverOutage: true })
   }

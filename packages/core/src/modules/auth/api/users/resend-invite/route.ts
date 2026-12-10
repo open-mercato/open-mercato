@@ -111,17 +111,18 @@ export async function POST(req: Request) {
     }
   }
 
+  const { translate } = await resolveTranslations()
   const where: Record<string, unknown> = { id: parsed.data.id, deletedAt: null }
   if (!isSuperAdmin) {
-    if (!auth.tenantId) return NextResponse.json({ error: 'User not found' }, { status: 404 })
+    if (!auth.tenantId) return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
     where.tenantId = auth.tenantId
   }
 
   const user = await em.findOne(User, where as any)
-  if (!user) return NextResponse.json({ error: 'User not found' }, { status: 404 })
+  if (!user) return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
 
   if (user.passwordHash) {
-    return NextResponse.json({ error: 'User already has a password' }, { status: 409 })
+    return NextResponse.json({ error: translate('auth.users.errors.alreadyHasPassword', 'User already has a password') }, { status: 409 })
   }
 
   const guardResult = await runRouteMutationGuards({
@@ -172,12 +173,11 @@ export async function POST(req: Request) {
     await txEm.persist(row).flush()
     return { status: 200, email: currentUser.email } as const
   })
-  if (invitation.status === 404) return NextResponse.json({ error: 'User not found' }, { status: 404 })
-  if (invitation.status === 409) return NextResponse.json({ error: 'User already has a password' }, { status: 409 })
+  if (invitation.status === 404) return NextResponse.json({ error: translate('auth.users.errors.notFound', 'User not found') }, { status: 404 })
+  if (invitation.status === 409) return NextResponse.json({ error: translate('auth.users.errors.alreadyHasPassword', 'User already has a password') }, { status: 409 })
 
   const inviteUrl = `${base}/reset/${rawToken}`
 
-  const { translate } = await resolveTranslations()
   const subject = translate('auth.email.invite.subject', 'You have been invited')
   const copy = {
     preview: translate('auth.email.invite.preview', 'Set up your account'),

@@ -172,6 +172,7 @@ async function deliverWebhook(
   transaction: { id: string; organizationId: string },
   status: UnifiedPaymentStatus,
   marker: string,
+  idempotencyKey: string = randomUUID(),
 ): Promise<void> {
   const em = orm.em.fork() as unknown as EntityManager
   const service = buildService(em)
@@ -183,8 +184,8 @@ async function deliverWebhook(
       scope: { organizationId: transaction.organizationId, tenantId: TENANT_ID },
       event: {
         eventType: `race.${status}`,
-        eventId: randomUUID(),
-        idempotencyKey: randomUUID(),
+        eventId: idempotencyKey,
+        idempotencyKey,
         timestamp: new Date(),
         data: { status, [marker]: true },
       },
@@ -318,6 +319,29 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
       await postgres?.stop({ timeout: 10_000 })
     }
   }, 30_000)
+
+  describe.each(['cancelled', 'expired', 'failed'] as const)('terminal %s payment', (initialStatus) => {
+    it.each([
+      ['refund first', true, 'refunded'],
+      ['capture first', false, 'refunded'],
+      ['partial refund first', true, 'partially_refunded'],
+      ['capture before partial refund', false, 'partially_refunded'],
+    ] as const)('settles duplicate deliveries with %s', async (_order, refundFirst, refundStatus) => {
+      const transaction = await seedTransaction(initialStatus, {})
+      const statuses = refundFirst ? [refundStatus, 'captured'] as const : ['captured', refundStatus] as const
+
+      for (const status of statuses) {
+        const idempotencyKey = randomUUID()
+        await deliverWebhook(transaction, status, `${status}Webhook`, idempotencyKey)
+        await deliverWebhook(transaction, status, `${status}Webhook`, idempotencyKey)
+      }
+
+      const row = await readTransaction(transaction.id)
+      expect(row).toMatchObject({ unifiedStatus: refundStatus, capturedAmount: '100' })
+      expect(row.webhookLog).toHaveLength(2)
+      expect(eventsFor(transaction.id)).toEqual(['captured', refundStatus])
+    })
+  })
 
   describe('deterministic interleavings', () => {
     it('poll that read authorized does not overwrite a partial refund committed by webhooks', async () => {

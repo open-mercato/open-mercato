@@ -756,6 +756,7 @@
   "auth.users.consents.loadError": "Failed to load consents",
   "auth.users.consents.loading": "Loading consents...",
   "auth.users.consents.withdrawn": "Withdrawn",
+  "auth.users.errors.alreadyHasPassword": "User already has a password",
   "auth.users.errors.destinationOrganizationOutsideScope": "Cannot assign user to a destination organization outside actor scope.",
   "auth.users.errors.emailExists": "Email already in use",
   "auth.users.errors.invalidRoleAssignment": "User has an invalid role assignment",

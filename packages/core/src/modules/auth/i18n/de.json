@@ -756,6 +756,7 @@
   "auth.users.consents.loadError": "Einwilligungen konnten nicht geladen werden",
   "auth.users.consents.loading": "Einwilligungen werden geladen...",
   "auth.users.consents.withdrawn": "Widerrufen",
+  "auth.users.errors.alreadyHasPassword": "Der Benutzer hat bereits ein Passwort",
   "auth.users.errors.destinationOrganizationOutsideScope": "Der Benutzer kann keiner Zielorganisation außerhalb Ihres Zugriffsbereichs zugewiesen werden.",
   "auth.users.errors.emailExists": "E-Mail-Adresse wird bereits verwendet",
   "auth.users.errors.invalidRoleAssignment": "Der Benutzer hat eine ungültige Rollenzuweisung.",
