@@ -25,7 +25,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => selectedScope),
 }))
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', () => ({
+jest.mock('@open-mercato/ai-assistant', () => ({
   AiModelFactoryError: class extends Error {},
   createModelFactory: () => ({ resolveModel: () => { throw new Error('[internal] no provider') } }),
 }))
@@ -80,6 +80,17 @@ describe('dashboard analytics request organization scope', () => {
 
     expect(response.status).toBe(200)
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
+  })
+
+  test('AI configuration returns the manual setup fallback when the public model factory has no provider', async () => {
+    rbac.userHasAllFeatures.mockResolvedValue(true)
+    const response = await generateMetric(new Request('http://localhost/api/dashboards/analytics/custom-metric/ai', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'Orders per day' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ config: null, aiAvailable: false })
   })
 
   test('insights preserves a denied empty organization scope in queries and cache identity', async () => {

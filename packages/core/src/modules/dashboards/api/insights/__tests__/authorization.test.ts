@@ -37,7 +37,7 @@ jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => ({ runApiInt
 jest.mock('../../../services/widgetDataService', () => ({
   createWidgetDataService: () => ({ fetchWidgetData }), WidgetDataValidationError: class extends Error {},
 }))
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', () => ({
+jest.mock('@open-mercato/ai-assistant', () => ({
   createModelFactory: () => ({ resolveModel: () => ({ model: {} }) }),
 }))
 jest.mock('ai', () => ({ generateObject: async () => ({ object: { bullets: ['Orders held steady.'] } }) }))

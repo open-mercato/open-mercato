@@ -4,10 +4,8 @@ import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
-import {
-  AiModelFactoryError,
-  createModelFactory,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import type { createModelFactory } from '@open-mercato/ai-assistant'
+import { resolveDashboardAiModel } from './dashboardAiModel'
 import { z } from 'zod'
 import { resolveEntityFeatureAccess } from './widgetDataBatch'
 import {
@@ -43,7 +41,6 @@ function resolveDigestLanguage(locale: string | undefined): { code: string; name
 }
 
 type DigestPayload = z.infer<typeof INSIGHTS_DIGEST_SCHEMA>
-type AiModel = Parameters<typeof generateObject>[0]['model']
 
 export type InsightMetric = {
   key: KpiKey
@@ -122,10 +119,6 @@ const METRIC_PROMPT_LABELS: Record<KpiKey, string> = {
 
 export const INSIGHTS_DIGEST_SYSTEM_PROMPT =
   'You are a business analyst writing concise, insightful dashboard bullets for a store operator. The user-provided JSON is the only source of truth. Do not calculate or invent figures. Only mention numbers that appear in the JSON. Explain what changed and what it may indicate in plain language. Write in the language requested in the prompt. Return JSON that matches the schema.'
-
-function asAiModel(model: unknown): AiModel {
-  return model as AiModel
-}
 
 function roundTo(value: number, decimals: number): number {
   const multiplier = 10 ** decimals
@@ -269,19 +262,6 @@ async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, timeoutM
   }
 }
 
-function resolveDigestModel(deps: ComputeInsightsDeps): AiModel | null {
-  try {
-    const factoryBuilder = deps.createModelFactory ?? createModelFactory
-    const container = deps.container ?? (deps.createContainer ?? createContainer)()
-    const factory = factoryBuilder(container as AwilixContainer)
-    const resolution = factory.resolveModel({ moduleId: 'dashboards' })
-    return asAiModel(resolution.model)
-  } catch (err) {
-    if (err instanceof AiModelFactoryError && err.code === 'no_provider_configured') return null
-    return null
-  }
-}
-
 function buildDigestLabels(deps: ComputeInsightsDeps): Record<KpiKey, string> {
   const translate = deps.translate
   const labels = {} as Record<KpiKey, string>
@@ -351,7 +331,8 @@ async function generateDigest(
 ): Promise<CachedDigestState> {
   if (metrics.length === 0) return { digest: null, aiAvailable: false }
 
-  const model = resolveDigestModel(deps)
+  const container = deps.container ?? (deps.createContainer ?? createContainer)()
+  const model = await resolveDashboardAiModel(container, deps.createModelFactory)
   if (!model) return { digest: null, aiAvailable: false }
 
   try {
