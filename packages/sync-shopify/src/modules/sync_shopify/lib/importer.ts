@@ -1,4 +1,5 @@
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { randomUUID } from 'node:crypto'
 import type { InventoryMovement as WmsInventoryMovement } from '@open-mercato/core/modules/wms/data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -604,6 +605,7 @@ export async function createShopifyImporter(
 }
 
 async function previouslyImportedInventory(em: EntityManager, scope: TenantScope): Promise<InventoryReconciliationCandidate[]> {
+  if (!isModuleEnabled('wms')) return []
   const { InventoryMovement } = await import('@open-mercato/core/modules/wms/data/entities')
   const candidates = new Map<string, InventoryReconciliationCandidate>()
   let after: { id: string; performedAt: Date } | null = null
@@ -644,6 +646,7 @@ async function isOwnedInventoryBucket(
   scope: TenantScope,
   candidate: InventoryReconciliationCandidate,
 ): Promise<boolean> {
+  if (!isModuleEnabled('wms')) return false
   const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
   const warehouse = await findOneWithDecryption(em, Warehouse, {
     id: candidate.warehouseId,
@@ -664,6 +667,7 @@ async function isOwnedInventoryBucket(
 
 async function inventoryRecords(em: EntityManager): Promise<InventoryRecordLookup> {
   const { translate } = await resolveTranslations()
+  if (!isModuleEnabled('wms')) throw new Error(translate('sync_shopify.inventory.wms_required'))
   const { Warehouse, WarehouseLocation } = await import('@open-mercato/core/modules/wms/data/entities')
   return {
     async findWarehouseIdByCode(code, recordScope, locationGid) {

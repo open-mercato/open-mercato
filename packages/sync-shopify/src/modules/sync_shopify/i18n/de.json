@@ -16,5 +16,6 @@
   "sync_shopify.integration.title": "Shopify",
   "sync_shopify.inventory.location_not_owned": "Das vorhandene Lager oder der Lagerplatz gehört nicht zu diesem Shopify-Standort.",
   "sync_shopify.inventory.wms_required": "Der Bestandsimport erfordert das WMS-Modul.",
+  "sync_shopify.optionalRequires.wms": "Bestandsimport in Lager und Bestandsmengen",
   "sync_shopify.validation.failed": "Shopify-Validierung fehlgeschlagen"
 }

@@ -431,7 +431,7 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
           data: {
             organizationId: scope.orgId, tenantId: scope.tenantId,
             warehouseId, locationId: binId, catalogVariantId,
-            countedQuantity: 7, autoAdjust: true, referenceId: randomUUID(), performedBy: randomUUID(), metadata,
+            countedQuantity: 7, autoAdjust: true, reason: 'TC-SS-001 seeded stock', referenceId: randomUUID(), performedBy: randomUUID(), metadata,
           },
         })
         expect(seeded.status(), JSON.stringify(await readJson(seeded))).toBe(200)

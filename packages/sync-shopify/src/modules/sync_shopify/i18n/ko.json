@@ -16,5 +16,6 @@
   "sync_shopify.integration.title": "Shopify",
   "sync_shopify.inventory.location_not_owned": "기존 창고 또는 보관함은 이 Shopify 위치에 속하지 않습니다.",
   "sync_shopify.inventory.wms_required": "재고 가져오기에는 WMS 모듈이 필요합니다.",
+  "sync_shopify.optionalRequires.wms": "창고 및 재고 수준으로 재고 가져오기",
   "sync_shopify.validation.failed": "Shopify 유효성 검사 실패"
 }

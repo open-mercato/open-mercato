@@ -16,5 +16,6 @@
   "sync_shopify.integration.title": "Shopify",
   "sync_shopify.inventory.location_not_owned": "Istniejący magazyn lub pojemnik nie należy do tej lokalizacji Shopify.",
   "sync_shopify.inventory.wms_required": "Import zapasów wymaga modułu WMS.",
+  "sync_shopify.optionalRequires.wms": "Import zapasów do magazynów i stanów magazynowych",
   "sync_shopify.validation.failed": "Walidacja Shopify nie powiodła się"
 }
