@@ -96,6 +96,8 @@ export type ScopedAttachmentUploadInput = {
    * by this tenant and organization, whether or not the flag is set.
    */
   requirePrivatePartition?: boolean
+  requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -147,6 +149,9 @@ export class ScopedAttachmentUploadService {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
+    if (input.requireConfiguredDriver && driver.key !== (partition.storageDriver || 'local')) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 503)
+    }
     const preparedStoragePath = driver.prepareStoragePath?.({
       partitionCode: partition.code,
       orgId: input.organizationId,
@@ -205,9 +210,10 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
+    const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
+    const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
     const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
-    if (partition.requiresOcr && !useLlmOcr) {
+    if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {
