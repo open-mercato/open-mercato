@@ -7,7 +7,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveDashboardModel } from '../../../../lib/aiModel'
+import { resolveDashboardAiModel } from '../../../../lib/dashboardAiModel'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsErrorSchema, dashboardsTag } from '../../../openapi'
 import { buildAnalyticsCatalogResponse, type AnalyticsCatalogResponse } from '../../catalog/route'
@@ -220,7 +220,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ config: null, aiAvailable: true })
   }
 
-  const model = resolveDashboardModel(container)
+  const model = resolveDashboardAiModel(container)
   if (!model) {
     return NextResponse.json({ config: null, aiAvailable: false })
   }

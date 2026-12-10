@@ -4,7 +4,7 @@ import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { resolveDashboardModel } from './aiModel'
+import { resolveDashboardAiModel } from './dashboardAiModel'
 import { z } from 'zod'
 import { resolveEntityFeatureAccess } from './widgetDataBatch'
 import {
@@ -74,7 +74,7 @@ export type ComputeInsightsDeps = {
   now?: () => Date
   container?: AwilixContainer
   createContainer?: typeof createContainer
-  createModelFactory?: Parameters<typeof resolveDashboardModel>[1]
+  createModelFactory?: Parameters<typeof resolveDashboardAiModel>[1]
   generateObject?: typeof generateObject
   timeoutMs?: number
   locale?: string
@@ -265,7 +265,7 @@ async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, timeoutM
 function resolveDigestModel(deps: ComputeInsightsDeps): AiModel | null {
   try {
     const container = deps.container ?? (deps.createContainer ?? createContainer)()
-    return resolveDashboardModel(container, deps.createModelFactory)
+    return resolveDashboardAiModel(container, deps.createModelFactory)
   } catch {
     return null
   }

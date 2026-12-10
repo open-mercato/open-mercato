@@ -78,7 +78,11 @@ describe('dashboard analytics request organization scope', () => {
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
   })
 
-  test('AI configuration remains available for manual setup when AI Assistant is absent', async () => {
+  test.each([
+    ['AI Assistant is absent', undefined],
+    ['the configured factory has no provider', { resolveModel: () => { throw new Error('[internal] No provider') } }],
+  ])('AI configuration returns the manual setup fallback when %s', async (_label, factory) => {
+    services.aiModelFactory = factory
     rbac.userHasAllFeatures.mockResolvedValue(true)
     const response = await generateMetric(new Request('http://localhost/api/dashboards/analytics/custom-metric/ai', {
       method: 'POST',
@@ -87,6 +91,7 @@ describe('dashboard analytics request organization scope', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ config: null, aiAvailable: false })
+    delete services.aiModelFactory
   })
 
   test('insights preserves a denied empty organization scope in queries and cache identity', async () => {
