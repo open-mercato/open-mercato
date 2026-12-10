@@ -832,3 +832,33 @@ describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tena
     expect(created[0]).toMatchObject({ order: { id: expectedOrderId }, invoice: null, amount: expectedAmount, currencyCode: 'USD' })
   })
 })
+
+
+describe('payment creation timestamp continuity', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.mocked(findOneWithDecryption).mockResolvedValue(null)
+    jest.mocked(findWithDecryption).mockResolvedValue([])
+  })
+
+  it('captures and restores the original creation timestamp after a deleted payment is recreated', async () => {
+    const { loadPaymentSnapshot, restorePaymentSnapshot } = await import('../payments')
+    const createdAt = new Date('2026-01-02T03:04:05.123Z')
+    const em = buildMockEm()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({
+      ...buildPaymentSnapshot(), createdAt, allocations: [],
+    } as never)
+    const snapshot = await loadPaymentSnapshot(em, TEST_PAYMENT_ID)
+    expect(snapshot?.createdAt).toBe(createdAt.toISOString())
+    if (!snapshot) throw new Error('[internal] payment snapshot fixture missing')
+    await restorePaymentSnapshot(em, snapshot)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: TEST_PAYMENT_ID, createdAt }))
+  })
+
+  it('continues restoring legacy snapshots without a creation timestamp', async () => {
+    const { restorePaymentSnapshot } = await import('../payments')
+    const em = buildMockEm()
+    await restorePaymentSnapshot(em, buildPaymentSnapshot())
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: TEST_PAYMENT_ID, createdAt: expect.any(Date) }))
+  })
+})

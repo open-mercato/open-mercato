@@ -6,8 +6,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { SalesDocumentPaymentsSection } from '../PaymentsSection'
+import type { SectionAction } from '@open-mercato/ui/backend/detail'
 
 const mockApiCall = jest.fn()
+let mockGrantedFeatures = ['sales.payments.manage']
+let mockChromeReady = true
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ payload: { grantedFeatures: mockGrantedFeatures }, isReady: mockChromeReady }),
+}))
 
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
   useInjectionDataWidgets: () => ({ widgets: [], isLoading: false, error: null }),
@@ -36,7 +43,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(), ConfirmDialogElement: null }),
 }))
 
-jest.mock('../PaymentDialog', () => ({ PaymentDialog: () => null }))
+jest.mock('../PaymentDialog', () => ({ PaymentDialog: ({ open }: { open: boolean }) => open ? <div role="dialog" /> : null }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeDetail: () => ({ organizationId: 'org-1', tenantId: 'tenant-1' }),
@@ -68,13 +75,13 @@ const STORED_RECEIVED_AT = '2026-07-01T00:00:00.000Z'
 const DIALOG_SEEDS_DAY = '1 lip 2026'
 const LOCAL_READING_WOULD_SAY = '30 cze 2026'
 
-function renderSection(onTotalsChange?: () => void) {
+function renderSection(onTotalsChange?: () => void, onActionChange?: (action: SectionAction | null) => void) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false } } })
   const dict = {}
   const section = (refreshTotals?: () => void) => (
     <QueryClientProvider client={queryClient}>
       <I18nProvider locale="pl" dict={dict}>
-        <SalesDocumentPaymentsSection orderId="order-1" currencyCode="EUR" onTotalsChange={refreshTotals} />
+        <SalesDocumentPaymentsSection orderId="order-1" currencyCode="EUR" onTotalsChange={refreshTotals} onActionChange={onActionChange} />
       </I18nProvider>
     </QueryClientProvider>
   )
@@ -87,6 +94,8 @@ describe('sales payments table', () => {
     ;(globalThis as typeof globalThis & { ResizeObserver?: typeof ResizeObserverMock }).ResizeObserver =
       ResizeObserverMock
     jest.clearAllMocks()
+    mockGrantedFeatures = ['sales.payments.manage']
+    mockChromeReady = true
     mockApiCall.mockResolvedValue({
       ok: true,
       result: {
@@ -129,5 +138,51 @@ describe('sales payments table', () => {
     })
     expect(screen.getByText(DIALOG_SEEDS_DAY)).toBeInTheDocument()
     expect(screen.queryByText(LOCAL_READING_WOULD_SAY)).toBeNull()
+  })
+})
+
+
+describe('sales payment mutation permissions', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockChromeReady = true
+    mockGrantedFeatures = ['sales.orders.view']
+  })
+
+  it('hides both create entry points from an orders-view-only user', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    const onActionChange = jest.fn()
+    renderSection(undefined, onActionChange)
+    await screen.findByText('No payments yet.')
+    expect(screen.queryByRole('button', { name: 'Add payment' })).toBeNull()
+    expect(onActionChange).toHaveBeenLastCalledWith(null)
+  })
+
+  it('keeps existing payments readable without edit, delete, or row-click dialogs', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [{ id: 'payment-1', amount: 25.5, currency_code: 'EUR', payment_reference: 'Read-only payment' }] } })
+    renderSection()
+    const payment = await screen.findByText('Read-only payment')
+    expect(screen.queryByRole('button', { name: 'Open actions' })).toBeNull()
+    fireEvent.click(payment)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each([['sales.payments.manage'], ['sales.*'], ['*']])('retains create controls for matching grants %j', async (...features) => {
+    mockGrantedFeatures = features
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    const onActionChange = jest.fn()
+    renderSection(undefined, onActionChange)
+    fireEvent.click(await screen.findByRole('button', { name: 'Add payment' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onActionChange).toHaveBeenLastCalledWith(expect.objectContaining({ label: 'Add payment' }))
+  })
+
+  it('withholds create controls until scoped capabilities are ready', async () => {
+    mockGrantedFeatures = ['sales.payments.manage']
+    mockChromeReady = false
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    renderSection()
+    await screen.findByText('No payments yet.')
+    expect(screen.queryByRole('button', { name: 'Add payment' })).toBeNull()
   })
 })
