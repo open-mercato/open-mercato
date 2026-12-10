@@ -32,7 +32,7 @@ env:
   # integration suite can exercise the self-service verification flow.
   SELF_SERVICE_ONBOARDING_ENABLED: 'true'
   # ── Enterprise modules: MUST be set at BUILD time, not just at test time ────
-  # `apps/mercato/src/modules.ts` reads these four flags to decide which
+  # `apps/mercato/src/modules.ts` reads these six flags to decide which
   # enterprise modules enter `enabledModules`. That decision is consumed by
   # `yarn generate` in the `prepare` job, which bakes the module registry into
   # `.mercato/generated/` — and `yarn build:app` compiles that registry into the
@@ -49,12 +49,18 @@ env:
   #
   # Set workflow-wide so `prepare` (generate + build:app) and
   # `ephemeral-integration` (runtime) can never diverge. Do NOT move these back
-  # to a single job. All four are required — the umbrella flag alone does not
-  # enable sso/security/agent_orchestrator.
+  # to a single job. All six are required — the umbrella flag alone does not
+  # enable sso/security/agent_orchestrator/backups/data_exit.
+  #
+  # BACKUPS is also the only CI check of its code against the app's tsconfig
+  # (#11703): the enterprise package typecheck passes on errors that fail
+  # `next build`.
   OM_ENABLE_ENTERPRISE_MODULES: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SSO: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # turbo 2.x defaults to `envMode: "strict"`, and turbo.json declares only
   # `globalEnv: ["NODE_ENV"]`. Both `yarn generate` and `yarn build:app` run
   # through `turbo run`, so in strict mode turbo STRIPS every OM_* variable
@@ -841,6 +847,11 @@ jobs:
         with:
           node-version: 24.19.0
 
+      - name: Guard against deprecations without a removal version
+        # First on purpose: needs no install, so it fails before the slow steps.
+        # Tags older than the rule are pinned in scripts/deprecation-allowlist.json.
+        run: node scripts/check-deprecations.mts
+
       - name: Enable Corepack
         run: corepack enable
 
@@ -888,6 +899,11 @@ jobs:
         # Intentional stdout (CLI output, module cli.ts) is allowlisted in
         # scripts/logger-console-allowlist.json.
         run: yarn logger:check-console:ci
+
+      - name: Guard against client-side telemetry runtime reporting
+        # The browser registers no telemetry runtime, so a "use client" file calling
+        # getTelemetryRuntime()?.reportError silently drops the error.
+        run: yarn telemetry:check-client
 
   # ── DS lint (advisory) ──────────────────────────────────────────────────────
   # Reports per-rule DS lint counts and the delta vs the base branch on every
@@ -1181,6 +1197,15 @@ jobs:
 
       - name: Check i18n sync
         run: yarn tsx scripts/i18n-check-sync.ts
+
+      - name: Check i18n translation debt
+        run: |
+          if git rev-parse --quiet --verify 'HEAD^1^{commit}' >/dev/null; then
+            yarn i18n:check-values --baseline --base-ref HEAD^1
+          else
+            echo "::warning::PR base commit HEAD^1 is not in the checkout; checking i18n baseline without base-ref comparison"
+            yarn i18n:check-values --baseline
+          fi
 
       - name: Check i18n usage
         run: yarn i18n:check-usage
@@ -1753,7 +1778,7 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
     env:
-      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS} are set at the
+      # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
       # these shards boot was built without any enterprise module while this job

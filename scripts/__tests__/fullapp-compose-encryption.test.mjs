@@ -68,7 +68,7 @@ for (const filename of productionFiles) {
       fs.writeFileSync(setup, 'exit "$SETUP_STATUS"\n')
       const [shell, flags, script] = config.services.app.command
       const command = script.replaceAll('/app/docker/scripts/init-or-migrate.sh', '"$SETUP_FIXTURE"')
-        .replace('yarn start', 'printf "%s\\n" application-started')
+        .replace(/yarn start|exec sh \.\/scripts\/start-production\.sh/, 'printf "%s\\n" application-started')
       for (const setupStatus of [0, 1, 78]) {
         const run = spawnSync(shell, [flags, command], {
           encoding: 'utf8',
@@ -91,6 +91,19 @@ for (const filename of productionFiles) {
       const result = preflight(config)
       assert.notEqual(result.status, 0)
       assert.match(result.stderr, /supply a tenant encryption key or both VAULT_ADDR and VAULT_TOKEN/)
+    }
+  })
+
+  test(`${filename}: VAULT_ADDR without VAULT_TOKEN fails the preflight even with a fallback key (D70)`, { skip: !dockerAvailable || !productionFiles.includes(filename) }, () => {
+    const keys = { TENANT_DATA_ENCRYPTION_FALLBACK_KEY: randomBytes(32).toString('hex'), LOOKUP_HASH_PEPPER: randomBytes(32).toString('hex') }
+    assert.equal(preflight(rendered(filename, keys)).status, 0)
+    const token = randomBytes(32).toString('hex')
+    assert.equal(preflight(rendered(filename, { ...keys, VAULT_ADDR: 'https://vault.example.test', VAULT_TOKEN: token })).status, 0)
+    for (const policy of ['reject', 'plaintext']) {
+      const result = preflight(rendered(filename, { ...keys, VAULT_ADDR: 'https://vault.example.test', OM_ENCRYPTION_UNAVAILABLE_POLICY: policy }))
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /VAULT_ADDR is set but VAULT_TOKEN is empty; set VAULT_TOKEN or unset VAULT_ADDR/)
+      assert.ok(!result.stderr.includes(keys.TENANT_DATA_ENCRYPTION_FALLBACK_KEY))
     }
   })
 
