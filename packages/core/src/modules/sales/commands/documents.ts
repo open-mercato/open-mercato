@@ -10,11 +10,13 @@ import {
   buildChanges,
   emitCrudSideEffects,
   emitCrudUndoSideEffects,
+  flushCrudSideEffects,
   requireId,
   type CrudEventsConfig,
 } from "@open-mercato/shared/lib/commands/helpers";
 import { LockMode } from "@mikro-orm/core";
 import type { EntityManager } from "@mikro-orm/postgresql";
+import { deferAfterTransactionCommit } from "@open-mercato/shared/lib/db/afterCommit";
 import type { EventBus } from "@open-mercato/events";
 import type { DataEngine } from "@open-mercato/shared/lib/data/engine";
 import { CrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
@@ -224,7 +226,7 @@ import {
 } from "../lib/externalAmounts";
 import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
-import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
+import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
@@ -1374,19 +1376,11 @@ async function applyDocumentUpdate({
     }
   }
   if (input.statusEntryId !== undefined) {
-    const statusValue = await resolveDictionaryEntryValue(
+    const statusValue = await resolveSalesStatusValue(
       em,
       input.statusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.statusEntryId && !statusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as any).statusEntryId = input.statusEntryId ?? null;
     (entity as any).status = statusValue;
   }
@@ -1401,19 +1395,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.paymentStatusEntryId !== undefined) {
-    const paymentStatusValue = await resolveDictionaryEntryValue(
+    const paymentStatusValue = await resolveSalesStatusValue(
       em,
       input.paymentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.paymentStatusEntryId && !paymentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     // Both columns, like the statusEntryId branch above and like order create:
     // moving the id without its derived text leaves a self-contradicting row.
     (entity as SalesOrder).paymentStatusEntryId =
@@ -1429,19 +1415,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.fulfillmentStatusEntryId !== undefined) {
-    const fulfillmentStatusValue = await resolveDictionaryEntryValue(
+    const fulfillmentStatusValue = await resolveSalesStatusValue(
       em,
       input.fulfillmentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.fulfillmentStatusEntryId && !fulfillmentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as SalesOrder).fulfillmentStatusEntryId =
       input.fulfillmentStatusEntryId ?? null;
     (entity as SalesOrder).fulfillmentStatus = fulfillmentStatusValue;
@@ -3504,15 +3482,14 @@ async function applyOrderLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3522,6 +3499,10 @@ async function applyOrderLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesOrderLine, {
@@ -3578,15 +3559,14 @@ async function applyQuoteLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3596,6 +3576,10 @@ async function applyQuoteLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesQuoteLine, {
@@ -3662,7 +3646,7 @@ async function replaceQuoteLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -3790,7 +3774,7 @@ async function replaceOrderLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -4801,49 +4785,87 @@ async function throwDocumentUndoStale(kind: "order" | "quote"): Promise<never> {
   });
 }
 
-function canonicalizeForComparison(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value
-      .map(canonicalizeForComparison)
-      .map((entry) => ({ entry, key: JSON.stringify(entry) }))
-      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
-      .map(({ entry }) => entry);
-  }
+type ComparableRecord = Record<string, unknown>;
+
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+function withSortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withSortedKeys);
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.keys(value)
-        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-        .map((key) => [key, canonicalizeForComparison((value as Record<string, unknown>)[key])]),
+        .sort(compareStrings)
+        .map((key) => [key, withSortedKeys((value as ComparableRecord)[key])]),
     );
   }
   return value;
 }
 
-function toComparableRecords(
-  entries: ReadonlyArray<{ id: string }> | null | undefined,
-): Map<string, unknown> {
-  const records = new Map<string, unknown>();
-  for (const entry of entries ?? []) {
-    records.set(entry.id, canonicalizeForComparison(JSON.parse(JSON.stringify(entry))));
+/**
+ * Sorts the entries of a collection that is read back without a stable order,
+ * so it compares in any order. Arrays inside each entry keep their order.
+ */
+function inAnyOrder(entries: unknown): unknown {
+  if (!Array.isArray(entries)) return entries;
+  return entries
+    .map((entry) => ({ entry, key: JSON.stringify(withSortedKeys(entry)) }))
+    .sort((left, right) => compareStrings(left.key, right.key))
+    .map(({ entry }) => entry);
+}
+
+/** `loadCustomFieldValues` reads multi-value custom fields without `orderBy`. */
+function customFieldsInAnyOrder(customFields: unknown): unknown {
+  if (!customFields || typeof customFields !== "object" || Array.isArray(customFields)) {
+    return customFields;
   }
-  return records;
+  return Object.fromEntries(
+    Object.entries(customFields).map(([key, value]) => [key, inAnyOrder(value)]),
+  );
 }
 
-function withoutAllocationIds(
-  payments: ReadonlyArray<PaymentSnapshot> | null | undefined,
-): Array<PaymentSnapshot> {
-  return (payments ?? []).map((payment) => ({
+function comparableShipment(shipment: ComparableRecord): ComparableRecord {
+  return {
+    ...shipment,
+    customFields: customFieldsInAnyOrder(shipment.customFields),
+    items: inAnyOrder(shipment.items),
+    itemsSnapshot: inAnyOrder(shipment.itemsSnapshot),
+  };
+}
+
+function comparablePayment(payment: ComparableRecord): ComparableRecord {
+  const allocations = Array.isArray(payment.allocations) ? payment.allocations : [];
+  return {
     ...payment,
-    allocations: (payment.allocations ?? []).map((allocation) =>
-      Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id")),
+    customFields: customFieldsInAnyOrder(payment.customFields),
+    allocations: inAnyOrder(
+      allocations.map((allocation: unknown) =>
+        allocation && typeof allocation === "object"
+          ? Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id"))
+          : allocation,
+      ),
     ),
-  }));
+  };
 }
 
+/**
+ * True when both lists hold the same records, matched by id in any order.
+ * Arrays inside JSON values (`metadata`, `trackingNumbers`) keep their order, so
+ * an edit that only reorders one counts as a change. `comparable` relaxes the
+ * order of nested collections that are read back without a stable order.
+ */
 function sameRecords(
   current: ReadonlyArray<{ id: string }> | null | undefined,
   expected: ReadonlyArray<{ id: string }> | null | undefined,
+  comparable: (record: ComparableRecord) => ComparableRecord = (record) => record,
 ): boolean {
+  const toComparableRecords = (entries: ReadonlyArray<{ id: string }> | null | undefined) =>
+    new Map(
+      (entries ?? []).map((entry) => [
+        entry.id,
+        comparable(JSON.parse(JSON.stringify(entry)) as ComparableRecord),
+      ]),
+    );
   const currentRecords = toComparableRecords(current);
   const expectedRecords = toComparableRecords(expected);
   if (currentRecords.size !== expectedRecords.size) return false;
@@ -4906,8 +4928,8 @@ async function assertOrderGraphUndoCurrent(
   const unchanged =
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
-    sameRecords(current.shipments, expected.shipments) &&
-    sameRecords(withoutAllocationIds(current.payments), withoutAllocationIds(expected.payments)) &&
+    sameRecords(current.shipments, expected.shipments, comparableShipment) &&
+    sameRecords(current.payments, expected.payments, comparablePayment) &&
     sameRecords(current.notes, expected.notes) &&
     sameRecords(current.addresses, expected.addresses) &&
     (sameRecords(current.tags, expected.tags) ||
@@ -5394,10 +5416,10 @@ const createQuoteCommand = {
       deliveryWindow,
       paymentMethod,
     } = await resolveDocumentReferences(ctx.container, em, parsed);
-    const quoteStatus = await resolveDictionaryEntryValue(
+    const quoteStatus = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
     await assertLineServicesExistInScope(
       em,
@@ -5817,41 +5839,52 @@ const deleteQuoteCommand: CommandHandler<
   async execute(input, ctx) {
     const id = requireId(input, "Quote id is required");
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const quote = await findOneWithDecryption(em, SalesQuote, { id });
-    if (!quote)
+    const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
+    if (!existingQuote)
       throw notFound("Sales quote not found");
-    ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
-    const [addresses, notes, tags, adjustments, lines] = await Promise.all([
-      findWithDecryption(
-        em,
-        SalesDocumentAddress,
-        {
-          documentId: quote.id,
-          documentKind: "quote",
-        },
-        undefined,
-        { tenantId: quote.tenantId, organizationId: quote.organizationId },
-      ),
-      findWithDecryption(
-        em,
-        SalesNote,
-        { contextType: "quote", contextId: quote.id },
-        undefined,
-        { tenantId: quote.tenantId, organizationId: quote.organizationId },
-      ),
-      em.find(SalesDocumentTagAssignment, {
-        documentId: quote.id,
-        documentKind: "quote",
-      }),
-      em.find(SalesQuoteAdjustment, { quote: quote.id }),
-      em.find(SalesQuoteLine, { quote: quote.id }),
-    ]);
+    ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+    const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
+    const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
     // Delete the quote and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted quote committed (#2336).
     await withAtomicFlush(
       em,
       [
         async () => {
+          const quote = await findOneWithDecryption(
+            em,
+            SalesQuote,
+            { id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          );
+          if (!quote) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+          const [addresses, notes, tags, adjustments, lines] = await Promise.all([
+            findWithDecryption(
+              em,
+              SalesDocumentAddress,
+              { documentId: quote.id, documentKind: "quote" },
+              undefined,
+              scope,
+            ),
+            findWithDecryption(
+              em,
+              SalesNote,
+              { contextType: "quote", contextId: quote.id },
+              undefined,
+              scope,
+            ),
+            em.find(SalesDocumentTagAssignment, {
+              documentId: quote.id,
+              documentKind: "quote",
+            }),
+            em.find(SalesQuoteAdjustment, { quote: quote.id }),
+            em.find(SalesQuoteLine, { quote: quote.id }),
+          ]);
           await em.nativeDelete(SalesDocumentAddress, {
             documentId: quote.id,
             documentKind: "quote",
@@ -5872,31 +5905,22 @@ const deleteQuoteCommand: CommandHandler<
           await em.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
           await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
           em.remove(quote);
+          deletedEntities.push(
+            [quote, E.sales.sales_quote],
+            [lines, E.sales.sales_quote_line],
+            [adjustments, E.sales.sales_quote_adjustment],
+            [addresses, E.sales.sales_document_address],
+            [notes, E.sales.sales_note],
+            [tags, E.sales.sales_document_tag_assignment],
+          );
         },
       ],
       { transaction: true },
     );
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
-    await Promise.all([
-      queueDeletionSideEffects(dataEngine, quote, E.sales.sales_quote),
-      queueDeletionSideEffects(dataEngine, lines, E.sales.sales_quote_line),
-      queueDeletionSideEffects(
-        dataEngine,
-        adjustments,
-        E.sales.sales_quote_adjustment,
-      ),
-      queueDeletionSideEffects(
-        dataEngine,
-        addresses,
-        E.sales.sales_document_address,
-      ),
-      queueDeletionSideEffects(dataEngine, notes, E.sales.sales_note),
-      queueDeletionSideEffects(
-        dataEngine,
-        tags,
-        E.sales.sales_document_tag_assignment,
-      ),
-    ]);
+    await Promise.all(
+      deletedEntities.map(([entities, entityType]) => queueDeletionSideEffects(dataEngine, entities, entityType)),
+    );
     return { quoteId: id };
   },
   buildLog: async ({ snapshots }) => {
@@ -6579,8 +6603,9 @@ const updateOrderCommand = {
           const requestedStatus = parsed.statusEntryId === undefined
             ? previousStatus
             : normalizeStatusValue(
-                await resolveDictionaryEntryValue(em, parsed.statusEntryId, {
+                await resolveSalesStatusValue(em, parsed.statusEntryId, {
                   tenantId: order.tenantId,
+                  organizationId: order.organizationId,
                 }),
               );
           if (requestedStatus !== previousStatus || recurrenceChanges) {
@@ -6881,9 +6906,9 @@ const createOrderCommand = {
       | CacheStrategy
       | undefined;
     const [status, fulfillmentStatus, paymentStatus] = await Promise.all([
-      resolveCachedDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
     ]);
     const {
       customerSnapshot: resolvedCustomerSnapshot,
@@ -7545,6 +7570,26 @@ const quoteConvertToOrderSchema = z.object({
   orderNumber: z.string().trim().max(191).optional(),
 });
 
+async function queueConvertedOrderIndex(
+  ctx: CommandRuntimeContext,
+  action: "created" | "deleted",
+  order: SalesOrder,
+): Promise<DataEngine> {
+  const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  await emitCrudSideEffects({
+    dataEngine,
+    action,
+    entity: order,
+    identifiers: {
+      id: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+    },
+    indexer: { entityType: E.sales.sales_order },
+  });
+  return dataEngine;
+}
+
 const convertQuoteToOrderCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
   { orderId: string }
@@ -7940,16 +7985,21 @@ const convertQuoteToOrderCommand: CommandHandler<
       em.remove(quote);
       await em.flush();
 
-      return { orderId: order.id };
+      return order;
     };
     if (callerEm) {
-      // Already inside the caller's transaction — run directly so the whole flow
-      // stays a single transaction (no nested savepoint).
-      return runConversion(callerEm);
+      const order = await runConversion(callerEm);
+      await deferAfterTransactionCommit(callerEm, async () => {
+        const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
+        await flushCrudSideEffects(dataEngine, ctx.bulkImport);
+      });
+      return { orderId: order.id };
     }
-    return typeof transactionalEm.transactional === "function"
-      ? transactionalEm.transactional((trx) => runConversion(trx))
-      : runConversion(rootEm);
+    const order = typeof transactionalEm.transactional === "function"
+      ? await transactionalEm.transactional(runConversion)
+      : await runConversion(rootEm);
+    await queueConvertedOrderIndex(ctx, "created", order);
+    return { orderId: order.id };
   },
   captureAfter: async (_input, result, ctx) => {
     // Prefer the caller's transactional EM so the just-created (still
@@ -7993,6 +8043,7 @@ const convertQuoteToOrderCommand: CommandHandler<
       quoteSnapshot.quote.organizationId,
       quoteSnapshot.quote.tenantId,
     );
+    let removedOrder: SalesOrder | undefined;
     const revertConversion = async (em: EntityManager, orderExists: boolean) => {
       if (orderSnapshot) {
         const orderId = orderSnapshot.order.id;
@@ -8023,6 +8074,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
           await em.nativeDelete(SalesOrderLine, { order: orderId });
           em.remove(existingOrder);
+          removedOrder = existingOrder;
         }
         await em.nativeDelete(CustomFieldValue, {
           entityId: E.sales.sales_order,
@@ -8053,6 +8105,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
+      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -10712,10 +10765,10 @@ const createInvoiceCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -11029,7 +11082,7 @@ const updateInvoiceCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId, organizationId: invoice.organizationId });
     }
 
     applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
@@ -11322,10 +11375,10 @@ const createCreditMemoCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -11612,7 +11665,7 @@ const updateCreditMemoCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId });
     }
 
     applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);

@@ -5,16 +5,23 @@ Keep process-wide infrastructure registrations together in `src/providers/`. The
 | Family | App registration | Shipped source |
 |---|---|---|
 | Cache | `src/providers/cache.ts` exports `cacheProviders`. Select an npm provider with `CACHE_PROVIDER`. | [Cache registry](../../src/providers/cache.ts) |
-| Queue | The planned `src/providers/queue.ts` exports `queueProviders`. The design uses `QUEUE_STRATEGY`. | [Queue registration preview](../../src/providers/queue.example.ts) |
-| KMS | The planned `src/providers/kms.ts` exports `kmsDrivers`. The design uses `OM_KMS_DRIVER`. | [KMS registration preview](../../src/providers/kms.example.ts) |
-
-The `.example.ts` files show the convention while the queue and KMS host contracts are in development. Check the installed host before activating a preview.
+| Queue | `src/providers/queue.ts` exports `queueProviders`. Select Local, BullMQ, or an installed queue driver with `QUEUE_STRATEGY`. | [Default queue provider settings](../../src/providers/queue.example.ts) |
+| KMS | `src/providers/kms.ts` exports `kmsDrivers` with the default Vault registration. Select a driver with `OM_KMS_DRIVER`; unset keeps the legacy Vault/derived-key selection. | [KMS registry](../../src/providers/kms.ts) |
+| Search tokens | `src/providers/search-token.ts` exports `searchTokenProviders` with the stock PostgreSQL provider (`open-mercato/postgres`, `@open-mercato/search-token-provider-postgres`). No runtime selector env var is exposed in contract version 1. | [Search token registry](../../src/providers/search-token.ts) |
 
 ## Registration and bootstrap
 
 1. Install the provider's npm package as an app dependency. Keep adapter code, SDKs, settings validation, health and lifecycle in that package.
 2. Register the provider in its typed family registry using explicit lazy npm loaders with literal import specifiers. Keep each family file server-only and side-effect-free. Read deployment settings inside the registration callback, after the host selects the provider.
 3. Run `yarn generate` after adding, moving, or removing a registration file. Treat `.mercato/generated/` as read-only output.
-4. Resolve selected registrations through early infrastructure bootstrap shared by the web app, workers, scheduler, and CLI. CLI commands that need only infrastructure can invoke that step directly. Keep stock selection behavior and reject an invalid explicit selection before connecting.
+4. Resolve selected registrations through early infrastructure bootstrap shared by the web app, workers, scheduler, and CLI. CLI commands that need only infrastructure can invoke that step directly. Preserve default provider selection and reject an invalid explicit selection before connecting.
 
 `src/modules.ts` activates business modules. Infrastructure registrations use their family file and the installed host contract. Do not scan installed packages or use an environment value as an import specifier.
+
+## Queue drivers
+
+- Local (`@open-mercato/queue-provider-local`) is the default when `QUEUE_STRATEGY` is unset or set to `local`. Set `QUEUE_STRATEGY=async` for BullMQ (`@open-mercato/queue-provider-bullmq`).
+- To use an external driver, install its npm package and append a `defineQueueProviderRegistration` entry in `src/providers/queue.ts` with its package metadata and a literal lazy import of `queueDriver`. Set `QUEUE_STRATEGY=npm:<package>` and configure `QUEUE_ROUTES` for the queues you want the driver to handle. The configured `baseline` applies only to queues without an explicit route, including the reserved event, scheduler, and recovery queues. Declare custom workloads in `queueRouteQualifications` before routing them and use `createRoutedQueueProducer` to publish to an explicit route.
+- To author a driver, export a `queueDriver` built with `defineQueueDriver` from `@open-mercato/queue/driver`. Declare the driver contract version and edition under `openMercato.queueDriver` in `package.json`. Run the conformance helper from `@open-mercato/queue/testing` before registering it in the app.
+
+Run `yarn generate` after updating `src/providers/queue.ts`. Check the resolved routes with `yarn mercato queue routing`. [Add a queue driver](https://docs.openmercato.com/framework/events/queue-workers#add-a-queue-driver)

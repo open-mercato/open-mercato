@@ -7,6 +7,8 @@ describe('security module mfa completion route registration', () => {
     expect(isMfaPendingAccessAllowed('POST', '/api/security/mfa/prepare')).toBe(true)
     expect(isMfaPendingAccessAllowed('POST', '/api/security/mfa/verify')).toBe(true)
     expect(isMfaPendingAccessAllowed('POST', '/api/security/mfa/recovery')).toBe(true)
+    expect(isMfaPendingAccessAllowed('GET', '/api/security/mfa/challenge')).toBe(true)
+    expect(isMfaPendingAccessAllowed('POST', '/api/security/mfa/challenge')).toBe(false)
     expect(isMfaPendingAccessAllowed('GET', '/api/security/mfa/verify')).toBe(false)
     expect(isMfaPendingAccessAllowed('POST', '/api/customers/people')).toBe(false)
     expect(isMfaPendingAccessAllowed('POST', '/api/security/mfa/methods')).toBe(false)
@@ -15,6 +17,7 @@ describe('security module mfa completion route registration', () => {
 
     const paths = listMfaPendingAccessRoutes().map((route) => route.path)
     expect(paths).toEqual([
+      '/api/security/mfa/challenge',
       '/api/security/mfa/prepare',
       '/api/security/mfa/recovery',
       '/api/security/mfa/verify',
