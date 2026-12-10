@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   CustomerDealPersonLink,
   CustomerEntity,
@@ -15,7 +16,7 @@ import {
   applyEntityIdExclusion,
   applyEntityIdRestriction,
   findMatchingEntityIdsWithQueryEngine,
-  findMatchingEntityIdsBySearchTokensAcrossSources,
+  resolveListSearchEntityIds,
   withScopedPayload,
 } from '../utils'
 import { buildCustomFieldFiltersFromQuery, extractAllCustomFieldEntries, splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -137,9 +138,12 @@ const crud = makeCrudRoute({
       if (query.id) filters.id = { $eq: query.id }
       if (query.search) {
         const matchingIds = ctx
-          ? await findMatchingEntityIdsBySearchTokensAcrossSources({
+          ? await resolveListSearchEntityIds({
               ctx,
               query: query.search,
+              listEntityType: E.customers.customer_entity,
+              listQuery: query,
+              advancedFilterTree,
               sources: [
                 {
                   entityType: E.customers.customer_entity,
@@ -181,7 +185,7 @@ const crud = makeCrudRoute({
               ],
             })
           : null
-        if (matchingIds !== null && matchingIds.length > 0) {
+        if (matchingIds !== null) {
           applyEntityIdRestriction(filters, matchingIds)
         } else {
           const searchPattern = buildIlikeTerm(query.search)
@@ -253,6 +257,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }
@@ -275,6 +280,7 @@ const crud = makeCrudRoute({
             if (typeof personId === 'string' && personId.length > 0) excludedIds.add(personId)
           })
         } catch (err) {
+          if (isEncryptionUnavailableError(err)) throw err
           logger.warn('exclusion lookup failed; falling back to base result set', { component: 'people.list', err })
         }
       }
