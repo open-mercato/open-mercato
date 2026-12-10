@@ -54,6 +54,8 @@ import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato
 const TOOLS_VISIBLE_STORAGE_KEY = 'om:dashboard:tools-visible'
 const INERT_DRAG_HANDLE: DashboardSortableHandle = { setActivatorNodeRef: () => {}, attributes: {} }
 
+type LayoutSaveOutcome = 'saved' | 'conflict' | 'failed' | 'skipped'
+
 const logger = createLogger('ui').child({ component: 'DashboardScreenV2' })
 
 type PersonalViewFilters = Record<string, DashboardViewFilter[]>
@@ -225,7 +227,7 @@ export function DashboardScreenV2() {
   const historyTagRef = React.useRef<string | null>(null)
   const draftBaselineRef = React.useRef<DashboardLayoutItem[] | null>(null)
   const [historyVersion, setHistoryVersion] = React.useState(0)
-  const saveQueueRef = React.useRef(Promise.resolve())
+  const saveQueueRef = React.useRef<Promise<unknown>>(Promise.resolve())
   const layoutRef = React.useRef(layout)
   const dateRangeRef = React.useRef(dateRange)
   const presetsRef = React.useRef(presets)
@@ -235,6 +237,8 @@ export function DashboardScreenV2() {
   const dateRangeTouchedRef = React.useRef(false)
   const editingRef = React.useRef(false)
   React.useEffect(() => { editingRef.current = editing }, [editing])
+  const [savingDraft, setSavingDraft] = React.useState(false)
+  const savingDraftRef = React.useRef(false)
   // Saves before the first successful load would persist the empty initial presets and wipe the user's saved views.
   const loadedRef = React.useRef(false)
   // Version of the stored layout this tab last read or wrote; sent as the optimistic-lock header on every save.
@@ -247,14 +251,14 @@ export function DashboardScreenV2() {
   React.useEffect(() => { activePresetIdRef.current = activePresetId }, [activePresetId])
 
   const loadOwnSharesRef = React.useRef<() => Promise<void>>(async () => {})
-  const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current) => {
-    if (!canConfigure) return
+  const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current): Promise<LayoutSaveOutcome> => {
+    if (!canConfigure) return Promise.resolve('skipped')
     if (!loadedRef.current) {
       logger.warn('Skipped a dashboard layout save requested before the layout finished loading')
-      return
+      return Promise.resolve('skipped')
     }
     const payload = buildPayload(items, range, presetList, activeId, home, viewFiltersRef.current, personalFiltersRef.current)
-    saveQueueRef.current = saveQueueRef.current.then(async () => {
+    const run = saveQueueRef.current.then(async (): Promise<LayoutSaveOutcome> => {
       try {
         await runMutation({
           operation: async () => {
@@ -268,15 +272,19 @@ export function DashboardScreenV2() {
           mutationPayload: payload,
         })
         setError(null)
+        return 'saved'
       } catch (err) {
         if (extractOptimisticLockConflict(err)) {
           surfaceRecordConflict(err, t, { title: t('dashboard.v2.conflict.title'), onRefresh: () => { void reloadAfterConflictRef.current() } })
-          return
+          return 'conflict'
         }
         logger.error('Failed to save dashboard layout', { err })
         setError(t('dashboard.v2.saveFailed'))
+        return 'failed'
       }
     })
+    saveQueueRef.current = run
+    return run
   }, [canConfigure, retryLastMutation, runMutation, t])
 
   const load = React.useCallback(async () => {
@@ -609,6 +617,9 @@ export function DashboardScreenV2() {
     historyRef.current = emptyLayoutHistory()
     historyTagRef.current = null
     setHistoryVersion((value) => value + 1)
+    // Set before the re-render, so a change made in the same handler (a pinned block) lands in the
+    // draft instead of being saved straight away.
+    editingRef.current = true
     setEditing(true)
   }, [canConfigure, viewingShared])
 
@@ -624,7 +635,7 @@ export function DashboardScreenV2() {
       flash(t('dashboard.v2.pin.alreadyPinned', { title: resolveWidgetTitle(meta) }), 'info')
       return
     }
-    if (!editing) handleStartEditing()
+    if (!editingRef.current) handleStartEditing()
     const newId = generateId()
     updateLayout((prev) => [...prev, { id: newId, widgetId: meta.id, order: prev.length, priority: prev.length, size: meta.defaultSize ?? DEFAULT_SIZE, settings: detail.settings ?? meta.defaultSettings ?? null }])
     setPendingScrollId(newId)
@@ -688,9 +699,19 @@ export function DashboardScreenV2() {
     return baseline !== null && baseline !== layoutRef.current
   }, [])
 
-  const handleSaveDraft = React.useCallback(() => {
+  const handleSaveDraft = React.useCallback(async () => {
+    if (savingDraftRef.current) return
     const dirty = isDraftDirty()
-    if (dirty) queueLayoutSave(layoutRef.current)
+    if (dirty) {
+      savingDraftRef.current = true
+      setSavingDraft(true)
+      const outcome = await queueLayoutSave(layoutRef.current)
+      savingDraftRef.current = false
+      setSavingDraft(false)
+      // A refused or failed save keeps the draft and its undo history; the error or the conflict
+      // bar says why.
+      if (outcome !== 'saved') return
+    }
     setEditing(false)
     setSettingsId(null)
     setComposed(null)
@@ -1076,7 +1097,7 @@ export function DashboardScreenV2() {
   )
 
   if (loading) return <SkeletonGrid />
-  if (error && layout.length === 0) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={load}>{t('dashboard.v2.refreshAll')}</Button>} />
+  if (error && layout.length === 0 && !editing) return <ErrorMessage label={error} action={<Button type="button" variant="outline" onClick={load}>{t('dashboard.v2.refreshAll')}</Button>} />
 
   const canUndo = historyRef.current.past.length > 0
   const canRedo = historyRef.current.future.length > 0
@@ -1195,7 +1216,8 @@ export function DashboardScreenV2() {
           onUndo={handleUndo}
           onRedo={handleRedo}
           onCancelEditing={() => { void handleCancelEditing() }}
-          onSaveDraft={handleSaveDraft}
+          onSaveDraft={() => { void handleSaveDraft() }}
+          saving={savingDraft}
         />
       )}
       {ConfirmDialogElement}

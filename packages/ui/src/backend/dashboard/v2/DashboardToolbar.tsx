@@ -31,6 +31,8 @@ export type DashboardToolbarProps = {
   onRedo?: () => void
   onCancelEditing?: () => void
   onSaveDraft?: () => void
+  /** A draft save is in flight; the save button waits for it. */
+  saving?: boolean
 }
 
 const TOOL_CLASS = 'h-10 shrink-0 gap-2 rounded-xl px-3 text-sm font-normal'
@@ -111,7 +113,7 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
           <X className="size-4 sm:hidden" aria-hidden="true" />
           <span className={TOOL_LABEL_CLASS}>{t('dashboard.v2.edit.cancel')}</span>
         </Button>
-        <Button type="button" className="h-10 shrink-0 rounded-xl px-4" onClick={props.onSaveDraft} disabled={!props.dirty}>{t('dashboard.v2.edit.save')}</Button>
+        <Button type="button" className="h-10 shrink-0 rounded-xl px-4" onClick={props.onSaveDraft} disabled={!props.dirty || props.saving}>{t('dashboard.v2.edit.save')}</Button>
       </>
     )
   } else if (mode === 'view') {

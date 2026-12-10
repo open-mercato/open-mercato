@@ -326,7 +326,67 @@ describe('DashboardScreenV2', () => {
     })
     expect(mockScopedHeaders).toContainEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-11-10T09:00:00.000Z' })
     expect(screen.queryByText('Save failed')).not.toBeInTheDocument()
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+    expect(screen.queryByText('Widget Foo')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
     dismissRecordConflict()
+  })
+
+  it('keeps the draft and its undo history when a save fails', async () => {
+    let failSave = true
+    ;(apiCall as jest.Mock).mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return failSave ? { ok: false, status: 500, result: { error: 'boom' } } : { ok: true, status: 200, result: { ok: true, updatedAt: '2026-11-10T11:00:00.000Z' } }
+      return { ok: true, status: 200, result: layoutResponse }
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => null })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Widget actions' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove widget' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Save failed')).toBeInTheDocument()
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+
+    failSave = false
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByText('Draft')).not.toBeInTheDocument())
+  })
+
+  it('puts a pinned block into the draft, so cancelling the draft removes it without a save', async () => {
+    const withBar = {
+      ...layoutResponse,
+      widgets: [...layoutResponse.widgets, { ...layoutResponse.widgets[0], id: 'bar', title: 'Widget Bar', loaderKey: 'bar.loader' }],
+      allowedWidgetIds: ['foo', 'bar'],
+    }
+    ;(getDashboardWidgets as jest.Mock).mockReturnValue([{ key: 'foo.loader', loader: jest.fn() }, { key: 'bar.loader', loader: jest.fn() }])
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: withBar })
+    ;(loadDashboardWidgetModule as jest.Mock).mockImplementation(async (key: string) => ({
+      metadata: { id: key === 'bar.loader' ? 'bar' : 'foo', title: key === 'bar.loader' ? 'Widget Bar' : 'Widget Foo' },
+      Widget: () => null,
+    }))
+    const putCalls = () => (apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')
+
+    renderWithProviders(<DashboardScreenV2 />, { dict: { ...dict, 'dashboard.v2.edit.discardConfirm': 'Discard', 'dashboard.v2.edit.discardTitle': 'Discard changes?' } })
+    expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('om:dashboard:pin-widget', { detail: { widgetId: 'bar' } }))
+    })
+
+    expect(await screen.findByText('Widget Bar')).toBeInTheDocument()
+    expect(screen.getByText('Draft')).toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+
+    await waitFor(() => expect(screen.queryByText('Widget Bar')).not.toBeInTheDocument())
+    expect(screen.queryByText('Draft')).not.toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
   })
 
   it('keeps the mounted blocks through a background reload and asks them to refresh', async () => {
