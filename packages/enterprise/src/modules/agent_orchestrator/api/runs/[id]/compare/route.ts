@@ -229,7 +229,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const [left, right] = await Promise.all([loadSide(em, leftRun, step), loadSide(em, rightRun, step)])
 
-  const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId)
+  const canViewContent = await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId)
   const forbidden: ContentSide = { status: 'forbidden', payload: null }
   const [leftContent, rightContent] = canViewContent
     ? await readBothSides(container, scopedAuth, left, right)

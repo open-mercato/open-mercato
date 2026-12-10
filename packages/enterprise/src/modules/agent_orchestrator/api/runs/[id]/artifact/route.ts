@@ -147,7 +147,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const organizationId = await resolveRequestOrganizationId({ req, auth, container })
   const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
 
-  if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId))) {
+  if (isContentKind(kind) && !(await hasTraceViewContentAccess(container, auth, auth.tenantId, organizationId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

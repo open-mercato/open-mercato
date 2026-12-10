@@ -71,6 +71,7 @@ const BUNDLES = [{ id: 'bundle-1', payloadRef: PAYLOAD_KEY }]
 
 type SetupOptions = {
   features?: string[]
+  featuresByOrg?: Record<string, string[]>
   isSuperAdmin?: boolean
   orgId?: string
   retentionDays?: number
@@ -107,8 +108,10 @@ async function setup(options: SetupOptions = {}) {
     return where.organizationId === RUN.organizationId ? RUN : null
   })
   const em = { fork: () => ({ findOne }) }
-  const loadAcl = jest.fn(async () => ({
-    features: options.features ?? ['agent_orchestrator.trace.view', 'agent_orchestrator.trace.view_content'],
+  const loadAcl = jest.fn(async (_userId: string, scope: { tenantId: string | null; organizationId: string | null }) => ({
+    features: (scope.organizationId ? options.featuresByOrg?.[scope.organizationId] : undefined)
+      ?? options.features
+      ?? ['agent_orchestrator.trace.view', 'agent_orchestrator.trace.view_content'],
     isSuperAdmin: options.isSuperAdmin ?? false,
     organizations: null,
   }))
@@ -141,6 +144,29 @@ describe('GET /api/agent_orchestrator/runs/:id/artifact — content kinds', () =
 
     expect(res.status).toBe(403)
     expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(readArtifactMock).not.toHaveBeenCalled()
+  })
+
+  it('checks trace.view_content in the selected organization, not the home organization', async () => {
+    const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValueOnce({
+      selectedId: ORG,
+      filterIds: [ORG],
+      allowedIds: [ORG, OTHER_ORG],
+      tenantId: TENANT,
+    })
+    const { loadAcl } = await setup({
+      orgId: OTHER_ORG,
+      featuresByOrg: {
+        [OTHER_ORG]: ['agent_orchestrator.trace.view', 'agent_orchestrator.trace.view_content'],
+        [ORG]: ['agent_orchestrator.trace.view'],
+      },
+    })
+
+    const res = await GET(makeRequest(REQUEST_KEY, 'llm_request'), { params })
+
+    expect(res.status).toBe(403)
+    expect(loadAcl).toHaveBeenCalledWith(USER_ID, { tenantId: TENANT, organizationId: ORG })
     expect(readArtifactMock).not.toHaveBeenCalled()
   })
 
