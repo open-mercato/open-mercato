@@ -24,6 +24,7 @@ import {
 } from '../../../lib/mcp-agent-tool-results'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AiToolDefinition, McpToolContext } from '../../../lib/types'
+import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
 
 const logger = createLogger('ai_assistant')
 
@@ -53,13 +54,16 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | null = null
+let cachedMutationMode: { raw: string | undefined; nodeEnv: string | undefined; mode: McpMutationMode } | null = null
 
 function resolveToolsApiMutationMode(): McpMutationMode {
   const raw = process.env.OM_MCP_MUTATION_MODE
-  if (cachedMutationMode && cachedMutationMode.raw === raw) return cachedMutationMode.mode
+  const nodeEnv = process.env.NODE_ENV
+  if (cachedMutationMode && cachedMutationMode.raw === raw && cachedMutationMode.nodeEnv === nodeEnv) {
+    return cachedMutationMode.mode
+  }
   const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
-  cachedMutationMode = { raw, mode }
+  cachedMutationMode = { raw, nodeEnv, mode }
   return mode
 }
 
@@ -153,6 +157,7 @@ export async function POST(req: NextRequest) {
       container,
       userFeatures: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
+      ...(await resolveToolPrincipalIds(container, auth)),
     }
 
     // Execute the tool

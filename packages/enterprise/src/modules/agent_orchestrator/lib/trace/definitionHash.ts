@@ -37,12 +37,11 @@ export function computeCodeAgentDefinitionHash(input: CodeAgentDefinitionHashInp
   return `${DEFINITION_HASH_PREFIX}${sha256Hex(canonical)}`
 }
 
-const DEFINITION_FILE_NAMES = new Set(['GOVERNANCE.json'])
+const DEFINITION_FILE_PATH = /^(sub-agents\/[^/]+\/)?GOVERNANCE\.json$/
 
 function isDefinitionFile(file: DefinitionHashSourceFile): boolean {
   if (file.inContext) return true
-  const name = file.path.slice(file.path.lastIndexOf('/') + 1)
-  return DEFINITION_FILE_NAMES.has(name)
+  return DEFINITION_FILE_PATH.test(file.path)
 }
 
 /**

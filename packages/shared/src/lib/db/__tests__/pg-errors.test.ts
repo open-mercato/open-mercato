@@ -1,5 +1,6 @@
 import {
   getForeignKeyViolationConstraint,
+  getUniqueViolationConstraint,
   isForeignKeyViolation,
   isTransientDbError,
   isTransientLockDbError,
@@ -22,6 +23,7 @@ describe('isTransientDbError', () => {
     expect(isTransientDbError(new Error('sorry, too many clients already'))).toBe(true)
     expect(isTransientDbError(new Error('Knex: Timeout acquiring a connection. The pool is probably full.'))).toBe(true)
     expect(isTransientDbError(new Error('Unable to acquire a connection'))).toBe(true)
+    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(true)
     expect(isTransientDbError(new Error('Connection terminated unexpectedly'))).toBe(true)
     expect(isTransientDbError(new Error('the database system is starting up'))).toBe(true)
   })
@@ -108,7 +110,6 @@ describe('isTransientLockDbError', () => {
     for (const code of ['55P03', '57014', '25P03']) {
       expect(isTransientDbError({ code })).toBe(false)
     }
-    expect(isTransientDbError(new Error('timeout exceeded when trying to connect'))).toBe(false)
     expect(isTransientDbError(new Error('Client has encountered a connection error and is not queryable'))).toBe(false)
     expect(isTransientDbError({ message: 'wrapped', cause: { code: '53300' } })).toBe(false)
   })
@@ -196,6 +197,33 @@ describe('getForeignKeyViolationConstraint', () => {
     expect(getForeignKeyViolationConstraint({ code: '23503' })).toBeNull()
     expect(getForeignKeyViolationConstraint(new Error('something unrelated broke'))).toBeNull()
     expect(getForeignKeyViolationConstraint(null)).toBeNull()
+  })
+})
+
+describe('getUniqueViolationConstraint', () => {
+  const driverMessage = 'duplicate key value violates unique constraint "channel_thread_mappings_ext_conv_uq"'
+
+  it('reads the pg constraint field from the top-level error', () => {
+    expect(getUniqueViolationConstraint({ code: '23505', constraint: 'external_messages_channel_external_uq' })).toBe('external_messages_channel_external_uq')
+  })
+
+  it('reads the constraint from a wrapped driver error', () => {
+    expect(getUniqueViolationConstraint({ message: 'wrapped', previous: { code: '23505', constraint: 'channel_thread_mappings_ext_conv_uq' } })).toBe('channel_thread_mappings_ext_conv_uq')
+    expect(getUniqueViolationConstraint({ message: 'wrapped', cause: { code: '23505', constraint: 'message_channel_links_message_uq' } })).toBe('message_channel_links_message_uq')
+  })
+
+  it('falls back to the quoted constraint in the driver message', () => {
+    expect(getUniqueViolationConstraint(new Error(driverMessage))).toBe('channel_thread_mappings_ext_conv_uq')
+  })
+
+  it('is null for an error that is not a unique violation, even when it names a constraint', () => {
+    expect(getUniqueViolationConstraint({ code: '23503', constraint: 'user_roles_user_id_foreign' })).toBeNull()
+    expect(getUniqueViolationConstraint(new Error('something unrelated broke'))).toBeNull()
+    expect(getUniqueViolationConstraint(null)).toBeNull()
+  })
+
+  it('is null when nothing identifies the constraint', () => {
+    expect(getUniqueViolationConstraint({ code: '23505' })).toBeNull()
   })
 })
 

@@ -14,8 +14,8 @@ export type ComboboxOption = {
 }
 
 export type ComboboxInputProps = {
-  id?: string
   value: string
+  id?: string
   onChange: (next: string) => void
   placeholder?: string
   suggestions?: Array<string | ComboboxOption>
@@ -260,6 +260,9 @@ export function ComboboxInput({
   // including it would re-run the effect on every render when the prop is an inline function
   }, [value, knownLabelValues, coveredOptionValues, eagerResolveLabel, loadSuggestions])
 
+  const selectedLabel = optionMap.get(value)?.label ?? value ?? ''
+  const selectedValueCovered = coveredOptionValues.has(value)
+
   // Sync input with a value that changed outside the component. A focused field is
   // synced too, because `autoFocus` can focus the control before an async default value
   // arrives and a focus-only guard then leaves the control rendering an empty label for
@@ -271,10 +274,9 @@ export function ComboboxInput({
   //     misses the picked entry — a failed request, a debounce race, a composite label
   //     the route's `?search=` cannot match — drops it back to the placeholder).
   React.useEffect(() => {
-    const option = optionMap.get(value)
-    if (document.activeElement === inputRef.current && (userTypedRef.current || !coveredOptionValues.has(value))) return
-    setInput(option?.label ?? value ?? '')
-  }, [value, optionMap, coveredOptionValues])
+    if (document.activeElement === inputRef.current && (userTypedRef.current || !selectedValueCovered)) return
+    setInput(selectedLabel)
+  }, [value, selectedLabel, selectedValueCovered])
 
   const selectValue = React.useCallback(
     (nextValue: string) => {
@@ -434,8 +436,8 @@ export function ComboboxInput({
               input element. The DS wrapper introduces a <div> that desyncs autocomplete
               on this specific surface. Keeps the rest of the form on Input primitive. */}
           <input
-            ref={inputRef}
             id={id}
+            ref={inputRef}
             type="text"
             className={[
               'w-full h-9 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus-visible:shadow-focus focus-visible:border-foreground disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-muted-foreground disabled:cursor-not-allowed',
@@ -479,7 +481,8 @@ export function ComboboxInput({
               setSelectedIndex(-1)
             }}
             onKeyDown={handleKeyDown}
-            onBlur={() => {
+            onBlur={(event) => {
+              if (event.currentTarget.disabled) return
               // Delay closing so clicks on the popup can resolve first. If async
               // suggestions are still loading, keep the dropdown open instead of
               // closing before the first payload arrives.

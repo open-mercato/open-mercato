@@ -45,7 +45,11 @@ import {
   buildToolConsultedPrepareStep,
   collectEnforcedToolSets,
 } from '../guardrails/integrity/rules/toolConsulted'
-import { emitRunReviewRequested, resolveInteractiveInvokerUserId } from '../guardrails/integrity/reviewRequestedEvent'
+import {
+  emitRunFailureDetected,
+  emitRunReviewRequested,
+  resolveInteractiveInvokerUserId,
+} from '../guardrails/integrity/reviewRequestedEvent'
 import { readCheckRuleId } from '../guardrails/integrity/summary'
 import { ContextResolverImpl, ContextModuleNotFoundError } from '../context/contextResolver'
 import { resolveContextModule } from '../context/registry'
@@ -207,6 +211,7 @@ export class NativeAgentRunner {
       : null
     let untrustedSpans: UntrustedSpan[] = []
     let citableSources: CitableSource[] = []
+    let retrievalFailed = false
     if (resolveContextModule(agentId)) {
       try {
         const contextEm = (this.container.resolve('em') as EntityManager).fork()
@@ -225,6 +230,7 @@ export class NativeAgentRunner {
         citableSources = assembled.citableSources
       } catch (contextErr) {
         if (!(contextErr instanceof ContextModuleNotFoundError)) {
+          retrievalFailed = true
           logger.warn('context assembly failed', {
             error: contextErr instanceof Error ? contextErr.message : String(contextErr),
           })
@@ -689,13 +695,18 @@ export class NativeAgentRunner {
             toolCalls: integrityToolCalls,
             ...(collectSubRunToolCalls ? { subRunToolCalls } : {}),
             citableSources,
+            ...(retrievalFailed ? { retrievalFailed: true } : {}),
             grounding,
             guardrailService,
             capability: agentId,
             allowedTools: effectiveTools,
             attemptedTools: buildAttemptedTools(integrityToolCalls),
             guardrailSetVersion: integritySet?.version ?? GUARDRAIL_SET_VERSION,
-            scope: { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+            scope: {
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              principal: { userId: ctx.userId || null },
+            },
             container: this.container,
             shadow: !isAgentIntegrityEnforced(),
           })
@@ -757,10 +768,10 @@ export class NativeAgentRunner {
 
     // Pass/warn: persist the audit rows (one per check). A pass verdict records
     // pass rows but otherwise does NOT change behavior; warn proceeds + flags.
-    let guardResults: GuardResults
+    let outputGuardResults: GuardResults
     let result: AgentResult
     try {
-      guardResults = await persistVerdict({ em: guardEm }, guardScope, {
+      outputGuardResults = await persistVerdict({ em: guardEm }, guardScope, {
         verdict,
         capability: agentId,
         phase: 'output',
@@ -794,19 +805,25 @@ export class NativeAgentRunner {
         confidence: deriveEnvelopeConfidence(result.proposal),
         workflowInstanceId: ctx.workflowInstanceId ?? null,
         stepId: ctx.stepId ?? null,
-        guardResults,
+        guardResults: [
+          ...outputGuardResults,
+          ...inputVerdict.checks
+            .filter((check) => check.result === 'warn')
+            .map(({ kind, result, guardrailSetVersion }) => ({ kind, result, guardrailSetVersion })),
+        ],
       })
     }
 
-    await emitRunReviewRequested({
+    const runEventBase = {
       agentRunId: runId,
       agentId,
       workflowInstanceId: ctx.workflowInstanceId ?? null,
       tenantId: ctx.tenantId,
       organizationId: ctx.organizationId,
       invokedByUserId: resolveInteractiveInvokerUserId(ctx),
-      reviewRequest: integrityOutcome?.reviewRequest,
-    })
+    }
+    await emitRunReviewRequested({ ...runEventBase, reviewRequest: integrityOutcome?.reviewRequest })
+    await emitRunFailureDetected({ ...runEventBase, failureReport: integrityOutcome?.failureReport })
 
     // Span persistence, after the audited persistence tail so a capture failure
     // changes nothing about the run. Awaited: the caller disposes the proposal

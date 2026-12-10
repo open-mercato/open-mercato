@@ -12,6 +12,7 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 
 const organizationIdSchema = z.guid()
 
@@ -574,6 +575,44 @@ export type FeatureCheckContext = {
   allowedOrganizationIds: string[] | null
 }
 
+export async function resolveFeatureScopedOrganizationIds({
+  em,
+  rbac,
+  subject,
+  tenantId,
+  organizationIds,
+  requiredFeatures,
+  legacyFeatureSets,
+}: {
+  em: EntityManager
+  rbac: Pick<RbacService, 'resolveFeatureOrganizationAccess'>
+  subject: string
+  tenantId: string
+  organizationIds: readonly string[] | null
+  requiredFeatures: readonly string[]
+  /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
+  legacyFeatureSets?: readonly (readonly string[])[]
+}): Promise<string[] | null> {
+  const restrictedAccess = []
+  for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
+    const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
+    if (access.unrestricted) return null
+    restrictedAccess.push(access)
+  }
+  const organizations = await em.find(Organization, {
+    tenant: tenantId,
+    deletedAt: null,
+    ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+  }, { fields: ['id', 'ancestorIds'] })
+  const candidates = organizations.map((organization) => ({
+    id: String(organization.id),
+    ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+  }))
+  const candidateIds = new Set(candidates.map(({ id }) => id))
+  const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
+  return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+}
+
 export async function resolveFeatureCheckContext({
   container,
   auth,
@@ -581,6 +620,7 @@ export async function resolveFeatureCheckContext({
   selectedId,
   tenantId,
   requiredFeatures,
+  legacyFeatureSets,
 }: {
   container: AwilixContainer
   auth: AuthContext | null | undefined
@@ -591,6 +631,8 @@ export async function resolveFeatureCheckContext({
   selectedId?: string | null
   tenantId?: string | null
   requiredFeatures?: readonly string[]
+  /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
+  legacyFeatureSets?: readonly (readonly string[])[]
 }): Promise<FeatureCheckContext> {
   const boundFeatureScope = auth?.sub && selectedId === undefined
     ? getFeatureScopeForRequest(request, auth.sub, tenantId)
@@ -611,32 +653,16 @@ export async function resolveFeatureCheckContext({
   ) {
     const em = container.resolve<EntityManager>('em')
     const rbac = container.resolve<RbacService>('rbacService')
-    const featureAccess = await rbac.resolveFeatureOrganizationAccess(
-      auth.sub,
+    const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: auth.sub,
+      tenantId: scope.tenantId,
+      organizationIds: scope.filterIds ?? null,
       requiredFeatures,
-      { tenantId: scope.tenantId },
-    )
-    if (!featureAccess.unrestricted) {
-      const organizationFilter: FilterQuery<Organization> = {
-        tenant: scope.tenantId,
-        deletedAt: null,
-        ...(Array.isArray(scope.filterIds) ? { id: { $in: scope.filterIds } } : {}),
-      }
-      const organizations = await em.find(Organization, organizationFilter, {
-        fields: ['id', 'ancestorIds'],
-      })
-      const candidateOrganizationIds = new Set(
-        organizations.map((organization) => String(organization.id)),
-      )
-      const featureOrganizationIds = featureAccess.filterOrganizationIds(
-        organizations.map((organization) => ({
-          id: String(organization.id),
-          ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-        })),
-      )
-      const approvedOrganizationIds = Array.from(new Set(
-        featureOrganizationIds.filter((featureOrganizationId) => candidateOrganizationIds.has(featureOrganizationId)),
-      )).sort((left, right) => left.localeCompare(right))
+      legacyFeatureSets,
+    })
+    if (approvedOrganizationIds) {
       scope = {
         ...scope,
         selectedId: null,

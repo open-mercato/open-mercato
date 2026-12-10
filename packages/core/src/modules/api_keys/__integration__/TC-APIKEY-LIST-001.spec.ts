@@ -41,7 +41,7 @@ async function listKeyIds(
 }
 
 test.describe('TC-APIKEY-LIST-001: tenant-wide key visibility in the API-key list', () => {
-  test('lists tenant-wide keys for unrestricted actors only', async ({ request }) => {
+  test('lists tenant-wide keys for unrestricted actors only', async ({ page, request, baseURL }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenContext(superadminToken)
     expectId(tenantId, 'Superadmin token should carry the actor tenant')
@@ -135,6 +135,13 @@ test.describe('TC-APIKEY-LIST-001: tenant-wide key visibility in the API-key lis
       })
       expect(await listKeyIds(request, foreignToken, search), 'Foreign actor should see only its own tenant key')
         .toEqual([foreignKeyId])
+      await page.context().addCookies([{
+        name: 'auth_token', value: foreignToken, url: expectId(baseURL, 'browser base URL'),
+      }])
+      await page.goto('/backend/api-keys')
+      await page.getByRole('searchbox').fill(search)
+      await expect(page.getByRole('row').filter({ hasText: `${search} foreign tenant-wide` })).toBeVisible()
+      await expect(page.getByRole('row').filter({ hasText: `${search} organization` })).toHaveCount(0)
 
       const selectedOrganizationCookie = `om_selected_org=${encodeURIComponent(organizationId)}`
       const superadminIds = await listKeyIds(request, superadminToken, search, selectedOrganizationCookie)

@@ -1,0 +1,13 @@
+{
+  "channel_apns.credentials.bundleId.helpText": "El ID del paquete de la aplicación se usa como tema de APNs.",
+  "channel_apns.credentials.bundleId.label": "ID del paquete de la aplicación",
+  "channel_apns.credentials.bundleId.placeholder": "com.example.app",
+  "channel_apns.credentials.keyId.helpText": "Identificador de 10 caracteres de la clave de APNs. Está en el nombre del archivo o en el portal Apple Developer.",
+  "channel_apns.credentials.keyId.label": "ID de la clave",
+  "channel_apns.credentials.p8Key.helpText": "En Apple Developer → Keys, crea una clave de APNs, descarga el archivo .p8 y pega aquí su contenido. La clave se almacena cifrada.",
+  "channel_apns.credentials.p8Key.label": "Clave de autenticación de APNs (.p8)",
+  "channel_apns.credentials.production.helpText": "Deja esta opción desactivada durante el desarrollo para usar el servidor de pruebas.",
+  "channel_apns.credentials.production.label": "Usar el servidor de producción de APNs",
+  "channel_apns.credentials.teamId.helpText": "ID de 10 caracteres de tu equipo de Apple Developer.",
+  "channel_apns.credentials.teamId.label": "ID del equipo de Apple"
+}

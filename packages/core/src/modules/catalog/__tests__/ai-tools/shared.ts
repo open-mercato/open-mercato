@@ -3,10 +3,12 @@
  */
 import features from '../../acl'
 import salesFeatures from '../../../sales/acl'
+import type { AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 
 export type FakeCtx = {
   tenantId: string | null
   organizationId: string | null
+  allowedOrganizationIds?: string[]
   userId: string | null
   container: { resolve: jest.Mock }
   userFeatures: string[]
@@ -16,6 +18,7 @@ export type FakeCtx = {
     persist: jest.Mock
     flush: jest.Mock
   }
+  attachmentService: { describeScoped: jest.Mock }
   queryEngine: {
     query: jest.Mock
   }
@@ -32,9 +35,11 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
   const queryEngine = {
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
+  const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
       throw new Error(`unexpected resolve: ${name}`)
     }),
@@ -51,8 +56,26 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
     ],
     isSuperAdmin: false,
     em,
+    attachmentService,
     queryEngine,
     ...overrides,
+  }
+}
+
+export async function resolveFixtureAiToolScope(
+  ctx: Pick<FakeCtx, 'tenantId' | 'organizationId' | 'allowedOrganizationIds' | 'userId'>,
+): Promise<AiToolScope> {
+  if (!ctx.tenantId) throw new Error('Tenant context is required for catalog AI tools')
+  const tenantId = ctx.tenantId
+  const organizationIds = ctx.userId
+    ? ctx.allowedOrganizationIds ?? (ctx.organizationId ? [ctx.organizationId] : undefined)
+    : []
+  return {
+    tenantId,
+    organizationId: ctx.organizationId,
+    organizationIds,
+    denyAll: organizationIds?.length === 0,
+    where: { tenantId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}) },
   }
 }
 

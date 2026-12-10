@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -17,6 +18,7 @@ import {
 } from '../../../../../lib/oauth-state'
 import { OAUTH_RESULT_QUERY_PARAM } from '../../../../../lib/oauth-result'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { persistChannelCredentials, type ChannelCredentialsService } from '../../../../../lib/channel-credentials'
 
 const logger = createLogger('communication_channels').child({ component: 'oauth-callback' })
 
@@ -31,7 +33,7 @@ type RouteContext = {
   params: Promise<{ provider: string }> | { provider: string }
 }
 
-type CredentialsServiceLike = {
+type CredentialsServiceLike = Pick<ChannelCredentialsService, 'saveInstance'> & {
   resolve: (
     integrationId: string,
     scope: { organizationId: string; tenantId: string; userId?: string | null },
@@ -214,71 +216,27 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     })
   }
 
-  // Persist the encrypted credentials under a per-user `integration_credentials`
-  // row, then create / update the per-user `CommunicationChannel`.
+  // Persist the encrypted credentials in the channel's own per-user
+  // `integration_credentials` row, once the channel to connect is known.
   const em = (container.resolve('em') as EntityManager).fork()
-  // Per-user scope: pass `userId` so the credentials service writes to a
-  // user-scoped row instead of overwriting the tenant-wide row. Without this,
-  // two users on the same tenant share one credentials row (see review R2-C1
-  // / N1, 2026-05-26).
-  const credentialsScope = {
-    tenantId: statePayload.tenantId,
-    organizationId: statePayload.organizationId ?? statePayload.tenantId,
-    userId: auth.sub as string,
-  }
-  let credentialsRefId: string | null = null
-  let credentialsPersisted = false
-  if (credentialsService?.save) {
-    try {
-      // Save under a per-provider integration id namespace; per-user scoping is
-      // recorded on `IntegrationCredentials.user_id` via the `scope.userId`.
-      // Arg order MUST be (integrationId, credentials, scope) — matches the real
-      // CredentialsService signature; the legacy reversed order corrupted the
-      // saved row by writing the scope object into the credentials field.
-      await credentialsService.save(
-        `channel_${provider}`,
-        {
-          ...exchange.credentials,
-          userId: auth.sub,
-          expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
-        },
-        credentialsScope,
-      )
-      credentialsPersisted = true
-    } catch (err) {
-      logger.warn(
-        'persisting credentials failed for provider',
-        { provider, err },
-      )
-    }
-  }
-  // Resolve the saved row's id so we can link `channel.credentialsRef` to it.
-  // `credentialsService.save` is `void`-returning by contract, so we re-find the
-  // row immediately afterwards. Best-effort — null is acceptable; the channel
-  // creation below will downgrade to `requires_reauth` so workers don't poll
-  // a credential-less channel.
-  if (credentialsPersisted) {
-    try {
-      const { IntegrationCredentials } = await import('@open-mercato/core/modules/integrations/data/entities')
-      const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
-      const row = await findOneWithDecryption(
-        em,
-        IntegrationCredentials,
-        {
-          integrationId: `channel_${provider}`,
-          tenantId: credentialsScope.tenantId,
-          organizationId: credentialsScope.organizationId,
-          userId: credentialsScope.userId,
-          deletedAt: null,
-        },
-        undefined,
-        credentialsScope,
-      )
-      credentialsRefId = (row as { id?: string } | null)?.id ?? null
-    } catch {
-      credentialsRefId = null
-    }
-  }
+  const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
+  let persistedRef: string | null = null
+  const persistCredentials = async (target: { channelId: string; organizationId: string | null; em: EntityManager }) =>
+    (persistedRef = await persistChannelCredentials(integrationsAvailable ? credentialsService : null, {
+      providerKey: provider,
+      channelId: target.channelId,
+      em: target.em,
+      credentials: {
+        ...exchange.credentials,
+        userId: auth.sub,
+        expiresAt: exchange.expiresAt ? exchange.expiresAt.toISOString() : undefined,
+      },
+      scope: {
+        tenantId: statePayload.tenantId,
+        organizationId: target.organizationId ?? statePayload.tenantId,
+        userId: auth.sub as string,
+      },
+    }))
 
   const externalIdentifier = exchange.externalIdentifier ?? null
   const displayName = exchange.displayName ?? externalIdentifier ?? `${provider} channel`
@@ -294,10 +252,12 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       providerKey: provider,
       displayName,
       externalIdentifier,
-      credentialsRefId,
+      credentialsRefId: null,
+      persistCredentials,
       userId: auth.sub as string,
       scope: { tenantId: statePayload.tenantId, organizationId: statePayload.organizationId ?? null },
       adoptUnidentifiedChannel: Boolean(externalIdentifier),
+      initialChannelState: exchange.initialChannelState,
     })
   } catch (err) {
     // Same mailbox already connected via another provider — don't create a second
@@ -313,7 +273,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     throw err
   }
 
-  if (credentialsRefId === null) {
+  if (!persistedRef) {
     return redirectWithFlash(req, returnUrl, { type: 'error', code: 'credentials_persist_failed', provider })
   }
 

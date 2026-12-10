@@ -269,7 +269,12 @@ describe('catalog.variants.create undo', () => {
     await createCommand.undo({ logEntry: variantCreateLog(), ctx: harness.ctx })
 
     expect(harness.priceIds()).toEqual([PRODUCT_PRICE_ID])
-    expect(harness.em.nativeDelete).toHaveBeenCalledWith(expect.anything(), { id: { $in: [VARIANT_PRICE_ID] } })
+    expect(harness.em.nativeDelete).toHaveBeenCalledWith(expect.anything(), {
+      id: { $in: [VARIANT_PRICE_ID] },
+      variant: VARIANT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
     const deleteOrder = harness.em.nativeDelete.mock.invocationCallOrder[0]
     const removeOrder = harness.em.remove.mock.invocationCallOrder[0]
     expect(deleteOrder).toBeLessThan(removeOrder)
@@ -371,6 +376,10 @@ describe('catalog.variants.create undo', () => {
     const lockOrder = harness.em.findOne.mock.invocationCallOrder[lockCallIndex]
     expect(harness.em.begin.mock.invocationCallOrder[0]).toBeLessThan(lockOrder)
     expect(lockOrder).toBeLessThan(findWithDecryption.mock.invocationCallOrder[0])
+    expect(findWithDecryption.mock.calls[0]?.[3]).toMatchObject({
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      strategy: 'select-in',
+    })
   })
 
   it('leaves prices alone when the variant disappears before it can be locked', async () => {

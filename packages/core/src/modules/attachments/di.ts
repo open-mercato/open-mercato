@@ -10,6 +10,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { StorageDriverFactory } from './lib/drivers/driverFactory'
 import { DefaultAttachmentService } from './lib/attachment-service'
+import { createAttachmentsPrivacyHandler } from './lib/privacy'
 import { createAttachmentQuotaService, type AttachmentQuotaService } from './lib/quota-service'
 import { scheduleAttachmentQuotaRecovery } from './lib/quota-recovery-queue'
 import { AttachmentTargetAccessService } from './lib/target-access-service'
@@ -23,6 +24,11 @@ import {
   createAttachmentDocumentStructureService,
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import {
+  createDocumentSectionReferenceResolver,
+  DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
+} from './lib/documentStructure/referenceResolver'
 
 const attachmentRelationAccess: RelationOptionAccess = async ({ auth, container, tenantId, organizationId }) => {
   const em = container.resolve<EntityManager>('em')
@@ -56,6 +62,13 @@ export function register(container: AppContainer) {
       createAttachmentDocumentStructureService({
         em,
         enqueue: (input) => enqueueDocumentStructureExtraction(container, input),
+        accessContext: () => createAttachmentAccessContext(container),
+      }),
+    )
+      .scoped()
+      .proxy()).resolve(container)),
+    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asScopedService((container) => (asFunction(({ em }: { em: EntityManager }) =>
+      createDocumentSectionReferenceResolver(em, {
         accessContext: () => createAttachmentAccessContext(container),
       }),
     )
@@ -115,6 +128,11 @@ export function register(container: AppContainer) {
     ))
       .scoped()
       .proxy()).resolve(container)),
+    attachmentsPrivacyHandler: asFunction(({ attachmentService }: { attachmentService: DefaultAttachmentService }) =>
+      createAttachmentsPrivacyHandler(attachmentService),
+    )
+      .scoped()
+      .proxy(),
   })
 }
 

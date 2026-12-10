@@ -8,6 +8,8 @@ import path from 'node:path'
 import { DEFAULT_JSON_FILE_CACHE_PATH, DEFAULT_SQLITE_CACHE_PATH } from '../defaults'
 import type { CacheServiceOptions, CacheStrategy } from '../types'
 import { runWithCacheTenant } from '../tenantContext'
+import { CacheDependencyUnavailableError } from '../errors'
+import { purgeCrudCacheSegment } from '@open-mercato/shared/lib/crud/cache-stats'
 import * as memoryStrategyModule from '@open-mercato/cache-provider-memory'
 import * as sqliteStrategyModule from '@open-mercato/cache-provider-sqlite'
 import * as redisStrategyModule from '@open-mercato/cache-provider-redis-legacy'
@@ -318,10 +320,8 @@ describe('Cache Service', () => {
       }
 
       const stats = await cache.stats()
-      // The LRU cap kept the store far below the 30 logical writes and the
-      // surfaced eviction counter proves the bound was actively enforced.
-      expect(stats.size).toBeLessThan(30)
-      expect(stats.evictions).toBeGreaterThan(0)
+      expect(stats.size).toBe(10)
+      expect(stats.evictions).toBe(20)
     })
 
     it('ignores an invalid env value and stays unbounded by default', async () => {
@@ -338,6 +338,100 @@ describe('Cache Service', () => {
       expect(stats.size).toBe(30)
       expect(stats.evictions).toBe(0)
     })
+  })
+})
+
+describe('Memory cache service invalidation', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it.each([3, 4])('purges retained segment entries within one tenant at capacity %i', async (maxEntries) => {
+    const cache = createCacheService({ strategy: 'memory', maxEntries, defaultTtl: 0 })
+    const segmentKey = 'widget-data:fixture'
+
+    await cache.set('cold', 'evict')
+    await runWithCacheTenant('tenant-a', () => cache.set(segmentKey, 'tenant-a'))
+    await runWithCacheTenant('tenant-b', () => cache.set(segmentKey, 'tenant-b'))
+    for (let index = 3; index < maxEntries; index += 1) {
+      await cache.set(`filler:${index}`, index)
+    }
+
+    await runWithCacheTenant('tenant-a', async () => {
+      await expect(cache.get(segmentKey)).resolves.toBe('tenant-a')
+      await cache.set('unrelated', true)
+      await expect(cache.keys('widget-data:*')).resolves.toEqual([segmentKey])
+      await expect(cache.stats()).resolves.toMatchObject({ size: 2, expired: 0, evictions: 1 })
+      await expect(purgeCrudCacheSegment(cache, 'widget-data')).resolves.toEqual({ deleted: 1, keys: [segmentKey] })
+      await expect(cache.get(segmentKey)).resolves.toBeNull()
+      await expect(cache.get('unrelated')).resolves.toBe(true)
+    })
+    await runWithCacheTenant('tenant-b', async () => {
+      await expect(cache.get(segmentKey)).resolves.toBe('tenant-b')
+    })
+    await expect(cache.get('cold')).resolves.toBeNull()
+  })
+
+  it('evicts whole entries in read order and counts each tagged deletion once', async () => {
+    const cache = createCacheService({ strategy: 'memory', maxEntries: 2, defaultTtl: 0 })
+    await cache.set('hot', 'keep', { tags: ['first', 'second'] })
+    await cache.set('cold', 'evict', { tags: ['first'] })
+    await expect(cache.get('hot')).resolves.toBe('keep')
+    await cache.set('new', 'keep', { tags: ['second'] })
+
+    await expect(cache.get('cold')).resolves.toBeNull()
+    await expect(cache.keys()).resolves.toEqual(['hot', 'new'])
+    await expect(cache.deleteByTags(['first', 'second'])).resolves.toBe(2)
+    await expect(cache.stats()).resolves.toMatchObject({ size: 0, expired: 0, evictions: 1 })
+  })
+
+  it.each(['keys', 'stats'] as const)('preserves shared eviction order after a tenant %s scan', async (scan) => {
+    const cache = createCacheService({ strategy: 'memory', maxEntries: 2, defaultTtl: 0 })
+    await runWithCacheTenant('tenant-a', () => cache.set('cold', 'evict'))
+    await runWithCacheTenant('tenant-b', () => cache.set('hot', 'retain'))
+    await runWithCacheTenant('tenant-b', () => expect(cache.get('hot')).resolves.toBe('retain'))
+
+    await runWithCacheTenant('tenant-a', async () => {
+      await cache[scan]()
+    })
+    await cache.set('new', 'retain')
+
+    await runWithCacheTenant('tenant-a', () => expect(cache.get('cold')).resolves.toBeNull())
+    await runWithCacheTenant('tenant-b', () => expect(cache.get('hot')).resolves.toBe('retain'))
+  })
+
+  it('counts and removes logical expirations with the default TTL and per-entry overrides', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000)
+    const cache = createCacheService({ strategy: 'memory', maxEntries: 3, defaultTtl: 50 })
+    await cache.set('default', 'retained while expired')
+    await cache.set('short', true, { ttl: 10 })
+    await cache.set('no-expiry', false, { ttl: 0 })
+
+    now.mockReturnValue(1_011)
+    await expect(cache.stats()).resolves.toMatchObject({ size: 3, expired: 1 })
+    await expect(cache.get('short')).resolves.toBeNull()
+    now.mockReturnValue(1_051)
+    await expect(cache.get('default', { returnExpired: true })).resolves.toBe('retained while expired')
+    await expect(cache.stats()).resolves.toMatchObject({ size: 2, expired: 1 })
+    await expect(cache.cleanup?.()).resolves.toBe(1)
+    await expect(cache.get('no-expiry')).resolves.toBe(false)
+    await expect(cache.stats()).resolves.toMatchObject({ size: 1, expired: 0 })
+  })
+
+  it('keeps enumeration and deletion coherent in the memory dependency fallback', async () => {
+    const base = memoryStrategyModule.createMemoryStrategy()
+    jest.spyOn(base, 'set').mockRejectedValue(new CacheDependencyUnavailableError('sqlite', 'fixture'))
+    jest.spyOn(sqliteStrategyModule, 'createSqliteStrategy').mockReturnValue(base)
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    const cache = createCacheService({ strategy: 'sqlite', maxEntries: 1, defaultTtl: 0 })
+    const segmentKey = 'widget-data:fixture'
+
+    await cache.set('old', 'evict')
+    await cache.set(segmentKey, 'retained')
+    await expect(cache.get('old')).resolves.toBeNull()
+    await expect(cache.get(segmentKey)).resolves.toBe('retained')
+    await expect(purgeCrudCacheSegment(cache, 'widget-data')).resolves.toEqual({ deleted: 1, keys: [segmentKey] })
+    await expect(cache.get(segmentKey)).resolves.toBeNull()
   })
 })
 
@@ -385,7 +479,7 @@ describe('Cache Service stats() counter gating', () => {
     }))
     jest
       .spyOn(memoryStrategyModule, 'createMemoryStrategy')
-      .mockReturnValue(createFakeStrategy(baseStats))
+      .mockReturnValue({ ...createFakeStrategy(baseStats), peek: jest.fn(async () => null) })
 
     const cache = createCacheService({ strategy: 'memory' })
     const stats = await cache.stats()

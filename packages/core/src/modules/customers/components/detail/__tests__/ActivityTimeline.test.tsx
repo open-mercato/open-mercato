@@ -42,6 +42,15 @@ const locales = [
   { locale: 'pl', dict: plDict as Record<string, string>, label: 'Anulowana' },
 ]
 
+it('formats the history date and time using the app locale', () => {
+  const localTimestamp = new Date(2036, 10, 10, 16, 5).toISOString()
+  const activity = createActivity({ scheduledAt: null, occurredAt: localTimestamp })
+  renderWithProviders(<ActivityTimeline activities={[activity]} />, { locale: 'pl', dict: plDict })
+
+  expect(screen.getByText('10 lis')).toBeInTheDocument()
+  expect(screen.getByText('16:05')).toBeInTheDocument()
+})
+
 describe('ActivityTimeline canceled status', () => {
   it.each(locales)('labels a canceled activity and strikes its title through ($locale)', ({ locale, dict, label }) => {
     renderWithProviders(

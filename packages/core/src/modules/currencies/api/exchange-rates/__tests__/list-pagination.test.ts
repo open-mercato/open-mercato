@@ -1,5 +1,8 @@
 /** @jest-environment node */
 
+import type { AwilixContainer } from 'awilix'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'
 const otherOrgId = '33333333-3333-4333-8333-333333333333'
@@ -13,10 +16,16 @@ const rbac = {
   loadAcl: jest.fn(),
 }
 
+const organizationScopeService = {
+  resolveForRequest: jest.fn((input: Omit<Parameters<typeof resolveOrganizationScopeForRequest>[0], 'container'>) =>
+    resolveOrganizationScopeForRequest({ ...input, container: container as unknown as AwilixContainer })),
+}
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'rbacService') return rbac
+    if (name === 'organizationScopeService') return organizationScopeService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -126,6 +135,9 @@ describe('GET /api/currencies/exchange-rates pagination', () => {
     )
     expect(em.findAndCount.mock.calls[0][1]).toEqual(
       expect.objectContaining({ organizationId: otherOrgId }),
+    )
+    expect(organizationScopeService.resolveForRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ auth: expect.objectContaining({ tenantId, orgId }), request: expect.any(Request) }),
     )
   })
 

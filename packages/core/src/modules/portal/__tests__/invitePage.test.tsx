@@ -7,6 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 
 const apiCallMock = jest.fn()
 const navigateWithPageReloadMock = jest.fn()
+const replaceWithPageReloadMock = jest.fn()
 const portalContextState: { tenant: unknown } = {
   tenant: { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null },
 }
@@ -34,6 +35,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@open-mercato/core/modules/portal/lib/navigation', () => ({
   navigateWithPageReload: (...args: unknown[]) => navigateWithPageReloadMock(...args),
+  replaceWithPageReload: (...args: unknown[]) => replaceWithPageReloadMock(...args),
 }))
 
 import PortalInvitePage from '../frontend/[orgSlug]/portal/invite/page'
@@ -78,6 +80,41 @@ describe('PortalInvitePage', () => {
       }),
     )
     expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard')
+  })
+
+  it('follows the second-factor redirect after accepting the invitation when mfa_required is returned', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, mfa_step: 'enroll', redirect: '/acme/portal/mfa/enroll' },
+    })
+
+    const { getByLabelText, getByRole, queryByText } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await waitFor(() => expect(replaceWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/mfa/enroll'))
+    expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
+    expect(queryByText(/invitation acceptance failed/i)).toBeNull()
+  })
+
+  it('ignores an absolute second-factor redirect and keeps the dashboard navigation', async () => {
+    apiCallMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { ok: true, mfa_required: true, redirect: 'https://evil.example/phish' },
+    })
+
+    const { getByLabelText, getByRole } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText)
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Accept Invitation' }))
+    })
+
+    await waitFor(() => expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard'))
+    expect(replaceWithPageReloadMock).not.toHaveBeenCalled()
   })
 
   it('renders the no-token error and disables the form when ?token= is missing', async () => {
@@ -125,6 +162,23 @@ describe('PortalInvitePage', () => {
     })
 
     await findByText(/invalid or expired invitation/i)
+  })
+
+  it('keeps a valid invitation usable after a password-policy rejection', async () => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: false, status: 400, result: { ok: false, error: 'Validation failed', details: { password: ['Password does not meet the requirements.'] } } })
+      .mockResolvedValueOnce({ ok: true, status: 201, result: { ok: true } })
+    const { getByLabelText, getByRole, findByText, queryByText } = renderWithProviders(<PortalInvitePage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText, 'Buyer User', 'longpassword', 'longpassword')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Accept Invitation' })) })
+    await findByText(/check the password requirements/i)
+    expect(queryByText(/invalid or expired invitation/i)).toBeNull()
+    fillForm(getByLabelText, 'Buyer User', 'Compliant-Password-123!', 'Compliant-Password-123!')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Accept Invitation' })) })
+    await waitFor(() => expect(navigateWithPageReloadMock).toHaveBeenCalledWith('/acme/portal/dashboard'))
+    expect(apiCallMock).toHaveBeenLastCalledWith('/api/customer_accounts/invitations/accept', expect.objectContaining({
+      body: JSON.stringify({ token: 'invite-token-123', password: 'Compliant-Password-123!', displayName: 'Buyer User' }),
+    }))
   })
 
   it('renders the localized generic message instead of the raw English server text on other failures', async () => {

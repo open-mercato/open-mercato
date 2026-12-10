@@ -1,0 +1,42 @@
+{
+  "format": "discovery-prototype-v1",
+  "skill": "om-mockup-prototype",
+  "slug": "enterprise-database-usage",
+  "revision": 1,
+  "revisionPath": ".ai/specs/enterprise/assets/enterprise-database-usage/revision-001",
+  "previousRevision": null,
+  "brief": ".ai/specs/enterprise/2026-11-30-enterprise-database-usage.md",
+  "flow": "Find the entities driving installation storage and inspect their retention policies",
+  "panelReport": null,
+  "verification": "passed",
+  "files": [
+    {
+      "path": "index.html",
+      "sha256": "cc687aa317a812b4664279c904448dcfdfc36219474eafe4bfffef5a24f55a16"
+    },
+    {
+      "path": "README.md",
+      "sha256": "e4db244430b3b0aa4a8ed7ad2604c4d6926e97d02cea1f96510bb1e781f431e0"
+    },
+    {
+      "path": "evidence/01-disk-size.png",
+      "sha256": "c2d9787aeaa65bdefd4857ac05ad2974401502044baf3c2ec778dc6428171bf9"
+    },
+    {
+      "path": "evidence/02-estimated-records.png",
+      "sha256": "7646cbe3b97a60e25d01d09addee7a75c759770dd1b962b7c33e81d183d7f514"
+    },
+    {
+      "path": "evidence/03-access-log-rotation.png",
+      "sha256": "e442a2e35eb9eaca55b7907f679072bc8bc65bd60c57d62f569190fce5bc3c5a"
+    },
+    {
+      "path": "evidence/04-mobile-retention.png",
+      "sha256": "48ec5077b9a4a6c37bafdb1606c75a3e316ae3c51ff99c80054203c775329598"
+    },
+    {
+      "path": "evidence/05-unavailable.png",
+      "sha256": "62e651096bfe22f8e7f109410c809e13bca2d0ae06077960c4a7848be263d834"
+    }
+  ]
+}

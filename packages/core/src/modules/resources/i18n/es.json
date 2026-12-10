@@ -329,6 +329,7 @@
   "resources.resources.detail.activities.dictionary.prompt": "Nombra el tipo",
   "resources.resources.detail.activities.dictionary.save": "Ahorrar",
   "resources.resources.detail.activities.dictionary.saveShortcut": "Cmd/Ctrl + Enter",
+  "resources.resources.detail.activities.dictionary.unavailable": "Los tipos de actividad no están disponibles porque el módulo de diccionarios está desactivado.",
   "resources.resources.detail.activities.dictionary.valueLabel": "Nombre",
   "resources.resources.detail.activities.dictionary.valuePlaceholder": "Nombre",
   "resources.resources.detail.activities.editTitle": "Editar actividad",

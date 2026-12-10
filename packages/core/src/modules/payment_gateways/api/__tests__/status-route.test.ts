@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { GET, POST } from '../status/route'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { transactionNotFound } from '../../lib/transaction-not-found'
 import { createPaymentGatewayService } from '../../lib/gateway-service'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -11,16 +12,15 @@ const mockValidateGuard = jest.fn()
 const mockRunGuardAfter = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
+  createRequestContainer: jest.fn(async () => ({
+    resolve: (token: string) => token === 'crudMutationGuardService'
+      ? { validateMutation: mockValidateGuard, afterMutationSuccess: mockRunGuardAfter }
+      : mockResolve(token),
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => mockValidateGuard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => mockRunGuardAfter(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -114,6 +114,17 @@ describe('payment_gateways status route', () => {
     expect(mockRunGuardAfter).not.toHaveBeenCalled()
   })
 
+  it('answers 503 with the code and Retry-After when the tenant key is unavailable during refresh', async () => {
+    service.getPaymentStatus.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 30 }))
+
+    const response = await POST(postRequest({ transactionId: TRANSACTION_ID }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('30')
+    expect(await response.json()).toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockRunGuardAfter).not.toHaveBeenCalled()
+  })
+
   it('preserves the actual missing-adapter response during refresh', async () => {
     const error = 'No gateway adapter registered for provider: unavailable'
     const transaction = { ...makeTransaction(), providerKey: 'unavailable', organizationId: 'org-1', tenantId: 'tenant-1' }
@@ -179,7 +190,7 @@ describe('payment_gateways status route', () => {
         tenantId: 'tenant-1',
       })
       expect(mockValidateGuard).toHaveBeenCalledTimes(1)
-      const guardInput = mockValidateGuard.mock.calls[0][1]
+      const guardInput = mockValidateGuard.mock.calls[0][0]
       expect(guardInput).toMatchObject({
         resourceKind: 'payment_gateways.gateway_transaction',
         resourceId: TRANSACTION_ID,

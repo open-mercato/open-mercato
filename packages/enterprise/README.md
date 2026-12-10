@@ -45,8 +45,8 @@ Three tiers scale the level of service with company size. Every tier includes th
 | Capability | Basic | Medium | Enterprise |
 |---|---|---|---|
 | Company revenue band | below $25M | $25M–$250M | above $250M |
-| [Enterprise Security Bundle](#enterprise-security-bundle) | Included | Included | Included |
-| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including database backup and restore and protected key rotation | Included | Included | Included |
+| [Enterprise Security Bundle](#enterprise-security-bundle), including MFA, SSO, record locking, PostgreSQL row-level security (RLS), and Cloud KMS adapters | Included | Included | Included |
+| [Enterprise Maintenance and Deployment Toolkit](#enterprise-maintenance-and-deployment-toolkit), including encrypted database backup and restore (CLI, admin panel, and pluggable cloud/SSH storage providers), safe (protected) key rotation, maintenance mode, Database Usage, and Data Exit Kit | Included | Included | Included |
 | [Enterprise AI Toolkit](#enterprise-ai-toolkit) | Included | Included | Included |
 | Unlimited users & servers (per project / monorepo) | Included | Included | Included |
 | Project sandboxes — *time-limited offer* (dev/staging + prod env, CI/CD, AI SDLC pipeline, 7-day restore) | 1 active project | 3 active projects | 10 active projects |
@@ -89,33 +89,47 @@ Every Enterprise subscription includes the proprietary modules in `@open-mercato
 ### Enterprise Security Bundle
 
 - **Multi-factor authentication** — Protect sign-in with authenticator apps (TOTP), WebAuthn passkeys, or email one-time codes. Set enforcement policies, track enrollment, and support account recovery with backup codes and administrator resets. [MFA administration](../../apps/docs/docs/enterprise/security/mfa-admin.mdx)
+- **Customer portal MFA** — Let customer portal users protect their accounts with authenticator apps (TOTP), passkeys, and recovery codes. Every portal sign-in path (password, magic link, invitation) is challenged before a session is issued; administrators can enforce portal MFA per tenant or organization and reset a customer user's MFA. [Portal MFA](../../apps/docs/docs/enterprise/security/mfa-portal.mdx) · [Specification](../../.ai/specs/enterprise/2026-11-13-customer-portal-mfa.md)
 - **Step-up authentication** — Require users to verify their identity again before sensitive actions such as an administrator resetting MFA. [Step-up authentication](../../apps/docs/docs/enterprise/security/sudo.mdx)
-- **Single sign-on and directory sync** — Connect each organization to its OIDC identity provider. Provision users through SCIM 2.0 or at first sign-in, and map directory groups to application roles. [SSO and directory sync](../../apps/docs/docs/enterprise/sso/index.mdx)
-- **Self-service password changes** — Let users change their passwords with current-password verification, password policy checks, and a change notification. [Password changes](../../apps/docs/docs/enterprise/security/change-password.mdx)
+- **MFA emergency bypass alerts** — Audit every use of the MFA emergency bypass and notify MFA administrators in the affected organization, at most once per day. [Specification](../../.ai/specs/enterprise/2026-10-18-mfa-emergency-bypass-notification.md)
+- **Single sign-on and directory sync** — Connect each organization to its OIDC identity provider. Provision users through SCIM 2.0 or at first sign-in, and map directory groups to application roles. [SSO and directory sync](../../apps/docs/docs/enterprise/sso/index.mdx) · setup guides for [Microsoft Entra ID](../../apps/docs/docs/enterprise/sso/entra-id-setup.mdx), [Google Workspace](../../apps/docs/docs/enterprise/sso/google-workspace-setup.mdx), and [Zitadel](../../apps/docs/docs/enterprise/sso/zitadel-setup.mdx)
+- **Self-service password changes** — Let users change their passwords with current-password verification, password policy checks, and a change notification. Other sessions and outstanding reset links are revoked when the password changes. [Password changes](../../apps/docs/docs/enterprise/security/change-password.mdx)
 - **Record locking** — Prevent accidental overwrites when teams edit the same records. Choose optimistic or exclusive locking, see who is editing, resolve field-level conflicts, and let authorized administrators release locks. [Record locking](../../apps/docs/docs/enterprise/record-locks.mdx)
+- **PostgreSQL row-level security (RLS)** — Enforce an opt-in database-level tenant boundary (`tenant_boundaries`, `OM_TENANT_RLS=on`) alongside application tenant filters, RBAC, encryption, and optimistic locking. Uses a restricted runtime login, a separate privileged maintenance role, and a reviewed table manifest with `FORCE ROW LEVEL SECURITY` (starting with the `customer_entities` canary). [Tenant RLS operations](#tenant-rls-operations) · [Specification](../../.ai/specs/enterprise/2026-11-12-row-level-security.md)
+- **Cloud key management (KMS)** — Implemented as opt-in Enterprise envelope-encryption adapters for **AWS KMS** (`@open-mercato/enterprise-kms-driver-aws`), **Google Cloud KMS** (`@open-mercato/enterprise-kms-driver-gcp`), and **Azure Key Vault** (`@open-mercato/enterprise-kms-driver-azure`), backed by the Enterprise `encryption_keys` PostgreSQL custody module, cross-provider `mercato encryption_keys rewrap` / `status` CLI, and tamper-evident backup custody manifests. All three drivers passed local SDK/protocol and PostgreSQL 17 verification; live cloud-account qualification and production support are pending for each cloud provider. (Self-hosted HashiCorp Vault `@open-mercato/kms-driver-vault` and OpenBao `@open-mercato/kms-driver-openbao` ship separately as MIT OSS drivers.) [Encryption guide](../../apps/docs/docs/user-guide/encryption.mdx) · [OpenBao guide](../../apps/docs/docs/user-guide/encryption-openbao.mdx) · [Specification](../../.ai/specs/enterprise/2026-11-25-cloud-kms-drivers.md)
 
 ### Enterprise Maintenance and Deployment Toolkit
 
-- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups, verify archive integrity, and restore into an isolated database. Archives are encrypted by default. Run a recovery exercise with retained application keys. [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx)
-- **Protected Key Rotation and Data Verification** — Rotate between environment-derived keys and Vault KV v2, or replace keys within either provider. The command creates and verifies an encrypted backup before rotation and compares persisted data against the original values afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
+- **Maintenance Mode** — Schedule an instance-wide window that serves a branded HTTP 503 page, pauses background work, and lets operators drain in-flight work before backups or key rotation. Supports temporary operator bypass for ordinary windows. [Maintenance mode guide](../../apps/docs/docs/enterprise/maintenance-mode.mdx)
+- **Enterprise Database Backup and Restore** — Create resumable PostgreSQL backups compressed with gzip and encrypted by default (age X25519) from the **Settings → System → Backups** admin panel or standalone CLI, configure recurring schedules with retention cleanup, follow live per-entity progress, inspect non-secret archive destination and encryption custody status, verify archive integrity offline, resume interrupted runs, and restore or run recovery exercises into an isolated database with retained application keys (restore remains CLI-only). [Backup and restore operator guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx) · [Admin-panel backups](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx#admin-panel-backups-schedule-and-run-now)
+- **Pluggable Backup Storage Providers** — Stream encrypted backups directly from Admin-panel workers and the standalone `mercato-backup` CLI to **Cloudflare R2** (`@open-mercato/enterprise-backup-storage-cloudflare-r2`), **Google Cloud Storage** (`@open-mercato/enterprise-backup-storage-gcs`), **Azure Blob Storage** (`@open-mercato/enterprise-backup-storage-azure-blob`), or **SSH/SFTP** (`@open-mercato/enterprise-backup-storage-ssh`, SFTP-only with pinned `known_hosts` and atomic `posix-rename@openssh.com`), alongside built-in S3 and local directory targets, using the shared `src/providers/backup-storage.ts` registry and `@open-mercato/enterprise-backup-storage-kit`. [Pluggable storage providers guide](../../apps/docs/docs/deployment/enterprise-backup-recovery.mdx#pluggable-backup-storage-providers-cloudflare-r2-gcs-azure-blob-sshsftp) · [Pluggable providers spec](../../.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md) · [Multi-destination & per-destination scheduling spec (planned)](../../.ai/specs/enterprise/2026-12-08-multi-destination-backups-and-schedules.md)
+- **Protected (Safe) Key Rotation and Data Verification** — Safely rotate tenant encryption keys offline between environment-derived keys, Vault KV v2, and registered KMS maintenance profiles, or replace keys within any provider, for one or an explicitly selected all-tenant scope. The command creates and verifies an encrypted backup before rewriting data and independently compares persisted data against the original baseline afterward. [Key rotation operator guide](../../apps/docs/docs/user-guide/key-rotation-protection.mdx)
+- **Database Usage** — See installation-wide PostgreSQL storage and estimated live rows by module. Installation superadmins can inspect table details and read-only retention guidance. [Database Usage guide](../../apps/docs/docs/enterprise/database-usage.mdx)
+- **Data Exit Kit** — Export all data of one organization or a whole tenant — every module's records as JSON Lines plus stored attachment files — into standalone size-capped ZIP archives from the backend or CLI, with dry-run estimates, progress tracking, cancel/resume, encrypted or decrypted (plain) mode, automatic secret redaction, and time-limited audited downloads. [Data exit guide](../../apps/docs/docs/enterprise/data-exit.mdx)
 - **Edition and version visibility** — See the Enterprise edition and running application version in System Status when verifying a deployment or troubleshooting an environment.
 
-Both capabilities use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`
-and `OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and attest commercial rights to run the
+Backup, restore, and protected key rotation use the Enterprise `backups` module. Enable `OM_ENABLE_ENTERPRISE_MODULES`,
+`OM_ENABLE_ENTERPRISE_MODULES_BACKUPS`, and `OM_ENTERPRISE_COMMERCIAL_RIGHTS_ATTESTED=true` to run the
 protected commands. Keep recovery artifacts and keys in operator-controlled storage.
+Maintenance mode (`maintenance`), Database Usage (`database_usage`), Data Exit Kit (`data_exit`), and Enterprise Cloud KMS custody (`encryption_keys`) are enabled by default when `OM_ENABLE_ENTERPRISE_MODULES=true` (set `OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT=false` and re-run `yarn generate` to disable `data_exit`).
 
 ### Enterprise AI Toolkit
 
-- **Agent Orchestrator** — Run in-process or OpenCode agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones.
+- **Agent Orchestrator** — Run in-process or OpenCode agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones. [AI agents](../../apps/docs/docs/framework/ai-assistant/agents.mdx)
 - **Human review and approvals** — Give operators a shared caseload to review, edit, approve, or reject agent proposals. Capture reviewer decisions, reasons, and corrections, and use policy rules for routine approvals.
 - **Agent access controls and safeguards** — Scope agent identities and tool permissions, revoke delegated access, and screen inputs and outputs with configurable guardrails.
-- **Governed web research** — Configure search providers, allowed domains, and search and fetch budgets for agents that use the web.
-- **Run traces and observability** — Inspect agent runs, tool calls, token usage, and costs in the operator console. Export traces through OpenTelemetry.
-- **Evaluations and release checks** — Replay evaluation suites, compare results across runs, and gate releases on regression checks in CI.
+- **Governed web research** — Configure search providers, allowed domains, and search and fetch budgets for agents that use the web. [Web research](../../apps/docs/docs/framework/ai-assistant/web-research.mdx)
+- **Run traces and observability** — Inspect agent runs, tool calls, token usage, and costs in the operator console. Export traces through OpenTelemetry. [Trace capture](../../apps/docs/docs/framework/ai-assistant/agent-trace-capture.mdx) · [OpenTelemetry export](../../apps/docs/docs/framework/ai-assistant/agent-trace-otel-export.mdx)
+- **Evaluations and release checks** — Replay evaluation suites, compare results across runs, and gate releases on regression checks in CI. [Agent evals in CI](../../apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx)
+- **Production scaling and recovery** — Run agent jobs on dedicated worker processes with tunable concurrency. Queue workers recover process starts that were committed but interrupted before execution began. [Agent orchestration scaling](../../apps/docs/docs/deployment/agent-orchestration-scaling.mdx)
 
 Enable the Agent Orchestrator with `OM_ENABLE_ENTERPRISE_MODULES` and `OM_ENABLE_ENTERPRISE_MODULES_AGENTS`.
 
-See the [Enterprise roadmap](ROADMP.md) for upcoming features, including the Scalability Toolkit and Compliance Bundle.
+### Enterprise Scalability Toolkit
+
+- **Managed cloud cache providers** — Implemented as opt-in Enterprise adapters for Azure Managed Redis, Amazon ElastiCache (node-based Valkey) and Google Cloud Memorystore (Valkey cluster). All three passed container preflight. Live qualification and production support are pending for each profile. [Managed cache provider setup and profile matrix](https://docs.openmercato.com/architecture/cache-providers#enterprise-managed-cloud-cache-providers)
+
+See the [Enterprise roadmap](ROADMP.md) for the remaining Scalability Toolkit work and upcoming Compliance Bundle features.
 
 ## Sandboxes
 
@@ -184,3 +198,91 @@ Agencies operate on the front line; Open Mercato stands behind system quality.
 
 - This package does not represent the complete Enterprise Edition offering.
 - Enterprise Edition includes implementation standards, certification workflow, and partner support layers beyond code features.
+
+
+## Tenant RLS operations
+
+`tenant_boundaries` is opt-in defense in depth alongside application tenant filters,
+RBAC, encryption and optimistic locking. The initial FORCE RLS canary is
+`customer_entities`. The reviewed manifest explicitly classifies other tables as
+identity, global, mixed or deferred; these are not implicitly protected.
+
+### Prepare and activate
+
+1. Stop protected traffic and workers for the rollout. Back up the database and
+   retain the previous application artifact and exact policy migration version.
+   Use PostgreSQL 16, 17 or 18 with direct connections or a session pooler.
+   Transaction poolers are unsupported.
+2. Enable enterprise modules (`OM_ENABLE_ENTERPRISE_MODULES=true`) in the build
+   environment and run `yarn generate`, then build the packages and application.
+   Ship the generated registrations for `tenant_boundaries` and module-owned
+   `database.ts` declarations together. Custom tables need reviewed declarations
+   and manifest entries before activation; unknown tenant tables fail closed.
+3. Have the DBA provision a standalone runtime LOGIN with NOSUPERUSER,
+   NOBYPASSRLS, NOCREATEROLE, NOCREATEDB and NOREPLICATION, without role
+   memberships. It must not own the database, schemas, relations or functions.
+   Grant CONNECT, schema USAGE and only the required SELECT/INSERT/UPDATE/DELETE
+   and sequence privileges, without GRANT OPTION. Do not grant TRUNCATE,
+   database CREATE/TEMP, schema CREATE or executable application SECURITY DEFINER
+   functions. Review inherited PUBLIC privileges too: PostgreSQL commonly grants
+   TEMP to PUBLIC, so revoking TEMP only from the runtime login is insufficient.
+   Coordinate revoking PUBLIC TEMP/database CREATE and schema CREATE with other
+   database users. Review default privileges for future objects as well.
+4. Provision a distinct reviewed maintenance LOGIN on the same database endpoint.
+   It requires BYPASSRLS and the ownership/DDL privileges needed by the migrations
+   and declared storage provisioning. It must not be a superuser, hold role
+   memberships, or have role/database administration or replication privileges.
+   Keep its connection secret available only to processes performing explicitly
+   classified maintenance; absence of tenant identity never grants this authority.
+5. Supply `DATABASE_URL` for the restricted login and
+   `OM_TENANT_RLS_MAINTENANCE_DATABASE_URL` for the separate maintenance login
+   through the deployment secret manager. Set `OM_TENANT_RLS=on` and explicitly
+   set `OM_TENANT_RLS_POOL_MODE=direct` or `session`. The optional
+   `OM_TENANT_RLS_SCHEMA` defaults to `public`; it must match the application
+   schema/search path. An optional `OM_TENANT_RLS_MANIFEST` points to a reviewed
+   JSON manifest. Never place connection credentials in committed configuration.
+6. Run the existing `yarn db:migrate` workflow in that maintenance-enabled
+   environment. Its preflight audits inventory and both roles; completion
+   provisions declared storage and reconciles the exact reviewed canary policies,
+   even with no pending migrations. Resolve failures before allowing traffic;
+   do not manually widen policies or bypass startup checks to get a green boot.
+7. Start fresh app and worker processes with the same generated declarations and
+   configuration. Guarded readiness verifies each runtime endpoint and its policy
+   catalog before protected work. Exercise own/foreign reads and writes, public
+   flows and jobs in staging. Inspect the
+   [actual pool-40 comparison](tests/rls/pool40-analysis.md): isolation passed,
+   but the measured high-concurrency run was slower than the genuine pre-PR build.
+   Treat capacity and latency acceptance as an explicit rollout decision.
+
+Changes to configuration, credentials, grants, policies or declarations require
+stopping new work, draining in-flight requests/jobs, closing affected pools and
+restarting all consumers. Runtime pgvector readiness is SELECT-only; provision
+storage through the maintenance migration lifecycle. Extension visibility and the
+application schema/search path must agree.
+
+Sales document series created while the restricted runtime is active use scoped
+counters. Existing series backed by PostgreSQL sequences keep those sequences and
+their numbering. Turning RLS off preserves both types of numbering. An older
+workspace stranded by a failed verification may need operator repair. Before
+repairing any missing legacy sequence, reconcile its last issued number against
+the workspace's existing documents.
+
+### Rollback
+
+Stop new protected work and drain requests, subscribers, jobs and transactions.
+Close every affected runtime and maintenance pool. Keep the activation and
+maintenance configuration enabled while the DBA runs the version-matched
+`Migration20261113160000.down` through the approved migration rollback tooling;
+its policy rollback verifies the installed policy tuple and refuses mismatches.
+Do not run a blind DROP POLICY or disable unrelated policies. Only after exact
+policy rollback succeeds may the operator turn `OM_TENANT_RLS` off and restart
+the current artifact. Before starting an artifact that predates sales counters,
+also roll back `Migration20261130081414_sales` while drained. Its down migration
+creates PostgreSQL sequences that continue each counter's numbering. Verify application tenant filtering and foreign
+read/write rejection before restoring traffic. Removing policies removes the
+second database boundary and must be recorded as a security rollback. Turning
+only the adapter off while FORCE policies remain installed can deny all protected
+traffic; changing only environment variables is not a complete rollback.
+
+The [disposable regression guide](tests/rls/README.md) documents test commands,
+not production credentials or permission to migrate a developer database.

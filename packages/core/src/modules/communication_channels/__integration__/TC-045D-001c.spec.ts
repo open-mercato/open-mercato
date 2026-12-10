@@ -3,6 +3,8 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/authFixture
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-045D-001c — Messages module widget-injection spots are wired.
  *

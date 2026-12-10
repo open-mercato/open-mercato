@@ -18,6 +18,12 @@ type MockColumn = {
   cell?: (context: { row: { original: Record<string, unknown> } }) => React.ReactNode
 }
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: jest.fn() }),
+  usePathname: () => '/backend/wms/inventory',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ children, href }: { children: React.ReactNode; href: string }) => <a href={href}>{children}</a>,

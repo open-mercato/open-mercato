@@ -343,6 +343,36 @@ describe('reference_exists integrity rule', () => {
     ])
   })
 
+  it('forwards the run principal so the resolver can hide references the principal cannot read', async () => {
+    const restricted = catalogResolver({ 'R-1': 'v1', 'R-SECRET': 'v-secret' })
+    const principalAware: FakeResolver = {
+      ...restricted,
+      async resolve(refs, scope) {
+        const resolutions = await restricted.resolve(refs, scope)
+        if (scope.principal?.userId !== 'user-allowed') resolutions.set('R-SECRET', { status: 'not_found' })
+        return resolutions
+      },
+    }
+    const run = (userId: string) => evaluateReferenceExists(
+      {
+        ...buildContext(findings(['R-1', 'R-SECRET@v-guess']), containerWith(principalAware)),
+        scope: { ...SCOPE, principal: { userId } },
+      },
+      buildRule({ onViolation: 'drop' }),
+    )
+
+    const denied = await run('user-denied')
+    expect(restricted.calls.at(-1)?.scope).toEqual({ ...SCOPE, principal: { userId: 'user-denied' } })
+    expect(denied.output).toEqual({ findings: [{ title: 'finding-0', ruleId: 'R-1' }] })
+    expect(denied.check.evidence).toMatchObject({ violations: [{ itemPath: 'findings[1].ruleId', reason: 'not_found' }] })
+    expect(JSON.stringify(denied.check)).not.toContain('v-secret')
+
+    const allowed = await run('user-allowed')
+    expect(allowed.check.evidence).toMatchObject({
+      violations: [{ itemPath: 'findings[1].ruleId', reason: 'version_mismatch' }],
+    })
+  })
+
   it('does not call the resolver when there are no references', async () => {
     const resolver = catalogResolver({})
     const outcome = await evaluateReferenceExists(buildContext(findings([]), containerWith(resolver)), buildRule())

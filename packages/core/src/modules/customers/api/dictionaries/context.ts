@@ -9,9 +9,80 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { DEAL_TYPE_KIND, DEAL_TYPE_ROUTE_KIND } from '../../lib/dealTypeConstants'
+import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../lib/dictionaries'
 
 const logger = createLogger('customers')
+
+export const CUSTOMER_DICTIONARY_READ_FEATURES = [
+  'customers.people.view',
+  'customers.companies.view',
+  'customers.deals.view',
+  'customers.settings.manage',
+] as const
+
+const EXTRA_KIND_READ_FEATURES: Readonly<Record<string, readonly string[]>> = {
+  activity_type: ['customers.activities.view', 'customers.interactions.view'],
+  interaction_status: ['customers.interactions.view', 'customers.activities.view'],
+  pipeline_stage: ['customers.pipelines.view'],
+  person_company_role: ['customers.roles.view'],
+}
+
+export function resolveCustomerDictionaryReadFeatures(mappedKind?: string): string[] {
+  const extra = mappedKind && Object.prototype.hasOwnProperty.call(EXTRA_KIND_READ_FEATURES, mappedKind)
+    ? EXTRA_KIND_READ_FEATURES[mappedKind]
+    : []
+  return Array.from(new Set([...CUSTOMER_DICTIONARY_READ_FEATURES, ...extra]))
+}
+
+export async function assertCustomerDictionaryReadAccess(params: {
+  container: { resolve: (name: string) => unknown }
+  auth: { sub?: string | null } | null | undefined
+  tenantId: string
+  organizationId: string | null
+  translate: (key: string, fallback?: string) => string
+  mappedKind?: string
+}): Promise<void> {
+  const requiredFeatures = resolveCustomerDictionaryReadFeatures(params.mappedKind)
+  const actorId = typeof params.auth?.sub === 'string' && params.auth.sub.trim().length > 0
+    ? params.auth.sub.trim()
+    : null
+  let rbac: Pick<RbacService, 'userHasAllFeatures'> | undefined
+  try {
+    rbac = params.container.resolve('rbacService') as Pick<RbacService, 'userHasAllFeatures'> | undefined
+  } catch (err) {
+    logger.warn('Failed to resolve rbacService for dictionary read access', { component: 'dictionaries.context', err })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'customers',
+        code: 'customers.dictionary_rbac_resolve_failed',
+      })
+    } catch {}
+    rbac = undefined
+  }
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function' || !actorId) {
+    throw new CrudHttpError(403, {
+      error: params.translate('api.errors.forbidden', 'Forbidden'),
+      requiredFeatures,
+    })
+  }
+  const permissionScope = {
+    tenantId: params.tenantId,
+    organizationId: params.organizationId,
+  }
+  for (const feature of requiredFeatures) {
+    if (await rbac.userHasAllFeatures(actorId, [feature], permissionScope)) {
+      return
+    }
+  }
+  throw new CrudHttpError(403, {
+    error: params.translate('api.errors.forbidden', 'Forbidden'),
+    requiredFeatures,
+  })
+}
 
 export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'statuses',
@@ -20,6 +91,7 @@ export const BUILTIN_DICTIONARY_ROUTE_KINDS = [
   'address-types',
   'activity-types',
   'deal-statuses',
+  DEAL_TYPE_ROUTE_KIND,
   'pipeline-stages',
   'job-titles',
   'industries',
@@ -51,6 +123,7 @@ const KIND_MAP: Record<BuiltinDictionaryRouteKind, DictionaryEntityKind> = {
   'address-types': 'address_type',
   'activity-types': 'activity_type',
   'deal-statuses': 'deal_status',
+  [DEAL_TYPE_ROUTE_KIND]: DEAL_TYPE_KIND,
   'pipeline-stages': 'pipeline_stage',
   'job-titles': 'job_title',
   industries: 'industry',
@@ -69,6 +142,7 @@ export type DictionaryRouteContext = {
   translate: (key: string, fallback?: string) => string
   em: EntityManager
   organizationId: string | null
+  allOrganizationsSelected?: boolean
   tenantId: string
   readableOrganizationIds: string[]
   cache?: CacheStrategy
@@ -83,6 +157,25 @@ export function resolveDictionaryActorId(
   if (auth && typeof auth.userId === 'string' && auth.userId.trim().length > 0) return auth.userId
   if (auth && typeof auth.keyId === 'string' && auth.keyId.trim().length > 0) return auth.keyId
   return 'system'
+}
+
+export function isAllOrganizationsScope(
+  scope: { selectedId?: string | null; selectionRejected?: boolean } | null | undefined,
+): boolean {
+  return !scope?.selectedId && scope?.selectionRejected !== true
+}
+
+export function requireDictionaryOrganizationId(
+  context: Pick<DictionaryRouteContext, 'organizationId' | 'allOrganizationsSelected' | 'translate'>,
+  mappedKind: string,
+): string {
+  if (!context.organizationId || (mappedKind === DEAL_TYPE_KIND && context.allOrganizationsSelected)) {
+    throw new CrudHttpError(400, {
+      error: context.translate('customers.errors.organization_required', 'Organization context is required'),
+      code: CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE,
+    })
+  }
+  return context.organizationId
 }
 
 export function mapDictionaryKind(kind: string | undefined) {
@@ -187,6 +280,7 @@ export async function resolveDictionaryRouteContext(
     translate,
     em,
     organizationId,
+    allOrganizationsSelected: isAllOrganizationsScope(scope),
     tenantId,
     readableOrganizationIds: Array.from(readableOrganizationIds),
     cache,

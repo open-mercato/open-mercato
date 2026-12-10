@@ -1,6 +1,10 @@
 import type { ApiInterceptor, InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { getStaffMemberByUserId } from '../lib/staffMemberResolver'
+import { getStaffMembersByUserId, spansSeveralOrganizations } from '../lib/staffMemberResolver'
+import { denyMissingStaffMember, scopeStaffProjectWidget } from '../lib/time-tracking/dashboardProjectScope'
+import { resolveMoneyVisibility } from '../lib/time-tracking/moneyVisibility'
+import { hasReportMoneySort } from '../lib/timesheets-reports/reportListVisibility'
 
 type RbacServiceLike = {
   userHasAllFeatures: (
@@ -27,7 +31,7 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
       return await rbac.userHasAllFeatures(
         context.userId,
         ['staff.timesheets.manage_all'],
-        { tenantId: context.tenantId ?? null, organizationId: context.organizationId ?? null },
+        { tenantId: context.tenantId || null, organizationId: context.organizationId || null },
       )
     }
   } catch {
@@ -39,6 +43,21 @@ async function hasManageAllFeature(context: InterceptorContext): Promise<boolean
   )
 }
 
+/**
+ * Self-scope narrowing for callers without `staff.timesheets.manage_all`.
+ *
+ * A user can be staff in several organizations of one tenant, one
+ * `StaffTeamMember` row each, and every lookup below is bound to the trusted
+ * tenant. The time-entries list answers for one organization (the selected one,
+ * else the caller's home organization), so it is narrowed to the caller's staff
+ * members in that organization: every staff record linked to the user there is
+ * their own, so a user with several records in one organization sees the entries
+ * of all of them. With no organization in scope a user whose records span several
+ * organizations is refused rather than narrowed to an arbitrary one of them.
+ * Dashboard widget data aggregates over every organization the request may read,
+ * so it is narrowed to the set of all the caller's own staff members in the
+ * tenant; the widget service bounds that set to the readable organizations.
+ */
 export async function scopeTimeEntryList(
   query: Record<string, unknown> | undefined,
   context: InterceptorContext,
@@ -47,18 +66,23 @@ export async function scopeTimeEntryList(
     return { ok: true }
   }
 
-  const staffMember = await getStaffMemberByUserId(
+  const staffMembers = await getStaffMembersByUserId(
     context.em,
     context.userId,
-    context.tenantId ?? null,
-    context.organizationId ?? null,
+    context.tenantId || null,
+    context.organizationId || null,
   )
 
-  if (!staffMember) {
+  if (staffMembers.length === 0) {
+    return denyMissingStaffMember()
+  }
+
+  if (spansSeveralOrganizations(staffMembers)) {
+    const { translate } = await resolveTranslations()
     return {
       ok: false,
       statusCode: 403,
-      message: 'User is not a staff member.',
+      message: translate('staff.timesheets.errors.selectSingleOrganization', 'Select a single organization to view your own time entries.'),
     }
   }
 
@@ -66,7 +90,7 @@ export async function scopeTimeEntryList(
     ok: true,
     query: {
       ...(query ?? {}),
-      staffMemberId: staffMember.id,
+      staffMemberId: staffMembers.map((member) => member.id).join(','),
     },
   }
 }
@@ -78,45 +102,7 @@ export const interceptors: ApiInterceptor[] = [
     methods: ['POST'],
     priority: 70,
     async before(request, context) {
-      const entityType = request.body?.entityType
-      if (entityType !== 'staff:staff_time_entries') {
-        return { ok: true }
-      }
-
-      if (await hasManageAllFeature(context)) {
-        return { ok: true }
-      }
-
-      const staffMember = await getStaffMemberByUserId(
-        context.em,
-        context.userId,
-        context.tenantId ?? null,
-        context.organizationId ?? null,
-      )
-
-      if (!staffMember) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: 'User is not a staff member.',
-        }
-      }
-
-      const existingFilters = Array.isArray(request.body?.filters) ? request.body.filters : []
-      const otherFilters = existingFilters.filter(
-        (f: Record<string, unknown>) => f.field !== 'staffMemberId',
-      )
-
-      return {
-        ok: true,
-        body: {
-          ...request.body,
-          filters: [
-            ...otherFilters,
-            { field: 'staffMemberId', operator: 'eq', value: staffMember.id },
-          ],
-        },
-      }
+      return (request.body ? await scopeStaffProjectWidget(request.body, context) : null) ?? { ok: true }
     },
   },
   {
@@ -126,6 +112,20 @@ export const interceptors: ApiInterceptor[] = [
     priority: 70,
     async before(request, context) {
       return scopeTimeEntryList(request.query, context)
+    },
+  },
+  {
+    id: 'staff.timesheets.reports-money-sort',
+    targetRoute: 'staff/timesheets/reports',
+    methods: ['GET'],
+    async before(request, context) {
+      const query = request.query
+      if (!query || !hasReportMoneySort(query)) return { ok: true }
+      const { container, userId, tenantId, organizationId } = context
+      if (tenantId && organizationId && await resolveMoneyVisibility(container, userId, { tenantId, organizationId })) {
+        return { ok: true }
+      }
+      return { ok: true, query: { ...query, sortField: 'createdAt', sortDir: 'desc' } }
     },
   },
 ]

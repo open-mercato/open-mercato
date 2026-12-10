@@ -11,6 +11,8 @@ import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
+import { z } from 'zod'
+import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -20,6 +22,35 @@ export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: ['before.entity.nextInteractionAt'],
 } as const
 
+export function resolveCreatorUserId(
+  ctx: CommandRuntimeContext,
+  { tenantId }: { tenantId: string },
+): string | null {
+  if (ctx.systemActor === true) return null
+  if (ctx.runAs) return null
+
+  const auth = ctx.auth
+  if (!auth) return null
+  const subject = typeof auth.sub === 'string' ? auth.sub : null
+  if (
+    auth.isApiKey === true ||
+    (typeof auth.keyId === 'string' && auth.keyId.length > 0) ||
+    (subject !== null && subject.startsWith('api_key:'))
+  ) {
+    return null
+  }
+
+  const actorTenantId = 'actorTenantId' in auth ? auth.actorTenantId : auth.tenantId
+  if (typeof actorTenantId !== 'string' || actorTenantId !== tenantId) return null
+
+  if (subject === null || !z.string().uuid().safeParse(subject).success) {
+    logger.warn('customers.creator_unresolved')
+    return null
+  }
+
+  return subject
+}
+
 export function normalizeDictionaryColor(input: unknown): string | null {
   if (typeof input !== 'string') return null
   const trimmed = input.trim()
@@ -27,6 +58,15 @@ export function normalizeDictionaryColor(input: unknown): string | null {
   const hexMatch = /^#([0-9a-fA-F]{6})$/.exec(trimmed)
   if (!hexMatch) return null
   return `#${hexMatch[1].toLowerCase()}`
+}
+
+export function normalizeDictionaryEntryColor(kind: string, color: unknown): string | null | undefined {
+  if (color === undefined) return undefined
+  if (kind === 'pipeline_stage' && typeof color === 'string') {
+    const trimmed = color.trim()
+    if (isPipelineStageColorTone(trimmed)) return trimmed
+  }
+  return normalizeDictionaryColor(color)
 }
 
 export function normalizeDictionaryIcon(input: unknown): string | null {
@@ -308,7 +348,7 @@ export async function ensureDictionaryEntry(
     throw new CrudHttpError(400, { error: 'Unsupported dictionary kind' })
   }
   const normalized = trimmed.toLowerCase()
-  const color = params.color === undefined ? undefined : normalizeDictionaryColor(params.color)
+  const color = normalizeDictionaryEntryColor(params.kind, params.color)
   const icon = params.icon === undefined ? undefined : normalizeDictionaryIcon(params.icon)
   const scope = {
     tenantId: params.tenantId,

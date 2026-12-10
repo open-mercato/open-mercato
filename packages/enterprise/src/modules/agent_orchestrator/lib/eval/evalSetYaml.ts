@@ -15,7 +15,7 @@ export const EVAL_SET_YAML_MAX_ALIAS_COUNT = 0
 
 const FILE_KEY_ORDER = ['format', 'formatVersion', 'agentId', 'label', 'assertions', 'cases'] as const
 const ASSERTION_KEY_ORDER = ['key', 'scorerKey', 'type', 'severity', 'title', 'config'] as const
-const CASE_KEY_ORDER = ['key', 'name', 'input', 'expected', 'assertions', 'fixtures'] as const
+const CASE_KEY_ORDER = ['key', 'updatedAt', 'name', 'input', 'expected', 'assertions', 'fixtures'] as const
 const CASE_REF_KEY_ORDER = ['key', 'configOverride', 'disabled'] as const
 const FIXTURE_KEY_ORDER = ['tools', 'model'] as const
 

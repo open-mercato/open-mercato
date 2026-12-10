@@ -7,11 +7,12 @@ import type {
   IndexableRecord,
   SearchResultPresenter,
   SearchResultLink,
+  SearchStrategyId,
 } from '../types'
 import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
-import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { Queue } from '@open-mercato/queue'
 import type { FulltextIndexJobPayload } from '../queue/fulltext-indexing'
 import type { VectorIndexJobPayload, VectorBatchRecord } from '../queue/vector-indexing'
@@ -148,6 +149,7 @@ export type IndexRecordsByIdParams = {
   items: Array<{ entityId: EntityId; recordId: string }>
   tenantId: string
   organizationId?: string | null
+  strategyId?: SearchStrategyId
 }
 
 /**
@@ -245,6 +247,7 @@ export type SearchIndexerOptions = {
  */
 export class SearchIndexer {
   private readonly entityConfigMap: Map<EntityId, SearchEntityConfig>
+  private readonly disabledEntityIds: Set<EntityId>
   private readonly queryEngine?: QueryEngine
   private readonly fulltextQueue?: Queue<FulltextIndexJobPayload>
   private readonly vectorQueue?: Queue<VectorIndexJobPayload>
@@ -256,6 +259,7 @@ export class SearchIndexer {
     options?: SearchIndexerOptions,
   ) {
     this.entityConfigMap = new Map()
+    this.disabledEntityIds = new Set()
     this.queryEngine = options?.queryEngine
     this.fulltextQueue = options?.fulltextQueue
     this.vectorQueue = options?.vectorQueue
@@ -272,6 +276,8 @@ export class SearchIndexer {
       for (const entityConfig of moduleConfig.entities) {
         if (entityConfig.enabled !== false) {
           this.entityConfigMap.set(entityConfig.entityId as EntityId, entityConfig)
+        } else {
+          this.disabledEntityIds.add(entityConfig.entityId as EntityId)
         }
       }
     }
@@ -348,6 +354,13 @@ export class SearchIndexer {
    */
   getAllEntityConfigs(): SearchEntityConfig[] {
     return Array.from(this.entityConfigMap.values())
+  }
+
+  /**
+   * Check if an entity is explicitly disabled (`enabled: false`) in registered search configs.
+   */
+  isEntityDisabled(entityId: EntityId): boolean {
+    return this.disabledEntityIds.has(entityId) && !this.entityConfigMap.has(entityId)
   }
 
   /**
@@ -591,7 +604,7 @@ export class SearchIndexer {
    * record, at the bounded concurrency SearchService applies.
    */
   async indexRecordsById(params: IndexRecordsByIdParams): Promise<{ indexed: number; skipped: number }> {
-    const { items, tenantId, organizationId } = params
+    const { items, tenantId, organizationId, strategyId } = params
     if (!this.queryEngine || items.length === 0) {
       return { indexed: 0, skipped: items.length }
     }
@@ -653,7 +666,11 @@ export class SearchIndexer {
     }
 
     if (allRecords.length > 0) {
-      await this.searchService.bulkIndex(allRecords)
+      if (strategyId === undefined) {
+        await this.searchService.bulkIndex(allRecords)
+      } else {
+        await this.searchService.bulkIndex(allRecords, strategyId)
+      }
     }
 
     return { indexed: allRecords.length, skipped }
@@ -733,6 +750,7 @@ export class SearchIndexer {
           tenantId: params.tenantId,
           organizationId: params.organizationId ?? undefined,
           includeCustomFields: true,
+          sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
         })
@@ -950,6 +968,7 @@ export class SearchIndexer {
           const queryResult = await this.queryEngine.query(params.entityId, {
             tenantId: params.tenantId,
             organizationId: params.organizationId ?? undefined,
+            sort: [{ field: 'id', dir: SortDir.Asc }],
             page: { page, pageSize },
             skipAutoReindex: true,
           })
@@ -1188,6 +1207,7 @@ export class SearchIndexer {
         const queryResult = await this.queryEngine.query(params.entityId, {
           tenantId: params.tenantId,
           organizationId: params.organizationId ?? undefined,
+          sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
         })

@@ -228,6 +228,7 @@ type ActivityFormProps = {
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
   manageHref?: string
+  showManageLink?: boolean
   customFieldEntityIds?: string[]
   labelPrefix?: string
   appearanceLabels?: AppearanceSelectorLabels
@@ -268,6 +269,7 @@ function ActivityForm({
   entityOptions,
   defaultEntityId,
   manageHref = '/backend/config/dictionaries',
+  showManageLink = true,
   customFieldEntityIds,
   labelPrefix = 'customers.people.detail.activities',
   appearanceLabels,
@@ -397,6 +399,7 @@ function ActivityForm({
           selectClassName="w-full"
           sortOptions="none"
           manageHref={manageHref}
+          showManage={showManageLink}
         />
       ),
     } as CrudField)
@@ -451,6 +454,7 @@ function ActivityForm({
     loadActivityOptions,
     manageHref,
     normalizedDealOptions,
+    showManageLink,
     normalizedEntityOptions,
     translate,
   ])
@@ -601,6 +605,7 @@ type ActivityDialogProps = {
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
   manageHref?: string
+  showManageLink?: boolean
   customFieldEntityIds?: string[]
   labelPrefix?: string
   appearanceLabels?: AppearanceSelectorLabels
@@ -623,6 +628,7 @@ function ActivityDialog({
   entityOptions,
   defaultEntityId,
   manageHref,
+  showManageLink,
   customFieldEntityIds,
   labelPrefix = 'customers.people.detail.activities',
   appearanceLabels,
@@ -672,6 +678,7 @@ function ActivityDialog({
           entityOptions={entityOptions}
           defaultEntityId={defaultEntityId}
           manageHref={manageHref}
+          showManageLink={showManageLink}
           customFieldEntityIds={customFieldEntityIds}
           labelPrefix={labelPrefix}
           appearanceLabels={appearanceLabels}
@@ -705,6 +712,7 @@ export type ActivitiesSectionProps<C = unknown> = {
   appearanceLabels?: AppearanceSelectorLabels
   dealLinkHref?: (dealId: string) => string
   manageHref?: string
+  showManageLink?: boolean
 }
 
 function ActivitiesSectionImpl<C = unknown>({
@@ -731,6 +739,7 @@ function ActivitiesSectionImpl<C = unknown>({
   appearanceLabels,
   dealLinkHref,
   manageHref,
+  showManageLink,
 }: ActivitiesSectionProps<C>) {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const tHook = useT()
@@ -1248,6 +1257,7 @@ function ActivitiesSectionImpl<C = unknown>({
         entityOptions={entityOptions}
         defaultEntityId={resolvedDefaultEntityId || undefined}
         manageHref={manageHref}
+        showManageLink={showManageLink}
         customFieldEntityIds={customFieldEntityIds}
         labelPrefix={labelPrefix}
         appearanceLabels={appearanceLabels}

@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import spawn from 'cross-spawn'
 
 const trackedProcessTrees = new WeakMap()
@@ -23,7 +25,7 @@ function readProcessTable() {
       }]
     })
   } catch {
-    return []
+    return null
   }
 }
 
@@ -45,11 +47,11 @@ function collectProcessTree(pid, processes) {
 
 export function inspectProcessTree(pid, options = {}) {
   if (!Number.isInteger(pid) || pid <= 0) return []
-  return collectProcessTree(pid, (options.readProcessTable ?? readProcessTable)())
+  return collectProcessTree(pid, (options.readProcessTable ?? readProcessTable)() ?? [])
 }
 
 export function signalProcessTree(processes, signal, options = {}) {
-  const current = new Map((options.readProcessTable ?? readProcessTable)().map((entry) => [entry.pid, entry]))
+  const current = new Map(((options.readProcessTable ?? readProcessTable)() ?? []).map((entry) => [entry.pid, entry]))
   const kill = options.kill ?? process.kill.bind(process)
   let signaled = false
   for (const entry of [...processes].reverse()) {
@@ -63,6 +65,24 @@ export function signalProcessTree(processes, signal, options = {}) {
   return signaled
 }
 
+function trackProcessTree(child, processes, current, retainProcess) {
+  const tracked = trackedProcessTrees.get(child) ?? new Map()
+  const roots = tracked.size ? [...tracked.values()] : []
+  if (!tracked.size && child.exitCode == null && child.signalCode == null) roots.push({ pid: child.pid })
+  const observed = new Set()
+  for (const previous of roots) {
+    const present = current.get(previous.pid)
+    if (!present || observed.has(present.pid) || (previous.startedAt && previous.startedAt !== present.startedAt)) continue
+    for (const entry of collectProcessTree(previous.pid, processes)) {
+      observed.add(entry.pid)
+      tracked.set(entry.pid, entry)
+      if (entry.pid !== child.pid) retainProcess?.(entry.pid)
+    }
+  }
+  trackedProcessTrees.set(child, tracked)
+  return tracked
+}
+
 export function killProcessTree(child, signal, options = {}) {
   if (!child) return false
 
@@ -71,7 +91,7 @@ export function killProcessTree(child, signal, options = {}) {
 
   if (platform === 'win32') {
     const pid = child.pid
-    if (typeof pid !== 'number' || Number.isNaN(pid) || pid <= 0) {
+    if (!Number.isInteger(pid) || pid <= 0 || child.exitCode != null || child.signalCode != null) {
       return false
     }
     try {
@@ -88,27 +108,102 @@ export function killProcessTree(child, signal, options = {}) {
     }
   }
 
-  const processes = (options.readProcessTable ?? readProcessTable)()
+  const readTable = options.readProcessTable ?? readProcessTable
+  const processes = readTable() ?? []
   const current = new Map(processes.map((entry) => [entry.pid, entry]))
-  const tracked = trackedProcessTrees.get(child) ?? new Map()
-  const roots = tracked.size ? [...tracked.values()] : [{ pid: child.pid }]
-  for (const previous of roots) {
-    const present = current.get(previous.pid)
-    if (!present || (previous.startedAt && previous.startedAt !== present.startedAt)) continue
-    for (const entry of collectProcessTree(previous.pid, processes)) tracked.set(entry.pid, entry)
-  }
-  trackedProcessTrees.set(child, tracked)
+  const tracked = trackProcessTree(child, processes, current, options.retainProcess)
   const descendants = [...tracked.values()].filter((entry) => entry.pid !== child.pid)
-  const signaled = signalProcessTree(descendants, signal, {
-    ...options,
-    readProcessTable: () => processes,
-  })
+  const signaled = descendants.length > 0 && signalProcessTree(descendants, signal, options)
   if (child.exitCode != null || child.signalCode != null) return signaled
   const original = tracked.get(child.pid)
-  if (original && current.get(child.pid)?.startedAt !== original.startedAt) return signaled
+  if (original && !readTable()?.some((entry) => entry.pid === original.pid && entry.startedAt === original.startedAt)) return signaled
   try {
     return child.kill(signal) || signaled
   } catch {
     return signaled
   }
+}
+
+function findSessionProcesses(session, processes) {
+  if (!session || !/^[0-9a-f-]{36}$/i.test(session.token) || process.platform === 'win32') return []
+  const sessionMarker = `OM_DEV_SESSION_TOKEN=${session.token}`
+  const ownerMarker = `OM_DEV_PROCESS_OWNER_PID=${process.pid}`
+  const matches = (environment) => environment.includes(sessionMarker) && (session.ownsLock || environment.includes(ownerMarker))
+  const candidates = processes.filter((entry) => entry.pid > 1 && entry.pid !== process.pid)
+  if (process.platform === 'linux') {
+    return candidates.filter(({ pid }) => {
+      try {
+        return matches(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0'))
+      } catch {
+        return false
+      }
+    })
+  }
+  try {
+    const snapshot = execFileSync('ps', ['eww', '-A', '-o', 'pid=,command='], {
+      encoding: 'utf8',
+      timeout: 1000,
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const matchesByPid = new Set(snapshot.split('\n').flatMap((line) => {
+      const match = line.trim().match(/^(\d+)\s+(.+)$/)
+      return match && matches(match[2].split(/\s+/)) ? [Number(match[1])] : []
+    }))
+    return candidates.filter((entry) => matchesByPid.has(entry.pid))
+  } catch {
+    return []
+  }
+}
+
+function hasRunningProcessTrees(children, retainProcess) {
+  const processes = process.platform === 'win32' ? null : readProcessTable()
+  const current = new Map(processes?.map((entry) => [entry.pid, entry]))
+  let running = false
+  for (const child of children) {
+    const tracked = processes
+      ? trackProcessTree(child, processes, current, retainProcess)
+      : trackedProcessTrees.get(child)
+    running ||= tracked?.size
+      ? !processes || [...tracked.values()].some((entry) => current.get(entry.pid)?.startedAt === entry.startedAt)
+      : child.exitCode == null && child.signalCode == null
+  }
+  return running
+}
+
+function retainSessionProcesses(session, targets) {
+  if (!session) return
+  const sessionProcesses = findSessionProcesses(session, readProcessTable() ?? [])
+  const knownPids = new Set([...targets.keys(), ...sessionProcesses.map((entry) => entry.pid)])
+  for (const entry of sessionProcesses) {
+    if (targets.has(entry.pid) || knownPids.has(entry.parentPid)) continue
+    const target = { pid: entry.pid, kill: (name) => signalProcessTree([entry], name) }
+    trackedProcessTrees.set(target, new Map([[entry.pid, entry]]))
+    targets.set(entry.pid, target)
+    session.retainProcess(entry.pid)
+  }
+}
+
+export async function shutdownProcessTrees(children, session, { graceMs = 3000, confirmationMs = 2000 } = {}) {
+  const targets = new Map()
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    for (const child of children) {
+      if (Number.isInteger(child.pid)) targets.set(child.pid, child)
+    }
+    retainSessionProcesses(session, targets)
+    for (const child of targets.values()) {
+      killProcessTree(child, signal, { retainProcess: session?.retainProcess })
+    }
+
+    const deadline = Date.now() + (signal === 'SIGTERM' ? graceMs : confirmationMs)
+    do {
+      if (!hasRunningProcessTrees(targets.values(), session?.retainProcess)) {
+        retainSessionProcesses(session, targets)
+        if (!hasRunningProcessTrees(targets.values(), session?.retainProcess)) return true
+        break
+      }
+      await delay(50)
+    } while (Date.now() < deadline)
+  }
+  return false
 }

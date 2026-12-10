@@ -26,8 +26,8 @@ const ROUTE_ENTRYPOINTS = [
 ]
 
 describe('customer_accounts portal address hydration (regression for issue #5457)', () => {
-  it.each(CLIENT_SURFACES)('%s never derives the portal address from window.location', (surface) => {
-    expect(readSource(surface)).not.toMatch(/window\.location/)
+  it.each(CLIENT_SURFACES)('%s uses the server-provided origin for the portal address hint', (surface) => {
+    expect(readSource(surface)).toMatch(/buildPortalUrlPattern\(portalOrigin\)/)
   })
 
   it.each(ROUTE_ENTRYPOINTS)('%s resolves the origin on the server before rendering', (entrypoint) => {

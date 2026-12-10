@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 
+export const integrationMeta = { dependsOnModules: ['catalog', 'example'] }
+
 /**
  * TC-UI-8792: real-browser coverage for the `empty:hidden` DataTable
  * injection-spot wrapper collapse behavior (#8412, follow-up #8792).

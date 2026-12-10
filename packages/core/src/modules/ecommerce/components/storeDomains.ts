@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isClientModuleEnabled } from '@open-mercato/ui/backend/modules/isClientModuleEnabled'
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import type { DomainBindingMappingState } from '../data/enrichers'
 import { ecommerceStoreDomainBindingCreateSchema, normalizePathPrefix } from '../data/validators'
@@ -9,6 +10,11 @@ export const DOMAIN_BINDINGS_API_URL = `/api/${DOMAIN_BINDINGS_API_PATH}`
 export const DOMAIN_MAPPINGS_API_URL = '/api/ecommerce/domain-mappings'
 export const DOMAIN_SETTINGS_HREF = '/backend/customer_accounts/settings/domain'
 export const DOMAIN_BINDINGS_PAGE_SIZE = 100
+
+export function getDomainSettingsHref(customerAccountsEnabled?: boolean | null): string | null {
+  const enabled = customerAccountsEnabled ?? isClientModuleEnabled('customer_accounts')
+  return enabled === true ? DOMAIN_SETTINGS_HREF : null
+}
 
 export type DomainBindingRecord = {
   id: string

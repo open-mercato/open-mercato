@@ -13,7 +13,8 @@ import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import { SyncExcelUpload } from '../../data/entities'
-import { Attachment } from '../../../attachments/data/entities'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
+import { scopedSyncExcelUpload } from '../../lib/upload-storage'
 import { createCursor } from '../../lib/adapters/customers'
 import {
   syncExcelImportRequestSchema,
@@ -21,6 +22,8 @@ import {
 } from '../../data/validators'
 import { resolveSyncExcelConcreteScope } from '../../lib/scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('sync_excel').child({ component: 'import' })
 
@@ -90,21 +93,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Upload preview not found.' }, { status: 404 })
     }
 
-    const attachment = await findOneWithDecryption(
-      em,
-      Attachment,
-      {
-        id: upload.attachmentId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      undefined,
-      scope,
-    )
-
-    if (!attachment) {
-      return NextResponse.json({ error: 'Upload attachment not found.' }, { status: 404 })
-    }
+    const attachmentService = container.resolve<AttachmentService>('attachmentService')
+    const attachmentInput = scopedSyncExcelUpload(upload, {
+      ...auth,
+      tenantId: scope.tenantId,
+      orgId: scope.organizationId,
+    })
+    if (attachmentService.describeScoped) await attachmentService.describeScoped(attachmentInput)
+    else await attachmentService.readScoped(attachmentInput)
 
     const guarded = await runRouteMutationGuards({
       container,
@@ -217,6 +213,7 @@ export async function POST(request: Request) {
       status: run.status,
     }), { status: 201 })
   } catch (error) {
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     const message = error instanceof Error ? error.message : String(error)
     const stack = error instanceof Error ? error.stack : undefined
     logger.error('Unhandled error starting import', { message, stack })

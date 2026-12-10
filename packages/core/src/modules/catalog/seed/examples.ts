@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import type { EntityManager } from "@mikro-orm/postgresql";
 import type { AwilixContainer } from "awilix";
 import { SalesChannel } from "@open-mercato/core/modules/sales/data/entities";
+import { isSalesModuleAvailable } from "../lib/salesModuleAvailability";
 import {
   CatalogOffer,
   CatalogPriceKind,
@@ -836,7 +837,7 @@ export async function seedCatalogExamples(
   container: AwilixContainer,
   scope: SeedScope,
 ): Promise<boolean> {
-  if (!em.getMetadata().has(SalesChannel)) return false;
+  if (!isSalesModuleAvailable(em, SalesChannel)) return false;
 
   await ensureFieldsetsAndDefinitions(em, scope);
   await ensureDefaultPartitions(em);

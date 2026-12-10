@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -57,7 +58,7 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [canManage, setCanManage] = React.useState(false)
 
   React.useEffect(() => {
@@ -141,7 +142,15 @@ export default function PricesDataTable({ productId }: { productId?: string } = 
     const label = typeof item.displayName === 'string' ? item.displayName : (typeof item.display_name === 'string' ? item.display_name : id)
     return { id, label }
   }, [])
-  const customerLabels = useBatchLabels('/api/customers/people', customerIds, mapCustomer)
+  // A price rule's customerId can be a person or a company — the two entities
+  // are not unioned behind a single endpoint, so labels must be resolved
+  // against both and merged (same pattern as the CRM-link pickers).
+  const customerPeopleLabels = useBatchLabels('/api/customers/people', customerIds, mapCustomer)
+  const customerCompanyLabels = useBatchLabels('/api/customers/companies', customerIds, mapCustomer)
+  const customerLabels = React.useMemo(
+    () => ({ ...customerPeopleLabels, ...customerCompanyLabels }),
+    [customerPeopleLabels, customerCompanyLabels],
+  )
 
   const channelIds = React.useMemo(() => rows.map((row) => row.channelId).filter((id): id is string => !!id), [rows])
   const mapChannel = React.useCallback((item: Record<string, unknown>) => {

@@ -58,6 +58,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-collector>:4318
 OTEL_EXPORTER_OTLP_HEADERS=<auth-header>=<key>
 OTEL_SERVICE_NAME=open-mercato
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+# OTEL_METRIC_EXPORT_INTERVAL=60000  # ms (default 60000, min 1000; OTLP runtime sampler aligns to this interval)
+# OTEL_METRIC_EXPORT_TIMEOUT=30000   # ms (default 30000, min 1000, clamped <= OTEL_METRIC_EXPORT_INTERVAL)
 ```
 
 `otlp`, `signoz`, and `newrelic` select the same OTLP provider and differ
@@ -287,10 +289,24 @@ with `tags`, is your choice rather than an accident of the payload.
 
 ### Built-in runtime metrics
 
-An active provider starts one process-wide 10-second sampler. Disabled/noop
-telemetry starts no interval or event-loop monitor. The sampler also invokes
-shared metric collectors, which lets the primary PostgreSQL pool report state
-without making `@open-mercato/shared` depend on this package.
+An active provider starts one process-wide runtime sampler (10 seconds by
+default for non-OTLP backends such as `console`). Disabled/noop telemetry starts
+no interval or event-loop monitor. The sampler also invokes shared metric
+collectors, which lets the primary PostgreSQL pool report state without making
+`@open-mercato/shared` depend on this package.
+
+Under an OTLP backend, `PeriodicExportingMetricReader` defaults to OpenTelemetry's
+60,000 ms export interval (`OTEL_METRIC_EXPORT_INTERVAL`) and 30,000 ms timeout
+(`OTEL_METRIC_EXPORT_TIMEOUT`) so existing deployments do not incur higher OTLP
+metric-ingestion costs by default. The runtime sampler automatically aligns its
+sampling interval with the resolved `OTEL_METRIC_EXPORT_INTERVAL` so
+`monitorEventLoopDelay` windows and saturation gauges are not discarded between
+exports. For high-resolution monitoring or load testing (where 10-second
+saturation spikes or 1-minute Prometheus `rate()` windows matter), set
+`OTEL_METRIC_EXPORT_INTERVAL=10000` to run both sampling and OTLP export every
+10 seconds. Both variables accept positive integer milliseconds (minimum 1,000 ms;
+invalid or non-positive values fall back to their defaults), and the timeout is
+clamped to at most the export interval so startup never fails.
 
 | Metric | Kind | Unit | Labels |
 | --- | --- | --- | --- |
@@ -305,6 +321,9 @@ without making `@open-mercato/shared` depend on this package.
 | `om.audit_logs.pending_writes` | gauge | `{task}` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
+| `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
+| `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
+| `om.encryption.decrypt.duration` | histogram | `s` | none |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
@@ -332,10 +351,13 @@ you compare against a real-delay budget: an alert at 0.050 s fires at about
 
 Under an OTLP backend, every histogram recorded in seconds
 (`om.db.pool.wait_time`, `http.server.request.duration`,
-`om.enricher.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
+`om.enricher.duration`, `om.command.duration`, `om.encryption.decrypt.duration`) is exported with explicit boundaries of 1 ms, 5 ms, 10 ms, 25 ms, 50 ms, 75 ms, 100 ms, 250 ms,
 500 ms, 750 ms, 1 s, 2.5 s, 5 s, 7.5 s and 10 s, so backends can compute
 percentiles. The SDK default is millisecond-scaled and would put every
-realistic latency in its first bucket.
+realistic latency in its first bucket. For `om.encryption.decrypt.duration`
+(pure synchronous AES-GCM field decryption inside `decryptEntityPayload`),
+the 1 ms floor surfaces `>= 1 ms` tail spikes while normal sub-millisecond
+per-call averages and total decrypt CPU time derive from `_sum` and `_count`.
 
 ### Long-lived jobs: root spans
 
@@ -412,8 +434,12 @@ consumer.
   `pg`, so a pg `requestHook` replaces every string, numeric and boolean
   literal with `?` and drops comments. A statement that cannot be tokenized is
   exported as `[redacted]` rather than as-is.
-- Not yet covered: the error message of a failed query (span status and
-  exception event) can still quote a value, e.g. a duplicate-key detail.
+- Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
+  (`packages/telemetry/src/provider/redacting-span-processor.ts`):
+  `redactPostgresException` strips `exception.stacktrace` and drops any
+  `exception.message` that does not match the sanitized PostgreSQL error
+  classification format, and `redactPostgresStatus` replaces raw span
+  `status.message` values with that classification or omits them.
 - Metric labels must remain low-cardinality and must never contain tenant,
   organization, or user IDs.
 

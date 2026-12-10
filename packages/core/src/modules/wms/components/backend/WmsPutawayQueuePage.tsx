@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, Package } from 'lucide-react'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -125,6 +125,7 @@ export default function WmsPutawayQueuePage() {
 
   const tasksQuery = useQuery({
     queryKey,
+    placeholderData: keepPreviousData,
     queryFn: async () => {
       const sortCol = sorting[0]
       const base = {
@@ -609,7 +610,7 @@ export default function WmsPutawayQueuePage() {
               embedded
               columns={columns}
               data={tasksQuery.data.items}
-              isLoading={tasksQuery.isLoading}
+              isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
               entityId={E.wms.putaway_task}
               sortable
               manualSorting

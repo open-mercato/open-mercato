@@ -3,6 +3,8 @@ import { login } from '@open-mercato/core/helpers/integration/auth';
 import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration/api';
 import { createPersonFixture, deleteEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['perspectives'] }
+
 /**
  * TC-CRM-5117: a saved DataTable view describes every column (#5117, PR #5823).
  *

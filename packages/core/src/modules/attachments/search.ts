@@ -13,6 +13,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildCitation, DOCUMENT_HEADING_PATH_SEPARATOR } from './lib/documentStructure/locator'
+import { buildDocumentSectionHref } from './lib/documentStructure/sectionLink'
 
 const logger = createLogger('attachments')
 
@@ -258,6 +259,18 @@ export async function filterVisibleDocumentSections(ctx: SearchResultVisibilityC
   })
 }
 
+/**
+ * Link a section hit to its section page; the page re-reads the section through
+ * the scoped sections API. Records without an attachment or anchor key fall back
+ * to the attachments library.
+ */
+function resolveDocumentSectionUrl(record: Record<string, unknown>): string {
+  const attachmentId = readString(record, 'attachment_id', 'attachmentId')
+  const anchorKey = readString(record, 'anchor_key', 'anchorKey')
+  if (!attachmentId || !anchorKey) return DOCUMENT_SECTION_SEARCH_URL
+  return buildDocumentSectionHref(attachmentId, anchorKey)
+}
+
 async function buildPresenter(section: SectionRecord, fileName: string | null): Promise<SearchResultPresenter> {
   const { translate } = await resolveTranslations()
   const citation = buildCitation({
@@ -312,7 +325,7 @@ export const searchConfig: SearchModuleConfig = {
         return buildPresenter(section, fileName)
       },
 
-      resolveUrl: (): string => DOCUMENT_SECTION_SEARCH_URL,
+      resolveUrl: (ctx: SearchBuildContext): string => resolveDocumentSectionUrl(ctx.record),
 
       fieldPolicy: {
         searchable: ['number_label', 'heading', 'text'],
