@@ -51,3 +51,14 @@ The release process acquires a PostgreSQL advisory lock on the direct connection
 If the initializer starts and exits before the provider records success, the provider leaves an empty PostgreSQL schema named `open_mercato_vercel_pending_init` in that database. Subsequent deployments stop, even from a new checkout. A superadmin account can exist before role, encryption and search setup finish. Preserve the interrupted database for diagnosis. To retry from scratch, use a separate dedicated Preview project and fresh database with the original keys retained in your secret manager. For recovery of existing data, validate a restored copy in isolation before reconnecting it to Preview.
 
 On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)
+
+## Rehearse a Preview rollback
+
+Keep the previous verified deployment URL when releasing an update. Both versions must be able to read the current database schema. Switching the deployment that receives requests leaves Neon data and migrations in place.
+
+1. In a dedicated Preview project, assign a new disposable alias to the current deployment with `vercel alias set <current-preview-url> <test-alias> --scope <team>`. Check the alias target in Vercel and verify Deployment Protection on the alias before signing in.
+2. Through the alias, check health and sign in as two tenants. Confirm one tenant can read its existing record and the other tenant cannot list or open it.
+3. Point the same test alias to `<previous-preview-url>`. Verify its deployment ID changed to the previous version and repeat the same requests against the same record.
+4. Remove the disposable alias with `vercel alias remove <test-alias> --scope <team>` and confirm its name when prompted.
+
+Production traffic uses Vercel's separate rollback workflow. Before enabling production deployments, rehearse a release with a schema change that the prior app version can read. [Vercel alias](https://vercel.com/docs/cli/alias) · [Vercel rollback](https://vercel.com/docs/cli/rollback)
