@@ -48,7 +48,7 @@ Eliminate false-positive blocks on ordinary business emails mentioning financial
 
 ### Phase 2: Regression test coverage
 
-- [ ] 2.1 Add EN/PL/DE/ES true-positive, false-positive, redaction, and ReDoS tests
+- [x] 2.1 Add EN/PL/DE/ES true-positive, false-positive, redaction, and ReDoS tests — ed5e511965
 
 ### Phase 3: Verification and PR delivery
 
