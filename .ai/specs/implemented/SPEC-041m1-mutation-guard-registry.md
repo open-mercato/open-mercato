@@ -234,6 +234,8 @@ The customer dictionary entry upsert selects `create` or `update` after looking 
 
 The route and command suites exercise guard selection on upsert, registry rejection before enqueue, transformed values and the legacy lifecycle. The established dictionary and bulk deal integration scenarios continue to cover the normal API workflows.
 
+TC-CRM-GUARD-11491 verifies that denied dictionary creates, upserts, updates and deletes leave records unchanged. Denied bulk updates preserve deal owners and stages and create no progress jobs.
+
 ### TC-UMES-ML01: Guard registry blocks create when todo limit reached
 
 **Type**: API (Playwright)
