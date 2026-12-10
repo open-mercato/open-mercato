@@ -3,6 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { apiRequestWithSelectedOrg, createOrganizationFixture } from '@open-mercato/core/helpers/integration/authFixtures'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { deleteGeneralEntityIfExists, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deserializeOperationMetadata, type OperationMetadataPayload } from '@open-mercato/shared/lib/commands/operationMetadata'
 
 test('TC-AUD-8200: identify and undo the intended organization from a laptop audit table', async ({ page, request }, testInfo) => {
   const token = await getAuthToken(request, 'superadmin')
@@ -52,7 +53,8 @@ test('TC-AUD-8200: identify and undo the intended organization from a laptop aud
     await expect(firstRow.getByText('Wykonano', { exact: true })).toBeVisible()
     await expect(firstRow).toContainText(/\d{1,2}:\d{2}:\d{2}/)
 
-    const undo = firstRow.getByRole('button', { name: 'Cofnij to działanie', exact: true })
+    const undoLabel = new RegExp(`^Cofnij: .* · ${first.after}$`)
+    const undo = firstRow.getByRole('button', { name: undoLabel })
     await expect(undo).toBeInViewport()
     await expect(undo).toBeEnabled()
     await undo.evaluate((button) => {
@@ -67,12 +69,13 @@ test('TC-AUD-8200: identify and undo the intended organization from a laptop aud
       if (ancestor) ancestor.scrollLeft = 0
     })
     await expect(undo).toBeInViewport()
-    await expect(undo).toHaveAttribute('title', 'Cofnij to działanie')
+    await expect(undo).toHaveAttribute('title', undoLabel)
     await page.screenshot({ path: testInfo.outputPath('issue-8200-before-undo.png'), fullPage: true })
     await undo.focus()
     await undo.press('Enter')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(firstRow.getByText('Cofnięto', { exact: true })).toBeVisible()
+    await expect(page.getByText(new RegExp(`^Cofnięto: .* · ${first.after}$`))).toBeVisible()
     const auditResponse = await apiRequestWithSelectedOrg(request, 'GET', `/api/audit_logs/audit-logs/actions?resourceId=${first.id}`, { token, selectedOrgId: scopeId })
     expect(auditResponse.status()).toBe(200)
     const auditBody = await readJsonSafe<{ items: Array<{ id: string; executionState: string }> }>(auditResponse)
@@ -86,14 +89,68 @@ test('TC-AUD-8200: identify and undo the intended organization from a laptop aud
     }
     await expect.poll(readNames).toEqual({ [first.id]: first.before, [second.id]: second.after })
 
-    const redo = firstRow.getByRole('button', { name: 'Ponów to działanie', exact: true })
+    const redo = firstRow.getByRole('button', { name: new RegExp(`^Ponów: .* · ${first.after}$`) })
     await expect(redo).toBeInViewport()
     await redo.click()
     await expect.poll(readNames).toEqual({ [first.id]: first.after, [second.id]: second.after })
+    await expect(page.getByText(new RegExp(`^Ponowiono: .* · ${first.after}$`))).toBeVisible()
     await expect(page.getByRole('dialog')).toHaveCount(0)
   } finally {
     for (const record of records.reverse()) {
       await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', record.id)
+    }
+    await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', scopeId)
+  }
+})
+
+test('TC-AUD-8865: banner expiry does not offer older operations', async ({ page, request }, testInfo) => {
+  const token = await getAuthToken(request, 'superadmin')
+  const { tenantId } = getTokenContext(token)
+  const recordIds: string[] = []
+  const operations: OperationMetadataPayload[] = []
+  let scopeId: string | null = null
+
+  try {
+    scopeId = await createOrganizationFixture(request, token, { name: `Undo scope ${Date.now()}`, tenantId })
+    for (const name of ['Earlier operation', 'Latest operation']) {
+      const response = await apiRequestWithSelectedOrg(request, 'POST', '/api/directory/organizations', {
+        token, selectedOrgId: scopeId, data: { name: `${name} ${Date.now()}`, tenantId },
+      })
+      expect(response.status()).toBe(201)
+      const body = await readJsonSafe<{ id: string }>(response)
+      expect(body?.id).toBeTruthy()
+      recordIds.push(body!.id)
+      const operation = deserializeOperationMetadata(response.headers()['x-om-operation'])
+      expect(operation).not.toBeNull()
+      operations.push(operation!)
+    }
+
+    await login(page, 'superadmin')
+    await page.context().addCookies([
+      { name: 'locale', value: 'en', url: new URL(page.url()).origin },
+      { name: 'om_selected_org', value: scopeId, url: new URL(page.url()).origin },
+    ])
+    await page.evaluate((entries) => {
+      window.localStorage.setItem('om:last-operations:v1', JSON.stringify({
+        stack: entries.map((entry, index) => ({ ...entry, receivedAt: Date.now() + index })),
+        undone: [],
+      }))
+    }, operations)
+    await page.clock.install()
+    await page.goto('/backend/audit-logs')
+    const banner = page.getByRole('status').filter({ hasText: 'Last operation:' })
+    await expect(banner.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
+    await expect(banner).toHaveAttribute('aria-live', 'polite')
+    await page.screenshot({ path: testInfo.outputPath('issue-8865-before-expiry.png'), fullPage: true })
+
+    await page.clock.fastForward(10_001)
+    await expect(banner).toHaveCount(0)
+    await page.clock.fastForward(30_000)
+    await expect(banner).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('issue-8865-after-expiry.png'), fullPage: true })
+  } finally {
+    for (const recordId of recordIds.reverse()) {
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', recordId)
     }
     await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', scopeId)
   }

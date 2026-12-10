@@ -24,7 +24,7 @@ export function LastOperationBanner() {
   React.useEffect(() => {
     if (!undoToken || isPending || !canUndo) return
     const timer = setTimeout(() => {
-      dismissOperation(undoToken)
+      dismissOperation(undoToken, { includeEarlier: true })
     }, operationStackConstants.LAST_OPERATION_AUTO_DISMISS_MS)
     return () => clearTimeout(timer)
   }, [undoToken, isPending, canUndo])
@@ -83,7 +83,7 @@ export function LastOperationBanner() {
   }
 
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-status-warning-border bg-status-warning-bg pl-3 pr-2 py-2 text-sm text-status-warning-text shadow-xs sm:pr-3">
+    <div role="status" aria-live="polite" aria-atomic="true" className="mb-4 flex items-center justify-between gap-3 rounded-md border border-status-warning-border bg-status-warning-bg pl-3 pr-2 py-2 text-sm text-status-warning-text shadow-xs sm:pr-3">
       <div className="min-w-0 truncate">
         <span className="font-medium text-status-warning-text">
           {t('audit_logs.banner.last_operation')}

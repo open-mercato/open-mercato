@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 204 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 205 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -23,6 +23,8 @@ This catalog indexes 204 focused lessons. Route the task first, then read only r
 - [Preserve peer resolution when copying test dependencies](lessons/preserve-peer-resolution-when-copying-test-dependencies.md) — area:testing,debugging; module:platform; topic:package-runtime,worktrees,peer-dependencies,lockfile
 
 - [Queue triage stops do not complete a fix quota](lessons/queue-triage-stops-do-not-complete-a-fix-quota.md) — area:ai-workflow; module:platform; topic:autofix,triage,completion,baseline-freshness,approval
+
+- [Tie timer expiry to the displayed entry identity](lessons/tie-timer-expiry-to-displayed-entry-identity.md) — area:backend-ui,testing; module:ui,audit_logs; topic:timers,undo,bulk-operations,stale-callbacks,test-timeouts
 
 - [Redact URL authority credentials before telemetry export](lessons/redact-url-authority-credentials-before-telemetry-export.md) — area:architecture,testing; module:telemetry; topic:network-security,telemetry,testing
 
