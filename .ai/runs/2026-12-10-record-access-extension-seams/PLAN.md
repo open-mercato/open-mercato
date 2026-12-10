@@ -16,6 +16,7 @@
 | 2 | 2.1 | Route feature context (S4) and explicit effective organization (S3) | dispatch:capable | done | f677611fee |
 | 3 | 3.1 | Row access hook in both query engines and both CRUD branches (S1) | dispatch:capable | done | cf1f3a7ba6 |
 | 4 | 4.1 | Field access validation and projection (S5) | dispatch:capable | done | 87e8b0b49d |
+| 4 | 4.1-review-fix | Staff PUT guard test container tolerates optional access hook keys | inline | done | 17bd793c94 |
 | 5 | 5.1 | Search access terms, unsupported strategies and index field exclusion (S2) | dispatch:capable | done | 749a44e049 |
 | 6 | 6.1 | Record access facade retrofit in customers (S6) | dispatch | todo | — |
 | 7 | 7.1 | Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6) | dispatch | todo | — |
