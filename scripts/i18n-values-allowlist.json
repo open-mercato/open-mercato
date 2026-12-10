@@ -22,11 +22,17 @@
     "de": {
       "auth.audit.resources.role.fields.name": "Name",
       "auth.audit.resources.user.fields.name": "Name",
+      "customers.email.compose.addBcc": "+ Bcc",
+      "customers.email.compose.bcc": "Bcc",
+      "customers.email.compose.bccPlaceholder": "bcc@example.com",
       "data_exit.list.columns.status": "Status"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
       "data_exit.common.no": "No"
+    },
+    "ko": {
+      "customers.email.compose.bccPlaceholder": "bcc@example.com"
     },
     "pl": {
       "auth.audit.resources.user.fields.email": "Email",
