@@ -47,12 +47,14 @@ Instrument tenant data encryption DEK cache lookups (`om.encryption.dek_cache`) 
 
 ## Progress
 
+PR: #12190
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: DEK cache and pure-decryption duration metrics
 
-- [ ] 1.1 Add internal encryption metrics helper and derived-key instrumentation
-- [ ] 1.2 Instrument TenantDataEncryptionService DEK caches and decryptEntityPayload timing
-- [ ] 1.3 Add unit tests and verify existing encryption suite
-- [ ] 1.4 Update telemetry and shared encryption docs
-- [ ] 1.5 Archive capability Delta
+- [x] 1.1 Add internal encryption metrics helper and derived-key instrumentation — daed566c62
+- [x] 1.2 Instrument TenantDataEncryptionService DEK caches and decryptEntityPayload timing — f432218a63
+- [x] 1.3 Add unit tests and verify existing encryption suite — 6edda0dbdc
+- [x] 1.4 Update telemetry and shared encryption docs — 307af6a7db
+- [x] 1.5 Archive capability Delta — 6f3de55a48
