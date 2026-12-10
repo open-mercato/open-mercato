@@ -290,7 +290,6 @@
   "dashboards.investigation.title": "이 기간의 {metric}",
   "dashboards.layout.widgets.sectionHeader.description": "제목이 있는 섹션 아래에 위젯을 묶습니다",
   "dashboards.layout.widgets.sectionHeader.title": "섹션 머리글",
-  "dashboards.optionalRequires.ai_assistant": "AI로 대시보드 요약을 생성하고 지표 구성",
   "dashboards.starters.blocks.dealsByStage": "단계별 딜",
   "dashboards.starters.blocks.largestCustomer": "최대 고객",
   "dashboards.starters.blocks.leadingChannel": "선두 채널",

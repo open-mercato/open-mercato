@@ -84,7 +84,8 @@ export const analyticsConfig: AnalyticsModuleConfig = {
   entities: [
     {
       entityId: 'customers:entities',
-      requiredFeatures: ['customers.view'],
+      requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+      legacyRequiredFeatures: [['customers.view']],
       entityConfig: {
         tableName: 'customer_entities',
         dateField: 'created_at',

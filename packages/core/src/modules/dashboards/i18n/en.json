@@ -290,7 +290,6 @@
   "dashboards.investigation.title": "{metric} in this period",
   "dashboards.layout.widgets.sectionHeader.description": "Group widgets under a titled section of the dashboard",
   "dashboards.layout.widgets.sectionHeader.title": "Section header",
-  "dashboards.optionalRequires.ai_assistant": "Generate dashboard insights and configure metrics with AI",
   "dashboards.starters.blocks.dealsByStage": "Deals by stage",
   "dashboards.starters.blocks.largestCustomer": "Largest customer",
   "dashboards.starters.blocks.leadingChannel": "Leading channel",

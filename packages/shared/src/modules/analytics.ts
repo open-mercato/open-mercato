@@ -89,6 +89,8 @@ export type AnalyticsEntityConfig = {
    * (e.g. the owning module's `*.view`) unless the data is deliberately public.
    */
   requiredFeatures: string[]
+  /** @deprecated Scoped alternatives for existing grants. Migrate to requiredFeatures. earliest-removal=0.13.0 */
+  legacyRequiredFeatures?: string[][]
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>

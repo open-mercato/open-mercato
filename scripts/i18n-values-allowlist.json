@@ -44,7 +44,11 @@
       "dashboards.widgets.customMetric.settings.aggregate.max": "Maximum",
       "dashboards.widgets.customMetric.settings.aggregate.min": "Minimum",
       "dashboards.widgets.customMetric.settings.visualization.kpi": "KPI",
-      "data_exit.list.columns.status": "Status"
+      "data_exit.list.columns.status": "Status",
+      "security.admin.portalMfa.enforcement.optional": "Optional",
+      "security.admin.portalMfa.fields.status": "Status",
+      "security.admin.portalMfa.methods.passkey": "Passkey",
+      "security.portal.methods.passkey": "Passkey"
     },
     "es": {
       "auth.audit.resources.user.fields.roles": "Roles",
@@ -106,7 +110,8 @@
       "dashboards.widgets.ask.enter": "Enter",
       "dashboards.widgets.ask.greeting.named": "{greeting}, {name}",
       "dashboards.widgets.customMetric.settings.aggregate.min": "Minimum",
-      "dashboards.widgets.customMetric.settings.visualization.kpi": "KPI"
+      "dashboards.widgets.customMetric.settings.visualization.kpi": "KPI",
+      "security.admin.portalMfa.fields.status": "Status"
     }
   }
 }

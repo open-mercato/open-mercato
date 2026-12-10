@@ -65,6 +65,8 @@ export type DashboardWidgetMetadata = {
   description?: string
   subtitle?: string
   features?: string[]
+  /** @deprecated Scoped alternatives for existing grants. Migrate to features. earliest-removal=0.13.0 */
+  legacyFeatures?: string[][]
   defaultSize?: DashboardWidgetSize
   defaultSettings?: unknown
   defaultEnabled?: boolean

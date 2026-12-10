@@ -1937,6 +1937,7 @@ const [date, setDate] = React.useState<Date | null>(null)
 | `closeOnSelect` | `boolean` | `footer === 'today-clear'` | Only meaningful in `'today-clear'` mode. |
 | `dismissBehavior` | `'discard' \| 'commit'` | `'discard'` | `'apply-cancel'` mode only. What a close without Apply/Cancel does with the draft. `'discard'` drops it (apply-only contract). `'commit'` calls `onChange` with a draft that differs from `value` when the user presses/tabs outside or clicks the trigger; `Escape` and `Cancel` still discard. `CrudForm` date fields use `'commit'` so a day picked before clicking Save is saved (#9093); keep `'discard'` where `onChange` persists immediately (e.g. inline editors). |
 | `showTodayButton` / `showClearButton` | `boolean` | `true` | `'today-clear'` mode only. |
+| `today` | `Date` | browser clock | The day treated as "today": highlighted in the grid and committed by the `Today` action. Pass the application's own current day (e.g. a tenant timezone's day) when the device clock must not decide it. `Calendar` accepts the same prop. |
 | `withTime` | `boolean` | `false` | Renders an `HH:MM` `TimeInput` row under the calendar; combines into a single `Date`. |
 | `minuteStep` | `number` | `1` | Forwarded to `TimeInput` when `withTime`. |
 | `size` | `'sm' \| 'default'` | `'default'` | `sm` = `h-8`, `default` = `h-9`. |

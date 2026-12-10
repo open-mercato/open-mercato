@@ -36,6 +36,66 @@ export const MANAGED_REAUTH_FLOOR_MS = 5_000
 
 const credentialErrors = new WeakSet<object>()
 
+const MODULE_LOADER_ERROR_CODES = new Set([
+  'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG',
+  'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING',
+  'ERR_REQUIRE_ESM',
+  'ERR_REQUIRE_ASYNC_MODULE',
+  'ERR_MODULE_NOT_FOUND',
+  'MODULE_NOT_FOUND',
+  'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_UNSUPPORTED_ESM_URL_SCHEME',
+])
+
+const DYNAMIC_IMPORT_CALLBACK_PATTERN = /dynamic import callback/i
+
+export function isModuleLoaderErrorCode(code: string): boolean {
+  return MODULE_LOADER_ERROR_CODES.has(code)
+}
+
+/**
+ * Inspect an error chain for Node.js / Jest VM module-loader failures (for
+ * example `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` when a dependency uses
+ * `import()` without `--experimental-vm-modules`). Returns a stable loader
+ * error code when present, or `null` for ordinary runtime/identity errors.
+ */
+export function findModuleLoaderErrorCode(error: unknown): string | null {
+  const seen: unknown[] = []
+  const queue: unknown[] = [error]
+  while (queue.length > 0 && seen.length < 32) {
+    const current = queue.shift()
+    if (current === null || current === undefined || seen.includes(current)) continue
+    seen.push(current)
+    if (typeof current !== 'object') continue
+    const record = current as {
+      code?: unknown
+      message?: unknown
+      name?: unknown
+      originalError?: unknown
+      cause?: unknown
+      lastNodeError?: unknown
+      previousErrors?: unknown
+      errors?: unknown
+    }
+    if (typeof record.code === 'string' && MODULE_LOADER_ERROR_CODES.has(record.code)) {
+      return record.code
+    }
+    if (
+      (current instanceof TypeError || record.name === 'TypeError')
+      && typeof record.message === 'string'
+      && DYNAMIC_IMPORT_CALLBACK_PATTERN.test(record.message)
+    ) {
+      return record.message.includes('--experimental-vm-modules')
+        ? 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG'
+        : 'ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING'
+    }
+    queue.push(record.originalError, record.cause, record.lastNodeError)
+    if (Array.isArray(record.previousErrors)) queue.push(...record.previousErrors)
+    if (Array.isArray(record.errors)) queue.push(...record.errors)
+  }
+  return null
+}
+
 /**
  * True for the sanitized error raised when the identity source could not
  * supply a credential (missing workload identity, unreachable token endpoint):
@@ -46,7 +106,7 @@ export function isManagedCredentialUnavailableError(error: unknown): boolean {
 }
 
 function markCredentialError(error: CacheProviderError): CacheProviderError {
-  if (error.code === 'unavailable') credentialErrors.add(error)
+  if (error.code === 'unavailable' && findModuleLoaderErrorCode(error) === null) credentialErrors.add(error)
   return error
 }
 
@@ -82,13 +142,22 @@ export function createCachedCredentialsProvider(
         },
         (error: unknown) => {
           inflight = null
-          throw markCredentialError(error instanceof CacheProviderError
-            ? error
-            : new CacheProviderError(
-              'unavailable',
-              `Cache provider "${options.providerId}" could not obtain a credential from ${options.sourceLabel}; check the workload identity and its data-access assignment`,
+          if (error instanceof CacheProviderError) {
+            throw markCredentialError(error)
+          }
+          const loaderCode = findModuleLoaderErrorCode(error)
+          if (loaderCode) {
+            throw new CacheProviderError(
+              'load_failed',
+              `Cache provider "${options.providerId}" failed to load the credential runtime module for ${options.sourceLabel} (${loaderCode})`,
               { providerId: options.providerId, cause: error },
-            ))
+            )
+          }
+          throw markCredentialError(new CacheProviderError(
+            'unavailable',
+            `Cache provider "${options.providerId}" could not obtain a credential from ${options.sourceLabel}; check the workload identity and its data-access assignment`,
+            { providerId: options.providerId, cause: error },
+          ))
         },
       )
     }

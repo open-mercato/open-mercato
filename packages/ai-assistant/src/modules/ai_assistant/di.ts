@@ -1,4 +1,6 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import type { AiModelFactoryService } from '@open-mercato/shared/lib/ai/model-factory'
+import { registerDefaultCoreAccessLogResourceKinds } from '@open-mercato/shared/lib/db/accessLogCoreKinds'
 import { asFunction, asValue } from 'awilix'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -8,10 +10,13 @@ import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
+import { MCP_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
 
 export function register(container: AwilixContainer): void {
+  registerDefaultCoreAccessLogResourceKinds([MCP_AUDIT_RESOURCE_KIND])
+
   container.register({
-    aiModelFactory: asScopedService((scope) => createModelFactory(scope)),
+    aiModelFactory: asScopedService<AiModelFactoryService>((scope) => createModelFactory(scope)),
     mcpToolRegistry: asValue(toolRegistry),
     // Input pre-moderation service (OpenAI /v1/moderations). Singleton +
     // overridable by downstream apps via the module overrides DI seam.

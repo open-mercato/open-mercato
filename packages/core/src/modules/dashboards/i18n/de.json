@@ -290,7 +290,6 @@
   "dashboards.investigation.title": "{metric} in diesem Zeitraum",
   "dashboards.layout.widgets.sectionHeader.description": "Gruppiert Widgets unter einer benannten Sektion des Dashboards",
   "dashboards.layout.widgets.sectionHeader.title": "Abschnittsüberschrift",
-  "dashboards.optionalRequires.ai_assistant": "Dashboard-Auswertungen generieren und Kennzahlen mit KI konfigurieren",
   "dashboards.starters.blocks.dealsByStage": "Deals nach Phase",
   "dashboards.starters.blocks.largestCustomer": "Größter Kunde",
   "dashboards.starters.blocks.leadingChannel": "Führender Kanal",

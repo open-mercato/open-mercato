@@ -180,6 +180,23 @@ describe('computeInsights', () => {
     expect(fetchWidgetData.mock.calls.every(([request]) => !request.comparison)).toBe(true)
   })
 
+  test('an existing customer grant reveals only the customer KPI', async () => {
+    const fetchWidgetData = jest.fn(async () => response(1, 0))
+    const result = await computeInsights({
+      widgetDataService: { fetchWidgetData },
+      analyticsRegistry: {
+        ...createRegistry({
+          'sales:orders': ['sales.orders.view'],
+          'customers:entities': ['customers.people.view', 'customers.companies.view'],
+        }),
+        getLegacyRequiredFeatures: (entityType) => entityType === 'customers:entities' ? [['customers.view']] : [],
+      },
+      checkFeatures: async (features) => features.every((feature) => feature === 'customers.view'),
+    }, { tenantId: 'tenant-1', effectiveOrgScope: 'all' }, RANGE)
+
+    expect(result.metrics.map((metric) => metric.key)).toEqual(['new_customers'])
+  })
+
   test('omits unauthorized entity metrics before building the digest prompt', async () => {
     const generateObject = jest.fn(async () => ({
       object: { bullets: ['Revenue was 200.'] },

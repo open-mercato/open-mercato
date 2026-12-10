@@ -7,6 +7,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AnalyticsEntityConfig, AnalyticsFieldType } from '@open-mercato/shared/modules/analytics'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
 import type { AnalyticsRegistry } from '../../../services/analyticsRegistry'
 import { listDateFields, listFilterFields, viewDimensionOf } from '../../../lib/declaredFilters'
@@ -171,7 +172,11 @@ export async function buildAnalyticsCatalogResponse(
   const entities = await Promise.all(
     registry.getAllEntityConfigs().map(async (config) => {
       const requiredFeatures = config.requiredFeatures ?? []
-      if (requiredFeatures.length > 0 && !(await checkFeatures(requiredFeatures))) {
+      if (requiredFeatures.length > 0 && !(await checkFeatureSetsWithLegacy(
+        requiredFeatures,
+        registry.getLegacyRequiredFeatures?.(config.entityId),
+        checkFeatures,
+      ))) {
         return null
       }
       return deriveEntityCatalog(config, translate, registry)

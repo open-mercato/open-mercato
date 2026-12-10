@@ -290,7 +290,6 @@
   "dashboards.investigation.title": "{metric} en este periodo",
   "dashboards.layout.widgets.sectionHeader.description": "Agrupa widgets bajo una sección con título del panel",
   "dashboards.layout.widgets.sectionHeader.title": "Encabezado de sección",
-  "dashboards.optionalRequires.ai_assistant": "Generar resúmenes del panel y configurar métricas con IA",
   "dashboards.starters.blocks.dealsByStage": "Oportunidades por etapa",
   "dashboards.starters.blocks.largestCustomer": "Cliente principal",
   "dashboards.starters.blocks.leadingChannel": "Canal principal",

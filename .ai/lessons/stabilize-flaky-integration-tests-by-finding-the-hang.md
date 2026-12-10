@@ -55,7 +55,7 @@ Preserve UTF-8 when renaming tests or rewriting accessible-name literals. Window
 
 `TC-PHONE-HUB-006` correctly observed a cache miss after command-side invalidation but intermittently received an empty list because its `q` filter depended on asynchronously populated full-text tokens. The cache behavior was synchronous; record discoverability was not. A run-unique exact `providerKey` filter keeps the three cache reads identical while removing the unrelated search-index readiness race.
 
-For the cart pool-starvation counterexample and transaction-release rule, see [Cart contention retries must release connections](cart-contention-retries-must-release-connections.md).
+For the cart pool-starvation counterexample and transaction-release rule, see [Cart contention tests must prove transaction liveness](cart-contention-tests-must-prove-transaction-liveness.md).
 
 `TC-CRM-6442-list` timed out with a closed request context before its first owner read-back could finish. Its trace showed 30.4 seconds between a successful enqueue response and the first read-back attempt: a private in-process bootstrap/queue drain exhausted the 20-second test budget. Reuse `drainIntegrationQueue` so managed-worker tests observe queue completion without starting another consumer or cold bootstrapping the app.
 

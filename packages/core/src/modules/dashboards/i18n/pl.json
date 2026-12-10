@@ -290,7 +290,6 @@
   "dashboards.investigation.title": "{metric} w tym okresie",
   "dashboards.layout.widgets.sectionHeader.description": "Grupuj widżety w nazwane sekcje pulpitu",
   "dashboards.layout.widgets.sectionHeader.title": "Nagłówek sekcji",
-  "dashboards.optionalRequires.ai_assistant": "Generowanie podsumowań pulpitu i konfigurowanie metryk za pomocą AI",
   "dashboards.starters.blocks.dealsByStage": "Szanse wg etapu",
   "dashboards.starters.blocks.largestCustomer": "Największy klient",
   "dashboards.starters.blocks.leadingChannel": "Wiodący kanał",

@@ -101,7 +101,7 @@ export type ComputeInsightsDeps = {
     fetchWidgetData(request: WidgetDataRequest): Promise<WidgetDataResponse>
   }
   authorizeWidgetRequest?(request: WidgetDataRequest): Promise<WidgetDataRequest>
-  analyticsRegistry: Pick<AnalyticsRegistry, 'getRequiredFeatures'>
+  analyticsRegistry: Pick<AnalyticsRegistry, 'getRequiredFeatures' | 'getLegacyRequiredFeatures'>
   checkFeatures(features: string[]): Promise<boolean>
   cache?: CacheStrategy | null
   now?: () => Date
@@ -522,6 +522,7 @@ export async function computeInsights(
     requests.map(({ valueRequest }) => valueRequest.entityType),
     (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),
     deps.checkFeatures,
+    (entityType) => deps.analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
   )
   const allowedRequests = requests.filter(({ valueRequest }) => access.get(valueRequest.entityType) !== false)
   const authorize = deps.authorizeWidgetRequest
