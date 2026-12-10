@@ -1478,6 +1478,40 @@ describe('CommandBus', () => {
       expect(recordHistogram).toHaveBeenCalledTimes(5)
     })
 
+    it.each(['setup', 'finalization'])('preserves command results when span %s fails', async (phase) => {
+      const commandError = new Error('command failed')
+      Object.defineProperty(commandError, 'name', {
+        get() { throw new Error('error name unavailable') },
+      })
+      const execute = jest.fn(async (input: { fail?: boolean }) => {
+        if (input.fail) throw commandError
+        return { ok: true }
+      })
+      registerCommand({ id: 'test.telemetry.span-lifecycle', execute })
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        withSpan: (_name, fn) => {
+          if (phase === 'setup') throw new Error('cannot start span')
+          const result = fn({ setAttributes: jest.fn() })
+          return Promise.resolve(result).finally(() => {
+            throw new Error('cannot finish span')
+          }) as unknown as typeof result
+        },
+        recordHttpDuration: jest.fn(),
+        reportError: jest.fn(),
+        shutdown: jest.fn(async () => undefined),
+      })
+
+      const bus = new CommandBus()
+      await expect(bus.execute('test.telemetry.span-lifecycle', { input: {}, ctx: makeCtx() }))
+        .resolves.toMatchObject({ result: { ok: true } })
+      await expect(bus.execute('test.telemetry.span-lifecycle', { input: { fail: true }, ctx: makeCtx() }))
+        .rejects.toBe(commandError)
+      expect(execute).toHaveBeenCalledTimes(2)
+    })
+
     it('isolates throwing span.setAttributes and older or absent telemetry runtimes', async () => {
       registerCommand({
         id: 'test.telemetry.partial-runtime',

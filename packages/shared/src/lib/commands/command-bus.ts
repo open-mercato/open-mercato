@@ -169,30 +169,41 @@ async function runObservedCommand<T>(
   mode: CommandTelemetryMode,
   fn: (span: TelemetrySpan) => Promise<T>,
 ): Promise<T> {
-  return withTelemetrySpan(
-    `command ${commandId}`,
-    async (span) => {
-      const startedAt = performance.now()
-      let outcome: CommandTelemetryOutcome = 'ok'
+  const run = async (span: TelemetrySpan): Promise<T> => {
+    const startedAt = performance.now()
+    let outcome: CommandTelemetryOutcome = 'ok'
+    try {
+      return await fn(span)
+    } catch (err) {
+      outcome = 'error'
       try {
-        return await fn(span)
-      } catch (err) {
-        outcome = 'error'
-        safeSetSpanAttributes(span, { 'error.type': classifyCommandErrorType(err) })
-        throw err
-      } finally {
-        const finishedAt = performance.now()
-        recordCommandDuration(commandId, mode, outcome, finishedAt - startedAt, finishedAt)
+        span?.setAttributes?.({ 'error.type': classifyCommandErrorType(err) })
+      } catch {
+        // Error classification and span annotation must preserve the command rejection.
       }
-    },
-    {
+      throw err
+    } finally {
+      const finishedAt = performance.now()
+      recordCommandDuration(commandId, mode, outcome, finishedAt - startedAt, finishedAt)
+    }
+  }
+
+  let command: Promise<T> | undefined
+  const runOnce = (span: TelemetrySpan) => command ??= run(span)
+  try {
+    await withTelemetrySpan(`command ${commandId}`, runOnce, {
       kind: 'internal',
       attributes: {
         'command.id': commandId,
         'command.mode': mode,
       },
-    },
-  )
+    })
+  } catch (error) {
+    if (!command) {
+      reportTelemetryError(error, { module: 'commands', code: 'commands.span_setup_failed' })
+    }
+  }
+  return command ?? runOnce({ setAttributes() {} })
 }
 
 type CommandActionLogService = {
