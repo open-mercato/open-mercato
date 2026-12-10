@@ -265,7 +265,7 @@ describe('Sales document GET response enrichment (#7783)', () => {
     expect(quote.enrichMany).toHaveBeenCalledTimes(1)
   })
 
-  it('rechecks recurrence manage access for the record organization on detail cache hits', async () => {
+  it('rechecks recurrence manage access for the record organization on uncached detail reads', async () => {
     mockDocuments.set(quoteEntity, [
       { ...documentFixture(quoteId, 'QUOTE-TEST'), organization_id: otherOrganizationId },
     ])
@@ -280,8 +280,12 @@ describe('Sales document GET response enrichment (#7783)', () => {
     const first = await readQuotes(path)
     const second = await readQuotes(path)
 
+    expect(first.response.headers.get('x-om-cache')).toBeNull()
+    expect(second.response.headers.get('x-om-cache')).toBeNull()
+    expect(mockQuery).toHaveBeenCalledTimes(2)
+    expect(mockCache.get).not.toHaveBeenCalled()
+    expect(mockCache.set).not.toHaveBeenCalled()
     expect(first.payload.items[0]).toHaveProperty('canManageRecurrence', true)
-    expect(second.response.headers.get('x-om-cache')).toBe('hit')
     expect(second.payload.items[0]).toHaveProperty('canManageRecurrence', false)
     expect(mockRbac.userHasAllFeatures.mock.calls).toEqual(Array.from({ length: 2 }, () => [
       mockAuth?.sub,
