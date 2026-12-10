@@ -6,7 +6,14 @@ import {
   accessLogListSchema,
   type AccessLogCreateInput,
   type AccessLogListQuery,
+  type AccessLogScopedFilters,
 } from '@open-mercato/core/modules/audit_logs/data/validators'
+import {
+  isNoneScope,
+  normalizeReadScopeData,
+  readScopeToMikroFilter,
+  type ReadScope,
+} from '@open-mercato/shared/lib/auth/readScope'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { E } from '#generated/entities.ids.generated'
@@ -428,6 +435,33 @@ export class AccessLogService {
     }
   }
 
+  /**
+   * Lists access-log entries inside `scope`. `none` returns an empty page before any query
+   * is built. Scope ids are parsed with the list schema, so a non-UUID id fails with the
+   * same `ZodError` paths (`tenantId` / `organizationId`) as the deprecated `list`.
+   */
+  async listScoped(scope: ReadScope, filters: AccessLogScopedFilters = {}) {
+    const data = normalizeReadScopeData(scope)
+    const tenantId = data.kind === 'tenant' ? data.tenantId : undefined
+    const organizationIds = data.kind !== 'none' && data.organizations.kind === 'some' ? data.organizations.ids : []
+    const parsed = accessLogListSchema.parse({
+      ...filters,
+      tenantId,
+      organizationId: organizationIds.length === 1 ? organizationIds[0] : undefined,
+      organizationIds: organizationIds.length > 1 ? [...organizationIds] : undefined,
+    })
+    const pageSize = parsed.pageSize ?? parsed.limit ?? 50
+    const page = parsed.page ?? 1
+    if (isNoneScope(data)) return { items: [] as AccessLog[], total: 0, page, pageSize, totalPages: 1 }
+    const scopeFilter = readScopeToMikroFilter(data, { tenantField: 'tenantId', organizationField: 'organizationId' })
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  /**
+   * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId` /
+   * `organizationIds` read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
+   */
   async list(query: Partial<AccessLogListQuery>) {
     const parsed = accessLogListSchema.parse({
       ...query,
@@ -436,14 +470,19 @@ export class AccessLogService {
     const pageSize = parsed.pageSize ?? parsed.limit ?? 50
     const page = parsed.page ?? 1
 
-    const where: FilterQuery<AccessLog> = { deletedAt: null }
-    if (parsed.tenantId) where.tenantId = parsed.tenantId
+    const scopeFilter: Record<string, unknown> = {}
+    if (parsed.tenantId) scopeFilter.tenantId = parsed.tenantId
     if (parsed.organizationId) {
-      where.organizationId = parsed.organizationId
+      scopeFilter.organizationId = parsed.organizationId
     } else if (parsed.organizationIds) {
       if (parsed.organizationIds.length === 0) return { items: [], total: 0, page, pageSize, totalPages: 1 }
-      where.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
+      scopeFilter.organizationId = { $in: Array.from(new Set(parsed.organizationIds)) }
     }
+    return this.findPage(scopeFilter, parsed, page, pageSize)
+  }
+
+  private async findPage(scopeFilter: Record<string, unknown>, parsed: AccessLogListQuery, page: number, pageSize: number) {
+    const where: FilterQuery<AccessLog> = { ...scopeFilter, deletedAt: null }
     if (parsed.actorUserId) where.actorUserId = parsed.actorUserId
     if (parsed.resourceKind) where.resourceKind = parsed.resourceKind
     if (parsed.accessType) where.accessType = parsed.accessType
