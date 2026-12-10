@@ -32,6 +32,13 @@ import { resolveApiInterceptorRoutePath } from '@open-mercato/shared/lib/modules
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
+import {
+  isReadHttpMethod,
+  ORGANIZATION_ADJUSTED_HEADER,
+  ORGANIZATION_OUTSIDE_SCOPE_CODE,
+  ORGANIZATION_SELECTION_ADJUSTED_CODE,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
 
 // Ensure all package registrations are initialized for API routes.
 bootstrap()
@@ -175,6 +182,22 @@ function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMet
   return Object.keys(normalized).length > 0 ? normalized : null
 }
 
+function markOrganizationAdjusted(req: NextRequest, response: Response): Response {
+  if (!getRouteFeatureContext(req)?.organizationAdjusted) return response
+  try {
+    response.headers.set(ORGANIZATION_ADJUSTED_HEADER, '1')
+    return response
+  } catch {
+    const nextResponse = new NextResponse(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
+    nextResponse.headers.set(ORGANIZATION_ADJUSTED_HEADER, '1')
+    return nextResponse
+  }
+}
+
 function normalizeLoadedMetadata(
   metadata: unknown,
   method: HttpMethod,
@@ -245,6 +268,12 @@ export async function checkAuthorization(
       )
     }
     const { organizationId } = featureContext
+    if (featureContext.outsideScope) {
+      return NextResponse.json(
+        { error: t('api.errors.organizationOutsideScope', 'The selected organization is outside your access scope.'), code: ORGANIZATION_OUTSIDE_SCOPE_CODE },
+        { status: 403 },
+      )
+    }
     // An organization scope that resolved to no organization at all is deny-all. The
     // ACL list alone cannot tell: ids that no longer resolve (a soft-deleted
     // organization) leave it non-empty while the resolved scope is empty, and the
@@ -287,6 +316,17 @@ export async function checkAuthorization(
       }
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden'), requiredFeatures }, { status: 403 })
     }
+    if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
+      return NextResponse.json(
+        { error: t('api.errors.organizationSelectionAdjusted', 'Your organization selection was adjusted. Review the page and try again.'), code: ORGANIZATION_SELECTION_ADJUSTED_CODE },
+        { status: 409 },
+      )
+    }
+    bindRouteFeatureContext(req, {
+      requireFeatures: requiredFeatures,
+      effectiveOrganizationId: organizationId,
+      organizationAdjusted: featureContext.adjusted === true,
+    })
   }
 
   if (auth && requiresAuthentication) {
@@ -625,6 +665,10 @@ async function routeAdmittedRequest(
       containerPromise ??= createRequestContainer()
       return containerPromise
     }
+    bindRouteFeatureContext(req, {
+      requireFeatures: methodMetadata?.requireFeatures ?? [],
+      effectiveOrganizationId: null,
+    })
     const authError = await checkAuthorization(methodMetadata, auth, req, ensureContainer)
     if (authError) {
       // Auth could not be verified because of a transient/unexpected failure (DB
@@ -717,6 +761,7 @@ async function routeAdmittedRequest(
             userId: auth.sub,
             tenantId: auth.tenantId ?? '',
             organizationId: auth.orgId ?? '',
+            effectiveOrganizationId: getRouteFeatureContext(req)?.effectiveOrganizationId ?? null,
             em: container.resolve<InterceptorContext['em']>('em'),
             container,
             userFeatures,
@@ -747,9 +792,12 @@ async function routeAdmittedRequest(
           runHandler,
         )
         : await runHandler()
-      const finalResponse = authResolution.status === 'invalid' && response.status === 401
-        ? clearStaffAuthCookies(response)
-        : response
+      const finalResponse = markOrganizationAdjusted(
+        req,
+        authResolution.status === 'invalid' && response.status === 401
+          ? clearStaffAuthCookies(response)
+          : response,
+      )
       await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
         ...receivedPayload,
         status: finalResponse.status,

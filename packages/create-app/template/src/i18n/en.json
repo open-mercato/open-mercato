@@ -14,6 +14,8 @@
   "api.errors.invalidPayload": "Invalid payload.",
   "api.errors.localeForced": "Locale is fixed by configuration",
   "api.errors.notFound": "Not Found",
+  "api.errors.organizationOutsideScope": "The selected organization is outside your access scope.",
+  "api.errors.organizationSelectionAdjusted": "Your organization selection was adjusted. Review the page and try again.",
   "api.errors.rateLimit": "Too many requests. Please try again later.",
   "api.errors.rateLimitUnavailable": "Service temporarily unavailable. Please try again later.",
   "api.errors.serviceUnavailable": "Service temporarily unavailable. Please try again in a moment.",

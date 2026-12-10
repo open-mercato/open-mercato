@@ -92,10 +92,10 @@ async function renderBackendCatchAll(props: BackendParams) {
       const cookieSelected = cookieStore.get('om_selected_org')?.value ?? null
       let tenantIdForCheck: string | null = auth.tenantId ?? null
       try {
-        const { organizationId, allowedOrganizationIds, scope } = await resolveFeatureCheckContext({ container: scopeContainer, auth, selectedId: cookieSelected })
+        const { organizationId, allowedOrganizationIds, scope, outsideScope } = await resolveFeatureCheckContext({ container: scopeContainer, auth, selectedId: cookieSelected, requiredFeatures: features })
         organizationIdForCheck = organizationId
         tenantIdForCheck = scope.tenantId ?? auth.tenantId ?? null
-        if (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0) {
+        if (outsideScope || (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0)) {
           return renderAccessDenied()
         }
       } catch {

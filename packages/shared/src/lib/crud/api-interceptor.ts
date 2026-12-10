@@ -33,6 +33,13 @@ export type InterceptorContext = {
   organizationId: string
   /** Organizations in the request read scope. Null means tenant-wide, undefined means not supplied. */
   organizationIds?: readonly string[] | null
+  /**
+   * Organization the dispatcher resolved for the route's feature check (the explicit
+   * effective organization when an `rbacService.resolveEffectiveOrganization` override is
+   * registered). Null when the route declares no `requireFeatures`; undefined when not supplied.
+   * Does not change the meaning of `organizationId`.
+   */
+  effectiveOrganizationId?: string | null
   /** Tenant the request is scoped to, or `''` when the caller has none. Same sentinel rule as `organizationId`. */
   tenantId: string
   em: EntityManager
