@@ -2563,7 +2563,7 @@ export class HybridQueryEngine implements QueryEngine {
   ): AnyBuilder {
     if (authorizedCustomFields && !authorizedCustomFields.includes(key.slice(3))) return q.where(sql<boolean>`false`)
     const textExpr = this.cfTextExprAlias(alias, key, authorizedCustomFields !== undefined)
-    const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
+    const arrExpr = this.jsonbSqlAlias(alias, key, authorizedCustomFields !== undefined)
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
     if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
