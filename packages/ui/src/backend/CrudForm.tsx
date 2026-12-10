@@ -2679,6 +2679,7 @@ function CrudFormImpl<
   }, [formId, formReadOnly, canSubmit])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
+  const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
@@ -2697,7 +2698,7 @@ function CrudFormImpl<
 
       // Do not steal focus if the user is already interacting with any element inside the form
       const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
-      if (active && form.contains(active)) {
+      if (active && (form.contains(active) || active === lastFocusedElementRef.current)) {
         return
       }
 
@@ -4219,7 +4220,8 @@ function CrudFormImpl<
     const hasSecondaryColumn = col2Content.length > 0
 
     return (
-      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}>
+      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+        onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
         {!embedded ? (
           <FormHeader
             mode="edit"
@@ -4302,7 +4304,8 @@ function CrudFormImpl<
 
   // Default single-card layout (compatible with previous API)
   return (
-    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}>
+    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+      onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
       {!embedded ? (
         <FormHeader
           mode="edit"
