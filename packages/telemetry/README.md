@@ -321,11 +321,21 @@ clamped to at most the export interval so startup never fails.
 | `om.audit_logs.pending_writes` | gauge | `{task}` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.oldest_pending_age` | gauge | `s` | `stage=crud_dispatch` or `stage=service_write` |
 | `om.audit_logs.dropped` | counter | `{task}` | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` |
+| `om.crud.conflict` | counter | `{conflict}` | `kind=optimistic_lock\|record_lock\|unique_violation\|foreign_key_violation`, `path=crud\|command`, `resource.kind` (when known) |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
 increment `om.audit_logs.dropped` immediately. The two fixed stages are bounded
 independently and metric labels never include request or record data.
+
+`om.crud.conflict` increments once per HTTP `409` conflict at the server-side
+conflict boundary — mutation guard rejections (`optimistic_lock`, `record_lock`,
+excluding enterprise floor conflicts overridden by "Keep my changes" and
+excluding `423 record_locked` denials), command-level optimistic-lock conflict
+constructors (`path=command`), and CRUD `handleError` database constraint
+mappings (`unique_violation`, `foreign_key_violation`). `resource.kind` is
+omitted when unknown, and labels never carry tenant, organization, record, or
+user identifiers.
 
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
