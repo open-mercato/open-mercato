@@ -26,6 +26,7 @@ skip decryption entirely, see [Declining decryption per query](#declining-decryp
 - `TENANT_DATA_ENCRYPTION_DEBUG` – `yes` to log map evaluation, Vault calls, cache hits, and fallback selection.
 - `VAULT_ADDR`, `VAULT_TOKEN` – required for HashiCorp Vault KMS. Example: `https://vault.example.com`.
 - `VAULT_KV_PATH` – KV v2 mount for tenant keys (default `secret/data`).
+- `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` – encryption compatibility check budget before init and migrations (default `300000`, allowed `1000`–`3600000` milliseconds). Invalid values or exhaustion block setup without database writes.
 - Fallback (dev / when Vault is down): set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (preferred) or legacy `TENANT_DATA_ENCRYPTION_KEY`. `AUTH_SECRET` and `NEXTAUTH_SECRET` are not used for data encryption. The built-in dev fallback is disabled unless `ALLOW_DERIVED_KMS_FALLBACK=true`; production without a dedicated fallback secret falls back to noop KMS.
 
 Note: changing encryption maps or toggling the **Encrypted** flag on a custom field only applies to data written after the change; previously stored values stay as they were unless you re-save or migrate them.
