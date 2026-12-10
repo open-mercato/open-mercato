@@ -463,7 +463,7 @@ Subject resolve accepts an additive intent field with export as the default. Use
 
 ### Authorization and evidence states
 
-Resolve/options and run list/detail visibility enforce mode-specific features and scope, with both erasure grants for fallback. Apply this even when no kind filter is specified. Any approval or rejection requires the approval grant, matching mode grants, and a distinct authorized actor. Download receipts through the same mode/scope check. Keep scoped run status after report expiry. Only completed, unexpired runs have a final certificate, while incomplete runs provide a clearly labeled interim summary. Certificate retrieval returns `409` while incomplete, `410` after expiry for an authorized caller, and `404` if the run is inaccessible. Purge expired restricted report and receipt evidence when active recovery no longer needs it.
+Resolve/options and run list/detail visibility enforce mode-specific features and scope, with both erasure grants for fallback. Apply this even when no kind filter is specified. Any approval or rejection requires the approval grant, matching mode grants, and a distinct authorized actor. Download receipts through the same mode/scope check. Keep scoped run status after report expiry. Only completed, unexpired runs have a final certificate. For incomplete runs, the scoped run-detail response includes a minimized interim summary while evidence is available. Certificate retrieval returns `409` while incomplete, `410` after expiry for an authorized caller, and `404` if the run is inaccessible. Purge expired restricted report and receipt evidence when active recovery no longer needs it.
 
 After raw lookup expiry, retry cleanup from durable committed refs. If a not-yet-run identifier-only phase still needs lookup, require re-verification of the original target under a scoped operator reconciliation flow before reopening that work. Keep the reservation until completion or an authorized, audited reconciliation. Never substitute a different target to release a lock.
 
@@ -478,7 +478,8 @@ After raw lookup expiry, retry cleanup from durable committed refs. If a not-yet
 | `POST /api/data_exit/runs/[id]/approve` | `data_exit.subject_erasure_approve` **AND** matching mode feature (`subject_anonymize` or `subject_delete`) **AND** caller covers the run's `organizationId` (or all orgs for tenant-wide) | `{ freshPlanHash: string, confirmationText: string }` (approver previews fresh impact first) | `202 { runId, status: 'queued', progressJobId }`; `403 data_exit.erasure.self_approval_forbidden` if actor equals `requestedByUserId`; `403` if approver lacks mode feature or org scope; `410` if `approvalExpiresAt` passed |
 | `POST /api/data_exit/runs/[id]/reject` | Approval + matching mode features + matching scope, actor differs from requester | `{ reasonCode?: 'other' \| 'wrong_subject' \| 'legal_hold' }` | `200 { runId, status: 'cancelled' }` (scrubs `subject_request.identifiers` immediately) |
 | `POST /api/data_exit/runs/[id]/retry` | Matching mode feature + org scope | `{}` | `202 { runId, status: 'queued', progressJobId }` (continues failed, incomplete, and newly unblocked drivers, then applies cleanup for newly committed refs) |
-| `GET /api/data_exit/runs/[id]/certificate` | Matching mode feature + org scope | — | `200 application/json` (`Content-Disposition: attachment; filename="erasure-certificate-<runId>.json"`, `X-Certificate-SHA256` header); `404` for non-erasure runs or cross-tenant IDs |
+| `GET /api/data_exit/runs/[id]` (existing) | Matching mode features + scope for erasure runs | — | Existing run detail plus minimized `interimErasureSummary` for incomplete erasure runs while evidence is available. Omit the summary once evidence is purged. |
+| `GET /api/data_exit/runs/[id]/certificate` | Matching mode feature + org scope | — | `200 application/json` (`Content-Disposition: attachment; filename="erasure-certificate-<runId>.json"`, `X-Certificate-SHA256` header); `409` while incomplete, `410` after evidence expiry for an authorized caller, and `404` for inaccessible or non-erasure runs |
 | `GET /api/data_exit/runs` (existing) | `data_exit.view` | Additive `?kind=scope\|subject\|subject_anonymize\|subject_delete` (`pageSize <= 100`) | Existing paginated list + `erasurePolicy`, `approvalExpiresAt`, `approvedByUserId`, `approvedAt`, and minimized `erasureSummary` counts |
 
 ### CLI Commands (`packages/enterprise/src/modules/data_exit/cli.ts`, additive)
@@ -558,7 +559,8 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 4. **Run Detail & Erasure Certificate (`/backend/config/data-exit/[id]`):**
    - Live progress via existing `useOperationProgress` + top-bar `ProgressJob`.
    - When `pending_approval`: shows `<Alert status="information">` with approval deadline, fresh impact preview button, and **Approve & execute** / **Reject** buttons (disabled for requester or insufficient scope/ACL).
-   - When completed, displays the **Erasure Certificate**. When incomplete, displays the interim report (SHA-256 checksum, restricted subject references, per-driver outcomes across `dependant`/`root`/`post_erase`, `notCovered` list, backup-restore notice), **Download Certificate (JSON)** is available until evidence expires. An incomplete run offers retry or authorized reconciliation.
+   - For a completed run with unexpired evidence, show the **Erasure Certificate** and **Download Certificate (JSON)**. After evidence expires, show the scoped run status and hide the download action.
+   - For an incomplete run, display the **Interim erasure summary** from the scoped run-detail response while evidence is available. Show per-driver outcomes across `dependant`/`root`/`post_erase`, the `notCovered` list, and the backup-restore notice. Keep the summary inline, hide **Download Certificate (JSON)**, and offer retry or authorized reconciliation.
 
 ### Proposed UI Mockups (Proposals Only — Not Yet Accepted)
 
@@ -633,7 +635,7 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 
 1. Reuse claims, leases, queue and progress with erasure-specific dispatch and additive run data. Implement dry-run plan binding, atomic overlap, committed driver receipts, deferred retries, and final evidence. Add Data Exit archive cleanup and characterize existing archive expiry. Introduce status/kind-aware readers and workers before enabling the new actions.
 2. Implement the intent-aware resolver, preview, batch, submit, run-scoped approval preview/approve/reject, run list/detail, retry, and certificate APIs plus `mercato data_exit subject-erase` and `mercato data_exit subject-export`, all behind scoped mode checks. Wire the Data Exit workspace and keyboard-accessible confirmation using the existing UI primitives. Keep the first CRM slice scoped to test fixtures and deployments with verified coverage until the release gate passes.
-3. Add self-contained `TC-DXERASURE-001`–`010` for both modes, strict refusal, per-subject fallback, protected-role refusal, old and in-flight archive cleanup, cleanup-only retry, cross-tenant/org ACL and overlap, plan drift, UI choice and certificate, and two-person approval. Add crash-after-commit recovery, new dependent writes, cleanup provider outages, cancellation before effects, and retention expiry coverage. Verify public-only, Enterprise-disabled, and installed/enabled build behavior.
+3. Add self-contained `TC-DXERASURE-001`–`010` for both modes, strict refusal, per-subject fallback, protected-role refusal, old and in-flight archive cleanup, cleanup-only retry, cross-tenant/org ACL and overlap, plan drift, UI choice, incomplete-run summary and recovery, completed-only certificate download, and two-person approval. Add crash-after-commit recovery, new dependent writes, cleanup provider outages, cancellation before effects, and retention expiry coverage. Verify public-only, Enterprise-disabled, and installed/enabled build behavior.
 
 ### Phase 3 — Finish every module
 
@@ -690,6 +692,10 @@ Extends **Settings → Data & compliance → GDPR subject requests** (`/backend/
 **Ready to begin Phase 1.** Destructive routes require the audit, scope, recovery and readiness gates in the implementation plan. The initial CRM slice can prove the architecture before the remaining module waves.
 
 ## Changelog
+
+### 2026-12-10
+
+- Clarified incomplete-run recovery and completed-only certificate availability in the run-detail UI and HTTP contract.
 
 ### 2026-12-09
 
