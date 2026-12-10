@@ -158,6 +158,7 @@ describe('Queue - async strategy telemetry wiring', () => {
       attemptsMade: number
       timestamp?: number
       delay?: number
+      opts?: { delay?: number }
       processedOn?: number
     }) => Promise<void>
 
@@ -167,7 +168,8 @@ describe('Queue - async strategy telemetry wiring', () => {
       data: { id: 'otel-job-1', payload: { value: 1 }, createdAt: new Date(baseTs).toISOString() },
       attemptsMade: 0,
       timestamp: baseTs,
-      delay: 4_000,
+      delay: 0,
+      opts: { delay: 4_000 },
       processedOn: baseTs + 5_500,
     })
 
@@ -199,6 +201,8 @@ describe('Queue - async strategy telemetry wiring', () => {
         processedOn: baseTs + 2_000,
       }),
     ).rejects.toThrow('otel branch boom')
+
+    expect(metrics.find((m) => m.name === 'om.queue.wait_time')).toBeUndefined()
 
     expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
       kind: 'histogram',

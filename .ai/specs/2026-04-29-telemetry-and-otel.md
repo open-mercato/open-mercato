@@ -359,7 +359,7 @@ Built-in metrics — prefer **OpenTelemetry semantic-convention** instruments wh
 | `om.audit_logs.pending_writes` | gauge (`{task}`) | `stage=crud_dispatch` or `stage=service_write` | sampled accepted access-log tasks at each independently bounded stage |
 | `om.audit_logs.oldest_pending_age` | gauge (`s`) | `stage=crud_dispatch` or `stage=service_write` | monotonic age of the oldest accepted task; zero when empty |
 | `om.audit_logs.dropped` | counter (`{task}`) | `stage=crud_dispatch` or `stage=service_write`, `reason=capacity` | immediate capacity rejections before async work starts |
-| `om.queue.wait_time` | histogram (`s`) | `queue.name` | time from runnable (`availableAt ?? createdAt` / `timestamp + delay`) to worker start across local, BullMQ, and external drivers |
+| `om.queue.wait_time` | histogram (`s`) | `queue.name` | time from runnable (`availableAt ?? createdAt` / `timestamp + delay`) to worker start; covers all attempts on local and first delivery on BullMQ/external drivers (brokers do not expose a per-retry ready timestamp) |
 | `om.queue.job.duration` | histogram (`s`) | `queue.name`, `outcome=ok\|failed` | worker handler execution time across local, BullMQ (with or without `bullmq-otel`), and external drivers; skips quarantine, concurrency refusal, and payload-open deferral |
 | `om.queue.job.retries` | counter (`{job}`) | `queue.name` | retried executions (`attemptNumber > 1`) across all queue drivers |
 | `om.queue.job.stalled` | counter (`{job}`) | `queue.name` | BullMQ stalled-job redelivery signal |

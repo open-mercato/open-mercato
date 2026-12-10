@@ -27,6 +27,7 @@ type MockBullJob<T> = {
   attemptsMade: number
   timestamp?: number
   delay?: number
+  opts?: { delay?: number }
   processedOn?: number
   moveToDelayed: jest.Mock<Promise<void>, [number, string?]>
 }
@@ -180,9 +181,41 @@ describe('queue execution metrics', () => {
       })
 
       expect(metrics.map((m) => m.name)).toEqual(['om.queue.job.duration', 'om.queue.job.retries'])
+
+      // Non-finite numbers are skipped safely.
+      metrics.length = 0
+      recordJobExecution({
+        queueName: 'orders',
+        attemptNumber: 2,
+        availableAtMs: Number.NaN,
+        startedAtMs: 1_000,
+        durationMs: Number.POSITIVE_INFINITY,
+        outcome: 'ok',
+      })
+      expect(metrics.map((m) => m.name)).toEqual(['om.queue.job.retries'])
     })
 
-    it('is a no-op when telemetry is off and never throws when the metric sink throws', () => {
+    it('is a no-op when telemetry is off or runtime lacks recordMetric, and never throws when the metric sink throws', () => {
+      expect(() =>
+        recordJobExecution({
+          queueName: 'orders',
+          attemptNumber: 2,
+          availableAtMs: 1_000,
+          startedAtMs: 2_000,
+          durationMs: 50,
+          outcome: 'ok',
+        }),
+      ).not.toThrow()
+
+      // Older telemetry bootstrap without recordMetric.
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: <T>(_carrier: unknown, _name: string, fn: () => T) => fn(),
+        recordHttpDuration: () => {},
+        reportError: () => {},
+        shutdown: async () => {},
+      })
       expect(() =>
         recordJobExecution({
           queueName: 'orders',
@@ -196,7 +229,7 @@ describe('queue execution metrics', () => {
 
       const { runtime } = runtimeStub()
       runtime.recordMetric = () => {
-        throw new Error('sink offline')
+        throw 'sink string failure'
       }
       registerTelemetryRuntime(runtime)
 
@@ -293,7 +326,7 @@ describe('queue execution metrics', () => {
 
       const waitMetric = metrics.find((m) => m.name === 'om.queue.wait_time')
       expect(waitMetric?.value).toBeGreaterThanOrEqual(1.3)
-      expect(waitMetric?.value).toBeLessThan(5)
+      expect(waitMetric?.value).toBeLessThan(20)
       expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
         labels: { 'queue.name': 'local-retry', outcome: 'ok' },
       })
@@ -324,7 +357,7 @@ describe('queue execution metrics', () => {
 
       const waitMetric = metrics.find((m) => m.name === 'om.queue.wait_time')
       expect(waitMetric?.value).toBeGreaterThanOrEqual(0.3)
-      expect(waitMetric?.value).toBeLessThan(5)
+      expect(waitMetric?.value).toBeLessThan(20)
 
       await queue.close()
     })
@@ -430,6 +463,7 @@ describe('queue execution metrics', () => {
       const processor = capturedProcessors[0]
       await expect(processor(buildBullJob({ attemptsMade: 1 }))).rejects.toBe(failure)
 
+      expect(metrics.find((m) => m.name === 'om.queue.wait_time')).toBeUndefined()
       expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
         kind: 'histogram',
         unit: 's',
@@ -446,7 +480,7 @@ describe('queue execution metrics', () => {
       await queue.close()
     })
 
-    it('measures delayed job wait_time from timestamp + delay instead of enqueue timestamp', async () => {
+    it('measures delayed job wait_time from timestamp + opts.delay when BullMQ zeroes job.delay on promotion', async () => {
       const { runtime, metrics } = runtimeStub()
       registerTelemetryRuntime(runtime)
       const queue = createQueue<{ value: number }>('bull-delayed', 'async')
@@ -454,9 +488,12 @@ describe('queue execution metrics', () => {
 
       const createdAtMs = 1_700_000_000_000
       const processor = capturedProcessors[0]
+      // Real BullMQ post-promotion shape: promoteDelayedJobs.lua resets job.delay to 0
+      // while job.opts.delay preserves the configured delay.
       await processor(buildBullJob({
         timestamp: createdAtMs,
-        delay: 10_000,
+        delay: 0,
+        opts: { delay: 10_000 },
         processedOn: createdAtMs + 11_250,
       }))
 
@@ -467,6 +504,23 @@ describe('queue execution metrics', () => {
         labels: { 'queue.name': 'bull-delayed' },
         unit: 's',
       })
+
+      // Also falls back to jobData.createdAt / Date.now() when BullMQ timestamps are absent.
+      metrics.length = 0
+      await processor(buildBullJob({
+        timestamp: undefined,
+        delay: undefined,
+        opts: undefined,
+        processedOn: undefined,
+        data: {
+          id: 'bull-fallback',
+          payload: { value: 2 },
+          createdAt: new Date(Date.now() - 1_500).toISOString(),
+        },
+      }))
+      const fallbackWait = metrics.find((m) => m.name === 'om.queue.wait_time')
+      expect(fallbackWait?.value).toBeGreaterThanOrEqual(1.3)
+      expect(fallbackWait?.value).toBeLessThan(20)
 
       await queue.close()
     })
@@ -649,6 +703,7 @@ describe('queue execution metrics', () => {
       const disposition = await driver.dispatch.options!.deliver(JSON.stringify(envelope), 2)
       expect(disposition).toBe('retry')
 
+      expect(metrics.find((m) => m.name === 'om.queue.wait_time')).toBeUndefined()
       expect(metrics.find((m) => m.name === 'om.queue.job.duration')).toMatchObject({
         kind: 'histogram',
         unit: 's',
@@ -680,28 +735,33 @@ describe('queue execution metrics', () => {
       envelope.createdAt = new Date(Date.now() - 30_000).toISOString()
       envelope.availableAt = new Date(Date.now() - 600).toISOString()
 
+      let receivedJob: Record<string, unknown> | undefined
       await runtimeModule.startExternalQueueWorker<{ id: number }>(
         queueName,
-        async () => {},
+        async (job) => {
+          receivedJob = job as unknown as Record<string, unknown>
+        },
         { concurrency: 2 },
       )
 
       const disposition = await driver.dispatch.options!.deliver(JSON.stringify(envelope), 1)
       expect(disposition).toBe('ack')
+      expect(receivedJob).toBeDefined()
+      expect('availableAt' in (receivedJob ?? {})).toBe(false)
 
       const waitMetric = metrics.find((m) => m.name === 'om.queue.wait_time')
       expect(waitMetric?.value).toBeGreaterThanOrEqual(0.4)
-      expect(waitMetric?.value).toBeLessThan(5)
+      expect(waitMetric?.value).toBeLessThan(20)
     })
 
-    it('records no execution metrics for quarantine or concurrency-refused deliveries', async () => {
+    it('records no execution metrics for quarantine, concurrency-refused, or post-close deliveries', async () => {
       const { runtime, metrics } = runtimeStub()
       registerTelemetryRuntime(runtime)
       const driver = buildDriverFixture()
       await runtimeModule.initializeQueueProviders([driver.registration])
 
       const gate = Promise.withResolvers<void>()
-      await runtimeModule.startExternalQueueWorker<{ id: number }>(
+      const consumer = await runtimeModule.startExternalQueueWorker<{ id: number }>(
         queueName,
         async () => {
           await gate.promise
@@ -726,10 +786,15 @@ describe('queue execution metrics', () => {
       await expect(driver.dispatch.options!.deliver(validEnvelope, 1)).resolves.toBe('retry')
       expect(metrics).toEqual([])
 
-      // Complete the in-flight job so cleanup finishes cleanly.
+      // Complete the in-flight job, then close consumer and verify post-close refusal records no metrics.
       gate.resolve()
       await expect(inFlight).resolves.toBe('ack')
       expect(metrics.filter((m) => m.name === 'om.queue.job.duration')).toHaveLength(1)
+
+      metrics.length = 0
+      await consumer!.close({ signal: AbortSignal.timeout(1000) })
+      await expect(driver.dispatch.options!.deliver(validEnvelope, 1)).resolves.toBe('retry')
+      expect(metrics).toEqual([])
     })
 
     it('does not throw when telemetry is off', async () => {

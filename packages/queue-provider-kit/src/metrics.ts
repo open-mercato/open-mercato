@@ -74,7 +74,7 @@ export function recordJobExecution(input: RecordJobExecutionInput): void {
     // metric recording failure can cascade or recurse.
     logger.warn('Failed to record queue execution metrics to telemetry', {
       queueName,
-      err: error as Error,
+      err: error instanceof Error ? error : new Error(String(error)),
     })
   }
 }

@@ -109,6 +109,7 @@ type BullProcessingJob<T> = {
   attemptsMade: number
   timestamp?: number
   delay?: number
+  opts?: { delay?: number }
   processedOn?: number
   moveToDelayed: (timestamp: number, token?: string) => Promise<void>
 }
@@ -573,12 +574,27 @@ export function createAsyncQueue<T = unknown>(
         const startedAtMs = typeof job.processedOn === 'number' && Number.isFinite(job.processedOn)
           ? job.processedOn
           : Date.now()
-        const delayMs = typeof job.delay === 'number' && Number.isFinite(job.delay) && job.delay > 0
-          ? job.delay
-          : 0
-        const availableAtMs = typeof job.timestamp === 'number' && Number.isFinite(job.timestamp)
-          ? job.timestamp + delayMs
-          : parseTimestampMs(jobData.createdAt)
+        // BullMQ zeroes `job.delay` in Redis (`promoteDelayedJobs.lua`) before
+        // the worker reads the job, while `job.opts.delay` retains the original
+        // configured delay. Fall back to `job.opts.delay` so promoted delayed
+        // jobs measure wait from readiness rather than enqueue.
+        const rawDelay =
+          typeof job.delay === 'number' && Number.isFinite(job.delay) && job.delay > 0
+            ? job.delay
+            : job.opts?.delay
+        const delayMs =
+          typeof rawDelay === 'number' && Number.isFinite(rawDelay) && rawDelay > 0
+            ? rawDelay
+            : 0
+        // BullMQ does not expose a per-retry ready timestamp (retries keep the
+        // original `job.timestamp`), so emit wait_time only on the first attempt
+        // to avoid polluting wait-time percentiles with prior attempt duration
+        // and exponential backoff.
+        const availableAtMs = attemptNumber === 1
+          ? (typeof job.timestamp === 'number' && Number.isFinite(job.timestamp)
+            ? job.timestamp + delayMs
+            : parseTimestampMs(jobData.createdAt))
+          : undefined
         const startedPerfMs = performance.now()
         let outcome: 'ok' | 'failed' = 'ok'
         try {

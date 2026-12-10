@@ -575,19 +575,25 @@ export async function startExternalQueueWorker<Payload = unknown>(
     }
     inflight += 1
     const { id, payload, createdAt, availableAt, metadata } = envelope
-    const availableAtMs = parseTimestampMs(availableAt ?? createdAt)
+    // External brokers do not carry a per-retry ready timestamp on the envelope,
+    // so emit wait_time only on first delivery to avoid counting prior attempt
+    // execution and visibility-timeout backoff as queue wait.
+    const availableAtMs = attempt === 1 ? parseTimestampMs(availableAt ?? createdAt) : undefined
     const startedAtMs = Date.now()
     const startedPerfMs = performance.now()
     let outcome: 'ok' | 'failed' = 'ok'
+    let durationMs = 0
     try {
       await runJobInTrace(name, metadata, () => handler({ id, payload: payload as Payload, createdAt, metadata }, {
         jobId: id,
         attemptNumber: attempt,
         queueName: name,
       }))
+      durationMs = performance.now() - startedPerfMs
       logger.info('Job completed', { ...delivery, disposition: 'ack' })
       return 'ack'
     } catch (error) {
+      durationMs = performance.now() - startedPerfMs
       outcome = 'failed'
       logger.error('Job failed', { ...delivery, disposition: 'retry', err: toLoggableError(error) })
       try {
@@ -604,7 +610,7 @@ export async function startExternalQueueWorker<Payload = unknown>(
         attemptNumber: attempt,
         availableAtMs,
         startedAtMs,
-        durationMs: performance.now() - startedPerfMs,
+        durationMs,
         outcome,
       })
       inflight -= 1
