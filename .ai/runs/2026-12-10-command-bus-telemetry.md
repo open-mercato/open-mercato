@@ -43,6 +43,6 @@ Instrument `CommandBus.execute()` and `CommandBus.undo()` in `@open-mercato/shar
 
 ### Phase 3: Documentation and Delta archive
 
-- [ ] 3.1 Update telemetry metric tables, runtime docs, and shared AGENTS.md
-- [ ] 3.2 Archive the Delta capability spec at .ai/specs/capabilities/command-bus-telemetry.md
+- [x] 3.1 Update telemetry metric tables, runtime docs, and shared AGENTS.md — d9cbbd4fbf
+- [x] 3.2 Archive the Delta capability spec at .ai/specs/capabilities/command-bus-telemetry.md — d8e1ed2a1a
 - [ ] 3.3 Run full validation gate and review loop
