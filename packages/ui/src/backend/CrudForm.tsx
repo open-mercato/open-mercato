@@ -1072,7 +1072,7 @@ function CrudFormImpl<
     if (typeof snake === 'string' && snake.length > 0) return snake
     return null
   }, [disableOptimisticLock, optimisticLockUpdatedAt, initialValues])
-  const { sectionMutationClient, canSubmit, canDelete, runSectionMutation } = useCrudFormSectionMutation(
+  const { sectionMutationClient, canSubmit: sectionCanSubmit, canDelete: sectionCanDelete, runSectionMutation } = useCrudFormSectionMutation(
     acceptedSectionPolicy, operation === 'create' && acceptedSectionPolicy
       ? (disableOptimisticLock ? undefined : optimisticLockUpdatedAt) : resolvedOptimisticLockUpdatedAt, formId, formReadOnly,
   )
@@ -1371,9 +1371,13 @@ function CrudFormImpl<
     () => mergeInjectionEventParticipants(injectionWidgets, injectedFieldWidgets),
     [injectionWidgets, injectedFieldWidgets],
   )
+  const injectionWidgetsLoading = primaryInjectionLoading || legacyInjectionLoading || primaryFieldsLoading || legacyFieldsLoading
+  const recordGuardsLoading = Boolean(resolvedInjectionSpotId && injectionContext.resourceKind && injectionContext.resourceId) && injectionWidgetsLoading
+  const canSubmit = sectionCanSubmit && !recordGuardsLoading
+  const canDelete = sectionCanDelete && !recordGuardsLoading
   const { triggerEvent: triggerInjectionEvent } = useInjectionSpotEvents(resolvedInjectionSpotId ?? '', injectionParticipants, {
     context: injectionContext,
-    triggerOnLoad: !isLoading && !primaryInjectionLoading && !legacyInjectionLoading && !primaryFieldsLoading && !legacyFieldsLoading,
+    triggerOnLoad: !isLoading && !injectionWidgetsLoading,
   })
   const extendedInjectionEventsEnabled = CRUDFORM_EXTENDED_EVENTS_ENABLED && Boolean(resolvedInjectionSpotId)
 
@@ -2684,7 +2688,7 @@ function CrudFormImpl<
   React.useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined') return
 
-    if (disableInitialFocus || isLoading || isLoadingCustomFields || formReadOnly) {
+    if (disableInitialFocus || isLoading || recordGuardsLoading || isLoadingCustomFields || formReadOnly) {
       lastFocusedFieldRef.current = null
       return
     }
@@ -2731,7 +2735,7 @@ function CrudFormImpl<
         window.clearTimeout(frame as number)
       }
     }
-  }, [disableInitialFocus, firstFieldId, formId, formReadOnly, isLoading, isLoadingCustomFields])
+  }, [disableInitialFocus, firstFieldId, formId, formReadOnly, isLoading, recordGuardsLoading, isLoadingCustomFields])
 
   const updateEditedFieldMarker = React.useCallback((
     id: string,
@@ -4250,7 +4254,13 @@ function CrudFormImpl<
           className={embedded ? 'min-h-[1px]' : 'min-h-[400px]'}
         >
           {wrapFormBody(
-            <form id={formId} onSubmit={handleSubmit} className={`${densityStackLg} ${dialogFormPadding}`}>
+            <form
+              id={formId}
+              inert={recordGuardsLoading || undefined}
+              aria-busy={recordGuardsLoading || undefined}
+              onSubmit={handleSubmit}
+              className={`${densityStackLg} ${dialogFormPadding}`}
+            >
             {resolvedInjectionSpotId ? (
               <InjectionSpot
                 spotId={resolvedInjectionSpotId}
@@ -4337,6 +4347,8 @@ function CrudFormImpl<
           <div>
           <form
             id={formId}
+            inert={recordGuardsLoading || undefined}
+            aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >

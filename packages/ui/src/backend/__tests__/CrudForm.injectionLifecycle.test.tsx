@@ -149,6 +149,38 @@ it('keeps overlapping submit and delete requests isolated, including a retried c
   }
 })
 
+it('holds a scoped record form until its save guard has loaded', async () => {
+  const ready = Promise.withResolvers<void>()
+  const onBeforeSave = jest.fn(async () => false)
+  const onSubmit = jest.fn()
+  const widget = fieldWidget('test.slow-guard', { onBeforeSave })
+  const entry: ModuleInjectionWidgetEntry = {
+    moduleId: 'test',
+    key: widget.metadata.id,
+    widgetId: widget.metadata.id,
+    source: 'package',
+    loader: async () => {
+      await ready.promise
+      return widget
+    },
+  }
+  registerCoreInjectionWidgets([entry])
+  registerCoreInjectionTables([{ moduleId: 'test', table: { [`${SPOT}:fields`]: widget.metadata.id } }], [entry])
+  const { container } = renderForm({ resourceKind: 'test.person', resourceId: 'record-1', onSubmit })
+  const form = container.querySelector('form')!
+  try {
+    expect(form).toHaveAttribute('inert')
+    await act(async () => { fireEvent.submit(form) })
+    expect(onSubmit).not.toHaveBeenCalled()
+  } finally {
+    ready.resolve()
+  }
+  await waitFor(() => expect(form).not.toHaveAttribute('inert'))
+  await act(async () => { fireEvent.submit(form) })
+  await waitFor(() => expect(onBeforeSave).toHaveBeenCalledTimes(1))
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
 it('runs rendered and headless handlers once in priority order across canonical, legacy and wildcard registrations', async () => {
   const order: string[] = []
   const rootLoad = jest.fn()
