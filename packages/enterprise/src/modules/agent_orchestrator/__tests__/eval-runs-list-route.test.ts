@@ -9,6 +9,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: null, filterIds: null, allowedIds: null, tenantId: null })),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findAndCountWithDecryption: jest.fn(),
 }))

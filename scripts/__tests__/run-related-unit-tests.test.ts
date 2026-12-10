@@ -951,6 +951,19 @@ test('planRelatedUnitTests schedules packed.smoke.test.ts when shared, kms-drive
       assert.deepEqual(providerRun.guardTestPaths, ['src/__tests__/packed.smoke.test.ts'])
     }
 
+    const smokeSelfEdit = planRelatedUnitTests({
+      repoRoot: root,
+      changedFiles: ['packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'],
+    })
+    const smokeSelfRun = smokeSelfEdit.jestRuns.find(
+      (run) => run.workspaceDir === 'packages/search-token-provider-postgres',
+    )
+    assert.ok(smokeSelfRun, 'expected provider workspace run when packed.smoke.test.ts itself changes')
+    assert.deepEqual(smokeSelfRun.files, [
+      path.resolve(root, 'packages/search-token-provider-postgres/src/__tests__/packed.smoke.test.ts'),
+    ])
+    assert.deepEqual(smokeSelfRun.guardTestPaths, [])
+
     const unrelated = planRelatedUnitTests({
       repoRoot: root,
       changedFiles: ['packages/ui/src/Button.tsx'],
