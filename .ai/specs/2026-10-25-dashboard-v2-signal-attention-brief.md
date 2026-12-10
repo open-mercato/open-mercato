@@ -17,7 +17,7 @@
 Research findings that drive the design (sources in the report):
 - Point-to-point deltas on noisy daily numbers produce false alarms; XmR natural process limits separate routine variation from signals (Wheeler, Barr; Stancil "BI's third form").
 - Shipped products moved the home towards feeds and doors: a priority inbox instead of a grid, an insight that opens a conversation, insights ranked by significance and impact, and a "needs attention" queue with review, confirm and stop actions.
-- Trustworthy AI analytics compute numbers deterministically and let the model only phrase them (Tableau Pulse); answers carry provenance labels (Databricks "Trusted", Mixpanel Verified Mode).
+- Trustworthy AI analytics compute numbers deterministically and let the model only phrase them; answers carry provenance labels.
 
 ## Problem Statement
 The current home answers "what are the numbers" but not "what changed that matters" or "what should I do now". Delta badges flag every wobble as red or green, AI insights are text without provenance or next steps, and nothing on the home is actionable.
