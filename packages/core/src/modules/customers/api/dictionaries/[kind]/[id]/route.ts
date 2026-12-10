@@ -6,7 +6,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { CustomerDictionaryEntry } from '../../../../data/entities'
-import { mapDictionaryKind, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../../context'
+import { mapDictionaryKind, requireDictionaryOrganizationId, resolveDictionaryActorId, resolveDictionaryRouteContext } from '../../context'
 import { invalidateDictionaryCache } from '../../cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -46,10 +46,8 @@ function formatCountMessage(template: string, count: number) {
 export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: string } }) {
   try {
     const routeContext = await resolveDictionaryRouteContext(req)
-    if (!routeContext.organizationId) {
-      throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
     let payload = patchSchema.parse(await readJsonSafe(req, {}))
     const guardUserId = resolveDictionaryActorId(routeContext.auth)
@@ -58,7 +56,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
       req,
       auth: {
         tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
+        organizationId,
         userId: guardUserId,
       },
       input: {
@@ -81,7 +79,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
         input: {
           id,
           tenantId: routeContext.tenantId,
-          organizationId: routeContext.organizationId,
+          organizationId,
           kind: mappedKind,
           value: payload.value,
           label: payload.label,
@@ -128,7 +126,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
       {},
       {
         tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
+        organizationId,
       },
     )
     if (!entry) {
@@ -139,7 +137,7 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
       await invalidateDictionaryCache(routeContext.cache, {
         tenantId: routeContext.tenantId,
         mappedKind,
-        organizationIds: [routeContext.organizationId],
+        organizationIds: [organizationId],
       })
     }
 
@@ -187,10 +185,8 @@ export async function PATCH(req: Request, ctx: { params?: { kind?: string; id?: 
 export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?: string } }) {
   try {
     const routeContext = await resolveDictionaryRouteContext(req)
-    if (!routeContext.organizationId) {
-      throw new CrudHttpError(400, { error: routeContext.translate('customers.errors.organization_required', 'Organization context is required') })
-    }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
+    const organizationId = requireDictionaryOrganizationId(routeContext, mappedKind)
     const { id } = paramsSchema.parse({ id: ctx.params?.id })
     const guardUserId = resolveDictionaryActorId(routeContext.auth)
     const guardResult = await runRouteMutationGuards({
@@ -198,7 +194,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
       req,
       auth: {
         tenantId: routeContext.tenantId,
-        organizationId: routeContext.organizationId,
+        organizationId,
         userId: guardUserId,
       },
       input: {
@@ -218,7 +214,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
         input: {
           id,
           tenantId: routeContext.tenantId,
-          organizationId: routeContext.organizationId,
+          organizationId,
           kind: mappedKind,
         },
         ctx: routeContext.ctx,
@@ -247,7 +243,7 @@ export async function DELETE(req: Request, ctx: { params?: { kind?: string; id?:
     await invalidateDictionaryCache(routeContext.cache, {
       tenantId: routeContext.tenantId,
       mappedKind,
-      organizationIds: [routeContext.organizationId],
+      organizationIds: [organizationId],
     })
 
     const response = NextResponse.json({ success: true })

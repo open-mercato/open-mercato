@@ -209,10 +209,10 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     return new MfaService(em, registry)
   }
 
-  async function pending(setupId: string, label?: string, organizationId?: string) {
+  async function pending(setupId: string, label?: string, methodOrganizationId: string | null = organizationId) {
     const em = orm.em.fork()
     const method = em.create(UserMfaMethod, {
-      userId, tenantId, organizationId, type: 'totp', secret: setupId, label, isActive: false,
+      userId, tenantId, organizationId: methodOrganizationId, type: 'totp', secret: setupId, label, isActive: false,
       createdAt: new Date(), updatedAt: new Date(),
     })
     em.persist(method)
@@ -315,7 +315,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     expect(results.filter((result) => result.status === 'fulfilled' && !result.value)).toHaveLength(3)
     expect(await orm.em.fork().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(1)
     expect(emitted).toHaveBeenCalledTimes(1)
-    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, remaining: 1 })
+    expect(emitted).toHaveBeenCalledWith('security.recovery.used', { userId, principalType: 'user', remaining: 1 })
     expect(await service().verifyRecoveryCode(randomUUID(), 'ABCDE12345')).toBe(false)
   })
 
@@ -325,8 +325,9 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
     { sameSetup: false, allowMultiple: true, label: 'Phone', statusCode: 409, message: 'An MFA method with this name already exists' },
   ])('parallel confirmation preserves invariants: $sameSetup / $allowMultiple', async ({ sameSetup, allowMultiple, label, statusCode, message }) => {
     const setupIds = [randomUUID(), randomUUID()]
-    await pending(setupIds[0])
-    if (!sameSetup) await pending(setupIds[1])
+    await orm.em.fork().nativeUpdate(User, { id: userId }, { organizationId: null })
+    await pending(setupIds[0], undefined, null)
+    if (!sameSetup) await pending(setupIds[1], undefined, null)
     const requests = await Promise.all(setupIds.map(async (setupId) => {
       const em = orm.em.fork()
       await em.find(UserMfaMethod, { userId })
@@ -352,8 +353,7 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
   test('multi-instance providers can confirm distinct labels concurrently', async () => {
     const setupIds = [randomUUID(), randomUUID()]
-    const organizationId = randomUUID()
-    await Promise.all(setupIds.map((setupId) => pending(setupId, undefined, organizationId)))
+    await Promise.all(setupIds.map((setupId) => pending(setupId)))
     const results = await race('user_mfa_methods', setupIds.map((setupId, index) => {
       const enrollment = service(orm.em.fork(), true, `Device ${index}`)
       return () => enrollment.confirmMethod(userId, setupId, {})
@@ -414,8 +414,9 @@ describeWithPostgres('MfaService concurrent mutations on PostgreSQL', () => {
 
   test.each([false, true])('provider PUT retains the existing conflict response (same setup: %s)', async (sameSetup) => {
     const setupIds = [randomUUID(), randomUUID()]
-    await pending(setupIds[0])
-    if (!sameSetup) await pending(setupIds[1])
+    await orm.em.fork().nativeUpdate(User, { id: userId }, { organizationId: null })
+    await pending(setupIds[0], undefined, null)
+    if (!sameSetup) await pending(setupIds[1], undefined, null)
     jest.mocked(resolveMfaRequestContext).mockImplementation(async () => routeContext())
 
     const results = await race('user_mfa_methods', setupIds.map((setupId) => () => confirm(

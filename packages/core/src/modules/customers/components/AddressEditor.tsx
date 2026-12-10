@@ -112,6 +112,7 @@ type AddressEditorProps = {
    * it carries a value and takes the same `disabled` as every neighbour.
    */
   showTaxIdField?: boolean
+  children?: React.ReactNode
   /**
    * Render the recipient name. Its own flag, not bundled with `showPhoneField` — see the
    * field's doc comment on `AddressEditorDraft` for why.
@@ -141,6 +142,7 @@ export function AddressEditor({
   showCoordinateFields = false,
   showPhoneField = false,
   showTaxIdField = false,
+  children,
   showRecipientNameField = false,
 }: AddressEditorProps) {
   const pathname = usePathname()
@@ -635,6 +637,7 @@ export function AddressEditor({
         </label>
       ) : null}
       {errors.isPrimary ? <p className="text-xs text-destructive">{errors.isPrimary}</p> : null}
+      {children}
     </div>
   )
 }

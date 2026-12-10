@@ -2,7 +2,7 @@ import type { CommandInterceptor, CommandInterceptorBeforeResult, CommandInterce
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { evaluateVisitAvailability, resolveVisitService, type VisitAvailabilitySubject } from './visitAvailability'
 import {
   VISIT_INTERACTION_FIELDS,

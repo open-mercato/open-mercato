@@ -31,6 +31,16 @@ x-tenant-encryption-environment: &tenant-encryption-environment
   # OPENBAO_KV_MOUNT: ${OPENBAO_KV_MOUNT:-secret}
   # OPENBAO_KV_PREFIX: ${OPENBAO_KV_PREFIX:-open-mercato/deks}
 
+# Keep AUDIT_LOGS_* identical across app and mcp: AccessLogService runs
+# retention rotation opportunistically on writes in every process, so mismatched
+# settings cause one container to delete rows another intended to retain.
+x-audit-logs-environment: &audit-logs-environment
+  AUDIT_LOGS_CORE_RETENTION_DAYS: ${AUDIT_LOGS_CORE_RETENTION_DAYS:-}
+  AUDIT_LOGS_NON_CORE_RETENTION_HOURS: ${AUDIT_LOGS_NON_CORE_RETENTION_HOURS:-}
+  AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA: ${AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA:-}
+  AUDIT_LOGS_ROTATE_INTERVAL_MS: ${AUDIT_LOGS_ROTATE_INTERVAL_MS:-}
+  AUDIT_LOGS_MAX_PENDING: ${AUDIT_LOGS_MAX_PENDING:-}
+
 services:
   encryption-preflight:
     image: open-mercato/app:${DEPLOY_ENV:-local}
@@ -152,7 +162,7 @@ services:
       - mcp_shared:/run/mcp-shared
     environment:
       OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
-      <<: *tenant-encryption-environment
+      <<: [*tenant-encryption-environment, *audit-logs-environment]
       # The image (Dockerfile `runner` stage) is a production build installed with
       # `yarn workspaces focus --production`. The Next server child is insulated (the CLI forces
       # NODE_ENV=production for it), but pinning `development` here still leaked into every other
@@ -264,7 +274,7 @@ services:
     # external reverse proxies (Dokploy, etc.) that also watch the Docker
     # socket don't accidentally pick them up.
     environment:
-      <<: *tenant-encryption-environment
+      <<: [*tenant-encryption-environment, *audit-logs-environment]
       OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
       # The image (Dockerfile `runner` stage) is a production build installed with
       # `yarn workspaces focus --production`. The Next server child is insulated (the CLI forces

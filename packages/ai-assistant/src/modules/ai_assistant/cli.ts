@@ -214,15 +214,15 @@ const mcpServeHttp: ModuleCli = {
 
 const mcpDev: ModuleCli = {
   command: 'mcp:dev',
-  async run() {
-    const exposure = await readExposureCliArgs({})
+  async run(rest) {
+    const exposure = await readExposureCliArgs(parseArgs(rest))
     if (!exposure.ok) {
       printExposureError('mcp:dev', exposure.error)
       return
     }
     await ensureBootstrap()
     const { runMcpDevServer } = await import('./lib/mcp-dev-server')
-    await runMcpDevServer()
+    await runMcpDevServer({ cliArgs: exposure.cliArgs })
   },
 }
 

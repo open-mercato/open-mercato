@@ -310,7 +310,7 @@ function resolveLotFromBalance(balance: InventoryBalance): InventoryLot | null {
   return lotRaw
 }
 
-function balanceHasEligibleLot(balance: InventoryBalance, now: Date): boolean {
+export function balanceHasEligibleLot(balance: InventoryBalance, now: Date): boolean {
   const lot = resolveLotFromBalance(balance)
   return isLotEligible(lot, now)
 }

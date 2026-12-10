@@ -26,8 +26,9 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import type { FilterGroup, FilterRule } from '@open-mercato/shared/lib/query/advanced-filter-tree'
-import { fetchScopedStuckDealIds } from '../../lib/stuckDeals'
+import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
 import { expandDealStatusAliases } from '../../lib/dealStatus'
+import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
@@ -37,7 +38,6 @@ const logger = createLogger('customers')
 const rawBodySchema = z.object({}).passthrough()
 
 const stringOrStringArray = z.union([z.string(), z.array(z.string())])
-const OPEN_DEAL_STATUSES = ['open', 'in_progress'] as const
 const ALIAS_TREE_OPERATORS = new Set([
   'is',
   'equals',
@@ -61,6 +61,8 @@ export const dealListQuerySchema = z
     id: z.string().uuid().optional(),
     search: z.string().optional(),
     status: stringOrStringArray.optional(),
+    dealType: stringOrStringArray.optional().describe('Exact, case-sensitive deal type. Repeat the parameter for multiple values. Commas are literal.'),
+    dealTypeEmpty: booleanQueryParam.describe('True selects untyped deals. False selects typed deals.'),
     pipelineStage: z.string().optional(),
     pipelineId: stringOrStringArray.optional(),
     pipelineStageId: z.union([z.string().uuid(), z.literal('__unassigned')]).optional(),
@@ -185,41 +187,6 @@ async function fetchDealIdsMatchingAssociations(
   return rows.map((row) => row.id)
 }
 
-async function fetchNeedAttentionDealIds(
-  em: EntityManager,
-  organizationIds: string[] | null,
-  tenantId: string,
-): Promise<string[]> {
-  const connection = em.getConnection()
-  const { where, values } = buildDealIdScope(organizationIds, tenantId)
-  const scopedWhere = where.join(' AND ')
-  const overdueRows = await connection.execute<Array<{ id: string }>>(
-    `SELECT id FROM customer_deals
-      WHERE ${scopedWhere}
-        AND status = 'open'
-        AND expected_close_at IS NOT NULL
-        AND expected_close_at < CURRENT_DATE`,
-    values,
-  )
-
-  const attentionIds = new Set(overdueRows.map((row) => row.id))
-  const stuckIds = await fetchScopedStuckDealIds(em, organizationIds, tenantId)
-  if (stuckIds.length > 0) {
-    const idPlaceholders = stuckIds.map(() => '?').join(',')
-    const statusPlaceholders = OPEN_DEAL_STATUSES.map(() => '?').join(',')
-    const openStuckRows = await connection.execute<Array<{ id: string }>>(
-      `SELECT id FROM customer_deals
-        WHERE ${scopedWhere}
-          AND status IN (${statusPlaceholders})
-          AND id IN (${idPlaceholders})`,
-      [...values, ...OPEN_DEAL_STATUSES, ...stuckIds],
-    )
-    for (const row of openStuckRows) attentionIds.add(row.id)
-  }
-
-  return Array.from(attentionIds)
-}
-
 function resolveDealFilterOrganizationIds(ctx: CrudCtx, tenantId: string): string[] | null {
   if (ctx.organizationIds?.length === 0) return []
   const selectedId = ctx.organizationScope
@@ -282,11 +249,112 @@ function expandPipelineStageAliases(values: string[]): string[] {
   })))
 }
 
+function invalidDealTypeFilter() {
+  return new CrudHttpError(400, { error: 'customers.deals.filters.invalidDealType' })
+}
+
+function readDealTypeTokens(value: unknown): string[] {
+  const parsed = parseDealTypeFilterValues(value)
+  if (!parsed.ok) throw invalidDealTypeFilter()
+  return parsed.tokens
+}
+
+function normalizeDealTypeRule(rule: FilterRule): FilterRule {
+  if (rule.operator === 'is_empty' || rule.operator === 'is_not_empty') return rule
+  const tokens = readDealTypeTokens(rule.value)
+  if (!tokens.length) throw invalidDealTypeFilter()
+
+  switch (rule.operator) {
+    case 'is':
+    case 'equals':
+    case 'is_not':
+    case 'not_equals':
+      if (tokens.length !== 1) throw invalidDealTypeFilter()
+      return { ...rule, operator: rule.operator === 'is' || rule.operator === 'equals' ? 'is' : 'is_not', value: tokens[0] }
+    case 'is_any_of':
+    case 'is_none_of':
+      return { ...rule, value: tokens }
+    default:
+      throw invalidDealTypeFilter()
+  }
+}
+
+function isDealTypeExclusion(node: FilterGroup | FilterRule): node is FilterRule {
+  return node.type === 'rule' && node.field === DEAL_TYPE_FILTER_FIELD && (node.operator === 'is_not' || node.operator === 'is_none_of')
+}
+
+function inlineNestedAndGroups(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
+  return group.children.flatMap((child) =>
+    child.type === 'group' && child.children.length > 0 && (child.combinator === 'and' || child.children.length === 1)
+      ? inlineNestedAndGroups({ ...child, combinator: 'and' })
+      : [child],
+  )
+}
+
+function mergeAndedExclusions(group: FilterGroup): FilterGroup['children'] {
+  if (group.combinator !== 'and') return group.children
+  const exclusions = group.children.filter(isDealTypeExclusion)
+  if (exclusions.length < 2) return group.children
+  const excluded = new Set(exclusions.flatMap((rule) => (Array.isArray(rule.value) ? rule.value : [rule.value])))
+  const merged: FilterRule = { ...exclusions[0], operator: 'is_none_of', value: [...excluded] }
+  return group.children.flatMap<FilterGroup | FilterRule>((child) => {
+    if (child === exclusions[0]) return [merged]
+    return isDealTypeExclusion(child) ? [] : [child]
+  })
+}
+
+function containsDealTypeExclusion(node: FilterGroup | FilterRule): boolean {
+  return node.type === 'group' ? node.children.some(containsDealTypeExclusion) : isDealTypeExclusion(node)
+}
+
+function satisfyDealTypeExclusions(node: FilterGroup | FilterRule): FilterGroup | FilterRule | null {
+  if (node.type === 'rule') return isDealTypeExclusion(node) ? null : node
+  const children = node.children.map(satisfyDealTypeExclusions)
+  if (node.combinator === 'or' && children.includes(null)) return null
+  const remaining = children.filter((child): child is FilterGroup | FilterRule => child !== null)
+  if (node.combinator === 'and' && node.children.length > 0 && remaining.length === 0) return null
+  return { ...node, children: remaining }
+}
+
+function includeUntypedDealsInExclusions(root: FilterGroup): void {
+  const affected = root.children.filter(containsDealTypeExclusion)
+  if (!affected.length) return
+  const empty: FilterRule = { id: `${root.id}-empty`, type: 'rule', field: DEAL_TYPE_FILTER_FIELD, operator: 'is_empty', value: null }
+  const satisfied = affected.map(satisfyDealTypeExclusions)
+  if (root.combinator === 'or') {
+    const alternatives = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+    const untyped: FilterGroup | FilterRule = satisfied.includes(null)
+      ? empty
+      : {
+        id: `${root.id}-untyped`,
+        type: 'group',
+        combinator: 'and',
+        children: [empty, { id: `${root.id}-untyped-alternatives`, type: 'group', combinator: 'or', children: alternatives }],
+      }
+    root.children = [...root.children, untyped]
+    return
+  }
+  const remaining = satisfied.filter((child): child is FilterGroup | FilterRule => child !== null)
+  const untyped: FilterGroup | FilterRule = remaining.length
+    ? { id: `${root.id}-untyped`, type: 'group', combinator: 'and', children: [empty, ...remaining] }
+    : empty
+  const typed: FilterGroup | FilterRule = affected.length === 1
+    ? affected[0]
+    : { id: `${root.id}-typed`, type: 'group', combinator: 'and', children: affected }
+  const combined: FilterGroup = { id: `${typed.id}-including-empty`, type: 'group', combinator: 'or', children: [typed, untyped] }
+  root.children = root.children.flatMap<FilterGroup | FilterRule>((child) => {
+    if (child === affected[0]) return [combined]
+    return affected.includes(child) ? [] : [child]
+  })
+}
+
 const dealListFields = [
   'id',
   'title',
   'description',
   'status',
+  'deal_type',
   'pipeline_stage',
   'pipeline_id',
   'pipeline_stage_id',
@@ -311,16 +379,39 @@ const isAdvancedFilterFieldAllowed = buildAdvancedFilterFieldPolicy(
 )
 
 export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) {
+  const filters: Record<string, unknown> = {}
+  let remainingDealTypeRules = Object.entries(query).filter(([key, value]) =>
+    key.startsWith('filter[') && key.endsWith('[field]')
+      && (Array.isArray(value) ? value.includes(DEAL_TYPE_FILTER_FIELD) : value === DEAL_TYPE_FILTER_FIELD),
+  ).length
+  const dealTypeTokens = query.dealType === undefined ? [] : readDealTypeTokens(query.dealType)
+  if (dealTypeTokens.length && query.dealTypeEmpty === true) {
+    const code = 'deal_type_empty_with_tokens'
+    const message = DEAL_LIST_CONTRADICTION_MESSAGES[code]
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, { error: translate(message.key, message.fallback), code })
+  }
+  if (dealTypeTokens.length) filters.deal_type = { $in: dealTypeTokens }
+  else if (query.dealTypeEmpty !== undefined) filters.deal_type = query.dealTypeEmpty ? { $eq: null } : { $ne: null }
+
+  const liftedDealTypeFilters: Record<string, unknown>[] = []
+  keepScalarDealTypeFilterValuesLiteral(query)
   const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
   if (advancedFilterTree) {
-    const walk = (node: FilterGroup | FilterRule): void => {
-      if (node.type === 'rule' && (node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {
+    const walk = (node: FilterGroup | FilterRule): FilterGroup | FilterRule => {
+      if (node.type === 'group') {
+        node.children = inlineNestedAndGroups(node).map(walk)
+        node.children = mergeAndedExclusions(node)
+      } else if (node.field === DEAL_TYPE_FILTER_FIELD) {
+        remainingDealTypeRules -= 1
+        return normalizeDealTypeRule(node)
+      } else if ((node.field === 'status' || node.field === 'pipeline_stage') && ALIAS_TREE_OPERATORS.has(node.operator)) {
         const rawValues: string[] = Array.isArray(node.value)
           ? (node.value as unknown[]).filter((v): v is string => typeof v === 'string')
           : typeof node.value === 'string'
             ? [node.value]
             : []
-        if (rawValues.length === 0) return
+        if (rawValues.length === 0) return node
         const expanded = node.field === 'status' ? expandDealStatusAliases(rawValues) : expandPipelineStageAliases(rawValues)
         if (ALIAS_TREE_LIST_OPERATORS.has(node.operator)) {
           node.value = expanded
@@ -334,13 +425,22 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
             node.operator = 'is_none_of'
           }
         }
-      } else if (node.type === 'group') {
-        for (const child of node.children) walk(child)
       }
+      return node
     }
     walk(advancedFilterTree.root)
+    includeUntypedDealsInExclusions(advancedFilterTree.root)
+    if (query.dealType === undefined && query.dealTypeEmpty === undefined && advancedFilterTree.root.combinator === 'and') {
+      advancedFilterTree.root.children = advancedFilterTree.root.children.filter((node) => {
+        if (node.type !== 'rule' || node.field !== DEAL_TYPE_FILTER_FIELD) return true
+        if (node.operator === 'is_empty') liftedDealTypeFilters.push({ $eq: null })
+        else if (node.operator === 'is_not_empty') liftedDealTypeFilters.push({ $ne: null })
+        else liftedDealTypeFilters.push({ $in: node.operator === 'is' ? [node.value] : node.value })
+        return false
+      })
+    }
   }
-  const filters: Record<string, unknown> = {}
+  if (remainingDealTypeRules !== 0) throw invalidDealTypeFilter()
   let restrictedIds: string[] | null = null
 
   const intersectIds = (ids: string[]) => {
@@ -498,8 +598,12 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     } else {
       const em = ctx.container.resolve<EntityManager>('em')
       if (filterByTiming) {
-        const findTimingMatches = query.needsAttention ? fetchNeedAttentionDealIds : fetchScopedStuckDealIds
-        intersectIds(await findTimingMatches(em, organizationIds, tenantId))
+        intersectIds(await fetchScopedTimingDealIds(
+          em,
+          { organizationIds, tenantId },
+          query.needsAttention ? 'attention' : 'stuck',
+          { id: query.id, pipelineIds, pipelineStageId: query.pipelineStageId, ownerUserIds },
+        ))
       }
       if (filterByAssociation) {
         intersectIds(await fetchDealIdsMatchingAssociations(
@@ -513,16 +617,21 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
     }
   }
 
-  if (ctx && advancedFilterTree) {
+  if (liftedDealTypeFilters.length === 1) {
+    filters.deal_type = liftedDealTypeFilters[0]
+  } else if (liftedDealTypeFilters.length > 1) {
+    const existing = Array.isArray(filters.$and) ? filters.$and : []
+    filters.$and = [...existing, ...liftedDealTypeFilters.map((predicate) => ({ deal_type: predicate }))]
+  }
+
+  if (ctx && advancedFilterTree?.root.children.length) {
     const advancedFilters = mergeAdvancedFilterTree({ ...filters }, advancedFilterTree)
     const matchedIds = await findMatchingEntityIdsWithQueryEngine({
       ctx,
       entityId: E.customers.customer_deal,
       filters: advancedFilters,
     })
-    if (matchedIds !== null) {
-      intersectIds(matchedIds)
-    }
+    intersectIds(matchedIds)
   }
 
   if (restrictedIds !== null) {
@@ -533,6 +642,32 @@ export async function buildDealListFilters(query: DealListQuery, ctx?: CrudCtx) 
 }
 
 const DEAL_MONEY_FIELDS = ['valueAmount'] as const
+
+async function mapDealWriteInput(schema: typeof dealCreateSchema | typeof dealUpdateSchema, raw: unknown, ctx: CrudCtx) {
+  const { translate } = await resolveTranslations()
+  try {
+    return withExactAmounts(parseScopedCommandInput(schema, raw ?? {}, ctx, translate), raw, DEAL_MONEY_FIELDS)
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error
+    if (!error.issues.some((issue) => issue.path[0] === 'dealType')) throw error
+    const details = error.issues.map((issue) => {
+      if (issue.path[0] === 'dealType') return { ...issue, message: translate(issue.message) }
+      const params = (issue as { params?: Record<string, unknown> }).params
+      if (typeof params?.i18nKey !== 'string') return issue
+      return { ...issue, message: translate(params.i18nKey, typeof params.i18nFallback === 'string' ? params.i18nFallback : issue.message) }
+    })
+    const fieldErrors: Record<string, string> = {}
+    for (const issue of details) {
+      const field = issue.path[0]
+      if (typeof field === 'string' && !(field in fieldErrors)) fieldErrors[field] = issue.message
+    }
+    throw new CrudHttpError(400, {
+      error: translate('errors.invalid_input', 'Invalid input'),
+      details,
+      fieldErrors,
+    })
+  }
+}
 
 const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   metadata: routeMetadata,
@@ -549,6 +684,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   enrichers: { entityId: 'customers.deal' },
   list: {
     schema: dealListQuerySchema,
+    cacheScope: () => 'deal-type-v1',
     entityId: E.customers.customer_deal,
     fields: dealListFields,
     decorateCustomFields: {
@@ -573,28 +709,14 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
     create: {
       commandId: 'customers.deals.create',
       schema: rawBodySchema,
-      mapInput: async ({ raw, ctx }) => {
-        const { translate } = await resolveTranslations()
-        return withExactAmounts(
-          parseScopedCommandInput(dealCreateSchema, raw ?? {}, ctx, translate),
-          raw,
-          DEAL_MONEY_FIELDS,
-        )
-      },
+      mapInput: ({ raw, ctx }) => mapDealWriteInput(dealCreateSchema, raw, ctx),
       response: ({ result }) => ({ id: result?.dealId ?? result?.id ?? null }),
       status: 201,
     },
     update: {
       commandId: 'customers.deals.update',
       schema: rawBodySchema,
-      mapInput: async ({ raw, ctx }) => {
-        const { translate } = await resolveTranslations()
-        return withExactAmounts(
-          parseScopedCommandInput(dealUpdateSchema, raw ?? {}, ctx, translate),
-          raw,
-          DEAL_MONEY_FIELDS,
-        )
-      },
+      mapInput: ({ raw, ctx }) => mapDealWriteInput(dealUpdateSchema, raw, ctx),
       // The list above emits snake_case (`closure_outcome`, `loss_notes`,
       // `owner_user_id`), so a caller updating a deal it had just read sent keys
       // Zod stripped, and got `{ ok: true }` for a write that changed nothing.
@@ -734,6 +856,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
             const organizationId = organizationIdRaw && organizationIdRaw.trim().length ? organizationIdRaw.trim() : null
             return {
               ...data,
+              deal_type: data.deal_type ?? null,
               created_by_user_id: data.created_by_user_id ?? null,
               personIds: people.map((entry) => entry.id),
               people,
@@ -756,10 +879,11 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
         logger.warn('failed to decorate items with person/company links', { component: 'deals', err })
         payload.items = items.map((item: unknown) => {
           if (!item || typeof item !== 'object') return item
+          const data = item as Record<string, unknown>
           return {
-            ...(item as Record<string, unknown>),
-            created_by_user_id:
-              (item as Record<string, unknown>).created_by_user_id ?? null,
+            ...data,
+            deal_type: data.deal_type ?? null,
+            created_by_user_id: data.created_by_user_id ?? null,
             _associations: {
               ok: false,
               reason: err instanceof Error ? err.message : 'unknown',
@@ -775,9 +899,13 @@ const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
 
-export type DealListQueryContradiction = 'undated_with_close_date_range' | 'undated_with_overdue'
+export type DealListQueryContradiction = 'undated_with_close_date_range' | 'undated_with_overdue' | 'deal_type_empty_with_tokens'
 
 const DEAL_LIST_CONTRADICTION_MESSAGES: Record<DealListQueryContradiction, { key: string; fallback: string }> = {
+  deal_type_empty_with_tokens: {
+    key: 'customers.deals.filters.dealTypeEmptyWithTokens',
+    fallback: 'A deal type cannot be both unspecified and selected.',
+  },
   undated_with_close_date_range: {
     key: 'customers.errors.deal_list_undated_with_close_date_range',
     fallback: 'Deals without a close date cannot be filtered by a close date range.',
@@ -823,6 +951,7 @@ const dealListItemSchema = z
     title: z.string().nullable(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
+    deal_type: z.string().nullable().optional(),
     pipeline_stage: z.string().nullable().optional(),
     pipeline_id: z.string().uuid().nullable().optional(),
     pipeline_stage_id: z.string().uuid().nullable().optional(),
@@ -878,8 +1007,10 @@ const dealsCrudOpenApi = createCustomersCrudOpenApi({
 
 const dealListContradictionErrorSchema = z.object({
   error: z.string(),
-  code: z.enum(['undated_with_close_date_range', 'undated_with_overdue']),
+  code: z.enum(['undated_with_close_date_range', 'undated_with_overdue', 'deal_type_empty_with_tokens']),
 })
+
+const dealListFilterErrorSchema = z.union([dealListContradictionErrorSchema, z.object({ error: z.string() })])
 
 export const openApi: OpenApiRouteDoc = {
   ...dealsCrudOpenApi,
@@ -894,8 +1025,8 @@ export const openApi: OpenApiRouteDoc = {
               {
                 status: 400,
                 description:
-                  'Contradictory close-date filters: `hasExpectedCloseAt=false` combined with a close-date range, or with `isOverdue` while `needsAttention` is not `true`.',
-                schema: dealListContradictionErrorSchema,
+                  'Contradictory or invalid filters. hasExpectedCloseAt=false conflicts with a close-date range, and with isOverdue=true unless needsAttention=true. dealTypeEmpty=true conflicts with nonempty dealType tokens (these carry a code). An invalid dealType filter value or advanced deal_type rule returns an error without a code.',
+                schema: dealListFilterErrorSchema,
               },
             ],
           },

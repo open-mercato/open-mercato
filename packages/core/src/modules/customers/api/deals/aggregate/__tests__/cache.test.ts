@@ -24,7 +24,6 @@ const executeMock = jest.fn()
 const getRatesMock = jest.fn()
 const runWithCacheTenantMock = jest.fn((_tenantId: string | null, operation: () => unknown) => operation())
 const findMatchingEntityIdsBySearchTokensAcrossSourcesMock = jest.fn()
-const fetchStuckDealIdsMock = jest.fn()
 
 const cache = {
   get: jest.fn(),
@@ -68,10 +67,6 @@ jest.mock('../../../utils', () => ({
   findMatchingEntityIdsBySearchTokensAcrossSources: jest.fn((...args: unknown[]) => (
     findMatchingEntityIdsBySearchTokensAcrossSourcesMock(...args)
   )),
-}))
-
-jest.mock('../../../../lib/stuckDeals', () => ({
-  fetchStuckDealIds: jest.fn((...args: unknown[]) => fetchStuckDealIdsMock(...args)),
 }))
 
 jest.mock('@open-mercato/cache', () => ({
@@ -142,7 +137,6 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null)
   cache.set.mockResolvedValue(undefined)
   findMatchingEntityIdsBySearchTokensAcrossSourcesMock.mockResolvedValue([])
-  fetchStuckDealIdsMock.mockResolvedValue([])
 })
 
 afterAll(() => {
@@ -150,6 +144,30 @@ afterAll(() => {
 })
 
 describe('GET /api/customers/deals/aggregate caching', () => {
+  it.each(['', `&pipelineId=${pipelineId}`])(
+    'filters the aggregate to stuck deals from the first resolved organization%s',
+    async (pipelineFilter) => {
+      resolveDealsOrganizationIdsMock.mockResolvedValue([otherOrganizationId, organizationId])
+      const { GET } = await loadRoute()
+      const response = await GET(new Request(
+        `http://localhost/api/customers/deals/aggregate?isStuck=true${pipelineFilter}`,
+      ))
+
+      expect(response.status).toBe(200)
+      expect(executeMock).toHaveBeenCalledTimes(1)
+      const [sql, values] = executeMock.mock.calls[0]
+      expect(sql).toContain('MAX(transitioned_at)')
+      expect(sql).toContain('customer_deals.organization_id = ?')
+      expect(sql).toContain('GROUP BY pipeline_stage_id')
+      expect(values).toEqual([
+        ...(pipelineFilter ? [] : [tenantId, otherOrganizationId]),
+        tenantId, otherOrganizationId, organizationId,
+        ...(pipelineFilter ? [pipelineId] : []),
+        otherOrganizationId, expect.any(String),
+      ])
+    },
+  )
+
   it('does not resolve or touch the cache when the CRUD cache flag is off', async () => {
     delete process.env.ENABLE_CRUD_API_CACHE
     const { GET } = await loadRoute()
@@ -267,6 +285,9 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       'status=won',
       'status=open',
       'status=won',
+      'dealType=renewal',
+      'dealType=upsell',
+      'dealType=renewal',
       `ownerUserId=${otherOwnerUserId}`,
       `ownerUserId=${ownerUserId}`,
       `personId=${otherPersonId}`,
@@ -278,6 +299,8 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       `pipelineId=${pipelineId}`,
       'status=open',
       'status=won',
+      'dealType=upsell',
+      'dealType=renewal',
       `ownerUserId=${ownerUserId}`,
       `ownerUserId=${otherOwnerUserId}`,
       `personId=${personId}`,
@@ -319,6 +342,11 @@ describe('GET /api/customers/deals/aggregate caching', () => {
       await readKey('', { organizationIds: [organizationId, otherOrganizationId] }),
       await readKey(`pipelineId=${otherPipelineId}`),
       await readKey('status=won'),
+      await readKey('dealType=a,b'),
+      await readKey('dealType=a&dealType=b'),
+      await readKey('dealType=A&dealType=b'),
+      await readKey('dealTypeEmpty=false'),
+      await readKey('dealTypeEmpty=true'),
       await readKey(`ownerUserId=${otherOwnerUserId}`),
       await readKey(`personId=${otherPersonId}`),
       await readKey(`companyId=${otherCompanyId}`),

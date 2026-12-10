@@ -107,11 +107,11 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
   }
 
   /** Provisions an `agent`-channel cart (the §6a.4 exempt-channel source) holding one
-   * `restrictedProduct` line and one `visibleProduct` line — both added with NO visibility
+   * `restrictedProduct` line and two `visibleProduct` configurations — added with no visibility
    * check at all (§6a.4's exemption: a trusted, non-storefront `cart.lines.add` call with no
    * `routeContext`/`assortmentScope` never enforces one), proving the premise this test
    * exists to close: a restricted line CAN sit unchecked in an exempt-channel cart. */
-  async function createAgentCartWithLines(): Promise<{ cartId: string; token: string; restrictedLineId: string; visibleLineId: string }> {
+  async function createAgentCartWithLines(): Promise<{ cartId: string; token: string; restrictedLineId: string; visibleLineId: string; configuredLineId: string }> {
     const created = await execCommand<Record<string, unknown>, { cartId: string; token: string }>('cart.create', {
       channel: 'agent',
       storeId: store.storeId,
@@ -144,11 +144,23 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
     });
     expect(visibleAdd.status).toBe('added');
 
+    const configuredAdd = await execCommand<Record<string, unknown>, { status: string; line?: { id: string } }>('cart.lines.add', {
+      cartId: created.cartId,
+      tenantId: adminScope.tenantId,
+      organizationId: adminScope.organizationId,
+      productId: visibleProduct.productId,
+      quantity: '1',
+      configuration: { engraving: 'gift' },
+      addedByActorType: 'ai_agent',
+    });
+    expect(configuredAdd.status).toBe('added');
+
     return {
       cartId: created.cartId,
       token: created.token,
       restrictedLineId: restrictedAdd.line!.id,
       visibleLineId: visibleAdd.line!.id,
+      configuredLineId: configuredAdd.line!.id,
     };
   }
 
@@ -192,19 +204,23 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
     // 2) Present in `mergeSummary` with `disposition: 'rejected'` — and the partial rejection
     //    never fails the whole merge (R13-02): the visible line still sums into the target's
     //    own pre-existing line of the same product.
-    expect(mergeBody.mergeSummary.counts).toMatchObject({ summed: 1, rejected: 1 });
+    expect(mergeBody.mergeSummary.counts).toMatchObject({ merged: 1, summed: 1, rejected: 1 });
     const rejectedEntry = mergeBody.mergeSummary.lines.find((entry) => entry.sourceLineId === source.restrictedLineId);
     expect(rejectedEntry).toMatchObject({ targetLineId: null, disposition: 'rejected', reason: 'product_unavailable' });
     const summedEntry = mergeBody.mergeSummary.lines.find((entry) => entry.sourceLineId === source.visibleLineId);
     expect(summedEntry).toMatchObject({ disposition: 'summed' });
+    const createdEntry = mergeBody.mergeSummary.lines.find((entry) => entry.sourceLineId === source.configuredLineId);
+    expect(createdEntry).toMatchObject({ disposition: 'merged', targetLineId: expect.any(String) });
+    expect(mergeBody.cart.lines.map((line) => line.id)).toContain(createdEntry?.targetLineId);
     // Every incoming line appears under exactly one disposition (R13-04).
-    expect(mergeBody.mergeSummary.lines).toHaveLength(2);
+    expect(mergeBody.mergeSummary.lines).toHaveLength(3);
 
     // 3) Present in the persisted `CartMergeLog.outcome` — a DB read, not just the response.
     const mergeLog = await readLatestCartMergeLog(target.cartId);
     expect(mergeLog, 'a CartMergeLog row must exist for this merge').not.toBeNull();
     const loggedRejected = mergeLog!.outcome.find((entry) => entry.sourceLineId === source.restrictedLineId);
     expect(loggedRejected).toMatchObject({ targetLineId: null, disposition: 'rejected', reason: 'product_unavailable' });
+    expect(mergeLog!.outcome).toContainEqual(createdEntry);
 
     // 4) Still present in `source_snapshot` — never silently dropped.
     const snapshotLineIds = (mergeLog!.sourceSnapshot.lines ?? []).map((line) => line.id);
@@ -225,7 +241,7 @@ test.describe('TC-CART-R13-01: a restricted line merged from an exempt-channel c
     expect(undoResponse.status, undoResponse.text).toBe(200);
     const undoBody = undoResponse.body as { cart: { lines: Array<{ productId: string; quantity: string }> } };
     // The target started with exactly one `visibleProduct` line at quantity 1 — undo must
-    // restore exactly that (the summed quantity reverted, not a second line created).
+    // restore exactly that (the summed quantity reverted and the merge-created line removed).
     expect(undoBody.cart.lines).toHaveLength(1);
     expect(undoBody.cart.lines[0].productId).toBe(visibleProduct.productId);
     expect(Number(undoBody.cart.lines[0].quantity)).toBe(1);

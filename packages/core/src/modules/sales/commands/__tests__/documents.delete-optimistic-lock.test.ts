@@ -44,7 +44,10 @@ function setup(
   editBeforeTransaction = false,
   documentType: typeof SalesOrder | typeof SalesQuote = SalesOrder,
 ) {
-  const document = { id: DOCUMENT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: new Date(VALIDATED_VERSION) }
+  const document = {
+    id: DOCUMENT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: new Date(VALIDATED_VERSION),
+    addressCustomValues: { shipping: { note: 'Initial' } },
+  }
   let inTransaction = false
   let persistedVersion = VALIDATED_VERSION
   const em = {
@@ -54,6 +57,7 @@ function setup(
         expect(inTransaction).toBe(true)
         expect(options.refresh).toBe(true)
         document.updatedAt = new Date(persistedVersion)
+        if (editBeforeTransaction) document.addressCustomValues.shipping.note = 'Edited'
       }
       return document
     }),
@@ -82,13 +86,25 @@ function setup(
     request: new Request(`https://example.test/api/sales/${collection}`, { method: 'DELETE', headers }),
   } as CommandRuntimeContext
   const handler = commandRegistry.get(`sales.${collection}.delete`)!
-  return { em, document, run: () => handler.execute({ id: DOCUMENT_ID }, ctx) }
+  return { em, document, ctx, handler, run: () => handler.execute({ id: DOCUMENT_ID }, ctx) }
 }
 
 beforeAll(async () => { await import('../documents') })
 beforeEach(() => {
   jest.clearAllMocks()
   mockTranslate.mockImplementation((key) => key)
+})
+
+it.each([SalesOrder, SalesQuote])('captures the address values for delete undo after locking %s', async (documentType) => {
+  const { ctx, handler, run } = setup(null, true, documentType)
+  let before: unknown
+  expect(handler.prepareSnapshotInsideTransaction).toBe(true)
+  ctx.beforeTransactionalWrite = async (transactionalEm, input) => {
+    before = (await handler.prepare?.(input, { ...ctx, transactionalEm }))?.before
+  }
+  await run()
+  const key = documentType === SalesOrder ? 'order' : 'quote'
+  expect(before).toMatchObject({ [key]: { addressCustomValues: { shipping: { note: 'Edited' } } } })
 })
 
 describe('sales.orders.delete optimistic locking', () => {

@@ -462,6 +462,18 @@ describe('buildDocumentCrudOptions', () => {
       viewFeature: 'sales.orders.view',
     }
 
+    it('preserves a document custom field flattened by full export while excluding the native address column', async () => {
+      const options = buildDocumentCrudOptions(orderBinding)
+      const id = '11111111-1111-4111-8111-111111111111'
+      const query = options.list.schema.parse({ id, format: 'json', full: 'true' })
+      expect(options.list.fields(query)).not.toContain('address_custom_values')
+      expect(options.list.fields(options.list.schema.parse({}))).not.toContain('address_custom_values')
+      const payload = { items: [{ id, address_custom_values: 'Document custom field' }] }
+      const ctx = { query, container: { resolve: () => ({ find: jest.fn().mockResolvedValue([]) }) } }
+      await options.hooks.afterList(payload, ctx as never)
+      expect(payload.items[0].address_custom_values).toBe('Document custom field')
+    })
+
     // The channel-name resolution is appended to an afterList hook that already attaches tags.
     // Assigning the hook instead of extending it would silently drop that work, so this pins
     // that both still run off one list payload.
