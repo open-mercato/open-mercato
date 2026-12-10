@@ -15,6 +15,7 @@ import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './l
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import { createInboundEmailContactLookup } from './lib/findPeopleByAddresses'
+import { customerInteractionReader } from './services/customerInteractionReader'
 import { customerReferenceReader } from './services/customerReferenceReader'
 import { customerAnalyticsFixtures } from './seed/analytics-fixtures'
 
@@ -87,6 +88,7 @@ export function register(container: AppContainer) {
     customerAnalyticsFixtures: asValue(customerAnalyticsFixtures),
     'attachmentAssignmentLinks.customers': asValue(customerAttachmentAssignmentLinks),
     customerReferenceReader: asValue(customerReferenceReader),
+    customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),

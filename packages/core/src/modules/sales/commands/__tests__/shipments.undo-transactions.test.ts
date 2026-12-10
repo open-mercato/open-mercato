@@ -2,7 +2,9 @@
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
+import type { ShipmentSnapshot } from '../shipments'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -28,6 +30,7 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 
 jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
   setRecordCustomFields: jest.fn().mockResolvedValue(undefined),
+  setRecordCustomFieldsBatch: jest.fn().mockResolvedValue(undefined),
 }))
 
 jest.mock('../../lib/dictionaries', () => ({
@@ -53,6 +56,7 @@ function buildMockTx() {
     create: jest.fn(),
     persist: jest.fn(),
     remove: jest.fn(),
+    nativeDelete: jest.fn().mockResolvedValue(0),
     flush: jest.fn().mockResolvedValue(undefined),
     getReference: jest.fn(),
   }
@@ -182,5 +186,65 @@ describe('restoreShipmentSnapshot custom fields (issue #6449)', () => {
       carrier_ref: 'R-1',
       tags: ['a', 'b'],
     })
+  })
+
+  it('purges stale item custom fields and restores each item under its original id (issue #10904 review)', async () => {
+    const { restoreShipmentSnapshot } = await import('../shipments')
+    const TEST_LINE_ID = 'dddddddd-dddd-4ddd-9ddd-dddddddddddd'
+    const STALE_ITEM_ID = 'ffffffff-ffff-4fff-afff-ffffffffffff'
+    const RESTORED_ITEM_ID = 'aaaaaaaa-aaaa-4aaa-9aaa-aaaaaaaaaaaa'
+
+    ;(findOneWithDecryption as jest.Mock).mockReset().mockResolvedValue({ id: TEST_ORDER_ID })
+    ;(setRecordCustomFields as jest.Mock).mockClear()
+    ;(setRecordCustomFieldsBatch as jest.Mock).mockClear()
+    const tx = buildMockTx()
+    tx.create.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({ ...data }))
+    tx.find
+      .mockImplementationOnce(() => Promise.resolve([{ id: STALE_ITEM_ID }])) // existing shipment items
+      .mockImplementationOnce(() => Promise.resolve([{ id: TEST_LINE_ID }])) // order lines for restored items
+
+    const snapshot: ShipmentSnapshot = {
+      id: TEST_SHIPMENT_ID,
+      orderId: TEST_ORDER_ID,
+      organizationId: TEST_ORG_ID,
+      tenantId: TEST_TENANT_ID,
+      shipmentNumber: null,
+      shippingMethodId: null,
+      statusEntryId: null,
+      status: null,
+      carrierName: null,
+      trackingNumbers: null,
+      shippedAt: null,
+      deliveredAt: null,
+      weightValue: null,
+      weightUnit: null,
+      declaredValueNet: null,
+      declaredValueGross: null,
+      currencyCode: null,
+      notesText: null,
+      metadata: null,
+      items: [{ id: RESTORED_ITEM_ID, orderLineId: TEST_LINE_ID, orderLineName: null, orderLineNumber: null, quantity: 1, metadata: null }],
+      itemCustomFields: { [RESTORED_ITEM_ID]: { priority: 'high' } },
+    }
+    await restoreShipmentSnapshot(tx as unknown as EntityManager, snapshot)
+
+    expect(tx.nativeDelete).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        recordId: { $in: [STALE_ITEM_ID] },
+        $or: [{ tenantId: TEST_TENANT_ID }, { tenantId: null }],
+      }),
+    )
+    const itemCreateCall = (tx.create as jest.Mock).mock.calls.find(
+      (args: unknown[]) => (args[1] as Record<string, unknown>)?.quantity !== undefined,
+    )
+    expect(itemCreateCall?.[1]).toMatchObject({ id: RESTORED_ITEM_ID })
+    const batchCall = (setRecordCustomFieldsBatch as jest.Mock).mock.calls.find(
+      (args: unknown[]) => (args[1] as Record<string, unknown>)?.entityId !== undefined,
+    )
+    expect(batchCall).toBeDefined()
+    const items = (batchCall?.[1] as Record<string, unknown>)?.items as Array<Record<string, unknown>>
+    const itemCustomFieldsEntry = items.find((entry) => entry.recordId === RESTORED_ITEM_ID)
+    expect(itemCustomFieldsEntry).toMatchObject({ values: { priority: 'high' } })
   })
 })
