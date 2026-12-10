@@ -873,6 +873,8 @@ Other:
 
 ## Changelog
 
+- 2026-12-10: QA batch PRs audit their exact head and full dependency graph with the existing severity threshold and advisory allowlist, including when dependency files are unchanged. Ordinary dependency PRs retain their incremental baseline. Executable workflow regressions cover the same-repository batch, fork, non-batch stabilization and ordinary dependency-change paths.
+
 - 2026-11-29: Allow same-repository `stabilize/*` drafts to run the full CI suite; ordinary and fork drafts retain the existing gate, and mutation testing still waits for ready-for-review. Executable workflow regression tests cover the exception and its repository boundary.
 
 - 2026-11-27: Phase 2 step 4 implemented: the `prepare` job's `integration-scope` step runs `resolve-ci-scope.mts` and `ci-scope.json` loaded with `git show` from the PR's base SHA (a base that predates them, e.g. an older release line, uses the default branch's copy), reads labels through the API at job time (`pull-requests: read`), writes one `CI scope: …` job-summary line, and fails on an unknown `ci-*` label. Push events still run the full suite without the resolver. The workflow-level `FORCE_FULL_SUITE` (unit typecheck/test gates in the `test` job) is unchanged. The pre-resolver script is frozen as a test fixture and the parity tests now run both it and the new step.
