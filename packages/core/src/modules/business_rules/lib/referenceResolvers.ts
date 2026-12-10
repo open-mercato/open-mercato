@@ -2,7 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AgentReferenceResolver } from '@open-mercato/shared/lib/ai/referenceResolver'
 import {
   createEntityReferenceResolver,
-  defaultEntityReferenceVersion,
   type ReferenceResolverRbacService,
 } from '@open-mercato/shared/lib/ai/entityReferenceResolver'
 import { BusinessRule } from '../data/entities'
@@ -23,10 +22,5 @@ export function createBusinessRuleReferenceResolver(
     requiredFeatures: ['business_rules.view'],
     alternateIdField: 'ruleId',
     alternateIdMaxLength: BUSINESS_RULE_CODE_MAX_LENGTH,
-    fields: ['id', 'ruleId', 'version', 'updatedAt'],
-    getVersion: (rule) =>
-      typeof rule.version === 'number' && Number.isFinite(rule.version)
-        ? String(rule.version)
-        : defaultEntityReferenceVersion(rule),
   })
 }

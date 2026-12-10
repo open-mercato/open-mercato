@@ -50,7 +50,7 @@ Every rule records one guardrail check on the run (`pass`, `warn` or `block`). T
 | `sales.quote` | `sales` | Active sales quotes in `sales_quotes` (canonical UUID `id`). | `sales.quotes.view` | `updatedAt.toISOString()` |
 | `catalog.product` | `catalog` | Active products in `catalog_products` (canonical UUID `id`). | `catalog.products.view` | `updatedAt.toISOString()` |
 | `catalog.variant` | `catalog` | Active product variants in `catalog_product_variants` (canonical UUID `id`). | `catalog.products.view` | `updatedAt.toISOString()` |
-| `business_rules.rule` | `business_rules` | Active business rules in `business_rules` by canonical UUID `id` or exact business `ruleId` code. | `business_rules.view` | `String(rule.version)` |
+| `business_rules.rule` | `business_rules` | Active business rules in `business_rules` by canonical UUID `id` or exact business `ruleId` code. | `business_rules.view` | `rule.updatedAt.toISOString()` |
 | `agent_examples.support_policy` | `agent_examples` (example app module) | Ids of the example's static, global support-policy catalogue. Demo only: it ignores the organization scope because its data is not tenant data. | None (static demo data) | Policy version string |
 
 ### Core entity resolvers (`customers`, `sales`, `catalog`, `business_rules`)
@@ -60,7 +60,7 @@ Each core module registers its own resolvers in `packages/core/src/modules/<modu
 - **Queries in one batch.** All unique references in a rule pass go through a single `findWithDecryption` query using `$in` (zero N+1) and select only minimal metadata columns (never entity payload content).
 - **Enforces scope and soft-delete.** Records must belong to `scope.tenantId` and `scope.organizationId` with `deletedAt: null`. `customers.company` and `customers.person` additionally filter by `kind: 'company'` and `kind: 'person'` so a person ID never resolves as a company or vice versa.
 - **Fails closed on RBAC (zero existence oracle).** Before querying the entity table, the resolver checks `rbacService.userHasAllFeatures` for the run's `scope.principal` (evaluating `api_key:<apiKeyId>` when the run acts through an API key, or `userId` otherwise). When no principal is present or the principal lacks the required view feature or organization access, every lookup returns `not_found` with no version and without touching the entity table.
-- **Validates canonical IDs.** UUID-keyed resolvers match exact lowercase canonical UUIDs; malformed or uppercase IDs resolve to `not_found` without hitting the database. `business_rules.rule` accepts both canonical UUID `id` and exact `ruleId` codes (up to 50 characters) in one batched query and reports `String(rule.version)` as its version token.
+- **Validates canonical IDs.** UUID-keyed resolvers match exact lowercase canonical UUIDs; malformed or uppercase IDs resolve to `not_found` without hitting the database. `business_rules.rule` accepts both canonical UUID `id` and exact `ruleId` codes (up to 50 characters) in one batched query and reports `rule.updatedAt.toISOString()` as its version token.
 - **Respects optional modules.** Each resolver is registered exclusively inside its owning module's `di.ts`. If an optional module such as `sales` or `catalog` is disabled, its resolvers are simply not registered and any `reference_exists` rule targeting them fails closed through `onResolverMissing`.
 
 ### `attachments.document_section`

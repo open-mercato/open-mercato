@@ -88,7 +88,7 @@ function createFixture() {
 }
 
 describe('business_rules built-in reference resolver', () => {
-  it('resolves business_rules.rule by UUID id and by ruleId code in one batched query with numeric rule version', async () => {
+  it('resolves business_rules.rule by UUID id and by ruleId code in one batched query with the edit timestamp as the version', async () => {
     const { scope, queries } = createFixture()
     const resolver = scope.resolve<AgentReferenceResolver>(agentReferenceResolverDiKey(BUSINESS_RULE_REFERENCE_RESOLVER_ID))
     expect(resolver.id).toBe('business_rules.rule')
@@ -96,7 +96,7 @@ describe('business_rules built-in reference resolver', () => {
 
     const result = await resolver.resolve(
       [
-        { id: RULE_A_ID, version: '4' },
+        { id: RULE_A_ID, version: TS_1.toISOString() },
         { id: 'DISCOUNT_CAP', version: '1' },
         { id: 'DELETED_RULE' },
         { id: RULE_ORG_B_ID },
@@ -107,8 +107,8 @@ describe('business_rules built-in reference resolver', () => {
     )
 
     expect(queries).toHaveLength(1)
-    expect(result.get(RULE_A_ID)).toEqual({ status: 'exists', version: '4' })
-    expect(result.get('DISCOUNT_CAP')).toEqual({ status: 'version_mismatch', currentVersion: '2' })
+    expect(result.get(RULE_A_ID)).toEqual({ status: 'exists', version: TS_1.toISOString() })
+    expect(result.get('DISCOUNT_CAP')).toEqual({ status: 'version_mismatch', currentVersion: TS_1.toISOString() })
     expect(result.get('DELETED_RULE')).toEqual({ status: 'not_found' })
     expect(result.get(RULE_ORG_B_ID)).toEqual({ status: 'not_found' })
     expect(result.get('OTHER_ORG_RULE')).toEqual({ status: 'not_found' })
@@ -123,11 +123,11 @@ describe('business_rules built-in reference resolver', () => {
       [{ id: 'CREDIT_LIMIT_GUARD' }],
       { tenantId: TENANT_A, organizationId: ORG_A, principal: { userId: USER_DENIED, apiKeyId: 'key-rules' } },
     )
-    expect(byKey.get('CREDIT_LIMIT_GUARD')).toEqual({ status: 'exists', version: '4' })
+    expect(byKey.get('CREDIT_LIMIT_GUARD')).toEqual({ status: 'exists', version: TS_1.toISOString() })
 
     queries.length = 0
     const denied = await resolver.resolve(
-      [{ id: RULE_A_ID, version: '4' }],
+      [{ id: RULE_A_ID, version: TS_1.toISOString() }],
       { tenantId: TENANT_A, organizationId: ORG_A, principal: { userId: USER_DENIED } },
     )
     expect(denied.get(RULE_A_ID)).toEqual({ status: 'not_found' })

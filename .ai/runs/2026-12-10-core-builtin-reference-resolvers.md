@@ -16,7 +16,7 @@ PR #8251 introduced the `reference_exists` output-integrity rule and the shared 
 - `packages/core/src/modules/customers/`: `lib/referenceResolvers.ts` (`customers.company`, `customers.person`, `customers.deal`), wired in `di.ts`, with unit + DI tests.
 - `packages/core/src/modules/sales/`: `lib/referenceResolvers.ts` (`sales.order`, `sales.quote`), wired in `di.ts`, with unit + DI tests.
 - `packages/core/src/modules/catalog/`: `lib/referenceResolvers.ts` (`catalog.product`, `catalog.variant`), wired in `di.ts`, with unit + DI tests.
-- `packages/core/src/modules/business_rules/`: `lib/referenceResolvers.ts` (`business_rules.rule` resolving by UUID `id` or `ruleId` code with `String(rule.version)` version), wired in `di.ts`, with unit + DI tests.
+- `packages/core/src/modules/business_rules/`: `lib/referenceResolvers.ts` (`business_rules.rule` resolving by UUID `id` or `ruleId` code with `rule.updatedAt.toISOString()` version), wired in `di.ts`, with unit + DI tests.
 - Decoupling verification: ensure zero `@open-mercato/enterprise` imports in all added core/shared files and resilience when optional modules are disabled.
 - Documentation & spec: update `apps/docs/docs/framework/ai-assistant/reference-checks.mdx` with the complete built-in resolver catalog and append a changelog entry to `.ai/specs/enterprise/agent-orchestrator/2026-10-21-output-integrity-guardrails.md`.
 

@@ -557,8 +557,8 @@ describe('reference_exists consumer wiring with core built-in DI resolvers', () 
     ['sales.quote', `${QUOTE_ID}@${UPDATED_AT.toISOString()}`],
     ['catalog.product', `${PRODUCT_ID}@${UPDATED_AT.toISOString()}`],
     ['catalog.variant', `${VARIANT_ID}@${UPDATED_AT.toISOString()}`],
-    ['business_rules.rule', 'CREDIT_LIMIT@3'],
-    ['business_rules.rule', `${RULE_UUID}@3`],
+    ['business_rules.rule', `CREDIT_LIMIT@${UPDATED_AT.toISOString()}`],
+    ['business_rules.rule', `${RULE_UUID}@${UPDATED_AT.toISOString()}`],
   ])('passes evaluateReferenceExists for %s when principal is authorized in scope', async (resolver, ref) => {
     const scopeContainer = buildCoreContainer()
     const outcome = await evaluateReferenceExists(
