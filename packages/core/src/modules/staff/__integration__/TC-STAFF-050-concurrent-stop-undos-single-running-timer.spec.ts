@@ -125,17 +125,13 @@ test.describe('TC-STAFF-050: concurrent stop undos cannot reopen two timers for 
     try {
       token = await getAuthToken(request, 'admin')
       const authToken = token
-      ;[customer, staffMemberId] = await Promise.all([
-        createTestCustomer(request, token),
-        getSelfStaffMemberId(request, token),
-      ])
-      ;[projectId] = await Promise.all([
-        createTimeProjectFixture(request, token, {
-          customerId: customer.id,
-          name: `QA TC-STAFF-050 ${Date.now()}`,
-        }),
-        stopRunningTimers(request, token, staffMemberId),
-      ])
+      customer = await createTestCustomer(request, token)
+      staffMemberId = await getSelfStaffMemberId(request, token)
+      projectId = await createTimeProjectFixture(request, token, {
+        customerId: customer.id,
+        name: `QA TC-STAFF-050 ${Date.now()}`
+      })
+      await stopRunningTimers(request, token, staffMemberId)
       await assignEmployeeToProjectFixture(request, token, projectId, staffMemberId)
 
       const first = await startAndStop(request, token, staffMemberId, projectId)

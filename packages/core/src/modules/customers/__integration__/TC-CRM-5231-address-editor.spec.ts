@@ -70,12 +70,10 @@ test.describe('CRM address custom fields', () => {
       const label = `Gate note ${suffix}`
       let parentId: string | null = null
       try {
-        ;[, parentId] = await Promise.all([
-          createDefinition(request, token, key, label),
-          kind === 'people'
-            ? createPersonFixture(request, token, { firstName: 'Address', lastName: suffix, displayName: `Address ${suffix}` })
-            : createCompanyFixture(request, token, `Address Company ${suffix}`),
-        ])
+        await createDefinition(request, token, key, label)
+        parentId = kind === 'people'
+          ? await createPersonFixture(request, token, { firstName: 'Address', lastName: suffix, displayName: `Address ${suffix}` })
+          : await createCompanyFixture(request, token, `Address Company ${suffix}`)
         await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
         const addressesLoaded = page.waitForResponse(
           (response) => response.request().method() === 'GET' && new URL(response.url()).pathname === addressesPath && response.ok(),
@@ -148,11 +146,9 @@ test.describe('CRM address custom fields', () => {
     let companyId: string | null = null
     let addressId: string | null = null
     try {
-      ;[, , companyId] = await Promise.all([
-        createDefinition(request, token, gateKey, gateLabel),
-        createDefinition(request, token, slotKey, slotLabel),
-        createCompanyFixture(request, token, `Address layout ${suffix}`),
-      ])
+      await createDefinition(request, token, gateKey, gateLabel)
+      await createDefinition(request, token, slotKey, slotLabel)
+      companyId = await createCompanyFixture(request, token, `Address layout ${suffix}`)
       const created = await apiRequest(request, 'POST', addressesPath, {
         token, data: { entityId: companyId, addressLine1: 'Layout Street', customValues: { [gateKey]: gateValue, [slotKey]: 'Morning' } },
       })

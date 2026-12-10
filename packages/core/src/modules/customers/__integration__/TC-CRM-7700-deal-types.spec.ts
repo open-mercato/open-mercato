@@ -159,6 +159,13 @@ class DealApi {
   }
 }
 
+async function completeFixtureSetup<const Results extends readonly unknown[]>(
+  jobs: Results,
+): Promise<{ -readonly [Index in keyof Results]: Awaited<Results[Index]> }> {
+  await Promise.allSettled(jobs)
+  return Promise.all(jobs)
+}
+
 class FixtureScopes {
   constructor(
     readonly request: APIRequestContext,
@@ -204,7 +211,7 @@ class FixtureScopes {
   }
 
   async splitGrantManager(home: Scope) {
-    const roleIds = await Promise.all([
+    const roleIds = await completeFixtureSetup([
       [['customers.deals.view'], null],
       [['customers.deals.view', 'customers.settings.manage'], [home.organizationId]],
     ].map(async ([features, organizations]) => {
@@ -476,29 +483,29 @@ test.describe('TC-CRM-7700-DT-04 current-view export', () => {
 
 test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
   test('scopes deals, aggregates, exports and effective dictionaries across warm reads', async ({ scopes }) => {
-    const [parent, foreignTenant] = await Promise.all([
+    const [parent, foreignTenant] = await completeFixtureSetup([
       scopes.organization(),
       scopes.tenant(),
     ])
-    const [parentApi, firstScope, siblingScope, foreignScope] = await Promise.all([
+    const [parentApi, firstScope, siblingScope, foreignScope] = await completeFixtureSetup([
       scopes.user(parent),
       scopes.organization(parent.tenantId, parent.organizationId),
       scopes.organization(parent.tenantId, parent.organizationId),
       scopes.organization(foreignTenant),
     ])
     const sharedType = 'scoped renewal'
-    const [inherited, ...records] = await Promise.all([
+    const [inherited, ...records] = await completeFixtureSetup([
       parentApi.entry('inherited'),
       ...([
         [firstScope, 'first', [10]],
         [siblingScope, 'sibling', [25, 30]],
         [foreignScope, 'foreign', [70, 80, 90]],
       ] as const).map(async ([scope, label, amounts]) => {
-        const [writer, reader] = await Promise.all([
+        const [writer, reader] = await completeFixtureSetup([
           scopes.user(scope),
           scopes.user(scope, ['customers.deals.view']),
         ])
-        const [entry, ...ids] = await Promise.all([
+        const [entry, ...ids] = await completeFixtureSetup([
           writer.entry(label),
           ...amounts.map((amount) => writer.deal(sharedType, { valueAmount: amount, valueCurrency: 'USD' })),
         ])
@@ -549,13 +556,13 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
   })
 
   test('requires a concrete organization for deal types when all organizations are selected', async ({ scopes }) => {
-    const [home, other] = await Promise.all([scopes.organization(), scopes.organization()])
-    const [homeUser, otherUser, reader] = await Promise.all([
+    const [home, other] = await completeFixtureSetup([scopes.organization(), scopes.organization()])
+    const [homeUser, otherUser, reader] = await completeFixtureSetup([
       scopes.user(home),
       scopes.user(other),
       scopes.user(home, ['customers.deals.view', 'customers.settings.manage'], null),
     ])
-    const [homeEntry, otherEntry] = await Promise.all([
+    const [homeEntry, otherEntry] = await completeFixtureSetup([
       homeUser.entry('home only'),
       otherUser.entry('other only'),
     ])
@@ -587,7 +594,7 @@ test.describe('TC-CRM-7700-DT-05 tenant and organization isolation', () => {
 
   test('rejects deal type writes in all organizations when settings management is granted only in the home organization', async ({ scopes }) => {
     const home = await scopes.organization()
-    const [homeUser, manager] = await Promise.all([
+    const [homeUser, manager] = await completeFixtureSetup([
       scopes.user(home),
       scopes.splitGrantManager(home),
     ])

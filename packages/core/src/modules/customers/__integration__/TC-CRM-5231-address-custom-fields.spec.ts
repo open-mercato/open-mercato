@@ -62,11 +62,9 @@ test('customer addresses patch, clear and restore custom values with optimistic 
   let addressId: string | null = null
 
   try {
-    ;[, , companyId] = await Promise.all([
-      defineAddressField(request, token, firstField),
-      defineAddressField(request, token, secondField),
-      createCompanyFixture(request, token, `Address custom fields ${stamp}`),
-    ])
+    await defineAddressField(request, token, firstField)
+    await defineAddressField(request, token, secondField)
+    companyId = await createCompanyFixture(request, token, `Address custom fields ${stamp}`)
     const created = await apiRequest(request, 'POST', ADDRESSES, {
       token, data: { entityId: companyId, addressLine1: 'First Street', customValues: initial },
     })
@@ -177,12 +175,10 @@ test('customer address custom values follow address ACL and organization scope',
   const userIds: string[] = []
 
   try {
-    ;[, companyId, roleId, otherOrganization] = await Promise.all([
-      defineAddressField(request, token, key),
-      createCompanyFixture(request, token, `Address scope ${stamp}`),
-      createRoleFixture(request, root, { name: `Address read ${stamp}`, tenantId: scope.tenantId }),
-      createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId }),
-    ])
+    await defineAddressField(request, token, key)
+    companyId = await createCompanyFixture(request, token, `Address scope ${stamp}`)
+    roleId = await createRoleFixture(request, root, { name: `Address read ${stamp}`, tenantId: scope.tenantId })
+    otherOrganization = await createOrganizationFixture(request, root, { name: `Address sibling ${stamp}`, tenantId: scope.tenantId })
     const created = await apiRequest(request, 'POST', ADDRESSES, {
       token, data: { entityId: companyId, addressLine1: 'Scope Street', customValues: { [key]: secretValue } },
     })

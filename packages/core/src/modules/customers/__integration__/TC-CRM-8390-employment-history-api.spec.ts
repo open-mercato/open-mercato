@@ -44,19 +44,15 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
   let roleId: string | null = null
   let viewerId: string | null = null
   try {
-    ;[companyId, fallbackId, roleId] = await Promise.all([
-      createCompanyFixture(request, token, `Employment company ${stamp}`),
-      createCompanyFixture(request, token, `Employment fallback ${stamp}`),
-      createRoleFixture(request, token, { name: `Employment viewer ${stamp}`, tenantId }),
-    ])
+    companyId = await createCompanyFixture(request, token, `Employment company ${stamp}`)
+    fallbackId = await createCompanyFixture(request, token, `Employment fallback ${stamp}`)
+    roleId = await createRoleFixture(request, token, { name: `Employment viewer ${stamp}`, tenantId })
     const viewerEmail = `employment-viewer-${stamp}@example.com`
     const viewerPassword = `Test!${randomUUID()}`
-    ;[personId] = await Promise.all([
-      createPersonFixture(request, token, { firstName: 'Employment', lastName: 'History', displayName, companyEntityId: companyId }),
-      setRoleAclFeatures(request, token, {
-        roleId, organizations: [organizationId], features: ['customers.companies.view', 'customers.people.view'],
-      }),
-    ])
+    personId = await createPersonFixture(request, token, { firstName: 'Employment', lastName: 'History', displayName, companyEntityId: companyId })
+    await setRoleAclFeatures(request, token, {
+      roleId, organizations: [organizationId], features: ['customers.companies.view', 'customers.people.view']
+    })
 
     const personPath = `/api/customers/people/${personId}`
     const linksPath = `${personPath}/companies`
@@ -64,10 +60,8 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
     const activePath = `${companyPath}/people`
     const historyPath = `${activePath}?employmentStatus=ended&sort=recent&page=1&pageSize=1`
     const endPath = `${linksPath}/${companyId}/end`
-    const [linkFallback, createdViewerId] = await Promise.all([
-      apiRequest(request, 'POST', linksPath, { token, data: { companyId: fallbackId } }),
-      createUserFixture(request, token, { email: viewerEmail, password: viewerPassword, organizationId, roles: [roleId] }),
-    ])
+    const linkFallback = await apiRequest(request, 'POST', linksPath, { token, data: { companyId: fallbackId } })
+    const createdViewerId = await createUserFixture(request, token, { email: viewerEmail, password: viewerPassword, organizationId, roles: [roleId] })
     viewerId = createdViewerId
     expect(linkFallback.ok()).toBeTruthy()
     const [active, history, companyBeforeEnd, invalidDate, absentAssociation] = await Promise.all([

@@ -44,10 +44,8 @@ const test = base.extend<{ dealSetup: DealSetup }>({
     let pipelineId: string | null = null
     let stageId: string | null = null
     try {
-      ;[companyId, pipelineId] = await Promise.all([
-        createCompanyFixture(request, token, companyName),
-        createPipelineFixture(request, token, { name: pipelineName }),
-      ])
+      companyId = await createCompanyFixture(request, token, companyName)
+      pipelineId = await createPipelineFixture(request, token, { name: pipelineName })
       stageId = await createPipelineStageFixture(request, token, { pipelineId, label: stageLabel, order: 0 })
       await use({ token, companyName, companyId, pipelineName, pipelineId, stageLabel, stageId })
     } finally {

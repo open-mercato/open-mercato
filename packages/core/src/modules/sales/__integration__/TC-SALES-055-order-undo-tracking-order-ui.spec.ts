@@ -61,31 +61,23 @@ async function createFixture(
   const { organizationId } = getTokenContext(adminToken)
   const email = `qa-sales-055-${stamp}@acme.com`
   const password = `QaSales1!${stamp}`
-  const [actorId, orderId] = await Promise.all([
-    createUserFixture(request, adminToken, {
-      email,
-      password,
-      organizationId,
-      roles: ['employee'],
-      name: `QA TC-SALES-055 ${stamp}`,
-    }),
-    createSalesOrderFixture(request, adminToken, 'USD'),
-  ])
-  fixture.actorId = actorId
-  fixture.orderId = orderId
+  fixture.actorId = await createUserFixture(request, adminToken, {
+    email,
+    password,
+    organizationId,
+    roles: ['employee'],
+    name: `QA TC-SALES-055 ${stamp}`
+  })
+  fixture.orderId = await createSalesOrderFixture(request, adminToken, 'USD')
 
-  const [token, orderLineId] = await Promise.all([
-    withCredentialIsolatedRequest((login) => getAuthToken(login, email, password)),
-    createOrderLineFixture(request, adminToken, fixture.orderId, {
-      quantity: 2,
-      name: lineName,
-    }),
-  ])
-  const [employeeCanManage, shipmentId] = await Promise.all([
-    canManageSalesOrders(request, token),
-    createShipmentFixture(request, adminToken, fixture.orderId, [
-      { orderLineId, quantity: 1 },
-    ]),
+  const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
+  const orderLineId = await createOrderLineFixture(request, adminToken, fixture.orderId, {
+    quantity: 2,
+    name: lineName
+  })
+  const employeeCanManage = await canManageSalesOrders(request, token)
+  const shipmentId = await createShipmentFixture(request, adminToken, fixture.orderId, [
+    { orderLineId, quantity: 1 }
   ])
   fixture.shipmentId = shipmentId
   test.skip(!employeeCanManage, 'the employee role lacks sales.orders.manage on this tenant')

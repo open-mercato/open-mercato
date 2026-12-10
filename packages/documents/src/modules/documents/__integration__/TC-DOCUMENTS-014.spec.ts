@@ -138,10 +138,8 @@ test.describe('TC-DOCUMENTS-014: UMES related documents across host records', ()
       let hostId: string | null = null
       try {
         token = await getAuthToken(request, 'admin')
-        ;[document, hostId] = await Promise.all([
-          createDocument(request, token, title),
-          createHost(request, token, host.kind, stamp),
-        ])
+        document = await createDocument(request, token, title)
+        hostId = await createHost(request, token, host.kind, stamp)
         const href = `${host.path}/${hostId}`
         await Promise.all([
           createLink(request, token, document.id, { entityType: host.entityType, entityId: hostId, label: `Related ${host.kind} ${stamp}`, href: `${host.path.replace(/-v2$/, '')}/${hostId}` }),
@@ -176,11 +174,9 @@ test.describe('TC-DOCUMENTS-014: UMES related documents across host records', ()
     let personId: string | null = null
     try {
       token = await getAuthToken(request, 'admin')
-      ;[document, personId] = await Promise.all([
-        createDocument(request, token, title),
-        createHost(request, token, 'person', stamp),
-        setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' }),
-      ])
+      document = await createDocument(request, token, title)
+      personId = await createHost(request, token, 'person', stamp)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/customers/people-v2/${personId}`, { waitUntil: 'domcontentloaded' })
       await openRelatedDocumentsTab(page)
       await expect(page.getByRole('heading', { name: 'Related documents' })).toBeVisible()
@@ -231,24 +227,21 @@ test.describe('TC-DOCUMENTS-014: UMES related documents across host records', ()
     let template: Created | null = null
     try {
       token = await getAuthToken(request, 'admin')
-      const [createdPersonId, templateResponse] = await Promise.all([
-        createHost(request, token, 'person', stamp),
-        apiRequest(request, 'POST', '/api/documents/templates', {
-          token,
-          data: {
-            name: templateName,
-            description: 'Contextual person template',
-            bodyHtml: '<h1>{{customer.name}}</h1><p>Context-ready brief</p>',
-            contextSlots: [{ slot: 'customer', entityType: 'customer-person', required: true }],
-            isActive: true,
-          },
-        }),
-        setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' }),
-      ])
-      personId = createdPersonId
+      personId = await createHost(request, token, 'person', stamp)
+      const templateResponse = await apiRequest(request, 'POST', '/api/documents/templates', {
+        token,
+        data: {
+          name: templateName,
+          description: 'Contextual person template',
+          bodyHtml: '<h1>{{customer.name}}</h1><p>Context-ready brief</p>',
+          contextSlots: [{ slot: 'customer', entityType: 'customer-person', required: true }],
+          isActive: true,
+        }
+      })
       const templateBody = await readJsonSafe<{ id?: string; updatedAt?: string }>(templateResponse)
       expect(templateResponse.status()).toBe(201)
       template = { id: expectId(templateBody?.id, 'template id'), updatedAt: expectId(templateBody?.updatedAt, 'template updatedAt') }
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/customers/people-v2/${personId}`, { waitUntil: 'domcontentloaded' })
       await openRelatedDocumentsTab(page)
       await page.getByRole('button', { name: 'New from template' }).click()
@@ -282,10 +275,8 @@ test.describe('TC-DOCUMENTS-014: UMES related documents across host records', ()
     let personId: string | null = null
     try {
       token = await getAuthToken(request, 'admin')
-      ;[personId] = await Promise.all([
-        createHost(request, token, 'person', stamp),
-        setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' }),
-      ])
+      personId = await createHost(request, token, 'person', stamp)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       const href = `/backend/customers/people-v2/${personId}`
       await page.goto(href, { waitUntil: 'domcontentloaded' })
       await openRelatedDocumentsTab(page)

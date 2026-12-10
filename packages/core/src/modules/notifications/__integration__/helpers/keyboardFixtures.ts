@@ -65,34 +65,32 @@ export const test = base.extend<{ keyboardFixture: KeyboardFixture; keyboardActi
       })
       const actorToken = await getAuthToken(page.request, email, password)
       token = actorToken
-      const [notificationId, unrelatedId] = await Promise.all([
-        createNotificationFixture(request, actorToken, {
-          recipientUserId: userId,
-          type,
-          title,
-          body: `Unchanged body ${stamp}`,
-          severity: 'warning',
-          icon: 'check',
-          sourceModule: 'notifications',
-          sourceEntityType: 'keyboard_fixture',
-          sourceEntityId: randomUUID(),
-          linkHref: parentHref,
-          primaryActionId: keyboardActions[0]?.id,
-          data: { marker: stamp },
-          channels: ['in_app'],
-          actions: keyboardActions.map((action) => ({
-            ...action,
-            ...(action.id === 'view' ? { href: actionHref } : {}),
-          })),
-        }),
-        createNotificationFixture(request, actorToken, {
-          recipientUserId: userId,
-          type,
-          title: `Untouched notification ${stamp}`,
-          body: `Untouched body ${stamp}`,
-          channels: ['in_app'],
-        }),
-      ])
+      const notificationId = await createNotificationFixture(request, actorToken, {
+        recipientUserId: userId,
+        type,
+        title,
+        body: `Unchanged body ${stamp}`,
+        severity: 'warning',
+        icon: 'check',
+        sourceModule: 'notifications',
+        sourceEntityType: 'keyboard_fixture',
+        sourceEntityId: randomUUID(),
+        linkHref: parentHref,
+        primaryActionId: keyboardActions[0]?.id,
+        data: { marker: stamp },
+        channels: ['in_app'],
+        actions: keyboardActions.map((action) => ({
+          ...action,
+          ...(action.id === 'view' ? { href: actionHref } : {}),
+        })),
+      })
+      const unrelatedId = await createNotificationFixture(request, actorToken, {
+        recipientUserId: userId,
+        type,
+        title: `Untouched notification ${stamp}`,
+        body: `Untouched body ${stamp}`,
+        channels: ['in_app'],
+      })
       const read = async (id: string, status?: string) => {
         const { items } = await listNotifications(request, actorToken, { type, status, pageSize: 100 })
         const notification = items.find((item) => item.id === id)

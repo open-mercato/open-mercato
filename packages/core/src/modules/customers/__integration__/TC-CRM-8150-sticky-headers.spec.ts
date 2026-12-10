@@ -58,14 +58,17 @@ const test = base.extend<{ resource: CustomerResource; fixturePrefix: string }>(
     try {
       const indices = Array.from({ length: 20 }, (_, index) => index)
       for (let start = 0; start < indices.length; start += FIXTURE_BATCH_SIZE) {
-        const batchIds = await Promise.all(indices.slice(start, start + FIXTURE_BATCH_SIZE).map((index) => {
+        const results = await Promise.allSettled(indices.slice(start, start + FIXTURE_BATCH_SIZE).map(async (index) => {
           const number = String(index).padStart(2, '0')
           const displayName = `${prefix} ${number}`
-          return resource === 'people'
-            ? createPersonFixture(request, token, { firstName: prefix, lastName: number, displayName })
-            : createCompanyFixture(request, token, displayName)
+          const id = resource === 'people'
+            ? await createPersonFixture(request, token, { firstName: prefix, lastName: number, displayName })
+            : await createCompanyFixture(request, token, displayName)
+          fixtureIds.push(id)
         }))
-        fixtureIds.push(...batchIds)
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason
+        }
       }
       await providePrefix(prefix)
     } finally {

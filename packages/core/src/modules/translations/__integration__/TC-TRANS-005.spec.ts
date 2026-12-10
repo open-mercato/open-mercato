@@ -176,10 +176,8 @@ test.describe('TC-TRANS-005: Translation Manager Standalone', () => {
     let productId: string | null = null
 
     try {
-      ;[, productId] = await Promise.all([
-        setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])]),
-        createProductFixture(request, adminToken, { title: productTitle, sku }),
-      ])
+      await setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])])
+      productId = await createProductFixture(request, adminToken, { title: productTitle, sku })
 
       await openTranslationsPage(page, saToken, baseURL)
       await expect(page.getByRole('heading', { name: 'Translations' })).toBeVisible()
@@ -206,10 +204,8 @@ test.describe('TC-TRANS-005: Translation Manager Standalone', () => {
     let productId: string | null = null
 
     try {
-      ;[, productId] = await Promise.all([
-        setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])]),
-        createProductFixture(request, adminToken, { title: productTitle, sku }),
-      ])
+      await setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])])
+      productId = await createProductFixture(request, adminToken, { title: productTitle, sku })
 
       await openTranslationsPage(page, saToken, baseURL)
 
@@ -259,10 +255,8 @@ test.describe('TC-TRANS-005: Translation Manager Standalone', () => {
     let productId: string | null = null
 
     try {
-      ;[, productId] = await Promise.all([
-        setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])]),
-        createProductFixture(request, adminToken, { title: productTitle, sku }),
-      ])
+      await setLocales(request, adminToken, [...new Set([...originalLocales, 'de'])])
+      productId = await createProductFixture(request, adminToken, { title: productTitle, sku })
 
       await apiRequest(request, 'PUT', `/api/translations/${ENTITY_TYPE}/${productId}`, {
         token: saToken,

@@ -26,6 +26,7 @@ export async function createInvitationCompanyFixture(
   const slug = `invite-${suffix}`
   const password = customerTestPassword()
   const actors: Array<{ id: string; email: string; token: string; roleId: string }> = []
+  const actorIds: string[] = []
   const staffRoleIds: string[] = []
   const invitationIds: string[] = []
   let companyId: string | null = null
@@ -55,7 +56,7 @@ export async function createInvitationCompanyFixture(
       deleteCustomerRoleFixture(request, token, customerRoleId).catch(() => {}),
     ])
     await deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {})
-    await Promise.all(actors.map((actor) => deleteUserIfExists(request, bootstrap, actor.id).catch(() => {})))
+    await Promise.all(actorIds.map((id) => deleteUserIfExists(request, bootstrap, id).catch(() => {})))
     await Promise.all(staffRoleIds.map((roleId) => deleteRoleIfExists(request, bootstrap, roleId).catch(() => {})))
     await deleteOrganizationInDb(alternateOrganizationId).catch(() => {})
     if (alternateTenantId) {
@@ -65,32 +66,31 @@ export async function createInvitationCompanyFixture(
   }
 
   try {
-    const [, createdActors] = await Promise.all([
-      withClient(async (client) => { await client.query('update organizations set slug = $2 where id = $1', [organizationId, slug]) }),
-      Promise.all(actorModes.map(async (mode) => {
-        const name = `Invitation ${mode} ${suffix}`
-        const roleId = await createRoleFixture(request, bootstrap, { name })
-        staffRoleIds.push(roleId)
-        const features = mode === 'viewer'
-          ? ['customers.people.view', 'customers.companies.view', 'customer_accounts.view']
-          : ['customers.people.view', 'customers.people.manage', 'customers.companies.view', 'customers.companies.manage', 'customers.activities.view', 'customers.activities.manage', 'customer_accounts.view', 'customer_accounts.manage', 'customer_accounts.invite', 'customer_accounts.roles.manage', 'dictionaries.view', 'auth.users.view']
-        await setRoleAclFeatures(request, bootstrap, { roleId, features, organizations: [organizationId] })
-        const email = `invite-${mode}-${suffix}@test.local`
-        const id = await createUserFixture(request, bootstrap, { email, password, organizationId, roles: [name], name })
-        const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
-        return { id, email, roleId, token }
-      })),
-    ])
-    actors.push(...createdActors)
+    await withClient(async (client) => { await client.query('update organizations set slug = $2 where id = $1', [organizationId, slug]) })
+    const actorResults = await Promise.allSettled(actorModes.map(async (mode) => {
+      const name = `Invitation ${mode} ${suffix}`
+      const roleId = await createRoleFixture(request, bootstrap, { name })
+      staffRoleIds.push(roleId)
+      const features = mode === 'viewer'
+        ? ['customers.people.view', 'customers.companies.view', 'customer_accounts.view']
+        : ['customers.people.view', 'customers.people.manage', 'customers.companies.view', 'customers.companies.manage', 'customers.activities.view', 'customers.activities.manage', 'customer_accounts.view', 'customer_accounts.manage', 'customer_accounts.invite', 'customer_accounts.roles.manage', 'dictionaries.view', 'auth.users.view']
+      await setRoleAclFeatures(request, bootstrap, { roleId, features, organizations: [organizationId] })
+      const email = `invite-${mode}-${suffix}@test.local`
+      const id = await createUserFixture(request, bootstrap, { email, password, organizationId, roles: [name], name })
+      actorIds.push(id)
+      const token = await withCredentialIsolatedRequest((login) => getAuthToken(login, email, password))
+      return { id, email, roleId, token }
+    }))
+    for (const result of actorResults) {
+      if (result.status === 'rejected') throw result.reason
+      actors.push(result.value)
+    }
     const token = actors[0].token
     const email = `invite-recipient-${suffix}@test.local`
     const companyName = `Invitation company ${suffix}`
     const personName = `Invitation person ${suffix}`
-    const [createdCompanyId, role] = await Promise.all([
-      createCompanyFixture(request, token, companyName),
-      createCustomerRoleFixture(request, token, { name: `Invitation buyer ${suffix}`, customerAssignable: true, features: ['portal.account.manage'] }),
-    ])
-    companyId = createdCompanyId
+    companyId = await createCompanyFixture(request, token, companyName)
+    const role = await createCustomerRoleFixture(request, token, { name: `Invitation buyer ${suffix}`, customerAssignable: true, features: ['portal.account.manage'] })
     customerRoleId = role.id
     personId = await createPersonFixture(request, token, { firstName: 'Invitation', lastName: suffix, displayName: personName, primaryEmail: email, companyEntityId: companyId })
 
