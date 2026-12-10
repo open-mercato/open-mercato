@@ -8,11 +8,13 @@
   "main": "./dist/index.js",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./conformance": {
-      "types": "./src/conformance.ts",
+      "@open-mercato/source": "./src/conformance.ts",
+      "types": "./dist/conformance.d.ts",
       "default": "./dist/conformance.js"
     },
     "./package.json": "./package.json"

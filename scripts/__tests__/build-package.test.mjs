@@ -169,3 +169,44 @@ test('base compilation preserves copied assets and outputs without valid ownersh
     },
   })
 })
+
+test('builds emit declarations next to the JavaScript and prune ones whose source is gone', async (context) => {
+  const packageDir = createPackage(context)
+  fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export const value: number = 2\n')
+  fs.writeFileSync(path.join(packageDir, 'src/labels.ts'), 'import labels from "./labels.json"\nexport default labels\n')
+  fs.writeFileSync(path.join(packageDir, 'src/labels.json'), '{"title":"Title"}\n')
+  fs.writeFileSync(path.join(packageDir, 'src/ambient.d.ts'), 'export type Ambient = string\n')
+  fs.mkdirSync(path.join(packageDir, 'src/__tests__'))
+  fs.writeFileSync(path.join(packageDir, 'src/__tests__/index.test.ts'), 'export const fixture = 1\n')
+  fs.writeFileSync(path.join(packageDir, 'dist/removed.d.ts'), 'export declare const removed: 1\n')
+
+  await buildPackage(packageDir, { declarations: true })
+
+  assert.match(fs.readFileSync(path.join(packageDir, 'dist/index.d.ts'), 'utf8'), /export declare const value: number/)
+  assert.equal(fs.readFileSync(path.join(packageDir, 'dist/labels.json'), 'utf8'), '{"title":"Title"}\n')
+  assert.equal(fs.readFileSync(path.join(packageDir, 'dist/ambient.d.ts'), 'utf8'), 'export type Ambient = string\n')
+  assert.equal(fs.existsSync(path.join(packageDir, 'dist/__tests__')), false)
+  assert.equal(fs.existsSync(path.join(packageDir, 'dist/removed.d.ts')), false)
+})
+
+test('declarations for several source roots land under each root outDir', async (context) => {
+  const packageDir = createPackage(context)
+  fs.mkdirSync(path.join(packageDir, 'generated'))
+  fs.writeFileSync(path.join(packageDir, 'generated/ids.ts'), 'export const ids = { a: "a" } as const\n')
+  fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export { ids } from "../generated/ids"\n')
+
+  await buildPackage(packageDir, {
+    declarations: { roots: [{ dir: 'src', outDir: 'dist' }, { dir: 'generated', outDir: 'dist/generated' }] },
+  })
+
+  assert.match(fs.readFileSync(path.join(packageDir, 'dist/generated/ids.d.ts'), 'utf8'), /readonly a: "a"/)
+  assert.ok(fs.existsSync(path.join(packageDir, 'dist/index.d.ts')))
+  assert.equal(fs.existsSync(path.join(packageDir, 'dist/src')), false)
+})
+
+test('a public type that cannot be written to a declaration fails the build', async (context) => {
+  const packageDir = createPackage(context)
+  fs.writeFileSync(path.join(packageDir, 'src/index.ts'), 'export const Widget = class { private secret = 1 }\n')
+
+  await assert.rejects(buildPackage(packageDir, { declarations: true }), /declaration emit failed/)
+})

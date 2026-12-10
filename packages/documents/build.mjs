@@ -9,6 +9,12 @@ await buildPackage(packageDir, {
   name: 'documents',
   clearDist: true,
   watch,
+  declarations: {
+    roots: [
+      { dir: 'src', outDir: 'dist' },
+      { dir: 'server', outDir: 'dist/server' },
+    ],
+  },
 })
 
 // The collaboration server is a separate production workload rather than a
@@ -20,4 +26,5 @@ await buildPackage(packageDir, {
   outdir: 'dist',
   outbase: '.',
   watch,
+  declarations: false,
 })

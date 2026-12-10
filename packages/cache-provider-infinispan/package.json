@@ -5,7 +5,7 @@
   "description": "Open Mercato cache provider for a dedicated remote cache on an Infinispan Server cluster (Hot Rod)",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "sideEffects": false,
   "scripts": {
     "build": "node build.mjs",
@@ -16,7 +16,8 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./package.json": "./package.json"

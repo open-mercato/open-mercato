@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, rmSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteFileSync, createAtomicWritePlugin } from './lib/add-js-extension.mjs'
+import { emitDeclarations } from './lib/emit-declarations.mjs'
 
 // `*.typecheck.*` files exist only so `tsc --noEmit` can assert a type contract;
 // nothing imports them, so they are excluded here for the same reason tests are —
@@ -90,6 +91,9 @@ async function copyJsonFiles(packageDir, outdir, ignore) {
 //   copyJson             — copy src/**/*.json to dist after build (default: false)
 //   copyJsonIgnore       — extra ignore patterns for JSON copy
 //   watch                — use esbuild.context().watch() instead of one-shot build (default: false)
+//   declarations         — emit .d.ts files with tsc after the build (default: true, never in watch mode).
+//                          `true` emits `outbase` into `outdir`; `{ roots: [{ dir, outDir }] }` emits several
+//                          source roots in one tsc run; `false` skips (for extra builds of the same package).
 //   beforeBuild({packageDir, outdir})         — optional async hook run before build
 //   afterBuild({packageDir, outdir, result})  — optional async hook run after successful build
 export async function buildPackage(packageDir, userOptions = {}) {
@@ -112,6 +116,7 @@ export async function buildPackage(packageDir, userOptions = {}) {
     copyJson = false,
     copyJsonIgnore = [],
     watch = false,
+    declarations = true,
     beforeBuild,
     afterBuild,
   } = userOptions
@@ -189,6 +194,13 @@ export async function buildPackage(packageDir, userOptions = {}) {
 
   if (typeof afterBuild === 'function') {
     await afterBuild({ packageDir, outdir: resolvedOutdir, result })
+  }
+
+  if (declarations) {
+    await emitDeclarations(packageDir, {
+      name,
+      roots: declarations === true ? [{ dir: outbase, outDir: outdir }] : declarations.roots,
+    })
   }
 
   console.log(`[build:${name}] built successfully`)

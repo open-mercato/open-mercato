@@ -7,39 +7,46 @@
   "exports": {
     ".": "./dist/index.js",
     "./mercato": {
-      "types": "./src/mercato.ts",
+      "@open-mercato/source": "./src/mercato.ts",
+      "types": "./dist/mercato.d.ts",
       "default": "./dist/mercato.js"
     },
     "./registry": {
-      "types": "./src/registry.ts",
+      "@open-mercato/source": "./src/registry.ts",
+      "types": "./dist/registry.d.ts",
       "default": "./dist/registry.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     }
   },

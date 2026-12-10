@@ -7,31 +7,38 @@
   "main": "./dist/index.js",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./types": {
-      "types": "./src/types.ts",
+      "@open-mercato/source": "./src/types.ts",
+      "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
     },
     "./coalescing": {
-      "types": "./src/coalescing.ts",
+      "@open-mercato/source": "./src/coalescing.ts",
+      "types": "./dist/coalescing.d.ts",
       "default": "./dist/coalescing.js"
     },
     "./publication": {
-      "types": "./src/publication.ts",
+      "@open-mercato/source": "./src/publication.ts",
+      "types": "./dist/publication.d.ts",
       "default": "./dist/publication.js"
     },
     "./tracing": {
-      "types": "./src/tracing.ts",
+      "@open-mercato/source": "./src/tracing.ts",
+      "types": "./dist/tracing.d.ts",
       "default": "./dist/tracing.js"
     },
     "./introspection": {
-      "types": "./src/introspection.ts",
+      "@open-mercato/source": "./src/introspection.ts",
+      "types": "./dist/introspection.d.ts",
       "default": "./dist/introspection.js"
     },
     "./default-provider": {
-      "types": "./src/default-provider.ts",
+      "@open-mercato/source": "./src/default-provider.ts",
+      "types": "./dist/default-provider.d.ts",
       "default": "./dist/default-provider.js"
     }
   },

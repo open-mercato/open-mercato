@@ -14,23 +14,28 @@
   "exports": {
     ".": "./dist/index.js",
     "./lib/availability": {
-      "types": "./src/lib/availability/index.ts",
+      "@open-mercato/source": "./src/lib/availability/index.ts",
+      "types": "./dist/lib/availability/index.d.ts",
       "default": "./dist/lib/availability/index.js"
     },
     "./lib/backups/storage-driver": {
-      "types": "./src/lib/backups/storage-driver.ts",
+      "@open-mercato/source": "./src/lib/backups/storage-driver.ts",
+      "types": "./dist/lib/backups/storage-driver.d.ts",
       "default": "./dist/lib/backups/storage-driver.js"
     },
     "./lib/openapi": {
-      "types": "./src/lib/openapi/index.ts",
+      "@open-mercato/source": "./src/lib/openapi/index.ts",
+      "types": "./dist/lib/openapi/index.d.ts",
       "default": "./dist/lib/openapi/index.js"
     },
     "./lib/commands": {
-      "types": "./src/lib/commands/index.ts",
+      "@open-mercato/source": "./src/lib/commands/index.ts",
+      "types": "./dist/lib/commands/index.d.ts",
       "default": "./dist/lib/commands/index.js"
     },
     "./lib/money": {
-      "types": "./src/lib/money/index.ts",
+      "@open-mercato/source": "./src/lib/money/index.ts",
+      "types": "./dist/lib/money/index.d.ts",
       "default": "./dist/lib/money/index.js"
     },
     "./lib/money/internal": null,
@@ -38,143 +43,175 @@
     "./lib/money/internal.tsx": null,
     "./lib/money/internal.js": null,
     "./lib/catalog-visibility": {
-      "types": "./src/lib/catalog-visibility/index.ts",
+      "@open-mercato/source": "./src/lib/catalog-visibility/index.ts",
+      "types": "./dist/lib/catalog-visibility/index.d.ts",
       "default": "./dist/lib/catalog-visibility/index.js"
     },
     "./lib/hotkeys": {
-      "types": "./src/lib/hotkeys/index.ts",
+      "@open-mercato/source": "./src/lib/hotkeys/index.ts",
+      "types": "./dist/lib/hotkeys/index.d.ts",
       "default": "./dist/lib/hotkeys/index.js"
     },
     "./lib/profiler": {
-      "types": "./src/lib/profiler/index.ts",
+      "@open-mercato/source": "./src/lib/profiler/index.ts",
+      "types": "./dist/lib/profiler/index.d.ts",
       "default": "./dist/lib/profiler/index.js"
     },
     "./lib/testing": {
-      "types": "./src/lib/testing/index.ts",
+      "@open-mercato/source": "./src/lib/testing/index.ts",
+      "types": "./dist/lib/testing/index.d.ts",
       "default": "./dist/lib/testing/index.js"
     },
     "./lib/bootstrap": {
-      "types": "./src/lib/bootstrap/index.ts",
+      "@open-mercato/source": "./src/lib/bootstrap/index.ts",
+      "types": "./dist/lib/bootstrap/index.d.ts",
       "default": "./dist/lib/bootstrap/index.js"
     },
     "./lib/bootstrap/dynamicLoader": {
-      "types": "./src/lib/bootstrap/dynamicLoader.ts",
+      "@open-mercato/source": "./src/lib/bootstrap/dynamicLoader.ts",
+      "types": "./dist/lib/bootstrap/dynamicLoader.d.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
     },
     "./lib/auth/principal-service": {
-      "types": "./src/lib/auth/principal-service.ts",
+      "@open-mercato/source": "./src/lib/auth/principal-service.ts",
+      "types": "./dist/lib/auth/principal-service.d.ts",
       "default": "./dist/lib/auth/principal-service.js"
     },
     "./lib/auth/readScope": {
-      "types": "./src/lib/auth/readScope.ts",
+      "@open-mercato/source": "./src/lib/auth/readScope.ts",
+      "types": "./dist/lib/auth/readScope.d.ts",
       "default": "./dist/lib/auth/readScope.js"
     },
     "./lib/auth/superAdmin": {
-      "types": "./src/lib/auth/superAdmin.ts",
+      "@open-mercato/source": "./src/lib/auth/superAdmin.ts",
+      "types": "./dist/lib/auth/superAdmin.d.ts",
       "default": "./dist/lib/auth/superAdmin.js"
     },
     "./lib/auth/readScopeUnsafe": {
-      "types": "./src/lib/auth/readScopeUnsafe.ts",
+      "@open-mercato/source": "./src/lib/auth/readScopeUnsafe.ts",
+      "types": "./dist/lib/auth/readScopeUnsafe.d.ts",
       "default": "./dist/lib/auth/readScopeUnsafe.js"
     },
     "./lib/testing/readScope": {
-      "types": "./src/lib/testing/readScope.ts",
+      "@open-mercato/source": "./src/lib/testing/readScope.ts",
+      "types": "./dist/lib/testing/readScope.d.ts",
       "default": "./dist/lib/testing/readScope.js"
     },
     "./lib/webhooks": {
-      "types": "./src/lib/webhooks/index.ts",
+      "@open-mercato/source": "./src/lib/webhooks/index.ts",
+      "types": "./dist/lib/webhooks/index.d.ts",
       "default": "./dist/lib/webhooks/index.js"
     },
     "./lib/events/patterns": {
-      "types": "./src/lib/events/patterns.ts",
+      "@open-mercato/source": "./src/lib/events/patterns.ts",
+      "types": "./dist/lib/events/patterns.d.ts",
       "default": "./dist/lib/events/patterns.js"
     },
     "./lib/db/duplicateEntityClassNames": {
-      "types": "./src/lib/db/duplicateEntityClassNames.ts",
+      "@open-mercato/source": "./src/lib/db/duplicateEntityClassNames.ts",
+      "types": "./dist/lib/db/duplicateEntityClassNames.d.ts",
       "default": "./dist/lib/db/duplicateEntityClassNames.js"
     },
     "./lib/db/advisoryLock": {
-      "types": "./src/lib/db/advisoryLock.ts",
+      "@open-mercato/source": "./src/lib/db/advisoryLock.ts",
+      "types": "./dist/lib/db/advisoryLock.d.ts",
       "default": "./dist/lib/db/advisoryLock.js"
     },
     "./lib/data/consistency": {
-      "types": "./src/lib/data/consistency.ts",
+      "@open-mercato/source": "./src/lib/data/consistency.ts",
+      "types": "./dist/lib/data/consistency.d.ts",
       "default": "./dist/lib/data/consistency.js"
     },
     "./lib/host-pinning": {
-      "types": "./src/lib/host-pinning.ts",
+      "@open-mercato/source": "./src/lib/host-pinning.ts",
+      "types": "./dist/lib/host-pinning.d.ts",
       "default": "./dist/lib/host-pinning.js"
     },
     "./lib/logger": {
-      "types": "./src/lib/logger/index.ts",
+      "@open-mercato/source": "./src/lib/logger/index.ts",
+      "types": "./dist/lib/logger/index.d.ts",
       "default": "./dist/lib/logger/index.js"
     },
     "./lib/search/dictionary": {
-      "types": "./src/lib/search/dictionary.ts",
+      "@open-mercato/source": "./src/lib/search/dictionary.ts",
+      "types": "./dist/lib/search/dictionary.d.ts",
       "default": "./dist/lib/search/dictionary.js"
     },
     "./lib/search/fieldPolicy": {
-      "types": "./src/lib/search/fieldPolicy.ts",
+      "@open-mercato/source": "./src/lib/search/fieldPolicy.ts",
+      "types": "./dist/lib/search/fieldPolicy.d.ts",
       "default": "./dist/lib/search/fieldPolicy.js"
     },
     "./lib/search/storageMode": {
-      "types": "./src/lib/search/storageMode.ts",
+      "@open-mercato/source": "./src/lib/search/storageMode.ts",
+      "types": "./dist/lib/search/storageMode.d.ts",
       "default": "./dist/lib/search/storageMode.js"
     },
     "./lib/search/tokenKey": {
-      "types": "./src/lib/search/tokenKey.ts",
+      "@open-mercato/source": "./src/lib/search/tokenKey.ts",
+      "types": "./dist/lib/search/tokenKey.d.ts",
       "default": "./dist/lib/search/tokenKey.js"
     },
     "./lib/search/tokenLookup": {
-      "types": "./src/lib/search/tokenLookup.ts",
+      "@open-mercato/source": "./src/lib/search/tokenLookup.ts",
+      "types": "./dist/lib/search/tokenLookup.d.ts",
       "default": "./dist/lib/search/tokenLookup.js"
     },
     "./lib/search/tokenProvider": {
-      "types": "./src/lib/search/tokenProvider.ts",
+      "@open-mercato/source": "./src/lib/search/tokenProvider.ts",
+      "types": "./dist/lib/search/tokenProvider.d.ts",
       "default": "./dist/lib/search/tokenProvider.js"
     },
     "./modules/search": {
-      "types": "./src/modules/search.ts",
+      "@open-mercato/source": "./src/modules/search.ts",
+      "types": "./dist/modules/search.d.ts",
       "default": "./dist/modules/search.js"
     },
     "./modules/generators": {
-      "types": "./src/modules/generators/index.ts",
+      "@open-mercato/source": "./src/modules/generators/index.ts",
+      "types": "./dist/modules/generators/index.d.ts",
       "default": "./dist/modules/generators/index.js"
     },
     "./*.ts": {
-      "types": "./src/*.ts",
+      "@open-mercato/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*.tsx": {
-      "types": "./src/*.tsx",
+      "@open-mercato/source": "./src/*.tsx",
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*.ts",
         "./src/*.tsx"
       ],
+      "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
     },
     "./*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*.ts",
         "./src/*/*.tsx"
       ],
+      "types": "./dist/*/*.d.ts",
       "default": "./dist/*/*.js"
     },
     "./*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*.ts",
         "./src/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*.d.ts",
       "default": "./dist/*/*/*.js"
     },
     "./*/*/*/*": {
-      "types": [
+      "@open-mercato/source": [
         "./src/*/*/*/*.ts",
         "./src/*/*/*/*.tsx"
       ],
+      "types": "./dist/*/*/*/*.d.ts",
       "default": "./dist/*/*/*/*.js"
     }
   },

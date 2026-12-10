@@ -6,7 +6,7 @@
   "description": "Open Mercato Enterprise cache provider for Google Cloud Memorystore (Memorystore for Valkey, cluster mode enabled, IAM authentication, TLS). Commercial package; requires Enterprise activation.",
   "type": "module",
   "main": "./dist/index.js",
-  "types": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "sideEffects": false,
   "files": [
     "dist",
@@ -26,11 +26,13 @@
   },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
+      "@open-mercato/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
     "./registration": {
-      "types": "./src/registration.ts",
+      "@open-mercato/source": "./src/registration.ts",
+      "types": "./dist/registration.d.ts",
       "default": "./dist/registration.js"
     },
     "./package.json": "./package.json"
