@@ -41,6 +41,7 @@ export default async function handle(
       ctx: {
         container: containerProxy as never,
         auth: null,
+        tenantId,
         organizationScope: null,
         selectedOrganizationId: organizationId,
         organizationIds: organizationId ? [organizationId] : null,
