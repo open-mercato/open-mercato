@@ -6,7 +6,7 @@ import {
 } from '@open-mercato/core/helpers/integration/catalogFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 
 type Item = Record<string, unknown>
 
@@ -153,6 +153,131 @@ test.describe('TC-CAT-UNDO-003 product update undo keeps offers created later', 
       expect(offers.map((offer) => offer.id), 'undo removes the offer the update added').toEqual([existingOfferId])
     } finally {
       await deleteCatalogProductIfExists(request, token, productId)
+      for (const channelId of channelIds) {
+        await deleteGeneralEntityIfExists(request, token, '/api/sales/channels', channelId)
+      }
+    }
+  })
+
+  test('redo reapplies the product offer changes and can be undone without removing an independent offer', async ({ request }) => {
+    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    let token: string | null = null
+    let productId: string | null = null
+    const channelIds: string[] = []
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      for (const purpose of ['edited', 'removed', 'added', 'later']) {
+        channelIds.push(await createChannel(request, token, `qa-redo-003-${purpose}-${stamp}`))
+      }
+      const originalTitle = `QA Redo 003 ${stamp}`
+      const updatedTitle = `${originalTitle} renamed`
+      productId = await createProductFixture(request, token, { title: originalTitle, sku: `QA-REDO-003-${stamp}` })
+      const editedOfferId = await createOffer(request, token, {
+        productId, channelId: channelIds[0], title: 'Before edit',
+      })
+      const removedOfferId = await createOffer(request, token, {
+        productId, channelId: channelIds[1], title: 'Removed by update',
+      })
+      const operation = await updateProduct(request, token, {
+        id: productId,
+        title: updatedTitle,
+        offers: [
+          { channelId: channelIds[0], title: 'After edit' },
+          { channelId: channelIds[2], title: 'Added by update' },
+        ],
+      })
+      const afterUpdate = await listOffers(productId)
+      const addedOfferId = expectId(afterUpdate.find((offer) => offer.title === 'Added by update')?.id, 'added offer id')
+
+      await undoOk(request, token, operation.undoToken, 'first product update undo')
+      const laterOfferId = await createOffer(request, token, {
+        productId, channelId: channelIds[3], title: 'Added independently',
+      })
+      const beforeRedo = await listOffers(productId)
+      expect(beforeRedo).toHaveLength(3)
+      expect(beforeRedo).toEqual(expect.arrayContaining([
+        { id: editedOfferId, title: 'Before edit' },
+        { id: removedOfferId, title: 'Removed by update' },
+        { id: laterOfferId, title: 'Added independently' },
+      ]))
+
+      const replay = await redoOk(request, token, operation.logId, 'product update redo')
+      expect(await readProductTitle(request, token, productId)).toBe(updatedTitle)
+      const afterRedo = await listOffers(productId)
+      expect(afterRedo).toHaveLength(3)
+      expect(afterRedo).toEqual(expect.arrayContaining([
+        { id: editedOfferId, title: 'After edit' },
+        { id: addedOfferId, title: 'Added by update' },
+        { id: laterOfferId, title: 'Added independently' },
+      ]))
+
+      await undoOk(request, token, expectId(replay.undoToken, 'redo undo token'), 'undo of product update redo')
+      expect(await readProductTitle(request, token, productId)).toBe(originalTitle)
+      expect(await listOffers(productId)).toEqual(beforeRedo)
+    } finally {
+      await deleteCatalogProductIfExists(request, token, productId)
+      for (const channelId of channelIds) {
+        await deleteGeneralEntityIfExists(request, token, '/api/sales/channels', channelId)
+      }
+    }
+  })
+
+  test('redo keeps an offer priced after undo and still removes an unpriced offer', async ({ request }) => {
+    const stamp = `${Date.now()}${Math.floor(Math.random() * 1000)}`
+    let token: string | null = null
+    let productId: string | null = null
+    let priceKindId: string | null = null
+    let priceId: string | null = null
+    const channelIds: string[] = []
+
+    try {
+      token = await getAuthToken(request, 'admin')
+      for (const purpose of ['priced', 'unpriced']) {
+        channelIds.push(await createChannel(request, token, `qa-redo-price-${purpose}-${stamp}`))
+      }
+      productId = await createProductFixture(request, token, { title: `QA Redo Price ${stamp}`, sku: `QA-REDO-PRICE-${stamp}` })
+      const pricedOfferId = await createOffer(request, token, { productId, channelId: channelIds[0], title: 'Priced after undo' })
+      const unpricedOfferId = await createOffer(request, token, { productId, channelId: channelIds[1], title: 'Unpriced' })
+      const operation = await updateProduct(request, token, { id: productId, offers: [] })
+      expect(await listOffers(productId)).toEqual([])
+
+      await undoOk(request, token, operation.undoToken, 'product update undo before pricing')
+      expect((await listOffers(productId)).map((offer) => offer.id)).toEqual(
+        expect.arrayContaining([pricedOfferId, unpricedOfferId]),
+      )
+      const kindResponse = await apiRequest(request, 'POST', '/api/catalog/price-kinds', {
+        token,
+        data: { title: `QA Redo Price Kind ${stamp}`, code: `qa_redo_price_${stamp}`, displayMode: 'including-tax', currencyCode: 'USD' },
+      })
+      expect(kindResponse.ok(), 'price kind created').toBeTruthy()
+      priceKindId = expectId((await readJsonSafe<{ id?: string }>(kindResponse))?.id, 'price kind id')
+      const priceResponse = await apiRequest(request, 'POST', '/api/catalog/prices', {
+        token,
+        data: { productId, offerId: pricedOfferId, priceKindId, currencyCode: 'USD', unitPriceGross: 12.5 },
+      })
+      expect(priceResponse.ok(), 'price attached to the restored offer').toBeTruthy()
+      priceId = expectId((await readJsonSafe<{ id?: string }>(priceResponse))?.id, 'price id')
+      const readPriceOffer = () => withClient(async (client) => {
+        const result = await client.query<{ offer_id: string | null }>(
+          'select offer_id from catalog_product_variant_prices where id = $1',
+          [priceId],
+        )
+        return result.rows[0]?.offer_id
+      })
+      expect(await readPriceOffer()).toBe(pricedOfferId)
+
+      const replay = await redoOk(request, token, operation.logId, 'product update redo after pricing')
+      expect(await listOffers(productId)).toEqual([{ id: pricedOfferId, title: 'Priced after undo' }])
+      expect(await readPriceOffer()).toBe(pricedOfferId)
+
+      await undoOk(request, token, expectId(replay.undoToken, 'redo undo token'), 'undo of product update redo after pricing')
+      expect((await listOffers(productId)).map((offer) => offer.id).sort()).toEqual([pricedOfferId, unpricedOfferId].sort())
+      expect(await readPriceOffer()).toBe(pricedOfferId)
+    } finally {
+      await deleteGeneralEntityIfExists(request, token, '/api/catalog/prices', priceId)
+      await deleteCatalogProductIfExists(request, token, productId)
+      await deleteGeneralEntityIfExists(request, token, '/api/catalog/price-kinds', priceKindId)
       for (const channelId of channelIds) {
         await deleteGeneralEntityIfExists(request, token, '/api/sales/channels', channelId)
       }

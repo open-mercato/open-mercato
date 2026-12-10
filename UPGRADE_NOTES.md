@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+### v0.10 encrypted-search short-term backport (#11748)
+
+Encrypted fields now return no matches for a term shorter than the tokenizer minimum, instead of dropping that filter. Known plaintext fields retain a bounded, folded containment predicate even while the plaintext-ILIKE opt-in is off, so short fragments and period suffixes are no longer discarded by tokenization. Word-order and existing Latin/diacritic folding remain supported. No schema migration, token-hash change or reindex is needed. The upstream token-containment helper and additive normalizer exports are carried with their tests; existing public signatures and flag defaults are unchanged.
+
 ## Inbound ingest duplicates identify the stored message (#11164)
 
 `communication_channels.message.ingest_inbound` now fills `messageId` and `channelLinkId` on `status: 'duplicate'`, taken from the stored hub link (for the user's own sent copy, from the matched outbound link). Two optional fields are new, both set only on `duplicate`: `conversationId`, the `ExternalConversation` row id of the stored message, with the same meaning as in the `communication_channels.message.received` payload; and `existingDirection` (`'inbound' | 'outbound'`). The `created` result is unchanged. `externalConversationId` and `externalMessageId` keep their previous values in every branch. When the stored rows belong to another organization, the new ids are left out. A caller that took a present `messageId` to mean "created" must read `status` instead.
@@ -6149,3 +6153,19 @@ Integrations that call these endpoints must send only fields declared in the tas
 `GET /api/search/index` requires the view features declared by each returned entity in addition to `search.view`. A request for an unreadable entity returns an empty page. Clients can continue using the existing response shape and paging parameters. Select an authorized organization when entity features are scoped to an organization.
 
 Operators should grant the owning module's view features to diagnostic users and keys that need them. Custom searchable entities declare these features in their `search.ts` configuration. The first-party pgvector driver applies the scope before pagination. Custom vector drivers can honor the additive `entityAccess` list predicate to keep pagination over readable entries. The API filters returned rows regardless of driver support. No database migration or reindex is required.
+
+<a id="crud-enrichers-receive-the-record-organization-2026-12-04"></a>
+
+### CRUD Enrichers Receive the Record Organization (2026-12-04)
+
+`makeCrudRoute` list reads, including ID-filtered reads, with automatic tenant and organization scoping now pass each record's own organization to response enrichers ([#11046](https://github.com/open-mercato/open-mercato/issues/11046)). Before, an "All organizations" read handed every enricher `organizationId: ''`, so enrichers that filter by `context.organizationId` returned empty or zero values (for example `_pipeline.openActivitiesCount` on deals).
+
+|Surface|Change|Classification|
+|---|---|---|
+|Type interface (§2): `EnricherContext.organizationId`|On record-scoped CRUD reads it is the organization that owns the records in the batch, not the selected organization. `''` still means "no organization": either no single organization is in scope on a non-record-scoped route, or the record has no organization under an all-organizations scope|STABLE type, documented meaning narrowed (JSDoc)|
+|Function behaviour (§3): `ResponseEnricher.enrichMany`|A list is split into one batch per authorized record organization, so `enrichMany` may run several times in one request (at most 4 batches in parallel). `userFeatures` are resolved for each batch's organization. `_meta.enrichedBy` / `enricherErrors` are merged in enricher priority order|Behaviour change, no signature change|
+|Function behaviour (§3): record-scoped CRUD reads|Records whose organization cannot be confirmed inside the caller's tenant and organization scope, and every record read by a caller without a tenant (`auth.tenantId` null), are returned without enrichment (fail closed) instead of being enriched with `''`|⚠️ Intentional security narrowing|
+|Routes with `list.omitAutomaticTenantOrgScope`, custom routes, API interceptors|No change: they keep the request organization (or `''`)|✓ n/a|
+|API routes, event IDs, DB schema, ACL features, DI names|No change|✓ n/a|
+
+**Action for enricher authors:** read the organization from `context.organizationId` per call, never cache it across `enrichMany` calls of one request, and treat `''` as "no organization" (`context.organizationId || null`). Do not assume one `enrichMany` call per request; keep per-call work batched so several organizations stay cheap. Enrichers that need the selected organization rather than the record's should take it from the record or from their own scope lookup. [Spec](.ai/specs/implemented/SPEC-041d-response-enrichers.md) · UPGRADE_NOTES.md.

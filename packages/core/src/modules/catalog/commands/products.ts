@@ -7,6 +7,7 @@ import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type {
   CommandHandler,
   CommandRuntimeContext,
+  CommandUndoLogEntry,
 } from "@open-mercato/shared/lib/commands";
 import {
   buildChanges,
@@ -781,21 +782,37 @@ function offerSnapshotsEqual(left: OfferSnapshot, right: OfferSnapshot): boolean
   );
 }
 
+type OfferReplaySnapshots = { before: OfferSnapshot[]; after: OfferSnapshot[] };
+type OfferReplay = OfferReplaySnapshots & {
+  rewrite?: { original: OfferInput[]; effective: OfferInput[] };
+};
+const originalRedoOfferInputs = new WeakMap<CommandUndoLogEntry, { offers: unknown }>();
+
+function readStoredRedoInput(logEntry: CommandUndoLogEntry) {
+  return parseObjectLike(parseObjectLike(logEntry.commandPayload)?.__redoInput);
+}
+
 async function restoreOffersFromSnapshot(
   em: EntityManager,
   product: CatalogProduct,
   snapshot: OfferSnapshot[] | null | undefined,
   baseline: OfferSnapshot[] | null | undefined,
+  captureReplay?: (snapshots: OfferReplaySnapshots) => void,
 ): Promise<void> {
+  const scope = {
+    tenantId: product.tenantId,
+    organizationId: product.organizationId,
+  };
   const existing = await em.find(
     CatalogOffer,
-    { product },
+    { product, ...scope },
     {
       lockMode: LockMode.PESSIMISTIC_WRITE,
       refresh: true,
       orderBy: { id: "asc" },
     },
   );
+  const beforeReplay = captureReplay && existing.map(serializeOffer);
   const list = Array.isArray(snapshot) ? snapshot : [];
   const hasBaseline = Array.isArray(baseline);
   const baselineById = new Map(
@@ -806,16 +823,30 @@ async function restoreOffersFromSnapshot(
     offer: CatalogOffer | undefined,
     expected: OfferSnapshot,
   ) => !!offer && offerSnapshotsEqual(serializeOffer(offer), expected);
-  const remaining: CatalogOffer[] = [];
-  for (const offer of existing) {
+  const removalCandidates = existing.filter((offer) => {
     const expected = baselineById.get(offer.id);
-    if (expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected)) {
-      em.remove(offer);
-    } else {
-      remaining.push(offer);
-    }
+    return expected && !listIds.has(offer.id) && isUnchangedSince(offer, expected);
+  });
+  const attachedPrices = removalCandidates.length
+    ? await findWithDecryption(
+        em,
+        CatalogProductPrice,
+        { ...scope, offer: { $in: removalCandidates.map((offer) => offer.id) } },
+        { fields: ["offer", "organizationId", "tenantId"], refresh: true },
+        scope,
+      )
+    : [];
+  const pricedOfferIds = new Set(attachedPrices.map(({ offer }) =>
+    typeof offer === "string" ? offer : offer?.id,
+  ));
+  const removedIds = new Set<string>();
+  for (const offer of removalCandidates) {
+    if (pricedOfferIds.has(offer.id)) continue;
+    em.remove(offer);
+    removedIds.add(offer.id);
   }
-  if (remaining.length < existing.length) await em.flush();
+  if (removedIds.size) await em.flush();
+  const remaining = existing.filter((offer) => !removedIds.has(offer.id));
   const findRemaining = (id: string) =>
     remaining.find((entry) => entry.id === id);
   const restorable = list.filter((snap) => {
@@ -838,10 +869,6 @@ async function restoreOffersFromSnapshot(
     target.isActive = snap.isActive;
   };
   const missing = restorable.filter((snap) => !findRemaining(snap.id));
-  const scope = {
-    tenantId: product.tenantId,
-    organizationId: product.organizationId,
-  };
   const presentElsewhere = missing.length
     ? await findWithDecryption(
         em,
@@ -887,16 +914,45 @@ async function restoreOffersFromSnapshot(
     em.persist(target);
     remaining.push(target);
   }
+  if (captureReplay && beforeReplay) {
+    captureReplay({ before: beforeReplay, after: remaining.map(serializeOffer) });
+  }
 }
 
-async function syncOffers(
-  em: EntityManager,
+function resolveOfferReplay(
+  logEntry: CommandUndoLogEntry,
   product: CatalogProduct,
-  inputs: OfferInput[] | undefined,
-): Promise<void> {
-  if (!inputs) return;
-  const normalized = inputs.map((input) => ({
-    ...input,
+  offers: OfferInput[] | undefined,
+): OfferReplay | null {
+  if (offers === undefined) return null;
+
+  const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
+  const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
+  const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
+  if (
+    before?.id !== product.id ||
+    after?.id !== product.id ||
+    !Array.isArray(before.offers) ||
+    !Array.isArray(after.offers)
+  ) {
+    throw new Error("[internal] offer snapshots unavailable for product update redo");
+  }
+  ensureSameScope(before, product.organizationId, product.tenantId);
+  ensureSameScope(after, product.organizationId, product.tenantId);
+  const replay: OfferReplay = { before: before.offers, after: after.offers };
+  const sourceInput = originalRedoOfferInputs.get(logEntry) ?? readStoredRedoInput(logEntry);
+  if (sourceInput) {
+    const original = productUpdateSchema.shape.offers.safeParse(sourceInput.offers).data;
+    if (!isDeepStrictEqual(cloneJson(offers), cloneJson(original))) {
+      replay.rewrite = { original: original ?? [], effective: offers };
+    }
+  }
+  return replay;
+}
+
+function normalizeOfferInput(product: CatalogProduct, input: OfferInput): Omit<OfferSnapshot, "id"> {
+  return {
+    channelId: input.channelId,
     title: input.title?.trim().length ? input.title.trim() : product.title,
     description:
       input.description != null && input.description.trim().length
@@ -914,7 +970,40 @@ async function syncOffers(
         : null,
     metadata: input.metadata ? cloneJson(input.metadata) : null,
     isActive: input.isActive !== false,
-  }));
+  };
+}
+
+function resolveRewrittenOfferSnapshots(product: CatalogProduct, replay: OfferReplay): OfferSnapshot[] {
+  if (!replay.rewrite) return replay.after;
+
+  const originalInputs = new Map(replay.rewrite.original.map((offer) => [offer.channelId, offer]));
+  const effectiveInputs = new Map(replay.rewrite.effective.map((offer) => [offer.channelId, offer]));
+  const beforeById = new Map(replay.before.map((offer) => [offer.id, offer]));
+  const afterIds = new Set(replay.after.map((offer) => offer.id));
+  const afterChannels = new Set(replay.after.map((offer) => offer.channelId));
+  const removed = replay.before.filter((offer) => !afterIds.has(offer.id) && !afterChannels.has(offer.channelId));
+
+  return [...replay.after, ...removed].flatMap((offer) => {
+    const before = beforeById.get(offer.id);
+    const keptByOriginal = afterIds.has(offer.id);
+    if (keptByOriginal && before && offerSnapshotsEqual(offer, before)) return [offer];
+
+    const effective = effectiveInputs.get(offer.channelId);
+    if (!effective) return [];
+    if (isDeepStrictEqual(effective, originalInputs.get(offer.channelId))) {
+      return keptByOriginal ? [offer] : [];
+    }
+    return [{ id: offer.id, ...normalizeOfferInput(product, effective) }];
+  });
+}
+
+async function syncOffers(
+  em: EntityManager,
+  product: CatalogProduct,
+  inputs: OfferInput[] | undefined,
+): Promise<void> {
+  if (!inputs) return;
+  const normalized = inputs.map((input) => ({ id: input.id, ...normalizeOfferInput(product, input) }));
   const existing = await em.find(CatalogOffer, { product });
   const claimed = new Set<string>();
   const channelMap = new Map<string, CatalogOffer>();
@@ -1837,12 +1926,19 @@ const createProductCommand: CommandHandler<
   },
 };
 
-const updateProductCommand: CommandHandler<
-  ProductUpdateInput,
-  { productId: string; updatedAt: string }
-> = {
+type ProductUpdateResult = z.infer<typeof productUpdateOutputSchema>;
+
+const replayedProductOffers = new WeakMap<ProductUpdateResult, OfferReplaySnapshots>();
+
+const updateProductCommand = {
   id: "catalog.products.update",
   outputSchema: productUpdateOutputSchema,
+  authorizeReplay({ operation, input, logEntry }) {
+    if (operation === "redo") {
+      const sourceInput = readStoredRedoInput(logEntry) ?? input;
+      originalRedoOfferInputs.set(logEntry, { offers: cloneJson(sourceInput?.offers) });
+    }
+  },
   async prepare(input, ctx) {
     const id = requireId(input, "Product id is required");
     const em = ctx.container.resolve("em") as EntityManager;
@@ -1853,7 +1949,7 @@ const updateProductCommand: CommandHandler<
     }
     return snapshot ? { before: snapshot } : {};
   },
-  async execute(rawInput, ctx) {
+  async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const { parsed, custom } = parseWithCustomFields(
       productUpdateSchema,
       rawInput,
@@ -1892,6 +1988,9 @@ const updateProductCommand: CommandHandler<
     ensureTenantScope(ctx, tenantId);
     ensureOrganizationScope(ctx, organizationId);
     ensureSameScope(record, organizationId, tenantId);
+    const offerReplay = redoLogEntry
+      ? resolveOfferReplay(redoLogEntry, record, parsed.offers)
+      : null;
     // Re-validate range constraints against the merged record state: a partial
     // update may carry only one half of a (min, max) or (from, until) pair
     // while the other half is stored — payload-level zod cannot see it.
@@ -2177,12 +2276,24 @@ const updateProductCommand: CommandHandler<
       record.seoDescription = parsed.seoDescription ?? null;
     if (parsed.canonicalUrl !== undefined)
       record.canonicalUrl = parsed.canonicalUrl ?? null;
+    let replayedOffers: OfferReplaySnapshots | undefined;
     try {
       await withAtomicFlush(
         em,
         [
           () => em.flush(),
-          () => syncOffers(em, record, parsed.offers),
+          () => {
+            if (!offerReplay) return syncOffers(em, record, parsed.offers);
+            return restoreOffersFromSnapshot(
+              em,
+              record,
+              resolveRewrittenOfferSnapshots(record, offerReplay),
+              offerReplay.before,
+              (snapshots) => {
+                replayedOffers = snapshots;
+              },
+            );
+          },
           () => syncCategoryAssignments(em, record, parsed.categoryIds),
           () => syncProductTags(em, record, parsed.tags),
         ],
@@ -2206,16 +2317,23 @@ const updateProductCommand: CommandHandler<
       action: "updated",
       product: record,
     });
-    return { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    const result = { productId: record.id, updatedAt: record.updatedAt.toISOString() };
+    if (redoLogEntry) {
+      replayedProductOffers.set(result, replayedOffers ?? { before: [], after: [] });
+    }
+    return result;
   },
+  redo: async ({ input, ctx, logEntry }): Promise<ProductUpdateResult> =>
+    updateProductCommand.execute(input, ctx, logEntry),
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadProductSnapshot(em, result.productId);
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ snapshots, result }) => {
     const before = snapshots.before as ProductSnapshot | undefined;
     const after = snapshots.after as ProductSnapshot | undefined;
     if (!before || !after) return null;
+    const replayedOffers = replayedProductOffers.get(result);
     const { translate } = await resolveTranslations();
     // buildChanges compares with strict !== — array fields need a serialized
     // comparison or every update would emit a phantom gtuCodes diff.
@@ -2285,8 +2403,8 @@ const updateProductCommand: CommandHandler<
       snapshotAfter: after,
       payload: {
         undo: {
-          before,
-          after,
+          before: replayedOffers ? { ...before, offers: replayedOffers.before } : before,
+          after: replayedOffers ? { ...after, offers: replayedOffers.after } : after,
         } satisfies ProductUndoPayload,
       },
       context: { cacheAliases: [...PRODUCT_OFFER_CACHE_ALIASES] },
@@ -2370,7 +2488,7 @@ const updateProductCommand: CommandHandler<
       product: record,
     });
   },
-};
+} satisfies CommandHandler<ProductUpdateInput, ProductUpdateResult>;
 
 const deleteProductCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
