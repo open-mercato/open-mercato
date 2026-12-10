@@ -1,0 +1,496 @@
+import type {
+  QueueDriverCapabilities,
+  QueueDriverConsumerOptions,
+  QueueDriverDefinition,
+  QueueDriverRuntime,
+  QueuePreparedRoute,
+  QueueProviderRegistration,
+} from '../driver'
+import type { TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const mocked = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), child: jest.fn() }
+  mocked.child.mockImplementation(() => mocked)
+  return { createLogger: jest.fn(() => mocked) }
+})
+
+const queueName = 'example-todos-bulk-complete'
+const packageName = '@partner/example-queue'
+const originalEnv = process.env
+const hostKey = Symbol.for('@open-mercato/queue/driver-runtime/v1')
+const timeoutMs = 2000
+
+function select(queues: Record<string, unknown> = { [queueName]: { source: 'work' } }): void {
+  process.env.QUEUE_STRATEGY = `npm:${packageName}`
+  process.env.QUEUE_ROUTES = JSON.stringify({ baseline: 'local', queues })
+}
+
+function fixture(capabilityOverrides: Partial<QueueDriverCapabilities> = {}) {
+  const capabilities = {
+    maxPayloadBytes: 400, maxDelayMs: 0, leaseRenewal: false, abandonment: false,
+    deadLetter: 'best-effort', statusMetrics: ['ready', 'delayed'],
+    ...capabilityOverrides,
+  } satisfies QueueDriverCapabilities
+  const dispatch: { options?: QueueDriverConsumerOptions } = {}
+  const publish = jest.fn<QueueDriverRuntime['publish']>().mockResolvedValue(undefined)
+  const stopped = Promise.withResolvers<void>()
+  const close = jest.fn(async () => stopped.resolve())
+  const startConsumer = jest.fn<QueueDriverRuntime['startConsumer']>(async (_route, options) => {
+    dispatch.options = options
+    return { close, stopped: stopped.promise }
+  })
+  const status = jest.fn<NonNullable<QueueDriverRuntime['status']>>().mockResolvedValue({ ready: 0, unknown: 3 })
+  const redrive = jest.fn<NonNullable<QueueDriverRuntime['redrive']>>().mockResolvedValue(1)
+  const createDriver = jest.fn<QueueDriverDefinition['createDriver']>(() => ({ publish, startConsumer, status, redrive, close }))
+  const prepareRoute = jest.fn<QueueDriverDefinition['prepareRoute']>(({ settings }) => {
+    const config = settings as { source: string; dlq?: string }
+    return {
+      sourceIdentity: config.source,
+      deadLetterIdentity: capabilities.deadLetter === 'none' ? undefined : config.dlq ?? `${config.source}-dlq`,
+      settings,
+      capabilities,
+    }
+  })
+  const definition: QueueDriverDefinition = { contractVersion: 1, edition: 'oss', packageVersion: '1.0.0', prepareRoute, createDriver }
+  const load = jest.fn(async () => definition)
+  const registration: QueueProviderRegistration = {
+    packageMetadata: {
+      name: packageName, version: '1.0.0', openMercato: { queueDriver: { contractVersion: 1, edition: 'oss' } },
+    },
+    load,
+  }
+  return { registration, definition, createDriver, load, publish, startConsumer, status, redrive, dispatch, close }
+}
+
+function defaultProviderFixture() {
+  const secretIdentity = 'backend-resource-sensitive-test'
+  const createQueue = jest.fn()
+  const probe = jest.fn()
+  const resourceIdentity = jest.fn(async (name: string) => `${secretIdentity}:${name}`)
+  const load = jest.fn(async () => ({
+    contractVersion: 1, edition: 'oss', strategy: 'local', packageVersion: '0.11.0', createQueue, probe, resourceIdentity,
+  }))
+  const settings = jest.fn(() => ({ baseDir: '/queue' }))
+  const packageMetadata = {
+    name: '@open-mercato/queue-provider-local', version: '0.11.0',
+    openMercato: { queueDriver: { contractVersion: 1, edition: 'oss' } },
+  }
+  return {
+    registration: { packageMetadata, strategy: 'local', settings, load } satisfies QueueProviderRegistration,
+    load, settings, resourceIdentity, secretIdentity,
+  }
+}
+
+let host: typeof import('../driver-runtime')
+beforeEach(async () => {
+  jest.resetModules()
+  Reflect.deleteProperty(globalThis, hostKey)
+  process.env = { ...originalEnv }
+  delete process.env.QUEUE_STRATEGY
+  delete process.env.QUEUE_ROUTES
+  delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+  host = await import('../driver-runtime')
+})
+
+afterAll(() => {
+  process.env = originalEnv
+  Reflect.deleteProperty(globalThis, hostKey)
+})
+
+test('retains defaults and treats npms and their route map as explicit opt-ins', () => {
+  expect(host.resolveQueueSelection({})).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'obsolete' })).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(host.resolveQueueSelection({ QUEUE_STRATEGY: 'async' })).toEqual({ mode: 'baseline', baseline: 'async' })
+  for (const env of [
+    { QUEUE_STRATEGY: 'npm:bad/name', QUEUE_ROUTES: '{}' },
+    { QUEUE_STRATEGY: `npm:${packageName}` },
+    { QUEUE_STRATEGY: `npm:${packageName}`, QUEUE_ROUTES: '{"baseline":"local","queues":{}}' },
+    { QUEUE_STRATEGY: 'local', QUEUE_ROUTES: '{}' },
+  ]) {
+    expect(() => host.resolveQueueSelection(env)).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
+  }
+})
+
+test('loads only the chosen default provider once and preserves lazy registration across copies', async () => {
+  const defaultProvider = defaultProviderFixture()
+  const other = fixture()
+  const manifest = jest.fn(async () => ({ queueProviders: [other.registration, defaultProvider.registration] }))
+  host.setQueueProviderManifestLoader(manifest)
+  const alternate = jest.fn()
+  jest.resetModules()
+  const copy = await import('../driver-runtime')
+  copy.setQueueProviderManifestLoader(alternate)
+  await Promise.all([host.ensureQueueProvidersInitialized(), copy.ensureQueueProvidersInitialized()])
+  expect(manifest).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
+  expect(other.load).not.toHaveBeenCalled()
+  expect(alternate).not.toHaveBeenCalled()
+  expect(copy.getRegisteredDefaultQueueProvider('local')?.settings).toEqual({ baseDir: '/queue' })
+  expect(host.getRegisteredDefaultQueueProvider('local')).toBe(copy.getRegisteredDefaultQueueProvider('local'))
+})
+
+test('checks declared Enterprise edition before loading provider code', async () => {
+  select()
+  const runtime = fixture()
+  const enterprise = {
+    ...runtime.registration,
+    packageMetadata: {
+      name: packageName, version: '1.0.0', openMercato: { queueDriver: { contractVersion: 1, edition: 'enterprise' } },
+    },
+  }
+  await expect(host.initializeQueueProviders([enterprise])).rejects.toMatchObject({ code: 'enterprise_required' })
+  expect(runtime.load).not.toHaveBeenCalled()
+})
+
+test('rejects mutually aliased resources before constructing a client', async () => {
+  select({ [queueName]: { source: 'first', dlq: 'alias' }, 'partner-work': { source: 'alias' } })
+  const runtime = fixture()
+  await expect(host.initializeQueueProviders([runtime.registration], { qualifications: { 'partner-work': {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(runtime.createDriver).not.toHaveBeenCalled()
+})
+
+test('refuses reserved recovery and events queues before evaluating the selected provider', async () => {
+  const reserved = 'example-todos-bulk-dispatch'
+  select({ [reserved]: { source: 'invalid-recovery' } })
+  const runtime = fixture()
+  await expect(host.initializeQueueProviders([runtime.registration], { qualifications: { [reserved]: {} } }))
+    .rejects.toMatchObject({ code: 'invalid_route' })
+  expect(runtime.load).not.toHaveBeenCalled()
+})
+
+test('requires a matching runtime version and rejects mismatches before startup', async () => {
+  select()
+  const runtime = fixture()
+  runtime.definition.packageVersion = '9.0.0'
+  await expect(host.initializeQueueProviders([runtime.registration])).rejects.toMatchObject({ code: 'incompatible_driver' })
+  expect(runtime.createDriver).not.toHaveBeenCalled()
+})
+
+test('refuses a best-effort provider for a queue requiring guaranteed dead-letter transfer', async () => {
+  select({ 'partner-work': { source: 'work' } })
+  const runtime = fixture()
+  await expect(host.initializeQueueProviders([runtime.registration], { qualifications: { 'partner-work': { deadLetter: 'guaranteed' } } }))
+    .rejects.toMatchObject({ code: 'incompatible_route' })
+  expect(runtime.createDriver).not.toHaveBeenCalled()
+})
+
+test('reuses a single configuration and dispatches validated envelopes with bounded concurrency', async () => {
+  select()
+  const runtime = fixture()
+  await Promise.all([host.initializeQueueProviders([runtime.registration]), host.initializeQueueProviders([runtime.registration])])
+  expect(runtime.createDriver).toHaveBeenCalledTimes(1)
+  const queue = host.createExternalQueueProducer<{ tenant: string; org: string }>(queueName)
+  await expect(queue.enqueue({ tenant: 'test-tenant', org: 'test-org' }, { jobId: 'test-id' })).resolves.toBe('test-id')
+  const [route, raw, options] = runtime.publish.mock.calls[0]
+  expect((route as QueuePreparedRoute).sourceIdentity).toBe('work')
+  expect(options.delayMs).toBe(0)
+  expect(JSON.parse(raw)).toMatchObject({ id: 'test-id', queueName, version: 1 })
+  const inProgress = Promise.withResolvers<void>()
+  const handler = jest.fn(() => inProgress.promise)
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  const { deliver } = runtime.dispatch.options
+  try {
+    await expect(deliver('{broken', 1)).resolves.toBe('quarantine')
+    await expect(deliver(raw.replace(queueName, 'foreign-queue'), 1)).resolves.toBe('quarantine')
+    await expect(deliver(raw, 0)).resolves.toBe('quarantine')
+    const active = deliver(raw, 2)
+    await expect(deliver(raw, 2)).resolves.toBe('retry')
+    inProgress.resolve()
+    await expect(active).resolves.toBe('ack')
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ id: 'test-id', payload: { tenant: 'test-tenant', org: 'test-org' } }), {
+      queueName, jobId: 'test-id', attemptNumber: 2,
+    })
+    await expect(host.resolveExternalQueue('events')).resolves.toBeNull()
+    await expect(host.getExternalQueueStatus(queueName)).resolves.toMatchObject({ metrics: { ready: 0, delayed: null } })
+    await expect(host.redriveExternalQueue(queueName, 2)).resolves.toBe(1)
+    const predicate = runtime.redrive.mock.calls[0][1].isRecoverable
+    expect(predicate(raw)).toBe(true)
+    expect(predicate(raw.replace(queueName, 'foreign-queue'))).toBe(false)
+    process.env.QUEUE_STRATEGY = 'local'
+    delete process.env.QUEUE_ROUTES
+    await expect(host.resolveExternalQueue('events')).rejects.toMatchObject({ code: 'invalid_configuration' })
+  } finally {
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
+test('logs one line per delivery outcome and reports the handler error without logging payloads', async () => {
+  select()
+  const runtime = fixture()
+  await host.initializeQueueProviders([runtime.registration])
+  const { createLogger } = await import('@open-mercato/shared/lib/logger')
+  const logger = jest.mocked(createLogger('queue'))
+  const { registerTelemetryRuntime } = await import('@open-mercato/shared/lib/telemetry/runtime')
+  const reportError = jest.fn<TelemetryRuntime['reportError']>()
+  const unregister = registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: () => undefined,
+    reportError,
+    shutdown: async () => undefined,
+  })
+  const secret = 'payload-sensitive-test'
+  const queue = host.createExternalQueueProducer(queueName)
+  await queue.enqueue({ secret }, { jobId: 'test-id' })
+  const raw = runtime.publish.mock.calls[0][1]
+  const inProgress = Promise.withResolvers<void>()
+  const handler = jest.fn(() => inProgress.promise)
+  const consumer = await host.startExternalQueueWorker(queueName, handler, { concurrency: 1 })
+  if (!consumer || !runtime.dispatch.options) throw new Error('[internal] Expected consumer fixture')
+  const { deliver } = runtime.dispatch.options
+  const context = { queueName, packageName }
+  try {
+    await expect(deliver(`{${secret}`, 1)).resolves.toBe('quarantine')
+    expect(logger.warn).toHaveBeenLastCalledWith('Job quarantined', {
+      ...context, jobId: undefined, attemptNumber: 1, disposition: 'quarantine',
+    })
+    await expect(deliver(raw, 0)).resolves.toBe('quarantine')
+    expect(logger.warn).toHaveBeenLastCalledWith('Job quarantined', {
+      ...context, jobId: 'test-id', attemptNumber: 0, disposition: 'quarantine',
+    })
+    expect(logger.warn).toHaveBeenCalledTimes(2)
+
+    const active = deliver(raw, 1)
+    await expect(deliver(raw, 1)).resolves.toBe('retry')
+    expect(logger.debug.mock.calls).toEqual([
+      ['Job delivery refused', { ...context, jobId: 'test-id', attemptNumber: 1, disposition: 'retry' }],
+    ])
+    inProgress.resolve()
+    await expect(active).resolves.toBe('ack')
+    expect(logger.info.mock.calls).toEqual([
+      ['Job completed', { ...context, jobId: 'test-id', attemptNumber: 1, disposition: 'ack' }],
+    ])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(reportError).not.toHaveBeenCalled()
+
+    const attached = 'attached-sensitive-test'
+    class HandlerFailure extends Error {
+      readonly parameters = [attached]
+    }
+    const cause = Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED', detail: attached })
+    const failure = new HandlerFailure('handler failed', { cause })
+    handler.mockRejectedValueOnce(failure)
+    await expect(deliver(raw, 2)).resolves.toBe('retry')
+    expect(logger.error.mock.calls).toEqual([
+      ['Job failed', { ...context, jobId: 'test-id', attemptNumber: 2, disposition: 'retry', err: expect.any(Error) }],
+    ])
+    const logged = logger.error.mock.calls[0][1]?.err as Error
+    expect(logged).toMatchObject({
+      name: 'HandlerFailure',
+      message: 'handler failed: connect refused',
+      stack: `${failure.stack}\ncaused by: ${cause.stack}`,
+      code: 'ECONNREFUSED',
+    })
+    expect(Object.keys(logged)).toEqual(['name', 'code'])
+    expect(logged.cause).toBeUndefined()
+    expect(reportError.mock.calls).toEqual([
+      [failure, { module: 'queue', code: 'queue.external_job_failed', attributes: context }],
+    ])
+    expect(reportError.mock.calls[0][0]).toBe(failure)
+
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(attached)
+
+    const recorded = [logger.debug, logger.info, logger.warn, logger.error, reportError].flatMap((mock) => mock.mock.calls)
+    expect(JSON.stringify(recorded)).not.toContain(secret)
+
+    const unformattable: unknown = Object.create(null)
+    handler.mockRejectedValueOnce(unformattable)
+    reportError.mockImplementationOnce(() => { throw new Error('Telemetry unavailable') })
+    await expect(deliver(raw, 3)).resolves.toBe('retry')
+    expect(reportError.mock.lastCall?.[0]).toBe(unformattable)
+    expect(logger.warn).toHaveBeenLastCalledWith('Job error reporting failed', {
+      ...context, jobId: 'test-id', attemptNumber: 3,
+    })
+  } finally {
+    unregister()
+    await consumer.close({ signal: AbortSignal.timeout(timeoutMs) })
+  }
+})
+
+test('rejects over-limit enqueue before publishing and redacts provider-controlled failures', async () => {
+  select()
+  const runtime = fixture({ maxPayloadBytes: 140 })
+  await host.initializeQueueProviders([runtime.registration])
+  const queue = host.createExternalQueueProducer(queueName)
+  await expect(queue.enqueue('short', { delayMs: 1 })).rejects.toMatchObject({ code: 'unsupported_delay' })
+  await expect(queue.enqueue('large'.repeat(100))).rejects.toMatchObject({ code: 'payload_too_large' })
+  expect(runtime.publish).not.toHaveBeenCalled()
+  const secret = 'broker-sensitive-test'
+  runtime.publish.mockRejectedValueOnce(new Error(secret))
+  await expect(queue.enqueue('short', { jobId: 'test-id' })).rejects.toMatchObject({
+    code: 'publish_uncertain', message: expect.not.stringContaining(secret),
+  })
+})
+
+it('reports baseline mode while retaining the preview routing fingerprint', async () => {
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([defaultProvider.registration])
+
+  const report = await host.describeQueueRouting(['custom-baseline'])
+
+  expect(report.selection).toEqual({ mode: 'baseline', baseline: 'local' })
+  expect(report.fingerprint).toBe('e81c2b6b31983287f814f74ed252a69fa70dc3fd394739947faa947baa36af89')
+})
+
+it('fingerprints redacted default recovery and npm bindings deterministically', async () => {
+  select()
+  const runtime = fixture()
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([runtime.registration, defaultProvider.registration])
+  const first = await host.describeQueueRouting(['unlisted-queue'])
+  const second = await host.describeQueueRouting(['unlisted-queue', queueName])
+  expect(first.fingerprint).toMatch(/^[a-f0-9]{64}$/)
+  expect(first).toEqual(second)
+  expect(first.routes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ queueName, transport: packageName }),
+    expect.objectContaining({ queueName: 'example-todos-bulk-dispatch', transport: '@open-mercato/queue-provider-local' }),
+    expect.objectContaining({ queueName: 'unlisted-queue', transport: '@open-mercato/queue-provider-local' }),
+  ]))
+  expect(JSON.stringify(first)).not.toContain(defaultProvider.secretIdentity)
+  expect(JSON.stringify(first)).not.toContain('\"/queue\"')
+})
+
+it('requires matching evidence from each producer and a ready worker before cutover', async () => {
+  select()
+  const runtime = fixture()
+  const defaultProvider = defaultProviderFixture()
+  await host.initializeQueueProviders([runtime.registration, defaultProvider.registration])
+  const { fingerprint } = await host.describeQueueRouting()
+  const producer = { id: 'web-1', role: 'producer' } as const
+  const worker = { id: 'worker-1', role: 'worker' } as const
+  const expectedProcesses = [producer, worker]
+  const producerReport = { ...producer, fingerprint }
+  const workerReport = { ...worker, fingerprint, ready: true }
+  const check = (reports: Parameters<typeof host.assertQueueCutoverReady>[0]['reports']) =>
+    host.assertQueueCutoverReady({ fingerprint, expectedProcesses, reports })
+  expect(() => check([producerReport, workerReport])).not.toThrow()
+  expect(() => check([producerReport])).toThrow(expect.objectContaining({ code: 'not_ready' }))
+  expect(() => check([producerReport, { ...workerReport, ready: false }])).toThrow(expect.objectContaining({ code: 'not_ready' }))
+  expect(() => check([producerReport, producerReport])).toThrow(expect.objectContaining({ code: 'not_ready' }))
+  defaultProvider.resourceIdentity.mockImplementation(async (name) => name === 'example-todos-bulk-dispatch'
+    ? 'different-recovery-storage'
+    : `${defaultProvider.secretIdentity}:${name}`)
+  const changed = await host.describeQueueRouting()
+  expect(changed.fingerprint).not.toBe(fingerprint)
+  expect(() => check([producerReport, { ...workerReport, fingerprint: changed.fingerprint }]))
+    .toThrow(expect.objectContaining({ code: 'not_ready' }))
+})
+
+function alternateDefaultProviderFixture(settingsThunk: () => ReturnType<NonNullable<Extract<QueueProviderRegistration, { strategy: 'async' }>['settings']>>) {
+  const getJobCounts = jest.fn(async () => ({ waiting: 2, active: 0, completed: 7, failed: 0 }))
+  const enqueue = jest.fn(async () => 'registered-job-id')
+  const removeQueuedJobsByScope = jest.fn(async () => ({ removed: 1 }))
+  const close = jest.fn(async () => undefined)
+  const clear = jest.fn(async () => ({ removed: 2 }))
+  const process = jest.fn(async () => ({ processed: 1, failed: 0 }))
+  const createQueue = jest.fn(() => ({ getJobCounts, enqueue, removeQueuedJobsByScope, close, clear, process }))
+  const descriptor = {
+    edition: 'oss', contractVersion: 1, strategy: 'async', packageVersion: '0.11.0',
+    createQueue, probe: jest.fn(), resourceIdentity: jest.fn(),
+  }
+  const load = jest.fn(async () => descriptor)
+  const settings = jest.fn(settingsThunk)
+  const registration = {
+    packageMetadata: {
+      name: '@open-mercato/queue-provider-bullmq', version: '0.11.0',
+      openMercato: { queueDriver: { contractVersion: 1, edition: 'oss' } },
+    },
+    strategy: 'async', settings, load,
+  } satisfies QueueProviderRegistration
+  return { descriptor, registration, settings, load, createQueue, getJobCounts, enqueue, removeQueuedJobsByScope, close }
+}
+
+it('uses registered options for an explicitly selected alternate default queue before loading its descriptor', async () => {
+  process.env.QUEUE_STRATEGY = 'local'
+  delete process.env.QUEUE_REDIS_URL
+  delete process.env.REDIS_URL
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 5 }))
+  await host.initializeQueueProviders([defaultProvider.registration])
+  expect(defaultProvider.settings).not.toHaveBeenCalled()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
+  const { createQueue, getQueueRedisConnectionOptions } = await import('../factory')
+  const handle = createQueue<number>('alternate-explicit', 'async', { concurrency: 3 })
+  expect(handle).toMatchObject({ name: 'alternate-explicit', strategy: 'async' })
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
+  expect(getQueueRedisConnectionOptions()).toEqual({ url: 'redis://registered:6379/2' })
+  await handle.close()
+  expect(defaultProvider.load).not.toHaveBeenCalled()
+  const [jobId, counts] = await Promise.all([handle.enqueue(7), handle.getJobCounts()])
+  expect(jobId).toBe('registered-job-id')
+  expect(counts).toEqual({ waiting: 2, active: 0, completed: 7, failed: 0 })
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.createQueue).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.createQueue).toHaveBeenCalledWith('alternate-explicit', {
+    connection: { url: 'redis://registered:6379/2' }, attempts: 8, concurrency: 3,
+  })
+  await expect(handle.removeQueuedJobsByScope?.({ tenantId: 'tenant-test' })).resolves.toEqual({ removed: 1 })
+  expect(defaultProvider.removeQueuedJobsByScope).toHaveBeenCalledWith({ tenantId: 'tenant-test' })
+  const overridden = createQueue('alternate-overridden', 'async', { connection: { host: 'override', port: 6380 } })
+  expect(defaultProvider.createQueue).toHaveBeenLastCalledWith('alternate-overridden', {
+    connection: { host: 'override', port: 6380 }, attempts: 8, concurrency: 5,
+  })
+  await handle.close()
+  await overridden.close()
+  expect(defaultProvider.close).toHaveBeenCalledTimes(2)
+})
+
+it('preserves introspection on a lazily loaded alternate default queue', async () => {
+  process.env.QUEUE_STRATEGY = 'local'
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 'redis' } }))
+  const getRecentJobs = jest.fn(async () => [])
+  const createFixtureQueue = defaultProvider.createQueue.getMockImplementation()!
+  defaultProvider.createQueue.mockImplementationOnce(() => ({ ...createFixtureQueue(), getRecentJobs }))
+  await host.initializeQueueProviders([defaultProvider.registration])
+  const { createQueue } = await import('../factory')
+  const { QueueIntrospectionUnavailableError } = await import('../introspection')
+  const handle = createQueue('alternate-introspection', 'async')
+  const getInFlightJobsSummary = handle.getInFlightJobsSummary!
+  expect(defaultProvider.load).not.toHaveBeenCalled()
+
+  await expect(handle.getRecentJobs?.({ id: 'target', limit: 1 })).resolves.toEqual([])
+  expect(getRecentJobs).toHaveBeenCalledWith({ id: 'target', limit: 1 })
+  expect(defaultProvider.load).toHaveBeenCalledTimes(1)
+  expect(handle.getInFlightJobsSummary).toBeUndefined()
+  await expect(getInFlightJobsSummary({ limit: 1 })).rejects.toBeInstanceOf(QueueIntrospectionUnavailableError)
+  await handle.close()
+})
+
+it('rejects malformed registered options synchronously and never loads that descriptor', async () => {
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 12 } }) as unknown as { connection: { host: string } })
+  await host.initializeQueueProviders([defaultProvider.registration])
+  const { createQueue } = await import('../factory')
+  expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
+  expect(() => createQueue('alternate-invalid', 'async')).toThrow(expect.objectContaining({ code: 'invalid_configuration' }))
+  expect(defaultProvider.settings).toHaveBeenCalledTimes(1)
+  expect(defaultProvider.load).not.toHaveBeenCalled()
+})
+
+it('preserves immediate Redis validation for an alternate queue using environment defaults', async () => {
+  delete process.env.QUEUE_REDIS_URL
+  delete process.env.REDIS_URL
+  const defaultProvider = alternateDefaultProviderFixture(() => ({}))
+  await host.initializeQueueProviders([defaultProvider.registration])
+  const { createQueue } = await import('../factory')
+  expect(() => createQueue('alternate-without-redis', 'async')).toThrow(/redis/i)
+  expect(defaultProvider.load).not.toHaveBeenCalled()
+})
+
+it('closes an alternate queue while its descriptor is loading without starting a pending operation', async () => {
+  const defaultProvider = alternateDefaultProviderFixture(() => ({ connection: { host: 'redis' } }))
+  const loaded = Promise.withResolvers<typeof defaultProvider.descriptor>()
+  defaultProvider.load.mockReturnValueOnce(loaded.promise)
+  await host.initializeQueueProviders([defaultProvider.registration])
+  const { createQueue } = await import('../factory')
+  const handle = createQueue('alternate-close', 'async')
+  const operation = expect(handle.enqueue({ tenantId: 'tenant-test' })).rejects.toMatchObject({ code: 'unavailable' })
+  const closed = handle.close()
+  loaded.resolve(defaultProvider.descriptor)
+  await Promise.all([closed, operation])
+  expect(defaultProvider.enqueue).not.toHaveBeenCalled()
+  expect(defaultProvider.close).toHaveBeenCalledTimes(1)
+})

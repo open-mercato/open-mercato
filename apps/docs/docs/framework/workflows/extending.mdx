@@ -262,6 +262,47 @@ Contract notes:
 - **Duplicate registration throws**, mirroring `registerActivityType`: two modules silently fighting over one key is a bug that must surface at load time, not a race whose winner depends on import order.
 - **Resolution never throws.** `resolveTaskForm(formKey)` returns `{ kind: 'builtin' }` when no key is authored, `{ kind: 'registered', entry }` on a hit, and `{ kind: 'missing', formKey }` when the author asked for a renderer that is not loaded. `missing` is deliberately distinct from `builtin`: both fall back to the built-in form, but `missing` is something the surface must say out loud rather than quietly render something else. A blank screen is the one outcome this must never produce.
 - The `formKey` is **re-resolved per request** from the instance's pinned definition, never copied onto a column, so a definition that gains a renderer key starts using it with no migration.
+- **Every key the renderer emits MUST be declared in the step's `formSchema`.** The renderer's `values` are submitted as `formData`, and task completion refuses — with `400` and an `invalidFields` list — any key the task's `formSchema` does not declare, plus every engine-reserved key (`__`-prefixed keys, `_pendingAsyncActivities`). A step with a `formKey` and no `formSchema` therefore accepts only an empty submission. Declare the renderer's output fields in `formSchema` (either the `{ fields: [...] }` or the JSON Schema `{ properties }` shape), with `required: true` on the ones completion must insist on. See [Task fields (#9142)](https://github.com/open-mercato/open-mercato/blob/main/upgrade-notes/unreleased/0000-bootstrap-from-0.10.0.md#task-fields-9142).
+
+## Task Completion Guards
+
+A module that owns a precondition for finishing a task — "the related contract must be signed first" — registers a **completion guard**. The guard is consulted inside `completeUserTask`, before anything is mutated, so it covers every path that completes a task: `POST /api/workflows/tasks/[id]/complete`, the `workflows.tasks.complete` command behind the notification quick action, and in-process `taskHandler` callers. The same guards decide `canComplete` on the task detail, so a UI never offers a completion the handler would refuse.
+
+```typescript
+// my_module/di.ts — register at module-DI load time
+import { registerTaskCompletionGuards } from '@open-mercato/core/modules/workflows/lib/task-completion-guards'
+
+registerTaskCompletionGuards([
+  {
+    moduleId: 'my_module',
+    guards: [
+      {
+        id: 'my_module.contract-signed',
+        workflowId: 'contract-approval',      // optional: string | string[]
+        stepId: 'final-review',               // optional: string | string[]
+        // formKey: 'my_module.contract_form', // optional task-level key
+        async evaluate({ em, tenantId, organizationId, task, mode }) {
+          const signed = await isContractSigned(em, { tenantId, organizationId, bindings: task.entityBindings })
+          return signed
+            ? { ok: true }
+            : { ok: false, code: 'CONTRACT_NOT_SIGNED', messageKey: 'my_module.tasks.contractNotSigned' }
+        },
+      },
+    ],
+  },
+])
+```
+
+Contract notes:
+
+- **Selectors** — every declared selector (`workflowId`, `stepId`, `formKey`) must match; an omitted one matches anything. They are resolved from the instance's pinned definition, never from the request.
+- **Portal** — the customer-portal task detail and complete routes honour the same guards: the assignee's form closes with the host's message, and a veto answers `409 { ok: false, code, guardId, messageKey }`.
+- **Veto** — the first vetoing guard (lowest `priority`, default 50) wins. Every completion path answers `409 { error, code, guardId, messageKey }` with the guard's own `code`; a direct `taskHandler.completeUserTask` call throws `TaskCompletionBlockedError` (a `UserTaskError` whose `code` is the guard's code).
+- **Fail closed** — a guard that throws, or answers anything other than `{ ok: true }`, blocks. A throw yields `COMPLETION_GUARD_FAILED`, is logged and is reported through `reportError` with the stable code `workflows.task_completion_guard_failed` (see [Error Reporting](../runtime/error-reporting.mdx)); the error itself is never returned to the caller.
+- **Read-only** — `mode` is `complete` inside the handler and `preview` on the task detail, where the guard receives a forked `EntityManager` that is never flushed. Never write from a guard.
+- **Trusted scope** — `tenantId` / `organizationId` come from the already scoped task row.
+- **No guard, no change** — with nothing registered the handler skips the evaluation entirely.
+- Re-registering a `moduleId` replaces that module's guards only. The registry is also resolvable from DI as `taskCompletionGuards`.
 
 ## Structured Validation Error Bodies
 
@@ -294,14 +335,16 @@ export async function executeApprovalMatrixStep(
         stepInstanceId: context.stepInstanceId,
         taskName: `Approve Request - $${amount}`,
         assignedTo: approverId,
-        formSchema: [
-          {
-            fieldName: 'decision',
-            fieldType: 'select',
-            options: ['approve', 'reject'],
-            required: true
-          }
-        ]
+        formSchema: {
+          fields: [
+            {
+              name: 'decision',
+              type: 'select',
+              options: ['approve', 'reject'],
+              required: true
+            }
+          ]
+        }
       })
     )
   )

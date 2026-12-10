@@ -10,6 +10,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures';
 
+export const integrationMeta = { dependsOnModules: ['attachments'] };
+
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const BRANDING_API = '/api/directory/organization-branding';
 const ORGANIZATIONS_API = '/api/directory/organizations';

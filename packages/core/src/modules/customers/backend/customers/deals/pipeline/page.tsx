@@ -1,8 +1,9 @@
 "use client"
 
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   DndContext,
@@ -46,6 +47,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail/AccessDeniedMessage'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
@@ -53,12 +55,14 @@ import type { RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import type { FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
+import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
+import { mapDictionaryColorToTone, type FilterOptionTone } from '@open-mercato/shared/lib/query/advanced-filter'
 import { ViewTabsRow, VIEW_TABS_ROW_COMPONENT_ID, type ViewTabsRowProps } from './components/ViewTabsRow'
 import { LANE_WIDTH_CLASS } from './components/constants'
 import { useCurrencyDictionary } from '../../../../components/detail/hooks/useCurrencyDictionary'
 import { buildDealDuplicatePayload, formatDealDuplicateTitle } from '../../../../lib/duplicateDeal'
+import { isPipelineStageColorTone } from '../../../../lib/pipelineStageColors'
 import { FilterBarRow, type KanbanFilterChip } from './components/FilterBarRow'
 import { Lane, type LaneStage } from './components/Lane'
 import { LaneCurrencyBreakdown } from './components/LaneCurrencyBreakdown'
@@ -74,6 +78,7 @@ import {
 } from './components/QuickDealDialog'
 import { AddStageDialog, type AddStageContext } from './components/AddStageDialog'
 import { StatusFilterPopover } from './components/StatusFilterPopover'
+import { DealTypeFilterPopover, getDealTypeFilterParams, type DealTypeFilter } from './components/DealTypeFilterPopover'
 import { PipelineFilterPopover } from './components/PipelineFilterPopover'
 import { SortByPopover, type SortOption } from './components/SortByPopover'
 import { EntityFilterPopover, type EntityFilterOption } from './components/EntityFilterPopover'
@@ -87,6 +92,8 @@ import { BulkActionsBar } from './components/BulkActionsBar'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { ChangeStageDialog } from './components/ChangeStageDialog'
 import { ChangeOwnerDialog } from './components/ChangeOwnerDialog'
+import { getKanbanPermissionMessage, localizeKanbanPermissionError } from './requestError'
+import { metadata as dealDetailMetadata } from '../[id]/page.meta'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import {
   readVersionedPreference,
@@ -138,9 +145,6 @@ type PipelineStageRecord = {
   order: number
   pipelineId: string
   defaultProbability?: number | null
-  // `color` is sourced from the `customer_dictionary_entries` row that backs each stage
-  // (kind = 'pipeline_stage'). After the 2026-05-19 hex→tone migration this stores a
-  // canonical tone identifier ('success', 'warning', etc.) rather than a hex string.
   color?: string | null
 }
 
@@ -148,6 +152,7 @@ type DealApiRecord = Record<string, unknown> & {
   id: string
   title?: string | null
   status?: string | null
+  deal_type?: string | null
   pipeline_stage?: string | null
   pipeline_id?: string | null
   pipeline_stage_id?: string | null
@@ -281,6 +286,7 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
     id,
     title,
     status,
+    record: item,
     valueAmount,
     valueCurrency,
     probability,
@@ -293,36 +299,18 @@ function mapDealRecord(item: DealApiRecord, fallbackTitle: string): DealCardData
   }
 }
 
-// Canonical tone identifiers stored in `customer_dictionary_entries.color` after the
-// 2026-05-19 hex→tone migration. Keep in sync with `TONE_OPTIONS` in `AddStageDialog.tsx`.
-const KNOWN_STAGE_TONES: ReadonlySet<string> = new Set([
-  'success',
-  'warning',
-  'info',
-  'error',
-  'neutral',
-  'brand',
-  'pink',
-])
-
 function buildLaneStages(
   stages: PipelineStageRecord[],
   unassignedLabel: string,
   hasUnassigned: boolean,
 ): LaneStage[] {
   const sorted = stages.slice().sort((a, b) => a.order - b.order)
-  const lanes: LaneStage[] = sorted.map((stage, index) => ({
-    id: stage.id,
-    label: stage.label,
-    // Prefer the stage's persisted tone (now stored as a canonical identifier post-migration)
-    // so colors picked by operators in AddStageDialog actually show up on the kanban. Falls
-    // back to the position-based rotation for stages with no color set or unmapped legacy
-    // values that survived the migration's neutral-fallback arm.
-    tone:
-      stage.color && KNOWN_STAGE_TONES.has(stage.color)
-        ? (stage.color as FilterOptionTone)
-        : FALLBACK_TONES[index % FALLBACK_TONES.length],
-  }))
+  const lanes: LaneStage[] = sorted.map((stage, index) => {
+    const color = typeof stage.color === 'string' ? stage.color.trim() : undefined
+    const hexColor = color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined
+    const tone = isPipelineStageColorTone(color) ? color : mapDictionaryColorToTone(hexColor)
+    return { id: stage.id, label: stage.label, tone: tone ?? FALLBACK_TONES[index % FALLBACK_TONES.length], hexColor }
+  })
   if (hasUnassigned) {
     lanes.push({ id: '__unassigned', label: unassignedLabel, tone: 'neutral' })
   }
@@ -416,6 +404,17 @@ function sortDeals(deals: DealCardData[], option: SortOption): DealCardData[] {
 
 export default function DealsKanbanPage(): React.ReactElement {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const features = payload?.grantedFeatures
+  const canManageDeals = hasFeature(features, 'customers.deals.manage')
+  const canOpenDeal = hasAllFeatures(features, dealDetailMetadata.requireFeatures)
+  const canManagePipelines = hasFeature(features, 'customers.pipelines.manage')
+  const canManageInteractions = hasFeature(features, 'customers.interactions.manage')
+  const canViewPeople = hasFeature(features, 'customers.people.view')
+  const canViewCompanies = hasFeature(features, 'customers.companies.view')
+  const canViewAssignableStaff = hasFeature(features, 'customers.roles.view')
+    && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage'))
+  const canChangeOwner = canManageDeals && canViewAssignableStaff
   // Resolved through the component registry so downstream apps can replace,
   // wrap, or props-transform the quick-add dialog without forking this page.
   const QuickDealDialog = useRegisteredComponent<QuickDealDialogProps>(
@@ -429,14 +428,17 @@ export default function DealsKanbanPage(): React.ReactElement {
     ViewTabsRow,
   )
   const router = useRouter()
+  const requestedPipelineId = useSearchParams()?.get('pipelineId')
   const scopeVersion = useOrganizationScopeVersion()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
   const queryClient = useQueryClient()
 
-  const [selectedPipelineId, setSelectedPipelineId] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState('')
   const [sortBy, setSortBy] = React.useState<SortOption>(DEFAULT_SORT)
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
+  const [dealTypeFilter, setDealTypeFilter] = React.useState<DealTypeFilter>({ mode: 'all' })
+  const dealTypeParams = React.useMemo(() => getDealTypeFilterParams(dealTypeFilter), [dealTypeFilter])
   const [ownerFilters, setOwnerFilters] = React.useState<string[]>([])
   const [peopleFilters, setPeopleFilters] = React.useState<string[]>([])
   const [companyFilters, setCompanyFilters] = React.useState<string[]>([])
@@ -494,27 +496,34 @@ export default function DealsKanbanPage(): React.ReactElement {
     },
   })
 
-  React.useEffect(() => {
-    if (selectedPipelineId) return
-    const pipelines = pipelinesQuery.data
-    if (!pipelines || !pipelines.length) return
-    const defaultPipeline = pipelines.find((pipeline) => pipeline.isDefault) ?? pipelines[0]
-    if (defaultPipeline) setSelectedPipelineId(defaultPipeline.id)
-  }, [pipelinesQuery.data, selectedPipelineId])
+  const activePipeline = pipelinesQuery.data?.find((pipeline) => pipeline.id === requestedPipelineId)
+    ?? pipelinesQuery.data?.find((pipeline) => pipeline.isDefault)
+    ?? pipelinesQuery.data?.[0]
+  const selectedPipelineId = activePipeline?.id ?? null
+  const activePipelineName = activePipeline?.name ?? ''
+
+  const handlePipelineChange = React.useCallback((pipelineId: string | null) => {
+    const url = new URL(window.location.href)
+    if (pipelineId === url.searchParams.get('pipelineId')) return
+    if (pipelineId) url.searchParams.set('pipelineId', pipelineId)
+    else url.searchParams.delete('pipelineId')
+    window.history.replaceState(null, '', url)
+  }, [])
 
   const staffQuery = useQuery<AssignableStaffMember[]>({
-    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'kanban', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
-    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+    enabled: canViewAssignableStaff,
+    queryFn: async () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
   })
 
   const ownerNamesById = React.useMemo(() => {
     const map = new Map<string, string>()
-    for (const member of staffQuery.data ?? []) {
+    for (const member of canViewAssignableStaff ? staffQuery.data ?? [] : []) {
       if (member.userId && member.displayName) map.set(member.userId, member.displayName)
     }
     return map
-  }, [staffQuery.data])
+  }, [canViewAssignableStaff, staffQuery.data])
 
   const currentUserId = useCurrentUserId()
   const currentUserLabel = React.useMemo(() => {
@@ -565,11 +574,12 @@ export default function DealsKanbanPage(): React.ReactElement {
   // of truth (it backs `LaneAggregateProp.baseCurrencyCode` already); we used to hardcode
   // `['PLN','EUR','USD','GBP']` in the dialog which excluded any tenant operating in CZK,
   // SEK, HUF, BRL, etc. from quick-add.
-  const currencyDictionary = useCurrencyDictionary()
+  const currencyDictionary = useCurrencyDictionary(canManageDeals && canViewPeople)
 
   const companiesQuery = useQuery<QuickDealCompanyOption[]>({
     queryKey: ['customers', 'companies', 'kanban-quick-deal', `scope:${scopeVersion}`],
     staleTime: 300_000,
+    enabled: canManageDeals && canViewCompanies,
     queryFn: async () => {
       const call = await apiCall<{ items?: Array<{ id?: unknown; display_name?: unknown }> }>(
         '/api/customers/companies?page=1&pageSize=100&sortField=display_name&sortDir=asc',
@@ -620,6 +630,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     () => ({
       pipelineId: selectedPipelineId,
       search: search.trim(),
+      dealType: JSON.stringify(dealTypeParams),
       status: statusFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       owners: ownerFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
       people: peopleFilters.slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(','),
@@ -628,7 +639,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       closeTo: closeDateFilter.to ?? '',
       currency: currencyFilter ?? '',
     }),
-    [selectedPipelineId, search, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
+    [selectedPipelineId, search, dealTypeParams, statusFilters, ownerFilters, peopleFilters, companyFilters, closeDateFilter, currencyFilter],
   )
 
   // Aggregate query — gives accurate per-stage counts + totals (in base currency) across the entire pipeline,
@@ -642,6 +653,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${selectedPipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -651,7 +663,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     staleTime: 30_000,
     queryFn: async () => {
       if (!selectedPipelineId) return null
-      const params = new URLSearchParams()
+      const params = new URLSearchParams(dealTypeParams)
       params.set('pipelineId', selectedPipelineId)
       if (filterSignature.search.length) params.set('search', filterSignature.search)
       for (const status of statusFilters) params.append('status', status)
@@ -717,6 +729,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       `pipeline:${filterSignature.pipelineId ?? 'none'}`,
       `search:${filterSignature.search}`,
       `status:${filterSignature.status}`,
+      `dealType:${filterSignature.dealType}`,
       `owners:${filterSignature.owners}`,
       `people:${filterSignature.people}`,
       `companies:${filterSignature.companies}`,
@@ -745,7 +758,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         staleTime: 30_000,
         queryFn: async () => {
           if (!selectedPipelineId) return { items: [] as DealApiRecord[], total: 0 }
-          const params = new URLSearchParams()
+          const params = new URLSearchParams(dealTypeParams)
           params.set('page', '1')
           params.set('pageSize', String(LANE_PAGE_SIZE))
           params.set('pipelineId', selectedPipelineId)
@@ -782,6 +795,7 @@ export default function DealsKanbanPage(): React.ReactElement {
     const dealsByStage = new Map<string, DealCardData[]>()
     const stageIdByDealId = new Map<string, string>()
     const allDeals: DealCardData[] = []
+    const loadedDealTypes = new Set<string>()
     let total = 0
     laneQueries.forEach((query, idx) => {
       const stage = lanes[idx]
@@ -801,6 +815,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         const mapped = mapDealRecord(item, fallbackTitle)
         if (!mapped) continue
         list.push(mapped)
+        if (item.deal_type) loadedDealTypes.add(item.deal_type)
         const stageId =
           typeof item.pipeline_stage_id === 'string' && item.pipeline_stage_id.trim().length
             ? item.pipeline_stage_id
@@ -811,7 +826,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       dealsByStage.set(stage.id, list)
       total += list.length
     })
-    return { dealsByStage, stageIdByDealId, allDeals, total }
+    return { dealsByStage, stageIdByDealId, allDeals, loadedDealTypes, total }
   }, [laneQueries, lanes, fallbackTitle, extraCardsByStage])
 
   const rawDeals = laneState.allDeals
@@ -911,7 +926,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       const requestGeneration = paginationGeneration.current
       setLoadingMoreByStage((prev) => ({ ...prev, [stageId]: true }))
       try {
-        const params = new URLSearchParams()
+        const params = new URLSearchParams(dealTypeParams)
         params.set('page', String(nextPage))
         params.set('pageSize', String(LANE_PAGE_SIZE))
         params.set('pipelineId', selectedPipelineId)
@@ -952,6 +967,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       loadingMoreByStage,
       extraCardsByStage,
       filterSignature.search,
+      dealTypeParams,
       statusFilters,
       ownerFilters,
       peopleFilters,
@@ -966,10 +982,12 @@ export default function DealsKanbanPage(): React.ReactElement {
 
   // Page chrome loading/error indicators derived from per-lane queries
   const isInitialLoading =
-    !!selectedPipelineId && lanes.length === 0
+    pipelinesQuery.isLoading || (selectedPipelineId && lanes.length === 0
       ? stagesQuery.isLoading
-      : laneQueries.some((laneQuery) => laneQuery.isLoading && !laneQuery.data)
-  const firstError: unknown = laneQueries.find((laneQuery) => laneQuery.isError)?.error ?? null
+      : laneQueries.some((laneQuery) => laneQuery.isLoading && !laneQuery.data))
+  const firstError: unknown = pipelinesQuery.error ?? stagesQuery.error
+    ?? laneQueries.find((laneQuery) => laneQuery.isError)?.error ?? null
+  const permissionMessage = getKanbanPermissionMessage(firstError, t)
 
   // Centralized invalidation so writes refresh per-lane card queries, the aggregate, and drop stale extras
   const invalidateKanbanData = React.useCallback(() => {
@@ -1194,14 +1212,10 @@ export default function DealsKanbanPage(): React.ReactElement {
           setExtraCardsByStage(extraSnapshot)
           // A stale move surfaces the unified conflict bar — skip the generic flash.
           if (surfaceRecordConflict(error, t)) return
-          const message =
-            error instanceof Error && error.message
+          const message = getKanbanPermissionMessage(error, t)
+            ?? (error instanceof Error && error.message
               ? error.message
-              : translateWithFallback(
-                  t,
-                  'customers.deals.pipeline.moveError',
-                  'Failed to update deal stage.',
-                )
+              : translateWithFallback(t, 'customers.deals.pipeline.moveError', 'Failed to update deal stage.'))
           flash(message, 'error')
         })
         .finally(() => {
@@ -1343,14 +1357,10 @@ export default function DealsKanbanPage(): React.ReactElement {
           queryClient.setQueryData(key, data)
         }
         setExtraCardsByStage(extraSnapshot)
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.bulk.changeStage.error',
-                'Failed to start bulk stage update.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.bulk.changeStage.error', 'Failed to start bulk stage update.'))
         flash(message, 'error')
       } finally {
         setIsBulkMutating(false)
@@ -1637,6 +1647,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   const handleDragEnd = React.useCallback(
     (event: DragEndEvent) => {
       setActiveDragDealId(null)
+      if (!canManageDeals) return
       const dealId = typeof event.active.id === 'string' ? event.active.id : null
       if (!dealId) return
       const overId = event.over?.id
@@ -1662,7 +1673,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         moveDealToStage(dealId, targetStageId)
       }
     },
-    [bulkMoveDealsToStage, moveDealToStage, selectedDealIds, stageIdByDealId],
+    [bulkMoveDealsToStage, canManageDeals, moveDealToStage, selectedDealIds, stageIdByDealId],
   )
 
   const bulkDragActive = React.useMemo(
@@ -1725,6 +1736,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // (pipeline, owner, people, companies, close date, currency, search) stayed populated.
   const handleResetView = React.useCallback(() => {
     setStatusFilters([])
+    setDealTypeFilter({ mode: 'all' })
     setOwnerFilters([])
     setPeopleFilters([])
     setCompanyFilters([])
@@ -1733,11 +1745,6 @@ export default function DealsKanbanPage(): React.ReactElement {
     setSearch('')
     setSortBy(DEFAULT_SORT)
   }, [])
-
-  const activePipelineName = React.useMemo(() => {
-    if (!selectedPipelineId) return ''
-    return pipelinesQuery.data?.find((pipeline) => pipeline.id === selectedPipelineId)?.name ?? ''
-  }, [pipelinesQuery.data, selectedPipelineId])
 
   const stageLabelById = React.useMemo(() => {
     const map = new Map<string, string>()
@@ -1837,14 +1844,10 @@ export default function DealsKanbanPage(): React.ReactElement {
         invalidateKanbanData()
       } catch (error) {
         if (surfaceRecordConflict(error, t)) { invalidateKanbanData(); return }
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.menu.error.status',
-                'Failed to update deal status.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.menu.error.status', 'Failed to update deal status.'))
         flash(message, 'error')
       } finally {
         setPendingDealId(null)
@@ -1907,14 +1910,10 @@ export default function DealsKanbanPage(): React.ReactElement {
           invalidateKanbanData()
           return
         }
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.menu.delete.error',
-                'Failed to delete deal.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.menu.delete.error', 'Failed to delete deal.'))
         flash(message, 'error')
       } finally {
         setPendingDealId(null)
@@ -2042,14 +2041,10 @@ export default function DealsKanbanPage(): React.ReactElement {
         }
         invalidateKanbanData()
       } catch (error) {
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.bulk.changeStage.error',
-                'Failed to start bulk stage update.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.bulk.changeStage.error', 'Failed to start bulk stage update.'))
         flash(message, 'error')
       } finally {
         setIsBulkMutating(false)
@@ -2118,14 +2113,10 @@ export default function DealsKanbanPage(): React.ReactElement {
         }
         invalidateKanbanData()
       } catch (error) {
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.bulk.changeOwner.error',
-                'Failed to start bulk owner update.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.bulk.changeOwner.error', 'Failed to start bulk owner update.'))
         flash(message, 'error')
       } finally {
         setIsBulkMutating(false)
@@ -2191,6 +2182,8 @@ export default function DealsKanbanPage(): React.ReactElement {
               'customers.deals.kanban.menu.delete.error',
               'Failed to delete deal.',
             ),
+          }).catch((error: unknown) => {
+            throw localizeKanbanPermissionError(error, t)
           })
         },
         {
@@ -2268,6 +2261,7 @@ export default function DealsKanbanPage(): React.ReactElement {
             valueAmount: deal.valueAmount,
             valueCurrency: deal.valueCurrency,
             probability: deal.probability,
+            dealType: typeof deal.record?.deal_type === 'string' ? deal.record.deal_type : null,
             expectedCloseAt: deal.expectedCloseAt,
             ownerUserId: deal.owner?.userId,
           },
@@ -2316,14 +2310,10 @@ export default function DealsKanbanPage(): React.ReactElement {
         )
         invalidateKanbanData()
       } catch (error) {
-        const message =
-          error instanceof Error && error.message
+        const message = getKanbanPermissionMessage(error, t)
+          ?? (error instanceof Error && error.message
             ? error.message
-            : translateWithFallback(
-                t,
-                'customers.deals.kanban.menu.duplicate.error',
-                'Failed to duplicate deal.',
-              )
+            : translateWithFallback(t, 'customers.deals.kanban.menu.duplicate.error', 'Failed to duplicate deal.'))
         flash(message, 'error')
       } finally {
         setPendingDealId(null)
@@ -2340,49 +2330,60 @@ export default function DealsKanbanPage(): React.ReactElement {
   )
 
   const buildMenuItems = React.useCallback(
-    (deal: DealCardData): RowActionItem[] => [
-      {
-        id: 'open',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.open', 'Open deal'),
-        onSelect: () => handleOpenDetail(deal.id),
-      },
-      {
-        id: 'edit',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.edit', 'Edit'),
-        onSelect: () => handleOpenDetail(deal.id),
-      },
-      {
-        id: 'duplicate',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.duplicate', 'Duplicate'),
-        onSelect: () => void duplicateDeal(deal),
-      },
-      {
-        id: 'move-stage',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.moveStage', 'Move stage…'),
-        onSelect: () =>
-          setSingleMoveStageContext({
-            dealId: deal.id,
-            currentStageId: stageIdByDealId.get(deal.id) ?? null,
-          }),
-      },
-      {
-        id: 'mark-won',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.markWon', 'Mark as Won'),
-        onSelect: () => void updateDealStatus(deal.id, 'win'),
-      },
-      {
-        id: 'mark-lost',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.markLost', 'Mark as Lost'),
-        onSelect: () => void updateDealStatus(deal.id, 'lost'),
-      },
-      {
-        id: 'delete',
-        label: translateWithFallback(t, 'customers.deals.kanban.menu.delete', 'Delete'),
-        destructive: true,
-        onSelect: () => void deleteDeal(deal.id, deal.title),
-      },
-    ],
+    (deal: DealCardData): RowActionItem[] => {
+      const actions: RowActionItem[] = []
+      if (canOpenDeal) {
+        actions.push({
+          id: 'open',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.open', 'Open deal'),
+          onSelect: () => handleOpenDetail(deal.id),
+        })
+      }
+      if (!canManageDeals) return actions
+      if (canOpenDeal) {
+        actions.push({
+          id: 'edit',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.edit', 'Edit'),
+          onSelect: () => handleOpenDetail(deal.id),
+        })
+      }
+      actions.push(
+        {
+          id: 'duplicate',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.duplicate', 'Duplicate'),
+          onSelect: () => void duplicateDeal(deal),
+        },
+        {
+          id: 'move-stage',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.moveStage', 'Move stage…'),
+          onSelect: () =>
+            setSingleMoveStageContext({
+              dealId: deal.id,
+              currentStageId: stageIdByDealId.get(deal.id) ?? null,
+            }),
+        },
+        {
+          id: 'mark-won',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.markWon', 'Mark as Won'),
+          onSelect: () => void updateDealStatus(deal.id, 'win'),
+        },
+        {
+          id: 'mark-lost',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.markLost', 'Mark as Lost'),
+          onSelect: () => void updateDealStatus(deal.id, 'lost'),
+        },
+        {
+          id: 'delete',
+          label: translateWithFallback(t, 'customers.deals.kanban.menu.delete', 'Delete'),
+          destructive: true,
+          onSelect: () => void deleteDeal(deal.id, deal.title),
+        },
+      )
+      return actions
+    },
     [
+      canManageDeals,
+      canOpenDeal,
       deleteDeal,
       duplicateDeal,
       handleOpenDetail,
@@ -2433,7 +2434,7 @@ export default function DealsKanbanPage(): React.ReactElement {
   // Async loaders for entity-filter popovers (Owner / People / Companies)
   const loadOwnerOptions = React.useCallback(
     async (query: string, _signal: AbortSignal): Promise<EntityFilterOption[]> => {
-      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId })
+      const items = await fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled })
       const opts: EntityFilterOption[] = items
         .filter((user) => !!user.userId && !!user.displayName)
         .map((user) => ({ value: user.userId!, label: user.displayName! }))
@@ -2445,7 +2446,7 @@ export default function DealsKanbanPage(): React.ReactElement {
       })
       return opts
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
   const loadPeopleOptions = React.useCallback(
     async (query: string, signal: AbortSignal): Promise<EntityFilterOption[]> => {
@@ -2510,11 +2511,18 @@ export default function DealsKanbanPage(): React.ReactElement {
 
   const leadingChipsNode = (
     <>
-      <StatusFilterPopover values={statusFilters} onApply={setStatusFilters} />
+      <StatusFilterPopover values={statusFilters} onApply={setStatusFilters} canReadDictionary={canViewPeople} />
+      {hasFeature(features, 'customers.deals.view') && (
+        <DealTypeFilterPopover
+          value={dealTypeFilter}
+          onApply={setDealTypeFilter}
+          loadedTokens={laneState.loadedDealTypes}
+        />
+      )}
       <PipelineFilterPopover
         pipelines={pipelineFilterOptions}
         selectedPipelineId={selectedPipelineId}
-        onApply={setSelectedPipelineId}
+        onApply={handlePipelineChange}
       />
       {boardSummary && boardSummary.rows.length > 0 ? (
         <CurrencyFilterPopover
@@ -2531,38 +2539,33 @@ export default function DealsKanbanPage(): React.ReactElement {
           onApply={setCurrencyFilter}
         />
       ) : null}
-      <EntityFilterPopover
+      {canViewAssignableStaff ? <EntityFilterPopover
         label={translateWithFallback(t, 'customers.deals.kanban.filter.owner', 'Owner')}
         anyLabel={translateWithFallback(t, 'customers.deals.kanban.filter.all', 'All')}
         values={ownerFilters}
         onApply={setOwnerFilters}
         loadOptions={loadOwnerOptions}
         labelById={ownerLabels}
-      />
-      <EntityFilterPopover
+      /> : null}
+      {canViewPeople ? <EntityFilterPopover
         label={translateWithFallback(t, 'customers.deals.kanban.filter.people', 'People')}
         values={peopleFilters}
         onApply={setPeopleFilters}
         loadOptions={loadPeopleOptions}
         labelById={peopleLabels}
-      />
-      <EntityFilterPopover
+      /> : null}
+      {canViewCompanies ? <EntityFilterPopover
         label={translateWithFallback(t, 'customers.deals.kanban.filter.companies', 'Companies')}
         values={companyFilters}
         onApply={setCompanyFilters}
         loadOptions={loadCompanyOptions}
         labelById={companyLabels}
-      />
+      /> : null}
       <CloseDateFilterPopover value={closeDateFilter} onApply={setCloseDateFilter} />
     </>
   )
 
   const sortNode = <SortByPopover value={sortBy} onApply={setSortBy} />
-
-  const activePipeline = React.useMemo(() => {
-    if (!selectedPipelineId) return null
-    return pipelinesQuery.data?.find((pipeline) => pipeline.id === selectedPipelineId) ?? null
-  }, [pipelinesQuery.data, selectedPipelineId])
 
   const quickDealDefaultProbability = React.useMemo(() => {
     if (!activePipeline?.stageProbabilitiesEnabled || !quickDealContext) return undefined
@@ -2630,8 +2633,8 @@ export default function DealsKanbanPage(): React.ReactElement {
                  * surfaces the full breakdown and missing-rate disclosure. Clicking the
                  * popover trigger here gives the operator the same board-level detail view.
                  */
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                  <span className="whitespace-nowrap">
                     {translateWithFallback(
                       t,
                       'customers.deals.kanban.boardSummary.count',
@@ -2715,7 +2718,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                 <SlidersHorizontal className="size-4" aria-hidden="true" />
                 {translateWithFallback(t, 'customers.deals.kanban.cta.customize', 'Customize view')}
               </Button>
-              <Button
+              {canManagePipelines ? <Button
                 variant="outline"
                 type="button"
                 onClick={handleAddStage}
@@ -2723,13 +2726,13 @@ export default function DealsKanbanPage(): React.ReactElement {
               >
                 <Plus className="size-4" aria-hidden="true" />
                 {translateWithFallback(t, 'customers.deals.kanban.cta.newStage', 'New stage')}
-              </Button>
-              <Button asChild>
+              </Button> : null}
+              {canManageDeals ? <Button asChild>
                 <Link href="/backend/customers/deals/create?returnTo=/backend/customers/deals/pipeline">
                   <Plus className="size-4" aria-hidden="true" />
                   {translateWithFallback(t, 'customers.deals.kanban.cta.newDeal', 'New deal')}
                 </Link>
-              </Button>
+              </Button> : null}
             </div>
           </div>
 
@@ -2740,7 +2743,7 @@ export default function DealsKanbanPage(): React.ReactElement {
               </span>
               <Select
                 value={selectedPipelineId ?? undefined}
-                onValueChange={(value) => setSelectedPipelineId(value || null)}
+                onValueChange={handlePipelineChange}
               >
                 <SelectTrigger className="w-auto min-w-48">
                   <SelectValue />
@@ -2764,20 +2767,12 @@ export default function DealsKanbanPage(): React.ReactElement {
           onChipClick={handleChipClick}
         />
 
-        {!selectedPipelineId ? (
-          <EmptyState
-            icon={<Workflow className="size-8" aria-hidden="true" />}
-            title={translateWithFallback(
-              t,
-              'customers.deals.pipeline.noPipeline',
-              'No pipeline selected. Create a pipeline in settings.',
-            )}
-            className="h-[50vh] w-full"
-          />
-        ) : isInitialLoading ? (
+        {isInitialLoading ? (
           <div className="flex h-[50vh] items-center justify-center">
             <Spinner />
           </div>
+        ) : permissionMessage ? (
+          <AccessDeniedMessage label={permissionMessage} />
         ) : firstError ? (
           <div className="max-w-xl">
             <Alert status="error">
@@ -2793,12 +2788,22 @@ export default function DealsKanbanPage(): React.ReactElement {
               </AlertDescription>
             </Alert>
           </div>
+        ) : !selectedPipelineId ? (
+          <EmptyState
+            icon={<Workflow className="size-8" aria-hidden="true" />}
+            title={translateWithFallback(
+              t,
+              'customers.deals.pipeline.noPipeline',
+              'No pipeline selected. Create a pipeline in settings.',
+            )}
+            className="h-[50vh] w-full"
+          />
         ) : (
           <DndContext
             sensors={sensors}
             collisionDetection={collisionDetection}
             measuring={measuringConfig}
-            onDragStart={handleDragStart}
+            onDragStart={canManageDeals ? handleDragStart : undefined}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
           >
@@ -2873,12 +2878,13 @@ export default function DealsKanbanPage(): React.ReactElement {
                         selectedDealIds={selectedDealIds}
                         buildMenuItems={buildMenuItems}
                         activeDragDealId={activeDragDealId}
+                        canDrag={canManageDeals}
                         isLoadingMore={!!loadingMoreByStage[stage.id]}
                         width={laneWidths[stage.id] ?? null}
                         onToggleSelect={handleToggleSelect}
-                        onComposeActivity={handleComposeActivity}
-                        onOpenDetail={handleOpenDetail}
-                        onQuickAddClick={handleQuickAdd}
+                        onComposeActivity={canManageInteractions ? handleComposeActivity : undefined}
+                        onOpenDetail={canOpenDeal ? handleOpenDetail : undefined}
+                        onQuickAddClick={canManageDeals ? handleQuickAdd : undefined}
                         onLoadMore={handleLoadMoreInLane}
                         onResize={handleLaneResize}
                         onResetWidth={handleResetLaneWidth}
@@ -2892,7 +2898,7 @@ export default function DealsKanbanPage(): React.ReactElement {
                     at the end of the stage row that operators have used to map onto from
                     Trello/Asana muscle memory.
                   */}
-                  <AddStageLane onClick={handleAddStage} />
+                  {canManagePipelines ? <AddStageLane onClick={handleAddStage} /> : null}
                 </>
               )}
             </div>
@@ -2982,20 +2988,20 @@ export default function DealsKanbanPage(): React.ReactElement {
         {selectedPipelineId && !isInitialLoading ? (
           <div className="flex flex-col gap-1 border-t border-border pt-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <span>{footerCount}</span>
-            <span>{dragHint}</span>
+            {canManageDeals ? <span>{dragHint}</span> : null}
             {pendingDealId ? <Spinner className="size-3" /> : null}
           </div>
         ) : null}
       </PageBody>
 
       <QuickDealDialog
-        open={!!quickDealContext}
+        open={canManageDeals && !!quickDealContext}
         context={quickDealContext}
         onClose={() => setQuickDealContext(null)}
         onCreated={handleDialogCreated}
         currentUserId={currentUserId || undefined}
         currentUserLabel={currentUserLabel}
-        companies={companiesQuery.data ?? []}
+        companies={canViewCompanies ? companiesQuery.data ?? [] : []}
         defaultProbability={quickDealDefaultProbability}
         currencies={
           currencyDictionary.data
@@ -3010,26 +3016,27 @@ export default function DealsKanbanPage(): React.ReactElement {
         }
       />
       <AddStageDialog
-        open={!!addStageContext}
+        open={canManagePipelines && !!addStageContext}
         context={addStageContext}
         onClose={() => setAddStageContext(null)}
         onCreated={handleDialogCreated}
       />
       <CustomizeViewDialog
         open={customizeOpen}
+        canManagePipelines={canManagePipelines}
         resizedLanesCount={Object.keys(laneWidths).length}
         onClose={() => setCustomizeOpen(false)}
         onResetToDefault={handleResetView}
         onResetColumnWidths={handleResetAllLaneWidths}
       />
       <ActivityComposerDialog
-        open={!!activityContext}
+        open={canManageInteractions && !!activityContext}
         context={activityContext}
         onClose={() => setActivityContext(null)}
         onCreated={handleDialogCreated}
       />
       <ChangeStageDialog
-        open={changeStageOpen}
+        open={canManageDeals && changeStageOpen}
         selectedCount={bulkSelectionSummary.count}
         pipelineName={activePipelineName}
         stages={stageOptions}
@@ -3038,7 +3045,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         onConfirm={(stageId) => void handleBulkChangeStage(stageId)}
       />
       <ChangeStageDialog
-        open={!!singleMoveStageContext}
+        open={canManageDeals && !!singleMoveStageContext}
         selectedCount={1}
         pipelineName={activePipelineName}
         stages={stageOptions}
@@ -3052,7 +3059,7 @@ export default function DealsKanbanPage(): React.ReactElement {
         }}
       />
       <ChangeOwnerDialog
-        open={changeOwnerOpen}
+        open={canChangeOwner && changeOwnerOpen}
         selectedCount={bulkSelectionSummary.count}
         isSubmitting={isBulkMutating}
         onClose={() => setChangeOwnerOpen(false)}
@@ -3061,10 +3068,10 @@ export default function DealsKanbanPage(): React.ReactElement {
       <BulkActionsBar
         count={bulkSelectionSummary.count}
         totalLabel={bulkSelectionSummary.totalLabel}
-        onChangeStage={() => setChangeStageOpen(true)}
-        onChangeOwner={() => setChangeOwnerOpen(true)}
+        onChangeStage={canManageDeals ? () => setChangeStageOpen(true) : undefined}
+        onChangeOwner={canChangeOwner ? () => setChangeOwnerOpen(true) : undefined}
         onExportCsv={handleBulkExport}
-        onDelete={() => void handleBulkDelete()}
+        onDelete={canManageDeals ? () => void handleBulkDelete() : undefined}
         onClear={handleBulkClear}
       />
       {ConfirmDialogElement}

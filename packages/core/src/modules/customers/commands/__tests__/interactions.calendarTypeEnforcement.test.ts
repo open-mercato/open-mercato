@@ -43,6 +43,7 @@ jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
 }))
 
 jest.mock('../shared', () => ({
+  commandScopeWhere: jest.fn(() => ({})),
   ensureOrganizationScope: jest.fn(),
   ensureTenantScope: jest.fn(),
   requireTimelineParentEntity: jest.fn(async () => ({ id: ENTITY, tenantId: TENANT, organizationId: ORG, kind: 'person' })),
@@ -61,6 +62,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { calendarEventTypes } from '../../calendar-event-types'
+import type { InteractionBodyFormat } from '../../data/validators'
 import '../interactions'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -79,6 +81,8 @@ function makeContext() {
     organizationId: ORG,
     entity: { id: ENTITY },
     interactionType: 'meeting',
+    body: null as string | null,
+    bodyFormat: null as InteractionBodyFormat | null,
     updatedAt: new Date('2026-09-01T00:00:00.000Z'),
     durationMinutes: 30,
     timezone: 'Europe/Warsaw' as string | null,
@@ -119,7 +123,75 @@ beforeEach(() => {
   lockMock.mockResolvedValue(undefined)
 })
 
+describe('interaction body format', () => {
+  it('persists the Markdown source and its explicit format together', async () => {
+    const { em, context } = makeContext()
+    const create = registeredCommands.get('customers.interactions.create')!
+    const body = 'Follow up\\&#x20;&#x20;'
+
+    await create.execute({ tenantId: TENANT, organizationId: ORG, entityId: ENTITY, interactionType: 'note', body, bodyFormat: 'markdown' }, context)
+
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body, bodyFormat: 'markdown' }))
+  })
+
+  it('keeps the format on title-only edits and unchanged writes from older clients', async () => {
+    const { interaction, context } = makeContext()
+    const body = 'Follow up&#x20;'
+    Object.assign(interaction, { interactionType: 'note', body, bodyFormat: 'markdown' })
+    findOneWithDecryptionMock.mockResolvedValue(interaction)
+    const update = registeredCommands.get('customers.interactions.update')!
+
+    await update.execute({ id: INTERACTION, title: 'New title' }, context)
+    expect(interaction).toMatchObject({ body, bodyFormat: 'markdown', title: 'New title' })
+
+    await update.execute({ id: INTERACTION, body }, context)
+    expect(interaction).toMatchObject({ body, bodyFormat: 'markdown' })
+  })
+
+  it('clears the format when an older client replaces the body or the body is removed', async () => {
+    const { interaction, context } = makeContext()
+    Object.assign(interaction, { interactionType: 'note', body: 'Follow up&#x20;', bodyFormat: 'markdown' })
+    findOneWithDecryptionMock.mockResolvedValue(interaction)
+    const update = registeredCommands.get('customers.interactions.update')!
+    const body = 'Literal &#x20;'
+
+    await update.execute({ id: INTERACTION, body }, context)
+    expect(interaction).toMatchObject({ body, bodyFormat: null })
+
+    await update.execute({ id: INTERACTION, body, bodyFormat: 'markdown' }, context)
+    expect(interaction).toMatchObject({ body, bodyFormat: 'markdown' })
+
+    await update.execute({ id: INTERACTION, body: null }, context)
+    expect(interaction).toMatchObject({ body: null, bodyFormat: null })
+  })
+})
+
 describe('interaction calendar-type command enforcement', () => {
+  it.each([
+    { phoneNumber: '+48221234567' },
+    { customValues: { callPhoneNumber: '+48221234567' } },
+  ])('rejects phone values outside the selected type fieldsets on create: %j', async (phoneInput) => {
+    loadCustomFieldDefinitionIndexMock.mockImplementation(async (options: { fieldset?: string[] }) =>
+      options.fieldset ? new Map() : new Map([['callPhoneNumber', []]]))
+    const { em, context } = makeContext()
+    await expect(registeredCommands.get('customers.interactions.create')!.execute({
+      tenantId: TENANT,
+      organizationId: ORG,
+      entityId: ENTITY,
+      interactionType: 'note',
+      enforceSelectableType: true,
+      ...phoneInput,
+    }, context)).rejects.toMatchObject({
+      status: 400,
+      body: { code: 'activity_type_field_not_applicable', fields: ['cf_callPhoneNumber'] },
+    })
+    expect(loadCustomFieldDefinitionIndexMock).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT, organizationIds: [ORG], fieldset: ['note-only'],
+    }))
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(setCustomFieldsIfAnyMock).not.toHaveBeenCalled()
+  })
+
   it('reuses a caller transaction without opening or committing a second transaction', async () => {
     const { em, context } = makeContext()
     const transactionalEm = Object.assign(em, {

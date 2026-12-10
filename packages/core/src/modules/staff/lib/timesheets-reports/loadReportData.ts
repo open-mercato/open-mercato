@@ -12,6 +12,7 @@
  * `resolveProjectAccess` before they arrive.
  */
 
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -41,6 +42,7 @@ export type LoadReportDataInput = {
    * quote resolves to THIS report's freeze record when it has one.
    */
   currentReportId?: string | null
+  lockEntries?: boolean
 }
 
 export type ReportData = {
@@ -111,7 +113,7 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
     organizationId: scope.organizationId,
     deletedAt: null,
     date: { $gte: periodFrom, $lte: periodTo },
-  })
+  }, input.lockEntries ? { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true } : {})
 
   const taskIds = Array.from(
     new Set(entryRows.map((entry) => entry.taskId).filter((id): id is string => typeof id === 'string' && id.length > 0)),

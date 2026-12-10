@@ -33,6 +33,7 @@ The module follows an auto-discovery pattern similar to `search.ts` for extensib
 type AnalyticsEntityConfig = {
   entityId: string
   requiredFeatures?: string[]
+  legacyRequiredFeatures?: string[][]
   entityConfig: AnalyticsEntityTypeConfig
   fieldMappings: Record<string, AnalyticsFieldMapping>
   labelResolvers?: Record<string, AnalyticsLabelResolverConfig>
@@ -152,6 +153,28 @@ New clients should treat absent and `null` values as deliberately unlabelled rat
 guessing a fallback currency. `AnalyticsEntityTypeConfig.currencyField` is likewise additive
 and optional; analytics integrations without a per-row currency field keep their prior query
 behavior.
+
+Identifier & own-property hardening (#10332): `entityConfig.tableName`, optional
+`entityConfig.schema`, every `fieldMappings[*].dbColumn`, and every `labelResolvers[*]`
+(`table`, `idColumn`, `labelColumn`) must match `^[a-zA-Z_][a-zA-Z0-9_]*$`, and all
+registry/config lookups use own properties only. Unsafe identifiers or raw SQL fragments are
+rejected before any database connection call; valid schema-qualified configurations and JSONB
+path grouping remain unchanged. Third-party analytics modules using non-identifier fragments
+must migrate to plain SQL identifiers or views.
+
+An analytics entity is queryable only when it declares `requiredFeatures` as an own
+array of nonempty feature IDs. An explicit empty array keeps the route's baseline
+dashboard permission without adding entity-specific requirements.
+
+Single and batch requests require `analytics.view`. During the grant migration
+(`earliest-removal=0.13.0`), a source may also declare `legacyRequiredFeatures`.
+Each inner array is a complete alternative to its primary all-of requirement.
+Before 0.13.0, migrate `customers.view` on `customers:entities` to both
+`customers.people.view` and `customers.companies.view`, and `catalog.view` on
+`catalog:products` to `catalog.products.view`. Customer Growth accepts the same
+declared customer grants plus `analytics.view`. Its deprecated `legacyFeatures`
+alternative requires `analytics.view`, `customers.people.view` and `customers.view`
+together, preserving access for users who could see the widget and load its data.
 
 ## Caching
 
@@ -306,6 +329,10 @@ const direction = determineChangeDirection(current, previous)
 ```
 
 ## Changelog
+
+### 2026-12-09
+
+- Wired customer and catalog analytics and Customer Growth visibility to declared grants, with scoped legacy alternatives through 0.12.x (#11192).
 
 ### 2026-08-01
 - Added optional `metadata.currency` propagation for money widgets.

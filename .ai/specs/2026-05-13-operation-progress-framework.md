@@ -131,12 +131,15 @@ Use stable `jobType` values:
 ### Migration & Backward Compatibility
 
 - Additive only: existing `ProgressJob` API contracts remain unchanged.
+- `GET /api/progress/active` adds a per-caller `canCancel` boolean to active jobs without exposing `startedByUserId`. It requires a cancellable job, the caller's cancellation feature and writable organization scope, plus job ownership or `progress.manage`. The existing cancellation endpoint remains authoritative. The response is private and not cacheable.
+- `ProgressJobDto.canCancel` is optional for compatibility with existing producers. The top bar offers Cancel only for an active job with both `cancellable` and an explicit `canCancel: true`; unknown capabilities fail closed. SSE updates preserve the last authenticated capability and cannot grant one from a broadcast payload. No database migration or role grant change is needed.
 - Additive only: `ProgressUpdateDetail` may gain optional fields, but existing required fields remain stable.
 - Existing DataTable `bulkActions` that return `void` or `boolean` continue to work, but new mutating bulk actions MUST use progress.
 - Existing injected bulk actions returning `progressJobId` remain valid.
 - `ProgressServiceContext.organizationIds` and the trailing organization-id-set parameters on cancellation polling/stale sweeping are additive and optional. Existing workers keep their exact organization or intentional system-wide behavior without migration; HTTP adapters pass the canonical resolved set explicitly.
 - Clients may now receive the already-documented empty/not-found/forbidden response families where a nullable session organization previously widened access. No successful in-scope request or response shape changes.
 - `progress.update` / `progress.cancel` reach only jobs the caller started; updating or cancelling other users' jobs, or jobs with no recorded starter, also requires `progress.manage`. Feature ids, routes and response shapes are unchanged; custom roles that act on other users' jobs must be granted `progress.manage`.
+- `progress.job.*` events of a job without an organization carry an additive `recipientUserId`: the job's `startedByUserId`, or an all-zero UUID no user matches when nobody started the job. The DOM Event Bridge then delivers them only to the starter instead of every staff connection in the tenant, matching the progress API, which lists such jobs only to callers with unrestricted organization access. Those other callers still see the jobs through the top bar's polling of `/api/progress/active`. Organization-scoped job events, event ids and existing payload fields are unchanged.
 
 ## Implementation Plan
 
@@ -217,9 +220,11 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 - Unit: same-service `updateProgress` and `incrementProgress` calls inside one throttle window reject tenant mismatch, out-of-set finite organization scope, and explicit empty scope without returning foreign data, writing, or emitting; omitted legacy and explicit-null unrestricted reuse remain functional.
 - Route: orgless non-superadmins use the request-resolved selected/multi-organization scope; disallowed or freshly revoked access returns empty/not-found responses, while same-organization and canonical superadmin access remain functional.
 - Route: a request-scope result whose normalized tenant differs from the authenticated tenant returns only empty/non-disclosing responses and performs no progress ORM/service data calls.
+- Unit: every lifecycle event of an organization-less job carries the starter as `recipientUserId` (an unmatchable id when nobody started it), organization-scoped job events carry no recipient, and the SSE stream delivers an organization-less event only to its recipient user.
 - Unit: `runBulkDelete` emits start, step, and terminal progress events.
 - Unit: future `runBulkOperation` handles success, partial failure, full failure, and empty input.
 - Unit: `ProgressTopBar` hooks retain `client:*` jobs while merging `/api/progress/active` results.
+- Unit: cancellation capabilities cover owner, manager, missing cancellation permission, non-cancellable jobs and rejected organization scope; the top bar hides denied/unknown capabilities and SSE cannot elevate them. Integration: `TC-PROG-014` verifies authenticated owner/other-job capabilities, manager access and fixture cleanup.
 - Unit: DataTable prop bulk action handles `{ progressJobId }` by clearing selection and showing the standard “started” flash.
 - Integration: catalog products selected bulk delete returns `progressJobId` and appears in the top bar.
 - Integration: customers people/companies/deals selected bulk delete emits visible progress and preserves undo banner metadata.
@@ -250,6 +255,8 @@ Optional display fields may include `description`, `meta`, `etaSeconds`, `starte
 
 | Date | Change |
 |------|--------|
+| 2026-12-09 | Addressed browser events of organization-less jobs to the job's starter so they no longer reach every staff user in the tenant (#12019). |
+| 2026-11-26 | Documented the additive authenticated cancellation capability, conservative legacy/SSE behavior and regression coverage for #8132. |
 | 2026-10-27 | Required the job's starter or `progress.manage` for updating and cancelling a job through the progress HTTP routes. |
 | 2026-10-04 | Defined fail-closed request-resolved organization scoping for every progress API/service query and service-local throttle cache reuse, including explicit empty, finite multi-org, tenant mismatch, and canonical unrestricted behavior. |
 | 2026-07-27 | Documented multi-instance CAS transitions, post-increment winner reloads, stale-pending recovery, and concurrency regression coverage. |

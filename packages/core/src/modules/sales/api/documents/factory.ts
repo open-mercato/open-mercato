@@ -3,7 +3,6 @@ import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { E } from '#generated/entities.ids.generated'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SalesOrder, SalesQuote } from '../../data/entities'
@@ -27,9 +26,10 @@ import { documentUpdateSchema } from '../../commands/documents'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { isUuidListParam, parseIdsParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { readDocumentEmail } from '../../lib/documentEmail'
+import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
+import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -119,7 +119,9 @@ const listSchema = z
       .optional()
       .refine(isUuidListParam, { message: 'tagIds must be a comma-separated list of UUIDs' }),
     tagIdsEmpty: z.string().optional(),
-    sortField: z.string().optional(),
+    sortField: z.string().optional().describe(
+      'Use documentDate to sort by placedAt, then validUntil for quotes, then createdAt.',
+    ),
     sortDir: z.enum(['asc', 'desc']).optional(),
     withDeleted: z.coerce.boolean().optional(),
   })
@@ -196,11 +198,15 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   return filters
 }
 
-function buildSortMap(numberColumn: string) {
+function buildSortMap(numberColumn: string, kind: DocumentKind) {
   return {
     id: 'id',
     number: numberColumn,
     placedAt: 'placed_at',
+    documentDate: {
+      field: 'placed_at',
+      fallbackFields: kind === 'quote' ? ['valid_until', 'created_at'] : ['created_at'],
+    },
     lineItemCount: 'line_item_count',
     grandTotalNetAmount: 'grand_total_net_amount',
     grandTotalGrossAmount: 'grand_total_gross_amount',
@@ -353,6 +359,31 @@ export const attachContactEmails = async (
   })
 }
 
+async function attachPrimaryAddressCustomValues(
+  entity: DocumentBinding['entity'],
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => entry.id === id)
+  const tenantId = ctx.auth?.tenantId
+  const organizationId = item?.organizationId
+  if (!item || !tenantId || typeof organizationId !== 'string') return
+  const scope = { tenantId, organizationId }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const records = await findWithDecryption(
+    em, entity as typeof SalesQuote,
+    { id, ...scope },
+    { fields: ['id', 'tenantId', 'organizationId', 'addressCustomValues'] },
+    scope,
+  )
+  const values = records[0]?.addressCustomValues
+  if (values == null) return
+  const definitions = await loadAddressCustomFieldDefinitions(em, { ...scope, entityId: E.sales.sales_document_address })
+  Object.assign(item, serializePrimaryAddressValues(values, definitions))
+}
+
 export const attachChannelNames = async (
   payload: { items?: Array<Record<string, unknown>> },
   ctx: CrudCtx,
@@ -401,24 +432,6 @@ export const attachChannelNames = async (
     item.channelName = channel?.name ?? null
     item.channelCode = channel?.code ?? null
   })
-}
-
-async function ensureNumberEditPermission(
-  ctx: CrudCtx,
-  translate: (key: string, fallback?: string) => string
-) {
-  const rbac = ctx.container?.resolve?.('rbacService') as RbacService | null
-  const auth = ctx.auth
-  if (!rbac || !auth?.sub) return
-  const ok = await rbac.userHasAllFeatures(auth.sub, ['sales.documents.number.edit'], {
-    tenantId: auth.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
-  })
-  if (!ok) {
-    throw new CrudHttpError(403, {
-      error: translate('sales.documents.errors.number_edit_forbidden', 'You cannot edit document numbers.'),
-    })
-  }
 }
 
 export function buildDocumentCrudOptions(binding: DocumentBinding) {
@@ -525,10 +538,13 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
     enrichers: { entityId: binding.entityId },
     list: {
       schema: listSchema,
+      disableListCacheForQuery: (query: ListQuery) => Boolean(query.id),
       entityId: binding.entityId,
       fields: (query: ListQuery) => resolveListFields(query),
-      sortFieldMap: buildSortMap(numberColumn),
+      sortFieldMap: buildSortMap(numberColumn, binding.kind),
       buildFilters: async (query: any) => buildFilters(query, numberColumn, binding.kind),
+      cacheScope: ({ search }: Pick<ListQuery, 'search'>) =>
+        binding.kind === 'order' && search?.trim() ? null : undefined,
       decorateCustomFields: { entityIds: [binding.entityId] },
       joins: [
         {
@@ -643,13 +659,6 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         mapInput: async ({ raw, ctx }: { raw: unknown; ctx: CrudCtx }) => {
           const { translate } = await resolveTranslations()
           const { base, custom } = splitCustomFieldPayload(raw ?? {})
-          const numberValue =
-            binding.kind === 'order'
-              ? (base as Record<string, unknown>).orderNumber
-              : (base as Record<string, unknown>).quoteNumber
-          if (typeof numberValue === 'string') {
-            await ensureNumberEditPermission(ctx, translate)
-          }
           const payload = Object.keys(custom).length ? { ...base, customFields: custom } : base
           return withExactDocumentInput(parseScopedCommandInput(documentUpdateSchema, payload, ctx, translate), payload)
         },
@@ -668,10 +677,11 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
       },
     },
     hooks: {
-      afterList: async (payload: any, ctx: CrudCtx) => {
+      afterList: async (payload: { items?: Array<Record<string, unknown>> }, ctx: CrudCtx & { query: ListQuery }) => {
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
         await attachContactEmails(binding.entity, payload, ctx)
+        await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
       },
     },
   }
@@ -696,6 +706,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     customerSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     billingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
     shippingAddressSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    billingAddressCustomValues: addressCustomValuesSchema.optional(),
+    shippingAddressCustomValues: addressCustomValuesSchema.optional(),
     shippingMethodId: z.string().uuid().nullable().optional(),
     shippingMethodCode: z.string().nullable().optional(),
     shippingMethodSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -763,6 +775,11 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
+    },
+    update: {
+      schema: documentUpdateSchema,
+      responseSchema: itemSchema.partial(),
+      description: `Updates an existing sales ${binding.kind}.`,
     },
     del: {
       schema: defaultDeleteRequestSchema,

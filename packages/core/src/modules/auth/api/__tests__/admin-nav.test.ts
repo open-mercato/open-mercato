@@ -1,6 +1,9 @@
 /** @jest-environment node */
 import { GET } from '@open-mercato/core/modules/auth/api/admin/nav'
+import * as enabledRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import * as backendChrome from '@open-mercato/core/modules/auth/lib/backendChrome'
+import { getSupportedLocalesRenderContext } from '@open-mercato/shared/lib/i18n/server-render-context'
+import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 
 type AuthContext = {
   sub: string
@@ -50,7 +53,8 @@ type SidebarGroup = {
 
 const mockGetAuthFromRequest = jest.fn<Promise<AuthContext | null>, [Request]>()
 const mockGetBackendRouteManifests = jest.fn<BackendRouteManifest[], []>()
-const mockResolveTranslations = jest.fn<Promise<TranslationContext>, []>()
+const mockResolveTranslations = jest.fn<Promise<TranslationContext>, [{ supportedLocales: readonly string[] }]>()
+const mockResolveSupportedLocales = jest.fn<Promise<readonly string[]>, []>()
 const mockEmFind = jest.fn<Promise<unknown[]>, [unknown, unknown, unknown?]>()
 const mockGetEffectiveFeatures = jest.fn<Promise<string[]>, [string, { tenantId: string | null; organizationId: string | null }]>()
 const mockUserHasAllFeatures = jest.fn<Promise<boolean>, [string, string[], { tenantId: string | null; organizationId: string | null }]>()
@@ -70,7 +74,8 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: () => mockResolveTranslations(),
+  resolveTranslations: (options: { supportedLocales: readonly string[] }) => mockResolveTranslations(options),
+  resolveSupportedLocalesForRequest: () => mockResolveSupportedLocales(),
 }))
 
 jest.mock('@open-mercato/shared/modules/registry', () => ({
@@ -157,6 +162,7 @@ describe('GET /api/auth/admin/nav', () => {
       orgId: 'org-1',
       roles: [],
     })
+    mockResolveSupportedLocales.mockResolvedValue(['en', 'pl', 'de'])
     mockResolveTranslations.mockResolvedValue({
       locale: 'pl',
       translate: (_key: string, fallback?: string) => fallback ?? '',
@@ -180,6 +186,40 @@ describe('GET /api/auth/admin/nav', () => {
 
   afterEach(() => {
     jest.restoreAllMocks()
+  })
+
+  it('uses the route principal and existing container when translating sidebar navigation', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'api-user', tenantId: 'header-tenant', orgId: 'header-org', roles: [], isApiKey: true,
+    })
+    mockResolveSupportedLocales.mockImplementationOnce(async () => {
+      const context = getSupportedLocalesRenderContext()
+      expect(context).toBeDefined()
+      expect(await context?.getTenantId()).toBe('header-tenant')
+      await context?.readTenantSelection('header-tenant', async () => {
+        expect(getRequestScopeContainer()?.resolve('cache')).toEqual({ get: mockCacheGet, set: mockCacheSet })
+        return ['de']
+      })
+      return ['en', 'de']
+    })
+    mockGetBackendRouteManifests.mockReturnValue([])
+
+    const response = await GET(makeRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockGetAuthFromRequest).toHaveBeenCalledTimes(1)
+    expect(mockResolveSupportedLocales).toHaveBeenCalledTimes(1)
+    expect(mockResolveTranslations).toHaveBeenCalledWith({ supportedLocales: ['en', 'de'] })
+  })
+
+  it('returns deployment module IDs, including modules without navigation routes', async () => {
+    jest.spyOn(enabledRegistry, 'hasEnabledModulesRegistry').mockReturnValue(true)
+    jest.spyOn(enabledRegistry, 'getEnabledModuleIds').mockReturnValue(['auth', 'scheduler'])
+    mockGetBackendRouteManifests.mockReturnValue([])
+
+    const response = await GET(makeRequest())
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ enabledModuleIds: ['auth', 'scheduler'] })
   })
 
   it('attaches dynamic user entity links for the new data-designer group layout', async () => {
@@ -508,8 +548,8 @@ describe('GET /api/auth/admin/nav', () => {
       headers: { cookie: 'om_selected_org=org-1' },
     }))
     const concreteSelectionKey = mockCacheGet.mock.calls[mockCacheGet.mock.calls.length - 1][0]
-    expect(concreteSelectionKey).toMatch(/^nav:sidebar:v7:[^:]+:pl:user-1:tenant-1:org-1:org-1$/)
-    expect(concreteSelectionKey).not.toContain('nav:sidebar:v6:')
+    expect(concreteSelectionKey).toMatch(/^nav:sidebar:v8:[^:]+:pl:user-1:tenant-1:org-1:org-1$/)
+    expect(concreteSelectionKey).not.toContain('nav:sidebar:v7:')
 
     mockCacheGet.mockClear()
     setupCustomEntities([])
@@ -518,7 +558,7 @@ describe('GET /api/auth/admin/nav', () => {
       headers: { cookie: 'om_selected_org=__all__' },
     }))
     const allOrganizationsKey = mockCacheGet.mock.calls[mockCacheGet.mock.calls.length - 1][0]
-    expect(allOrganizationsKey).toMatch(/^nav:sidebar:v7:[^:]+:pl:user-1:tenant-1:org-1:__all__$/)
+    expect(allOrganizationsKey).toMatch(/^nav:sidebar:v8:[^:]+:pl:user-1:tenant-1:org-1:__all__$/)
     expect(allOrganizationsKey).not.toBe(concreteSelectionKey)
   })
 

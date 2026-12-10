@@ -10,7 +10,7 @@ import { deleteUserAclInDb, setUserAclInDb, withClient } from '@open-mercato/cor
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime'
-import { withNextRuntime } from './helpers/nextRuntime'
+import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
 
 const endpoint = '/api/customer_accounts/admin/users-invite'
 const eventId = 'customer_accounts.invitation.cancelled'
@@ -30,7 +30,7 @@ async function capturedToken(email: string): Promise<string> {
   return token
 }
 
-async function runtime() {
+async function loadRuntime() {
   return withNextRuntime(async () => {
     const { bootstrapFromAppRoot } = await importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>('@open-mercato/shared/lib/bootstrap/dynamicLoader')
     await bootstrapFromAppRoot(resolveAppRoot())
@@ -45,12 +45,18 @@ async function runtime() {
       importFromAppRuntime<typeof import('@open-mercato/core/modules/audit_logs/data/entities')>('@open-mercato/core/modules/audit_logs/data/entities'),
       importFromAppRuntime<typeof import('@open-mercato/shared/lib/encryption/find')>('@open-mercato/shared/lib/encryption/find'),
     ])
-    const requestContainer = await container.createRequestContainer()
-    return { route, events, bus, telemetry, container, tokens, commandInterceptors, auditEntities, encryption, requestContainer }
+    return { route, events, bus, telemetry, container, tokens, commandInterceptors, auditEntities, encryption }
   })
 }
 
 test.describe('TC-CACC-INVITE-CANCEL-002: real route, command persistence and lifecycle delivery', () => {
+  let app: Awaited<ReturnType<typeof loadRuntime>>
+
+  test.beforeAll(async () => {
+    test.setTimeout(120_000)
+    app = await loadRuntime()
+  })
+
   for (const mode of ['new-cancelled', 'reused-cancelled', 'reused-resend'] as const) {
     test(`preserves ${mode} state when in-flight email delivery fails`, async ({ request }) => {
       test.slow()
@@ -65,8 +71,7 @@ test.describe('TC-CACC-INVITE-CANCEL-002: real route, command persistence and li
         expect(created.status()).toBe(201)
         invitationId = (await created.json() as { invitation: { id: string } }).invitation.id
         const rawToken = await capturedToken(email)
-        const app = await runtime()
-        const container = await app.container.createRequestContainer()
+        const container = await withNextRuntime(() => app.container.createRequestContainer())
         const service = container.resolve('customerInvitationService') as import('../services/customerInvitationService').CustomerInvitationService
         const issued = mode === 'new-cancelled'
           ? { invitation: await service.findByToken(rawToken), rawToken, rollbackState: null }
@@ -135,7 +140,7 @@ test.describe('TC-CACC-INVITE-CANCEL-002: real route, command persistence and li
         const { rows: [before] } = await withClient((client) => client.query<{ token: string }>(
           'select token from customer_user_invitations where id = $1', [invitationId],
         ))
-        const app = await runtime()
+        const requestContainer = await withNextRuntime(() => app.container.createRequestContainer())
         const originalBus = app.events.getGlobalEventBus()
         expect(originalBus).not.toBeNull()
         if (!originalBus) throw new Error('[internal] Bootstrapped event bus is missing')
@@ -195,7 +200,7 @@ test.describe('TC-CACC-INVITE-CANCEL-002: real route, command persistence and li
           expect(response.status).toBe(200)
           expect(await response.json()).toEqual({ ok: true })
           const entries = await app.encryption.findWithDecryption(
-            app.requestContainer.resolve<EntityManager>('em').fork(),
+            requestContainer.resolve<EntityManager>('em').fork(),
             app.auditEntities.ActionLog,
             { resourceId: invitationId, tenantId: scope.tenantId, organizationId: scope.organizationId },
             undefined,

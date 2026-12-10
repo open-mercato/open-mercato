@@ -1,10 +1,11 @@
+import { resolveAttachmentPartition } from './partitionScope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment } from '../data/entities'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import type { StorageDriverFactory } from './drivers'
 import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } from './drivers/storageValidation'
@@ -94,6 +95,8 @@ export type ScopedAttachmentUploadInput = {
    * by this tenant and organization, whether or not the flag is set.
    */
   requirePrivatePartition?: boolean
+  requireConfiguredDriver?: boolean
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -133,13 +136,7 @@ export class ScopedAttachmentUploadService {
     const { em, storageDriverFactory, attachmentQuotaService, attachmentQuotaRecoveryScheduler } = this.deps
     if (getAttachmentStoragePolicy() === 'legacy') await ensureDefaultPartitions(em)
     const partitionCode = input.partitionCode ?? resolveDefaultPartitionCode(input.entityId)
-    const partition = await em.findOne(AttachmentPartition, {
-      code: partitionCode,
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId: input.tenantId, organizationId: input.organizationId },
-      ],
-    })
+    const partition = await resolveAttachmentPartition(em, partitionCode, input)
     assertAttachmentStoragePartitionExists(Boolean(partition))
     if (!partition) throw new ScopedAttachmentUploadError('partition_unavailable', 400)
     if (input.requirePrivatePartition && partition.isPublic) {
@@ -151,6 +148,9 @@ export class ScopedAttachmentUploadService {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
+    if (input.requireConfiguredDriver && driver.key !== (partition.storageDriver || 'local')) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 503)
+    }
     const preparedStoragePath = driver.prepareStoragePath?.({
       partitionCode: partition.code,
       orgId: input.organizationId,
@@ -209,10 +209,11 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
+    const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
+    const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
     const ocrService = wantsLlmOcr ? new OcrService() : null
     const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {

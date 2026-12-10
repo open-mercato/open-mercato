@@ -273,6 +273,43 @@ describe('LocalSchedulerService', () => {
       expect(loggerDebug).toHaveBeenCalledWith('No due schedules')
     })
 
+    it('should skip the tick while a worker gate pauses the scheduler', async () => {
+      const { registerWorkerGate, unregisterWorkerGate } = jest.requireActual('@open-mercato/shared/lib/runtime/worker-gate')
+      registerWorkerGate({ id: 'scheduler-test-gate', shouldPause: (info: { kind: string }) => info.kind === 'scheduler' })
+      try {
+        mockForkedEm.find.mockResolvedValue([])
+        await service.start()
+        expect(mockForkedEm.find).not.toHaveBeenCalled()
+      } finally {
+        unregisterWorkerGate('scheduler-test-gate')
+      }
+    })
+
+    it('should count the tick in flight while a gate is registered', async () => {
+      const { registerWorkerGate, unregisterWorkerGate } = jest.requireActual('@open-mercato/shared/lib/runtime/worker-gate')
+      let inflight = 0
+      let observed = -1
+      registerWorkerGate({
+        id: 'scheduler-test-gate',
+        shouldPause: () => false,
+        onJobStarted: () => {
+          inflight += 1
+          return () => { inflight -= 1 }
+        },
+      })
+      try {
+        mockForkedEm.find.mockImplementation(async () => {
+          observed = inflight
+          return []
+        })
+        await service.start()
+        expect(observed).toBe(1)
+        expect(inflight).toBe(0)
+      } finally {
+        unregisterWorkerGate('scheduler-test-gate')
+      }
+    })
+
     it('should handle poll errors gracefully', async () => {
       const error = new Error('Database error')
       mockForkedEm.find.mockRejectedValue(error)
@@ -311,6 +348,62 @@ describe('LocalSchedulerService', () => {
 
       expect(loggerDebug).toHaveBeenCalledWith('Schedule already locked, skipping')
       expect(mockEmitSchedulerEvent).not.toHaveBeenCalled()
+    })
+
+    it('skips a module-authored schedule whose source module is disabled instead of failing it (#8381)', async () => {
+      const schedule = createSchedule({
+        sourceType: 'module',
+        sourceModule: 'push_notifications',
+        createdByUserId: null,
+        targetQueue: 'push-notifications-reclaim',
+      })
+      const freshSchedule = { ...schedule }
+
+      mockForkedEm.find.mockResolvedValue([schedule])
+      mockForkedEm.findOne.mockResolvedValue(freshSchedule)
+      mockLockStrategy.runWithLock.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
+        await fn()
+        return { acquired: true }
+      })
+
+      await service.start()
+
+      expect(mockQueue.enqueue).not.toHaveBeenCalled()
+      expect(mockCommandBusInstance.execute).not.toHaveBeenCalled()
+      const emittedEvents = mockEmitSchedulerEvent.mock.calls.map(([eventId]) => eventId)
+      expect(emittedEvents).toEqual(['scheduler.job.skipped'])
+      expect(mockEmitSchedulerEvent).toHaveBeenCalledWith(
+        'scheduler.job.skipped',
+        expect.objectContaining({
+          id: 'test-1',
+          reason: 'Source module is not enabled: push_notifications',
+        }),
+      )
+      expect(loggerError).not.toHaveBeenCalled()
+      expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)
+      expect(mockForkedEm.flush).toHaveBeenCalled()
+    })
+
+    it('skips a disabled source module command target before resolving the command (#8381)', async () => {
+      const schedule = createSchedule({
+        sourceType: 'module',
+        sourceModule: 'warranty_claims',
+        targetType: 'command',
+        targetQueue: null,
+        targetCommand: 'test:command',
+      })
+
+      mockForkedEm.find.mockResolvedValue([schedule])
+      mockForkedEm.findOne.mockResolvedValue({ ...schedule })
+      mockLockStrategy.runWithLock.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
+        await fn()
+        return { acquired: true }
+      })
+
+      await service.start()
+
+      expect(mockCommandBusInstance.execute).not.toHaveBeenCalled()
+      expect(mockEmitSchedulerEvent).not.toHaveBeenCalledWith('scheduler.job.failed', expect.anything())
     })
 
     it('should execute queue target', async () => {
@@ -686,7 +779,7 @@ describe('LocalSchedulerService', () => {
 
       await service.start()
 
-      expect(mockLockStrategy.runWithLock).toHaveBeenCalledWith('schedule:test-1', expect.any(Function))
+      expect(mockLockStrategy.runWithLock).toHaveBeenCalledWith('schedule:test-1', expect.any(Function), expect.any(Function))
     })
 
     it('should check feature flag if required', async () => {

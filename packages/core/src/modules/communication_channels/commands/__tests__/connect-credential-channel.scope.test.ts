@@ -21,15 +21,16 @@ type SavedScope = { tenantId: string; organizationId: string; userId?: string | 
 function buildCtx(adapter: Record<string, unknown>) {
   const em = { fork: () => em }
   const save = jest.fn(async () => undefined)
+  const saveInstance = jest.fn(async () => 'instance-row')
   const container = {
     resolve: (token: string) => {
       if (token === 'em') return em
       if (token === 'channelAdapterRegistry') return { get: () => adapter }
-      if (token === 'integrationCredentialsService') return { save }
+      if (token === 'integrationCredentialsService') return { save, saveInstance }
       throw new Error(`[internal] unexpected resolve(${token})`)
     },
   }
-  return { ctx: { container } as never, save }
+  return { ctx: { container } as never, save, saveInstance }
 }
 
 describe('connect-credential-channel scope', () => {
@@ -100,7 +101,7 @@ describe('connect-credential-channel scope', () => {
     expect(rowArgs.scope.organizationId).toBeNull()
   })
 
-  it('keeps user_id for a per-user provider', async () => {
+  it('writes a per-user mailbox into the instance row of the channel it resolves to', async () => {
     const adapter = {
       providerKey: 'imap',
       channelType: 'email',
@@ -108,7 +109,7 @@ describe('connect-credential-channel scope', () => {
       capabilities: { realtimePush: false },
       validateCredentials: async () => ({ ok: true }),
     }
-    const { ctx, save } = buildCtx(adapter)
+    const { ctx, save, saveInstance } = buildCtx(adapter)
     const result = await connectCredentialChannelCommand.execute(
       {
         providerKey: 'imap',
@@ -121,8 +122,17 @@ describe('connect-credential-channel scope', () => {
     )
 
     expect(result.status).toBe('connected')
-    const savedScope = save.mock.calls[0][2] as SavedScope
-    expect(savedScope.userId).toBe(USER_ID)
+    expect(save).not.toHaveBeenCalled()
+    const { persistCredentials } = (createConnectedChannelRow as jest.Mock).mock.calls[0][0] as {
+      persistCredentials: (target: { channelId: string; organizationId: string | null }) => Promise<string | null>
+    }
+    await expect(persistCredentials({ channelId: 'channel-a', organizationId: ORG_ID })).resolves.toBe('instance-row')
+    expect(saveInstance).toHaveBeenCalledWith(
+      'channel_imap',
+      'channel-a',
+      { username: 'alice@example.com', userId: USER_ID },
+      { tenantId: TENANT_ID, organizationId: ORG_ID, userId: USER_ID },
+    )
     const rowArgs = (createConnectedChannelRow as jest.Mock).mock.calls[0][0] as {
       userId: string | null
       externalIdentifier: string | null

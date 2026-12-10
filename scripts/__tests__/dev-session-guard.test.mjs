@@ -324,16 +324,21 @@ test('a delayed stale recoverer cannot remove a competing live session', async (
         throw error
       }
     }
+    function publishResult(result) {
+      const temporaryPath = ${JSON.stringify(`${resultPath}.tmp`)}
+      fs.writeFileSync(temporaryPath, JSON.stringify({ result }))
+      fs.renameSync(temporaryPath, ${JSON.stringify(resultPath)})
+    }
     try {
       const session = acquireDevSession({ workspaceRoot: ${JSON.stringify(workspaceRoot)}, token: null })
-      fs.writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({ result: 'acquired' }))
+      publishResult('acquired')
       const poll = setInterval(() => {
         if (!fs.existsSync(${JSON.stringify(releasePath)})) return
         clearInterval(poll)
         session.release()
       }, 10)
     } catch (error) {
-      fs.writeFileSync(${JSON.stringify(resultPath)}, JSON.stringify({ result: error.name === 'DevSessionConflictError' ? 'conflict' : error.message }))
+      publishResult(error.name === 'DevSessionConflictError' ? 'conflict' : error.message)
     }
   `
   const originalRename = fs.renameSync

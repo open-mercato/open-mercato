@@ -1,6 +1,7 @@
 import { registerMfaPendingAccessRoutes } from '@open-mercato/shared/lib/auth/mfaPendingAccess'
 
 const CANONICAL_MFA_COMPLETION_ROUTES = [
+  { path: '/api/security/mfa/challenge', methods: ['GET'] },
   { path: '/api/security/mfa/prepare', methods: ['POST'] },
   { path: '/api/security/mfa/verify', methods: ['POST'] },
   { path: '/api/security/mfa/recovery', methods: ['POST'] },

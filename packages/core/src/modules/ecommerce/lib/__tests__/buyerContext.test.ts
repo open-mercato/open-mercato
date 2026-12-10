@@ -1,3 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+
+const mockDatabaseScopes = new AsyncLocalStorage<DatabaseExecutionContext>()
+const mockRunDatabaseContext = jest.fn((context: DatabaseExecutionContext, callback: () => unknown) => mockDatabaseScopes.run(context, callback))
+jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
+  runWithDatabaseExecutionContext: (context: DatabaseExecutionContext, callback: () => unknown) => mockRunDatabaseContext(context, callback),
+}))
+
 import {
   DummyDriver,
   Kysely,
@@ -8,12 +17,19 @@ import {
 } from 'kysely'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { AssortmentScope, EffectiveAssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import { ecommerceStoreSettingsSchema, type EcommercePriceDisplayMode } from '../../data/validators'
 import { emitEcommerceEvent } from '../../events'
-import { composeStoreContext, resolveBuyerContext, type BuyerContextContainer } from '../buyerContext'
+import {
+  composeStoreContext,
+  composeTrustedBuyer,
+  resolveAnonymousAssortmentScope,
+  resolveBuyerContext,
+  type BuyerContextContainer,
+} from '../buyerContext'
 import { BUYER_CONTEXT_TTL_MS } from '../cacheKeys'
 import { StorefrontResolutionError, type ResolvedStore } from '../storeContext'
 
@@ -23,6 +39,11 @@ jest.mock('../../events', () => ({
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn(async () => null),
+}))
+
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: jest.fn(),
+  isModuleEnabled: jest.fn(),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -63,6 +84,8 @@ type HarnessOptions = {
   groupsByCustomer?: Record<string, GroupFixture>
   defaultGroup?: GroupFixture
   overlayCustomerIds?: string[]
+  withoutCustomerGroups?: boolean
+  customerGroupsResolutionError?: Error
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -77,6 +100,7 @@ function createHarness(options: HarnessOptions = {}) {
   })
   const executor = db.getExecutor() as unknown as { executeQuery: (query: CompiledQuery) => Promise<{ rows: unknown[] }> }
   executor.executeQuery = async (query: CompiledQuery) => {
+    expect(mockDatabaseScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId: TENANT_ID })
     queries.push(query)
     const overlay = (options.overlayCustomerIds ?? []).filter((id) => query.parameters.includes(id))
     return { rows: [...overlay].reverse().map((id) => ({ customer_id: id })) }
@@ -85,6 +109,7 @@ function createHarness(options: HarnessOptions = {}) {
   const users = options.users ?? []
   const priceKinds = options.priceKinds ?? {}
   const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+    expect(mockDatabaseScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId: TENANT_ID })
     if (entity === CustomerUser) {
       return (
         users.find(
@@ -153,10 +178,16 @@ function createHarness(options: HarnessOptions = {}) {
     },
   } as unknown as CacheStrategy
 
-  const services: Record<string, unknown> = { em, cache, customerGroupsService }
+  const services: Record<string, unknown> = options.withoutCustomerGroups
+    ? { em, cache }
+    : { em, cache, customerGroupsService }
   const container: BuyerContextContainer = {
+    hasRegistration: (name: string) => Object.hasOwn(services, name),
     resolve: (name: string) => {
       if (!(name in services)) throw new Error(`[internal] unregistered ${name}`)
+      if (name === 'customerGroupsService' && options.customerGroupsResolutionError) {
+        throw options.customerGroupsResolutionError
+      }
       return services[name]
     },
   }
@@ -242,6 +273,18 @@ describe('resolveBuyerContext', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAuth.mockResolvedValue(null)
+    jest.mocked(hasEnabledModulesRegistry).mockReturnValue(true)
+    jest.mocked(isModuleEnabled).mockReturnValue(true)
+  })
+
+  it('resolves an anonymous buyer without reading a portal session when Customer Accounts is disabled', async () => {
+    jest.mocked(isModuleEnabled).mockReturnValue(false)
+    const harness = createHarness()
+
+    const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
+
+    expect(buyer).toMatchObject({ customerUserId: null, isAuthenticated: false })
+    expect(mockedAuth).not.toHaveBeenCalled()
   })
 
   it('resolves an anonymous buyer to the default group with the channel price kind tax mode', async () => {
@@ -590,6 +633,145 @@ describe('resolveBuyerContext', () => {
       expect(harness.customerGroupsService.resolveAssortmentScope).toHaveBeenCalledTimes(1)
     })
   })
+
+  it.each([false, true])('propagates registered group service resolution errors (authenticated: %s)', async (authenticated) => {
+    const error = new Error('group service initialization failed')
+    const harness = createHarness({
+      customerGroupsResolutionError: error,
+      users: [user('cu-1', 'person-1', null)],
+    })
+    if (authenticated) mockedAuth.mockResolvedValue(sessionFor('cu-1'))
+
+    await expect(resolveBuyerContext(harness.container, resolvedStore(), request())).rejects.toBe(error)
+  })
+
+  describe('without the customer_groups module', () => {
+    it('serves an anonymous buyer the channel price kind and assortment without group terms', async () => {
+      const harness = createHarness({ withoutCustomerGroups: true, priceKinds: { 'kind-retail': 'excluding-tax' } })
+
+      const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
+
+      expect(buyer).toMatchObject({
+        customerGroupIds: [],
+        isAuthenticated: false,
+        priceKindId: 'kind-retail',
+        taxMode: 'net',
+        allowPurchaseOnAccount: false,
+        approvalRequiredAbove: null,
+        assortmentScope: null,
+      })
+    })
+
+    it('narrows the buyer to the channel assortment scope alone', async () => {
+      const harness = createHarness({ withoutCustomerGroups: true })
+
+      const buyer = await resolveBuyerContext(
+        harness.container,
+        resolvedStore({ channelScope: { categoryIds: ['cat-1'] } }),
+        null,
+      )
+
+      expect(buyer.assortmentScope).toEqual([{ categoryIds: ['cat-1'] }])
+      expect(buyer.customerGroupIds).toEqual([])
+    })
+
+    it('serves an authenticated buyer the channel terms', async () => {
+      const harness = createHarness({ withoutCustomerGroups: true, users: [user('cu-1', 'person-1', null)] })
+      mockedAuth.mockResolvedValue(sessionFor('cu-1'))
+
+      const buyer = await resolveBuyerContext(harness.container, resolvedStore(), request())
+
+      expect(buyer).toMatchObject({
+        isAuthenticated: true,
+        customerId: 'person-1',
+        customerGroupIds: [],
+        priceKindId: 'kind-retail',
+        allowPurchaseOnAccount: false,
+        approvalRequiredAbove: null,
+        assortmentScope: null,
+      })
+    })
+  })
+})
+
+describe('composeTrustedBuyer', () => {
+  it('composes an authenticated buyer from the channel terms when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true, priceKinds: { 'kind-retail': 'excluding-tax' } })
+
+    const composed = await composeTrustedBuyer(harness.container, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      storeId: STORE_ID,
+      identity: {
+        customerUserId: 'cu-1',
+        customerId: 'person-1',
+        companyId: null,
+        customerIds: ['person-1'],
+        isAuthenticated: true,
+      },
+      channel: { priceKindId: 'kind-retail', assortmentScope: { categoryIds: ['cat-1'] }, requireAuthentication: false },
+      priceDisplayModeDefault: 'gross',
+    })
+
+    expect(composed).toMatchObject({
+      customerGroupIds: [],
+      priceKindId: 'kind-retail',
+      taxMode: 'net',
+      assortmentScope: [{ categoryIds: ['cat-1'] }],
+    })
+  })
+})
+
+describe('resolveAnonymousAssortmentScope', () => {
+  it('propagates a registered group service resolution error', async () => {
+    const error = new Error('group service initialization failed')
+    const harness = createHarness({ customerGroupsResolutionError: error })
+
+    await expect(
+      resolveAnonymousAssortmentScope(harness.container, {
+        tenantId: TENANT_ID,
+        channelAssortmentScope: { categoryIds: ['cat-1'] },
+        requireAuthentication: false,
+      }),
+    ).rejects.toBe(error)
+  })
+
+  it('returns the channel scope when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true })
+
+    await expect(
+      resolveAnonymousAssortmentScope(harness.container, {
+        tenantId: TENANT_ID,
+        channelAssortmentScope: { categoryIds: ['cat-1'] },
+        requireAuthentication: false,
+      }),
+    ).resolves.toEqual([{ categoryIds: ['cat-1'] }])
+  })
+
+  it('returns an unrestricted scope for an unrestricted channel when the customer_groups module is absent', async () => {
+    const harness = createHarness({ withoutCustomerGroups: true })
+
+    await expect(
+      resolveAnonymousAssortmentScope(harness.container, {
+        tenantId: TENANT_ID,
+        channelAssortmentScope: null,
+        requireAuthentication: false,
+      }),
+    ).resolves.toBeNull()
+  })
+
+  it('consults the default customer group when customer_groups is present', async () => {
+    const harness = createHarness({ defaultGroup: { groupIds: ['group-default'], scope: [] } })
+
+    const scope = await resolveAnonymousAssortmentScope(harness.container, {
+      tenantId: TENANT_ID,
+      channelAssortmentScope: { categoryIds: ['cat-1'] },
+      requireAuthentication: false,
+    })
+
+    expect(scope).toEqual([])
+    expect(harness.customerGroupsService.resolveAssortmentScope).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('composeStoreContext digest', () => {
@@ -695,4 +877,25 @@ describe('composeStoreContext digest', () => {
     expect(context.tenantId).toBe(TENANT_ID)
     expect(context.currencyCode).toBe('EUR')
   })
+})
+
+it('validates the portal identity before entering the persisted store tenant continuation', async () => {
+  const { container } = createHarness()
+  mockedAuth.mockImplementationOnce(async () => {
+    expect(mockDatabaseScopes.getStore()).toBeUndefined()
+    return null
+  })
+  await resolveBuyerContext(container, resolvedStore(), new Request('https://shop.example.test/'))
+  expect(mockRunDatabaseContext).toHaveBeenLastCalledWith({
+    kind: 'tenant', tenantId: TENANT_ID, source: 'public-token', operation: 'storefront-buyer',
+  }, expect.any(Function))
+  expect(mockDatabaseScopes.getStore()).toBeUndefined()
+})
+
+it('rejects a portal identity from another store tenant before opening the buyer continuation', async () => {
+  jest.clearAllMocks()
+  mockedAuth.mockResolvedValueOnce({ sub: OTHER_ID, tenantId: OTHER_ID, orgId: ORG_ID })
+  const { container } = createHarness()
+  await expectResolutionError(resolveBuyerContext(container, resolvedStore(), request()), 401, 'portal_session_scope_mismatch')
+  expect(mockRunDatabaseContext).not.toHaveBeenCalled()
 })

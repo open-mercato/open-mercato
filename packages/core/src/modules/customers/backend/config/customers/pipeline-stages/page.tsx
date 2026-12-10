@@ -4,6 +4,8 @@ import * as React from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasAllFeatures } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -24,6 +26,7 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { AppearanceSelector, type AppearanceSelectorLabels } from '@open-mercato/core/modules/dictionaries/components/AppearanceSelector'
 import { renderDictionaryColor, renderDictionaryIcon, ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
+import { metadata as pipelineMetadata } from '../../../customers/deals/pipeline/page.meta'
 
 type Pipeline = {
   id: string
@@ -62,8 +65,25 @@ function parseStageProbabilityInput(value: string): number | null {
   return Math.min(100, Math.max(0, parsed))
 }
 
+function submitOnEnter(event: React.KeyboardEvent, save: () => Promise<void>) {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) void save()
+}
+
+function submitOnDialogShortcut(save: () => Promise<void>): React.KeyboardEventHandler {
+  return (event) => {
+    if (!(event.ctrlKey || event.metaKey)) return
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    submitOnEnter(event, save)
+  }
+}
+
 export default function PipelineStagesPage() {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const canViewPipeline = hasAllFeatures(payload?.grantedFeatures, pipelineMetadata.requireFeatures)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [pipelines, setPipelines] = React.useState<Pipeline[]>([])
@@ -175,7 +195,7 @@ export default function PipelineStagesPage() {
   }
 
   async function savePipeline() {
-    if (!pipelineName.trim()) return
+    if (saving || !pipelineName.trim()) return
     setSaving(true)
     const pipelinePayload = {
       name: pipelineName.trim(),
@@ -300,7 +320,7 @@ export default function PipelineStagesPage() {
   }
 
   async function saveStage() {
-    if (!stageName.trim() || !selectedPipelineId) return
+    if (saving || !stageName.trim() || !selectedPipelineId) return
     setSaving(true)
     const probabilityPayload = stageProbabilitiesEnabled
       ? { defaultProbability: parseStageProbabilityInput(stageDefaultProbability) }
@@ -462,12 +482,12 @@ export default function PipelineStagesPage() {
             <h2 className="text-lg font-semibold">
               {t('customers.config.pipelineStages.title', 'Pipeline stages')}
             </h2>
-            <a
+            {canViewPipeline ? <a
               href="/backend/customers/deals/pipeline"
               className="text-sm text-muted-foreground hover:underline"
             >
               {t('customers.config.pipelineStages.viewBoard', 'View pipeline board')} →
-            </a>
+            </a> : null}
           </div>
 
           {loadingPipelines ? (
@@ -600,7 +620,7 @@ export default function PipelineStagesPage() {
         </div>
 
         <Dialog open={pipelineDialog !== null} onOpenChange={(open) => { if (!open) setPipelineDialog(null) }}>
-          <DialogContent>
+          <DialogContent onKeyDownCapture={submitOnDialogShortcut(savePipeline)}>
             <DialogHeader>
               <DialogTitle>
                 {pipelineDialog?.mode === 'create'
@@ -617,7 +637,7 @@ export default function PipelineStagesPage() {
                   value={pipelineName}
                   onChange={(e) => setPipelineName(e.target.value)}
                   placeholder={t('customers.config.pipelineStages.pipelineNamePlaceholder', 'e.g. Sales Pipeline')}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void savePipeline() } }}
+                  onKeyDown={(event) => submitOnEnter(event, savePipeline)}
                   autoFocus
                 />
               </div>
@@ -657,7 +677,7 @@ export default function PipelineStagesPage() {
         </Dialog>
 
         <Dialog open={stageDialog !== null} onOpenChange={(open) => { if (!open) setStageDialog(null) }}>
-          <DialogContent>
+          <DialogContent onKeyDownCapture={submitOnDialogShortcut(saveStage)}>
             <DialogHeader>
               <DialogTitle>
                 {stageDialog?.mode === 'create'
@@ -674,7 +694,7 @@ export default function PipelineStagesPage() {
                   value={stageName}
                   onChange={(e) => setStageName(e.target.value)}
                   placeholder={t('customers.config.pipelineStages.stageNamePlaceholder', 'e.g. Qualification')}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveStage() } }}
+                  onKeyDown={(event) => submitOnEnter(event, saveStage)}
                   autoFocus
                 />
               </div>

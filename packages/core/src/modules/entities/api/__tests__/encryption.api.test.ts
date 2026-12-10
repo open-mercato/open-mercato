@@ -272,6 +272,129 @@ describe('entities/encryption API', () => {
     expect(mockEncSvc.invalidateMap).not.toHaveBeenCalled()
   })
 
+  describe('explicitly empty organization scope', () => {
+    const emptyScopes: Array<[string, Record<string, unknown>]> = [
+      ['allowedIds: []', { tenantId: 't-1', selectedId: null, filterIds: null, allowedIds: [] }],
+      ['filterIds: []', { tenantId: 't-1', selectedId: null, filterIds: [], allowedIds: null }],
+    ]
+
+    it.each(emptyScopes)('rejects the read with 403 before the map repository is reached (%s)', async (_label, scope) => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(scope as never)
+
+      const res = await GET(new Request('http://x/api/entities/encryption?entityId=auth:user'))
+
+      expect(res.status).toBe(403)
+      expect(mockMapRepo.find).not.toHaveBeenCalled()
+    })
+
+    it.each(emptyScopes)('rejects the write with 403 before anything is persisted (%s)', async (_label, scope) => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(scope as never)
+      const payload = { entityId: 'auth:user', fields: [{ field: 'email', hashField: null }] }
+
+      const res = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(res.status).toBe(403)
+      expect(mockMapRepo.find).not.toHaveBeenCalled()
+      expect(mockUpsertCanonicalEncryptionMap).not.toHaveBeenCalled()
+      expect(mockEncSvc.invalidateMap).not.toHaveBeenCalled()
+    })
+
+    it('keeps the unrestricted all-organizations read on the tenant-global map', async () => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: 't-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      } as never)
+      mockMapRepo.find.mockResolvedValue([])
+
+      const res = await GET(new Request('http://x/api/entities/encryption?entityId=auth:user'))
+
+      expect(res.status).toBe(200)
+      expect(mockMapRepo.find).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: 't-1', organizationId: null }),
+        expect.anything(),
+      )
+    })
+  })
+
+  describe('tenant-wide map write authorization', () => {
+    const restrictedScopesWithoutSelection: Array<[string, Record<string, unknown>]> = [
+      ['visibility list without the home organization', { tenantId: 't-1', selectedId: null, filterIds: ['o-1', 'o-2'], allowedIds: ['o-1', 'o-2'] }],
+      ['feature granted only in some organizations', { tenantId: 't-1', selectedId: null, filterIds: ['o-1'], allowedIds: ['o-1'] }],
+    ]
+
+    it.each(restrictedScopesWithoutSelection)(
+      'rejects an organization-restricted caller with no selected organization before anything is written (%s)',
+      async (_label, scope) => {
+        mockGuardService = {
+          validateMutation: jest.fn(async () => ({ ok: true, shouldRunAfterSuccess: true })),
+          afterMutationSuccess: jest.fn(async () => {}),
+        }
+        mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(scope as never)
+        const payload = { entityId: 'auth:user', fields: [{ field: 'email', hashField: null }] }
+
+        const res = await POST(new Request('http://x/api/entities/encryption', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+          headers: { 'content-type': 'application/json', cookie: 'om_selected_org=__all__' },
+        }))
+
+        expect(res.status).toBe(400)
+        await expect(res.json()).resolves.toMatchObject({ code: 'organization_scope_required' })
+        expect(mockMapRepo.find).not.toHaveBeenCalled()
+        expect(mockGuardService.validateMutation).not.toHaveBeenCalled()
+        expect(mockUpsertCanonicalEncryptionMap).not.toHaveBeenCalled()
+        expect(mockEncSvc.invalidateMap).not.toHaveBeenCalled()
+      },
+    )
+
+    it('lets an unrestricted caller with all organizations selected write the tenant-wide map', async () => {
+      mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+        tenantId: 't-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      } as never)
+      mockMapRepo.find.mockResolvedValue([])
+      const payload = { entityId: 'auth:user', fields: [{ field: 'email', hashField: 'email_hash' }] }
+
+      const res = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        headers: { 'content-type': 'application/json', cookie: 'om_selected_org=__all__' },
+      }))
+
+      expect(res.status).toBe(200)
+      expect(mockUpsertCanonicalEncryptionMap).toHaveBeenCalledWith(mockEm, expect.objectContaining({
+        entityId: 'auth:user',
+        tenantId: 't-1',
+        organizationId: null,
+      }))
+      expect(mockEncSvc.invalidateMap).toHaveBeenCalledWith('auth:user', 't-1', null)
+    })
+
+    it('documents both 400 responses in OpenAPI: invalid payload and organization required', async () => {
+      const response = openApi.methods.POST?.responses?.find((entry) => entry.status === 400)
+      const invalidPayload = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify({ fields: [] }),
+        headers: { 'content-type': 'application/json' },
+      }))
+
+      expect(invalidPayload.status).toBe(400)
+      expect(response?.schema?.safeParse(await invalidPayload.json()).success).toBe(true)
+      expect(response?.schema?.safeParse({
+        error: 'Select an organization to access this resource',
+        code: 'organization_scope_required',
+      }).success).toBe(true)
+    })
+  })
+
   it('documents the unavailable selected-organization response in OpenAPI', () => {
     const response = openApi.methods.POST?.responses?.find((entry) => entry.status === 422)
 
@@ -311,25 +434,29 @@ describe('entities/encryption API', () => {
     expect(mockEncSvc.invalidateMap).not.toHaveBeenCalled()
   })
 
-  it('persists when the expected version matches the current map version', async () => {
-    const current = CURRENT_VERSION
-    const existing = makeMap({ updatedAt: current })
-    mockMapRepo.find.mockResolvedValue([existing])
-    const payload = { entityId: 'auth:user', fields: [{ field: 'email', hashField: null }] }
-    const res = await POST(new Request('http://x/api/entities/encryption', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      headers: {
-        'content-type': 'application/json',
-        [OPTIMISTIC_LOCK_HEADER_NAME]: current.toISOString(),
-      },
-    }))
-    expect(res.status).toBe(200)
-    expect(mockUpsertCanonicalEncryptionMap).toHaveBeenCalledWith(mockEm, expect.objectContaining({
-      fields: payload.fields,
-      expectedUpdatedAt: current,
-    }))
-  })
+  it.each(['all', 'entities.encryption_map', 'entities.encryption.map'])(
+    'writes conditionally when the map version matches with OM_OPTIMISTIC_LOCK=%s',
+    async (envValue) => {
+      process.env.OM_OPTIMISTIC_LOCK = envValue
+      const current = CURRENT_VERSION
+      const existing = makeMap({ updatedAt: current })
+      mockMapRepo.find.mockResolvedValue([existing])
+      const payload = { entityId: 'auth:user', fields: [{ field: 'email', hashField: null }] }
+      const res = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        headers: {
+          'content-type': 'application/json',
+          [OPTIMISTIC_LOCK_HEADER_NAME]: current.toISOString(),
+        },
+      }))
+      expect(res.status).toBe(200)
+      expect(mockUpsertCanonicalEncryptionMap).toHaveBeenCalledWith(mockEm, expect.objectContaining({
+        fields: payload.fields,
+        expectedUpdatedAt: current,
+      }))
+    },
+  )
 
   it('writes unconditionally when the client sends no expected version', async () => {
     mockMapRepo.find.mockResolvedValue([makeMap({ updatedAt: CURRENT_VERSION })])

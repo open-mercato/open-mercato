@@ -311,6 +311,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
         await expect(step3Heading).toBeVisible({ timeout: 2_000 })
       }).toPass({ timeout: 20_000 })
       await expect(cycleDialog.getByText('-3', { exact: true })).toBeVisible()
+      await expect(cycleDialog.getByPlaceholder('Optional — leave empty to record “Cycle count”')).toHaveValue('')
 
       await cycleDialog.getByRole('button', { name: 'Commit & count next' }).click()
       await expect(page.getByText(/Cycle count posted/i).first()).toBeVisible({ timeout: 10_000 })
@@ -332,6 +333,7 @@ test.describe('TC-WMS-INVENTORY-UI-001: Inventory console mutations', () => {
       })
       expect(movements.length).toBeGreaterThanOrEqual(1)
       expect(toNumber(movements[0]?.quantity)).toBe(countedQty - baselineQty)
+      expect(movements[0]?.reason).toBe('cycle_count')
     } finally {
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)

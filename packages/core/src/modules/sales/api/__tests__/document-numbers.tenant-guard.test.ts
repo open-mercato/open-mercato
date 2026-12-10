@@ -23,6 +23,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       if (token === 'salesDocumentNumberGenerator') return { generate: mockGenerate }
       if (token === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+      if (token === 'organizationHierarchyService') return { resolveAncestorIds: jest.fn(async () => []) }
       return null
     },
   })),
@@ -33,11 +34,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({ filterIds: [ORG_ID] })),
-}))
-
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScopeFilter', () => ({
-  resolveSingleOrganizationIdOrDeny: jest.fn(() => ORG_ID),
+  resolveOrganizationScopeForRequest: jest.fn(async () => ({
+    selectedId: ORG_ID,
+    tenantId: ACTOR_TENANT_ID,
+    allowedIds: [ORG_ID],
+    filterIds: [ORG_ID],
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -67,6 +69,17 @@ describe('document-numbers route tenant guard (issue #7877)', () => {
 
   it('rejects an oversized body carrying a foreign tenantId instead of generating a number for it', async () => {
     const req = buildPaddedRequest({ kind: 'order', tenantId: FOREIGN_TENANT_ID, organizationId: ORG_ID })
+    const res = await POST(req)
+    expect(res.status).toBe(403)
+    expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
+  it('rejects an organization outside the actor scope before generating a number', async () => {
+    const req = buildPaddedRequest({
+      kind: 'order',
+      tenantId: ACTOR_TENANT_ID,
+      organizationId: '00000000-0000-4000-8000-0000000000bb',
+    })
     const res = await POST(req)
     expect(res.status).toBe(403)
     expect(mockGenerate).not.toHaveBeenCalled()

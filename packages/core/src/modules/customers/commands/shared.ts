@@ -11,6 +11,8 @@ import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
+import { z } from 'zod'
+import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
 
 const logger = createLogger('customers')
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
@@ -19,6 +21,35 @@ export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: ['before.entity.nextInteractionAt'],
 } as const
+
+export function resolveCreatorUserId(
+  ctx: CommandRuntimeContext,
+  { tenantId }: { tenantId: string },
+): string | null {
+  if (ctx.systemActor === true) return null
+  if (ctx.runAs) return null
+
+  const auth = ctx.auth
+  if (!auth) return null
+  const subject = typeof auth.sub === 'string' ? auth.sub : null
+  if (
+    auth.isApiKey === true ||
+    (typeof auth.keyId === 'string' && auth.keyId.length > 0) ||
+    (subject !== null && subject.startsWith('api_key:'))
+  ) {
+    return null
+  }
+
+  const actorTenantId = 'actorTenantId' in auth ? auth.actorTenantId : auth.tenantId
+  if (typeof actorTenantId !== 'string' || actorTenantId !== tenantId) return null
+
+  if (subject === null || !z.string().uuid().safeParse(subject).success) {
+    logger.warn('customers.creator_unresolved')
+    return null
+  }
+
+  return subject
+}
 
 export function normalizeDictionaryColor(input: unknown): string | null {
   if (typeof input !== 'string') return null
@@ -29,6 +60,15 @@ export function normalizeDictionaryColor(input: unknown): string | null {
   return `#${hexMatch[1].toLowerCase()}`
 }
 
+export function normalizeDictionaryEntryColor(kind: string, color: unknown): string | null | undefined {
+  if (color === undefined) return undefined
+  if (kind === 'pipeline_stage' && typeof color === 'string') {
+    const trimmed = color.trim()
+    if (isPipelineStageColorTone(trimmed)) return trimmed
+  }
+  return normalizeDictionaryColor(color)
+}
+
 export function normalizeDictionaryIcon(input: unknown): string | null {
   if (typeof input !== 'string') return null
   const trimmed = input.trim()
@@ -37,6 +77,29 @@ export function normalizeDictionaryIcon(input: unknown): string | null {
 }
 
 export { assertFound } from '@open-mercato/shared/lib/crud/errors'
+
+export type CommandScopeWhere = {
+  tenantId?: string
+  organizationId?: { $in: string[] }
+}
+
+// Filter to merge into a write command's target lookup so ids outside the caller's
+// tenant (from auth, or organizationScope.tenantId for auth-less callers) and, for
+// restricted callers, outside the allowed organizations resolve as "not found"
+// instead of being loaded and rejected afterwards. The ensure*Scope checks stay as
+// the second layer (#7598, mirrors catalog #3825).
+export function commandScopeWhere(
+  ctx: Pick<CommandRuntimeContext, 'auth' | 'organizationScope'>,
+): CommandScopeWhere {
+  const where: CommandScopeWhere = {}
+  const tenantId = ctx.auth ? ctx.auth.tenantId ?? null : ctx.organizationScope?.tenantId ?? null
+  if (tenantId) where.tenantId = tenantId
+  const allowedIds = ctx.organizationScope?.allowedIds
+  if (ctx.auth?.isSuperAdmin !== true && Array.isArray(allowedIds)) {
+    where.organizationId = { $in: [...allowedIds] }
+  }
+  return where
+}
 
 export type CustomerEntityScope = {
   tenantId: string
@@ -76,8 +139,7 @@ export async function findScopedCustomerCommandRecord<Entity extends object, Hin
   options: Parameters<typeof findOneWithDecryption<Entity, Hint>>[3],
   ctx: CommandRuntimeContext,
 ): Promise<Entity | null> {
-  const lookup = buildCustomerCommandLookup(where, ctx)
-  const record = await findOneWithDecryption<Entity, Hint>(em, entity, lookup.where as FilterQuery<Entity>, options, lookup.scope)
+  const record = await findScopedCustomerCommandTarget(em, entity, where, options, ctx)
   if (!record && ctx.auth && typeof where.id === 'string') {
     const entityType = em.getMetadata().get(entity).className
     const recordScope = await loadEntityRecordScope(em as unknown as Parameters<typeof loadEntityRecordScope>[0], entityType, where.id)
@@ -87,6 +149,17 @@ export async function findScopedCustomerCommandRecord<Entity extends object, Hin
     }
   }
   return record
+}
+
+export async function findScopedCustomerCommandTarget<Entity extends object, Hint extends string = never>(
+  em: EntityManager,
+  entity: EntityName<Entity>,
+  where: Record<string, unknown>,
+  options: Parameters<typeof findOneWithDecryption<Entity, Hint>>[3],
+  ctx: CommandRuntimeContext,
+): Promise<Entity | null> {
+  const lookup = buildCustomerCommandLookup(where, ctx)
+  return findOneWithDecryption<Entity, Hint>(em, entity, lookup.where as FilterQuery<Entity>, options, lookup.scope)
 }
 
 export async function requireCustomerEntity(
@@ -172,10 +245,12 @@ export function shouldBumpOptimisticLockVersion(
 export async function syncEntityTags(
   em: EntityManager,
   entity: CustomerEntity,
-  tags: string[] | undefined | null
+  tags: string[] | undefined | null,
+  { ignoreMissing = false }: { ignoreMissing?: boolean } = {},
 ): Promise<void> {
   if (tags === undefined) return
-  const desired = Array.from(new Set((tags ?? []).filter((id) => typeof id === 'string')))
+  const requested = (tags ?? []).filter((id) => typeof id === 'string')
+  const desired = Array.from(new Set(ignoreMissing ? requested.map((id) => id.toLowerCase()) : requested))
   const existing = await loadEntityTagIds(em, entity)
   const toRemove = existing.filter((id) => !desired.includes(id))
   if (toRemove.length) {
@@ -188,10 +263,11 @@ export async function syncEntityTags(
     organizationId: entity.organizationId,
     tenantId: entity.tenantId,
   })
-  if (tagsInScope.length !== toAdd.length) {
+  if (!ignoreMissing && tagsInScope.length !== toAdd.length) {
     throw new CrudHttpError(400, { error: 'One or more tags not found for this scope' })
   }
-  for (const tag of toAdd) {
+  const tagsToAssign = ignoreMissing ? tagsInScope.map(({ id }) => id) : toAdd
+  for (const tag of tagsToAssign) {
     const assignment = em.create(CustomerTagAssignment, {
       tenantId: entity.tenantId,
       organizationId: entity.organizationId,
@@ -272,7 +348,7 @@ export async function ensureDictionaryEntry(
     throw new CrudHttpError(400, { error: 'Unsupported dictionary kind' })
   }
   const normalized = trimmed.toLowerCase()
-  const color = params.color === undefined ? undefined : normalizeDictionaryColor(params.color)
+  const color = normalizeDictionaryEntryColor(params.kind, params.color)
   const icon = params.icon === undefined ? undefined : normalizeDictionaryIcon(params.icon)
   const scope = {
     tenantId: params.tenantId,

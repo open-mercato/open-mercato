@@ -8,6 +8,22 @@
       "name": "integration_credentials",
       "schema": "public",
       "columns": {
+        "credential_key": {
+          "name": "credential_key",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamptz(6)",
@@ -183,7 +199,16 @@
           "keyName": "integration_credentials_user_lookup_idx",
           "primary": false,
           "unique": true,
-          "expression": "create unique index \"integration_credentials_user_lookup_idx\" on \"integration_credentials\" (\"integration_id\", \"organization_id\", \"tenant_id\", \"user_id\") where \"user_id\" is not null and \"deleted_at\" is null"
+          "expression": "create unique index \"integration_credentials_user_lookup_idx\" on \"integration_credentials\" (\"integration_id\", \"organization_id\", \"tenant_id\", \"user_id\") where \"user_id\" is not null and \"deleted_at\" is null and \"credential_key\" is null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "integration_credentials_key_uq",
+          "primary": false,
+          "unique": true,
+          "expression": "create unique index \"integration_credentials_key_uq\" on \"integration_credentials\" (\"credential_key\") where \"credential_key\" is not null and \"deleted_at\" is null"
         }
       ],
       "checks": [],
@@ -680,6 +705,15 @@
           "keyName": "integration_states_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "integration_states_scope_unique_idx",
+          "primary": false,
+          "unique": true,
+          "expression": "create unique index \"integration_states_scope_unique_idx\" on \"integration_states\" (\"integration_id\", \"organization_id\", \"tenant_id\") where \"deleted_at\" is null"
         }
       ],
       "checks": [],

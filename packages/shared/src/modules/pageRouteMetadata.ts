@@ -19,6 +19,7 @@ export function resolvePageRouteMetadata(pattern: string, metadata: PageMetadata
     requireAuth: metadata?.requireAuth,
     requireRoles: Array.isArray(metadata?.requireRoles) ? [...metadata.requireRoles] : undefined,
     requireFeatures: Array.isArray(metadata?.requireFeatures) ? [...metadata.requireFeatures] : undefined,
+    requireAnyFeatures: Array.isArray(metadata?.requireAnyFeatures) ? [...metadata.requireAnyFeatures] : undefined,
     requireCustomerAuth: metadata?.requireCustomerAuth,
     requireCustomerFeatures: Array.isArray(metadata?.requireCustomerFeatures) ? [...metadata.requireCustomerFeatures] : undefined,
     nav: metadata?.nav,

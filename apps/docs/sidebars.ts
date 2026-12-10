@@ -70,6 +70,7 @@ const sidebars: SidebarsConfig = {
       items: [
         "deployment/production-readiness",
         "deployment/readiness-scanner",
+        "deployment/enterprise-backup-recovery",
         "deployment/railway",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
@@ -87,6 +88,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/feature-toggles",
         "user-guide/custom-fieldsets",
         "user-guide/encryption",
+        "user-guide/encryption-openbao",
         "user-guide/user-custom-fields",
         "user-guide/dictionaries",
         "user-guide/ai-assistant",
@@ -94,6 +96,7 @@ const sidebars: SidebarsConfig = {
         "user-guide/user-entities",
         "user-guide/system-status",
         "user-guide/products-and-sales-channels",
+        "user-guide/ai-category-suggestions",
         "user-guide/price-kinds",
         "user-guide/attachments",
         "user-guide/cache-management",
@@ -137,12 +140,14 @@ const sidebars: SidebarsConfig = {
               link: { type: "doc", id: "user-guide/communication-channels" },
               items: [
                 "user-guide/communication-channels-gmail",
+                "user-guide/communication-channels-ms365",
                 "user-guide/communication-channels-imap",
                 "user-guide/communication-channels-discord",
                 "user-guide/customers-email",
               ],
             },
             "user-guide/akeneo-pim",
+            "user-guide/gus-regon",
             "user-guide/checkout",
             "user-guide/stripe-payments",
             "user-guide/autopay-payments",
@@ -189,6 +194,7 @@ const sidebars: SidebarsConfig = {
         },
         "user-guide/inbox-ops",
         "user-guide/audit-logs",
+        "user-guide/key-rotation-protection",
         "user-guide/scheduler",
       ],
     },
@@ -202,6 +208,8 @@ const sidebars: SidebarsConfig = {
         "architecture/generators",
         "architecture/standalone-ai-development-harness",
         "architecture/cache-cli",
+        "architecture/infrastructure-providers",
+        "architecture/cache-providers",
         "architecture/data-encryption",
       ],
     },
@@ -211,6 +219,10 @@ const sidebars: SidebarsConfig = {
       items: [
         "enterprise/overview",
         "enterprise/record-locks",
+        "enterprise/maintenance-mode",
+        "enterprise/database-usage",
+        "enterprise/data-exit",
+        "enterprise/gdpr-subject-export",
         {
           type: "category",
           label: "Security",
@@ -223,6 +235,7 @@ const sidebars: SidebarsConfig = {
               items: [
                 "enterprise/security/mfa-user",
                 "enterprise/security/mfa-admin",
+                "enterprise/security/mfa-portal",
                 "enterprise/security/extending-mfa-providers"
               ],
             },
@@ -348,7 +361,7 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Module commands",
-          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/eject"],
+          items: ["cli/module-search", "cli/module-add", "cli/module-enable", "cli/module-list", "cli/module-doctor", "cli/eject"],
         },
       ],
     },
@@ -364,6 +377,7 @@ const sidebars: SidebarsConfig = {
         "customization/list-inventory",
         "customization/inventory-crud-forms",
         "customization/custom-fields-overview",
+        "customization/brand-your-app",
       ],
     },
     {
@@ -446,7 +460,9 @@ const sidebars: SidebarsConfig = {
             "framework/ai-assistant/developer-guide",
             "framework/ai-assistant/agents",
             "framework/ai-assistant/ui-parts",
+            "framework/ai-assistant/output-integrity",
             "framework/ai-assistant/citations",
+            "framework/ai-assistant/reference-checks",
             "framework/ai-assistant/attachments",
             "framework/ai-assistant/web-research",
             "framework/ai-assistant/agent-trace-capture",
@@ -500,6 +516,7 @@ const sidebars: SidebarsConfig = {
             "framework/api/crud-factory",
             "framework/api/building-api-modules",
             "framework/api/extending-api",
+            "framework/api/read-scope",
           ],
         },
         {
@@ -514,7 +531,10 @@ const sidebars: SidebarsConfig = {
         {
           type: "category",
           label: "Data Integrity",
-          items: ["framework/data-integrity/concurrency-locking"],
+          items: [
+            "framework/data-integrity/concurrency-locking",
+            "framework/data-integrity/money-value-objects",
+          ],
         },
         "framework/pricing-tax-overrides",
         "framework/rbac/overview",
@@ -525,6 +545,7 @@ const sidebars: SidebarsConfig = {
           items: [
             "framework/security/rate-limiting",
             "framework/security/cross-site-login",
+            "framework/security/password-hashing",
           ],
         },
         {

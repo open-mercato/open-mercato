@@ -21,10 +21,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,

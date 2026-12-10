@@ -18,6 +18,10 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { UserTask } from '../../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -27,8 +31,8 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { TaskHandlerService } from '../../../../lib/task-handler'
-import { gateTaskAction } from '../../../../lib/task-visibility-request'
-import { reassignUserTaskSchema } from '../../../../data/validators'
+import { gateTaskAction, TASK_NOT_FOUND_BODY } from '../../../../lib/task-visibility-request'
+import { reassignUserTaskSchema, userTaskIdParamSchema } from '../../../../data/validators'
 import { serializeUserTask } from '../../serialize'
 import {
   workflowsTag,
@@ -59,7 +63,7 @@ export async function POST(
 ) {
   try {
     const container = await createRequestContainer()
-    const em = container.resolve('em')
+    const em = container.resolve<EntityManager>('em')
     const auth = await getAuthFromRequest(request)
 
     if (!auth) {
@@ -92,43 +96,58 @@ export async function POST(
       )
     }
 
-    // Visibility only — see the file header. A `workflows.tasks.reassign` holder
-    // depends on `workflows.tasks.view_all`, so an administrator reaches every
-    // row in scope, including the ownerless one this endpoint exists to rescue.
-    const gate = await gateTaskAction({
-      container,
-      em,
-      auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
-      taskId: params.id,
-      organizationId,
-    })
-
-    if (!gate.allowed) {
-      return NextResponse.json(gate.refusal.body, { status: gate.refusal.status })
+    if (!userTaskIdParamSchema.safeParse(params.id).success) {
+      return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
     }
 
-    enforceCommandOptimisticLock({
-      resourceKind: REASSIGN_RESOURCE_KIND,
-      resourceId: gate.task.id,
-      current: gate.task.updatedAt,
-      request,
-    })
+    return await em.transactional(async (transactionEm) => {
+      const lockedTask = await findOneWithDecryption(
+        transactionEm,
+        UserTask,
+        { id: params.id, tenantId, organizationId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        { tenantId, organizationId },
+      )
+      if (!lockedTask) return NextResponse.json(TASK_NOT_FOUND_BODY, { status: 404 })
 
-    const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
-    const task = await taskHandler.reassignUserTask(em, {
-      taskId: params.id,
-      userId: auth.sub,
-      target: {
-        assignedTo: parsed.data.assignedTo,
-        assignedToRoles: parsed.data.assignedToRoles,
-      },
-      reason: parsed.data.reason,
-      scope: { tenantId, organizationId },
-    })
+      // Visibility only — see the file header. A `workflows.tasks.reassign` holder
+      // depends on `workflows.tasks.view_all`, so an administrator reaches every
+      // row in scope, including the ownerless one this endpoint exists to rescue.
+      const gate = await gateTaskAction({
+        container,
+        em: transactionEm,
+        auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
+        taskId: params.id,
+        organizationId,
+      })
 
-    return NextResponse.json({
-      data: serializeUserTask(task),
-      message: 'Task reassigned successfully',
+      if (!gate.allowed) {
+        return NextResponse.json(gate.refusal.body, { status: gate.refusal.status })
+      }
+
+      enforceCommandOptimisticLock({
+        resourceKind: REASSIGN_RESOURCE_KIND,
+        resourceId: gate.task.id,
+        current: gate.task.updatedAt,
+        request,
+      })
+
+      const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
+      const task = await taskHandler.reassignUserTask(transactionEm, {
+        taskId: params.id,
+        userId: auth.sub,
+        target: {
+          assignedTo: parsed.data.assignedTo,
+          assignedToRoles: parsed.data.assignedToRoles,
+        },
+        reason: parsed.data.reason,
+        scope: { tenantId, organizationId },
+      })
+
+      return NextResponse.json({
+        data: serializeUserTask(task),
+        message: 'Task reassigned successfully',
+      })
     })
   } catch (error) {
     if (isCrudHttpError(error)) {

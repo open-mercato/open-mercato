@@ -12,6 +12,7 @@ import { UserDevice } from '../data/entities'
 import { registerDeviceCommandSchema, type RegisterDeviceCommandInput } from '../data/validators'
 import { emitDevicesEvent } from '../events'
 import {
+  authorizeDeviceReplay,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -24,6 +25,7 @@ import {
 
 const registerDeviceCommand: CommandHandler<RegisterDeviceCommandInput, { id: string; deviceId: string; revived: boolean }> = {
   id: 'devices.user_devices.register',
+  authorizeReplay: (params) => authorizeDeviceReplay('register', params),
   async prepare(rawInput, ctx) {
     const parsed = registerDeviceCommandSchema.parse(rawInput)
     // Enforce tenant scope before any DB access so prepare() can't probe across tenants.

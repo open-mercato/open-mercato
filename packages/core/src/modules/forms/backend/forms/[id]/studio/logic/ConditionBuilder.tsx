@@ -16,7 +16,9 @@ import {
   type ConditionRow,
   compilePredicate,
   emptyModel,
+  isNumericComparison,
   newRow,
+  parseComparisonNumber,
   parsePredicate,
 } from './condition-model'
 import { resolveTypeLabel } from '../type-label'
@@ -63,9 +65,12 @@ function operatorOptions(source: ConditionSourceOption | undefined): ConditionOp
 
 export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuilderProps) {
   const t = useT()
+  const errorIdPrefix = React.useId()
   const [model, setModel] = React.useState<ConditionBuilderModel>(() => parsePredicate(predicate))
+  const publishedPredicate = React.useRef<unknown>(undefined)
 
   React.useEffect(() => {
+    if (Object.is(predicate, publishedPredicate.current)) return
     setModel(parsePredicate(predicate))
   }, [predicate])
 
@@ -73,6 +78,8 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
     (nextModel: ConditionBuilderModel) => {
       setModel(nextModel)
       const compiled = compilePredicate(nextModel)
+      if (compiled === undefined) return
+      publishedPredicate.current = compiled
       onChange(compiled)
     },
     [onChange],
@@ -102,6 +109,8 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
       </div>
     )
   }
+
+  const compiled = compilePredicate(model)
 
   return (
     <div className="min-w-0 space-y-3" data-testid="condition-builder">
@@ -133,6 +142,9 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
             ? supportedOperators
             : [row.operator, ...supportedOperators]
           const operator = row.operator
+          const numericComparison = isNumericComparison(operator)
+          const invalidNumber = numericComparison && parseComparisonNumber(row.value) === undefined
+          const errorId = `${errorIdPrefix}-${row.id}`
           const valueDisabled =
             operator === 'is_empty' || operator === 'is_not_empty' || operator === 'is_true' || operator === 'is_false'
           const updateRow = (partial: Partial<ConditionRow>) => {
@@ -192,6 +204,9 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
                   size="sm"
                   className="min-w-0 max-w-full flex-1 basis-32"
                   value={String(row.value ?? '')}
+                  inputMode={numericComparison ? 'decimal' : undefined}
+                  aria-invalid={invalidNumber || undefined}
+                  aria-describedby={invalidNumber ? errorId : undefined}
                   onChange={(event) => updateRow({ value: event.target.value })}
                 />
               ) : null}
@@ -205,6 +220,11 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
               >
                 <Trash2 className="size-4" />
               </IconButton>
+              {invalidNumber ? (
+                <p id={errorId} role="alert" className="basis-full text-xs text-status-error-text">
+                  {t('forms.studio.logic.visibility.invalidNumber')}
+                </p>
+              ) : null}
             </div>
           )
         })}
@@ -228,7 +248,7 @@ export function ConditionBuilder({ predicate, sources, onChange }: ConditionBuil
             {t('forms.studio.logic.visibility.compiledJson')}
           </summary>
           <pre className="mt-1 max-h-40 overflow-auto rounded-md border border-border bg-muted/30 p-2 text-xs">
-            {JSON.stringify(compilePredicate(model), null, 2)}
+            {JSON.stringify(compiled === undefined ? predicate : compiled, null, 2)}
           </pre>
         </details>
       ) : null}

@@ -37,6 +37,11 @@ yarn mercato queue worker workflow-invoke-agent
 yarn mercato queue worker workflow-activities
 ```
 
+Run at least one `queue worker --all` process to recover committed process starts after
+a producer exits or loses a broker acknowledgement. The reconciler starts with that
+worker and needs access to the producers' queue backend. Dedicated queue workers can
+continue to handle agent activity.
+
 ### Sizing formula
 
 ```

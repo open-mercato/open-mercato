@@ -404,6 +404,59 @@ bypass result caching so previously enriched pages cannot survive a policy chang
 migration or manual cache purge is required. Operators needing rendered content must wait for
 browser domain enforcement; keep the restrictive domain rules in place.
 
+### Credential retargeting protection (#9118)
+
+`PUT /api/agent_orchestrator/web-search/settings` rejects a submitted adapter document
+with HTTP 400 when any URL option differs from its resolved stored value and any
+secret field still contains `__om_secret_unchanged__`. Validation happens before
+unmasking, encryption, persistence and health-cache invalidation. URL fields include
+schema URL formats (`z.url()` and `z.string().url()`, including optional/default
+wrappers) and names ending in `Url`. Adding or omitting a URL counts as a change:
+omission can switch a custom destination back to an adapter's built-in default.
+When both documents omit the URL, the adapter default remains unchanged.
+
+Unchanged destinations still accept masked credentials and unrelated option edits.
+Retargeting succeeds when all submitted secrets are fresh or removed; credentials
+are never copied from the prior adapter document by omission. Other adapter
+settings and settings updates omitting adapter options retain their existing behavior.
+One invalid adapter rejects the whole save before any write. The exported
+`unmaskSecrets` signature and behavior remain unchanged; the settings route owns
+the destination check. No startup flags, environment variables, schema, dependencies,
+ACLs or architecture change.
+
+**Migration and emergency exception:** this intentionally narrows the stable PUT
+behavior from successful hidden-secret reuse to HTTP 400. A compatibility bridge
+would preserve the credential-disclosure path. Clients must re-enter every masked
+credential when changing any URL; operators should review prior adapter destination
+changes and rotate credentials that may have reached an untrusted destination.
+Named human maintainer approval of the emergency security exception is required
+before merge under `BACKWARD_COMPATIBILITY.md`; automated review cannot grant it.
+The top-level compatibility record and `UPGRADE_NOTES.md` include the required
+client and operator disclosures. Deprecation Protocol steps 1–3 were
+[waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
+under the Emergency Security Exception.
+
+Regression coverage: `api/web-search/settings/__tests__/route.test.ts` exercises
+three adapters, every URL field form, multiple secrets, mixed-adapter atomic rejection,
+explicit/default URL transitions, unchanged/default settings, fresh credentials,
+partial settings, authentication and tenant scope. `packages/web-research/src/loader/__tests__/describe.test.ts`
+covers URL format discovery through wrapped and chained string schemas.
+`__integration__/TC-AGENT-WEBSEARCH-002.spec.ts` exercises the live
+`GET`/`PUT /api/agent_orchestrator/web-search/settings` route end-to-end across real
+persistence/encryption, `403` permission denial, cross-tenant isolation, `400` refusal
+on masked-key URL changes/additions/removals, unchanged-URL masked saves, and
+fresh/omitted-secret retargeting.
+
+The Settings page submits edited policy fields, guardrail fields and adapter documents
+through the existing partial-update API. A stale screen therefore preserves another
+manager's untouched settings. Successful saves replace unchanged entered secrets with
+the returned masked values; edits made while the request is pending remain local.
+A later destination change requires credential re-entry and displays the server's
+localized refusal. Known provider readiness hints use the page locale. Page, handler,
+helper and API integration regressions cover these paths; personal current-head browser
+QA remains required. Concurrent edits to the same settings value retain the existing
+last-save behavior; this adds no versioned API contract.
+
 ## Final Compliance Report (to complete at implementation)
 
 | MUST | Status |
@@ -451,6 +504,22 @@ Notes: `tsconfig.json` sets `types: ["node"]` — this pure-lib package pulls no
 
 ## Changelog
 
+- **2026-12-10** — #9438 review autofix: recorded `@kmrosiek`'s Emergency Security Exception waiver, preferred `'url'` over earlier chained Zod string formats in `describeOptionsSchema`, added inline fallback/OpenAPI wording for `reenterCredentials`, and added live API integration test `__integration__/TC-AGENT-WEBSEARCH-002.spec.ts`.
+- 2026-12-05 — #11736: web-search settings saves are optimistically locked. GET and PUT
+  return `updatedAt` (the tenant row's version, `null` while the tenant has none); PUT answers
+  `409 optimistic_lock_conflict` to a stale `x-om-ext-optimistic-lock-expected-updated-at`.
+  The page sends the epoch while `updatedAt` is `null`, so a competing first save conflicts
+  too (#11705 tracks a shared constant). Requests without the header keep last-write-wins.
+  GET and PUT drop the cached settings row before reading it, so an instance with a per-process
+  cache cannot accept a stale save or write old values back. On a conflict the page scrolls to
+  the top, where the conflict bar is.
+- 2026-11-25 — Fixed keyed-adapter credentials being stored in plaintext despite healthy
+  tenant data encryption: `lib/webSearch/secretStorage.ts` resolved the unregistered DI name
+  `tenantDataEncryptionService` instead of `tenantEncryptionService`. Save now provisions a missing
+  tenant DEK; legacy plaintext keys are read as-is and re-sealed on the next settings save. Regression
+  tests run against the real `TenantDataEncryptionService`.
+- **2026-11-23** — #9438 QA follow-up: preserve untouched settings on stale saves, re-mask saved credentials before later retargeting, surface the re-entry refusal and localize provider readiness. Added page and handler regressions; protected approval remains pending.
+- **2026-11-13** — #9118: reject masked credential reuse when an adapter URL changes; preserve unchanged destinations and require fresh credentials on retarget. Added route regressions and wrapped string URL discovery. Human emergency compatibility waiver remains required.
 - 2026-11-01 — Corrected #7234 independently: suppress unattributed synthesized answers
   under domain policies at the agent and preview boundaries, with explicit diagnostics
   and handler-level regressions. Finding and prior proof of concept: @AHKSammich (#7323).

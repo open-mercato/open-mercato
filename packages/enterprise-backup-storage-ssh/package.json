@@ -1,0 +1,75 @@
+{
+  "name": "@open-mercato/enterprise-backup-storage-ssh",
+  "version": "0.11.0",
+  "private": true,
+  "publishConfig": {
+    "access": "restricted"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "openMercato": {
+    "backupStorageDriver": {
+      "contractVersion": 1,
+      "id": "open-mercato/ssh",
+      "kind": "ssh",
+      "mode": "remote",
+      "edition": "enterprise",
+      "requiredEnv": [
+        {
+          "envVar": "OM_BACKUP_SSH_HOST",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_SSH_HOST",
+          "defaultHint": "SSH/SFTP target hostname or IP address"
+        },
+        {
+          "envVar": "OM_BACKUP_SSH_USER",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_SSH_USER",
+          "defaultHint": "SSH username on the backup storage host"
+        },
+        {
+          "envVar": "OM_BACKUP_SSH_REMOTE_DIR",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_SSH_REMOTE_DIR",
+          "defaultHint": "Absolute remote directory path for encrypted backups"
+        },
+        {
+          "envVar": "OM_BACKUP_SSH_PRIVATE_KEY_FILE",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_SSH_PRIVATE_KEY_FILE",
+          "defaultHint": "Path to 0600 SSH private key file for SFTP authentication"
+        },
+        {
+          "envVar": "OM_BACKUP_SSH_KNOWN_HOSTS_FILE",
+          "hintKey": "backups.ui.unconfigured.items.OM_BACKUP_SSH_KNOWN_HOSTS_FILE",
+          "defaultHint": "Path to 0600 dedicated OpenSSH known_hosts file pinning the server host key"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "jest --config jest.config.cjs",
+    "test:containers": "OM_RUN_CONTAINER_TESTS=1 jest --config jest.config.cjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@open-mercato/enterprise-backup-storage-kit": "workspace:*",
+    "@open-mercato/shared": "workspace:*",
+    "ssh2": "^1.15.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.0.0",
+    "@types/ssh2": "^1.15.0",
+    "esbuild": "^0.25.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "7.0.2"
+  }
+}

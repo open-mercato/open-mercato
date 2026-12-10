@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT } from '@opentelemetry/api'
+import { ROOT_CONTEXT, SpanStatusCode } from '@opentelemetry/api'
 import { BasicTracerProvider, type ReadableSpan, type SpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { createRedactingSpanProcessor } from '../provider/redacting-span-processor'
 
@@ -70,6 +70,93 @@ describe('redacting span processor', () => {
       expect(processor.onEnd.mock.calls[0][0].attributes).toEqual({
         'url.full': ['https://example.com?code=[redacted]', null],
         'retry.delays': [1, 2],
+      })
+    } finally {
+      await provider.shutdown()
+    }
+  })
+
+  it('drops value-echoing PostgreSQL error text but keeps the sanitized SQLSTATE classification', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    try {
+      const driverMessage = 'invalid input syntax for type uuid: "pii-sentinel-value"'
+      const sanitizedMessage = "PostgreSQL error of type 'error' occurred (code: 22P02)"
+      const postgresSpan = provider.getTracer('@opentelemetry/instrumentation-pg').startSpan('pg.query:SELECT')
+      postgresSpan.recordException(sanitizedMessage)
+      postgresSpan.setStatus({ code: SpanStatusCode.ERROR, message: driverMessage })
+      postgresSpan.addEvent('query.finished')
+      postgresSpan.end()
+
+      const applicationSpan = provider.getTracer('application').startSpan('application.operation')
+      applicationSpan.setStatus({ code: SpanStatusCode.ERROR, message: driverMessage })
+      applicationSpan.recordException(new Error(driverMessage))
+      applicationSpan.end()
+
+      const [[cleanedPostgresSpan], [cleanedApplicationSpan]] = processor.onEnd.mock.calls
+      expect(JSON.stringify({ status: cleanedPostgresSpan.status, events: cleanedPostgresSpan.events })).not.toContain('pii-sentinel-value')
+      expect(cleanedPostgresSpan.status).toEqual({ code: SpanStatusCode.ERROR, message: sanitizedMessage })
+      expect(cleanedPostgresSpan.events).toEqual([
+        expect.objectContaining({ name: 'exception', attributes: { 'exception.message': sanitizedMessage } }),
+        expect.objectContaining({ name: 'query.finished' }),
+      ])
+      expect(cleanedApplicationSpan.status).toEqual({ code: SpanStatusCode.ERROR, message: driverMessage })
+      expect(cleanedApplicationSpan.events[0].attributes?.['exception.message']).toBe(driverMessage)
+      const originalPostgresSpan = processor.onStart.mock.calls[0][0] as ReadableSpan
+      expect(originalPostgresSpan.status.message).toBe(driverMessage)
+    } finally {
+      await provider.shutdown()
+    }
+  })
+
+  it('fails closed when a PostgreSQL exception message is not the sanitized classification', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    try {
+      const driverMessage = 'duplicate key value violates unique constraint, Key (email)=(pii-sentinel-value) already exists.'
+      const postgresSpan = provider.getTracer('@opentelemetry/instrumentation-pg').startSpan('pg.query:INSERT')
+      postgresSpan.recordException(new Error(driverMessage))
+      postgresSpan.recordException(`PostgreSQL error of type 'error' occurred (code: 23505) ${driverMessage}`)
+      postgresSpan.setStatus({ code: SpanStatusCode.ERROR, message: driverMessage })
+      postgresSpan.end()
+
+      const [[cleanedPostgresSpan]] = processor.onEnd.mock.calls
+      expect(JSON.stringify({ status: cleanedPostgresSpan.status, events: cleanedPostgresSpan.events })).not.toContain('pii-sentinel-value')
+      expect(cleanedPostgresSpan.status).toEqual({ code: SpanStatusCode.ERROR })
+      expect(cleanedPostgresSpan.events.map((event) => event.attributes)).toEqual([
+        { 'exception.type': 'Error' },
+        {},
+      ])
+    } finally {
+      await provider.shutdown()
+    }
+  })
+
+  it('exports quote paths and span names with credentials redacted', async () => {
+    const processor = recordingProcessor()
+    const provider = new BasicTracerProvider({ spanProcessors: [createRedactingSpanProcessor(processor)] })
+    const quoteCredential = '00000000-0000-4000-8000-000000000001'
+    const quoteId = '00000000-0000-4000-8000-000000000002'
+    try {
+      const span = provider.getTracer('quote-redaction').startSpan(`GET /quote/${quoteCredential}`)
+      span.setAttributes({
+        'url.path': `/quote/${quoteCredential}`,
+        'http.target': `/api/sales/quotes/public/${quoteCredential}`,
+        'url.full': `https://example.com/api/sales/quotes/public/${quoteCredential}`,
+        'next.span_name': `GET /api/sales/quotes/public/${quoteCredential}`,
+        'quote.id': quoteId,
+      })
+      span.end()
+
+      expect(processor.onEnd.mock.calls[0][0]).toMatchObject({
+        name: 'GET /quote/[redacted]',
+        attributes: {
+          'url.path': '/quote/[redacted]',
+          'http.target': '/api/sales/quotes/public/[redacted]',
+          'url.full': 'https://example.com/api/sales/quotes/public/[redacted]',
+          'next.span_name': 'GET /api/sales/quotes/public/[redacted]',
+          'quote.id': quoteId,
+        },
       })
     } finally {
       await provider.shutdown()

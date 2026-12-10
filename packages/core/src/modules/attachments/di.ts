@@ -1,10 +1,16 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { scanAuthorizedAttachments } from './lib/access-query'
+import { Attachment, AttachmentPartition } from './data/entities'
 import { createAttachmentAccessContext } from './lib/access-runner'
 import { asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { StorageDriverFactory } from './lib/drivers/driverFactory'
 import { DefaultAttachmentService } from './lib/attachment-service'
+import { createAttachmentsPrivacyHandler } from './lib/privacy'
 import { createAttachmentQuotaService, type AttachmentQuotaService } from './lib/quota-service'
 import { scheduleAttachmentQuotaRecovery } from './lib/quota-recovery-queue'
 import { AttachmentTargetAccessService } from './lib/target-access-service'
@@ -18,15 +24,51 @@ import {
   createAttachmentDocumentStructureService,
 } from './lib/documentStructure/service'
 import { enqueueDocumentStructureExtraction } from './lib/documentStructure/queue'
+import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
+import {
+  createDocumentSectionReferenceResolver,
+  DOCUMENT_SECTION_REFERENCE_RESOLVER_ID,
+} from './lib/documentStructure/referenceResolver'
+
+const attachmentRelationAccess: RelationOptionAccess = async ({ auth, container, tenantId, organizationId }) => {
+  const em = container.resolve<EntityManager>('em')
+  const scope = { tenantId, organizationId }
+  const partitions = await findWithDecryption(em, AttachmentPartition, {}, undefined, scope)
+  const deadline = Date.now() + 15_000
+  return {
+    authorizeIds: async (ids) => {
+      const { records } = await scanAuthorizedAttachments({
+        auth: { ...auth, tenantId, orgId: organizationId },
+        context: createAttachmentAccessContext(container),
+        partitions,
+        deadline,
+        loadBatch: (offset) => offset === 0
+          ? findWithDecryption(em, Attachment, { ...scope, id: { $in: ids } }, {
+              fields: ['id', 'entityId', 'recordId', 'partitionCode', 'tenantId', 'organizationId', 'fileName', 'mimeType', 'storageMetadata'],
+            }, scope)
+          : Promise.resolve([]),
+      })
+      return records.map((record) => record.id)
+    },
+  }
+}
 
 export function register(container: AppContainer) {
   container.register({
+    [relationOptionAccessKey('attachments:attachment')]: asValue(attachmentRelationAccess),
     attachmentQuotaRecoveryScheduler: asValue(scheduleAttachmentQuotaRecovery),
     [DOCUMENT_STRUCTURE_ENGINES_DI_KEY]: asFunction(() => createDocumentStructureEngineRegistry()).singleton(),
     [ATTACHMENT_DOCUMENT_STRUCTURE_SERVICE_DI_KEY]: asScopedService((container) => (asFunction(({ em }: { em: ConstructorParameters<typeof StorageDriverFactory>[0] }) =>
       createAttachmentDocumentStructureService({
         em,
         enqueue: (input) => enqueueDocumentStructureExtraction(container, input),
+        accessContext: () => createAttachmentAccessContext(container),
+      }),
+    )
+      .scoped()
+      .proxy()).resolve(container)),
+    [agentReferenceResolverDiKey(DOCUMENT_SECTION_REFERENCE_RESOLVER_ID)]: asScopedService((container) => (asFunction(({ em }: { em: EntityManager }) =>
+      createDocumentSectionReferenceResolver(em, {
         accessContext: () => createAttachmentAccessContext(container),
       }),
     )
@@ -86,6 +128,11 @@ export function register(container: AppContainer) {
     ))
       .scoped()
       .proxy()).resolve(container)),
+    attachmentsPrivacyHandler: asFunction(({ attachmentService }: { attachmentService: DefaultAttachmentService }) =>
+      createAttachmentsPrivacyHandler(attachmentService),
+    )
+      .scoped()
+      .proxy(),
   })
 }
 

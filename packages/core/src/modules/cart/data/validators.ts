@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { CART_QUANTITY_STORAGE_MAX, fitsCartQuantityStorage } from '../lib/quantity'
 
 // Mirrors promotions/data/validators.ts's helper set — kept minimal to what this step's
 // entities actually need validated at the data layer. A full command-input surface
@@ -39,7 +40,12 @@ const clearableUuidSchema = z.preprocess(emptyStringToNull, uuid().nullable().op
 // Decimal amounts travel as strings end-to-end (§Data Models: price columns are
 // unconstrained numeric, quantity numeric(16,4)) so a caller never loses precision to
 // IEEE-754 float rounding — same convention as promotions/data/validators.ts's decimalStringSchema.
-const decimalStringSchema = z.string().regex(/^-?\d+(\.\d+)?$/, 'Must be a decimal string').refine(isDecimalInput, 'Must be a decimal string')
+export const MAX_CART_LINE_QUANTITY = Number(CART_QUANTITY_STORAGE_MAX)
+
+const cartQuantitySchema = z.string()
+  .regex(/^-?\d+(\.\d+)?$/, 'Must be a decimal string')
+  .refine(isDecimalInput, 'Must be a decimal string')
+  .refine(fitsCartQuantityStorage)
 
 const currencyCodeSchema = z
   .string()
@@ -121,7 +127,7 @@ export const cartLineAddInputSchema = z.object({
   cartId: uuid(),
   productId: uuid(),
   variantId: clearableUuidSchema,
-  quantity: decimalStringSchema,
+  quantity: cartQuantitySchema,
   configuration: jsonRecordSchema.nullable().optional(),
   metadata: jsonRecordSchema.nullable().optional(),
 })
@@ -151,7 +157,7 @@ export const cartLineAddRequestSchema = z
   .object({
     productId: uuid(),
     variantId: clearableUuidSchema,
-    quantity: decimalStringSchema,
+    quantity: cartQuantitySchema,
     configuration: jsonRecordSchema.nullable().optional(),
     metadata: jsonRecordSchema.nullable().optional(),
   })
@@ -161,7 +167,7 @@ export type CartLineAddRequest = z.infer<typeof cartLineAddRequestSchema>
 /** `PATCH /current/lines/[lineId]` — §10's "Change quantity or configuration" is narrowed to quantity only: `cart.lines.update` (Step 4.6) has no configuration-change parameter at all yet. */
 export const cartLineUpdateRequestSchema = z
   .object({
-    quantity: decimalStringSchema,
+    quantity: cartQuantitySchema,
   })
   .strict()
 export type CartLineUpdateRequest = z.infer<typeof cartLineUpdateRequestSchema>
@@ -170,7 +176,7 @@ const cartLineBulkAddEntryRequestSchema = z
   .object({
     productId: uuid(),
     variantId: clearableUuidSchema,
-    quantity: decimalStringSchema,
+    quantity: cartQuantitySchema,
     configuration: jsonRecordSchema.nullable().optional(),
     metadata: jsonRecordSchema.nullable().optional(),
   })

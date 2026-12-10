@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import { replaceWithPageReload } from '@open-mercato/shared/lib/navigation/pageReload'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -89,7 +89,7 @@ export default function PortalSupportTicketsPage({ params }: Props) {
       setOptions(opts.ok ? opts.result : null)
     } catch (err) {
       if (isStale()) return
-      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.portal_support_list_failed' })
+      reportTelemetryError(err, { module: 'staff', code: 'staff.portal_support_list_failed' })
       setError(t('staff.portal.support.loadFailed', 'Could not load your support tickets.'))
       if (!options.silent) setTickets([])
     } finally {

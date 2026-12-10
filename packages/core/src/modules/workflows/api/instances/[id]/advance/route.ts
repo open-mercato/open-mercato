@@ -15,11 +15,14 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { findDefinitionForInstance } from '../../../../lib/find-definition'
+import { hasInvokeAgentActivity } from '../../../../lib/agent-review'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { WorkflowInstance } from '../../../../data/entities'
-import * as workflowExecutor from '../../../../lib/workflow-executor'
-import * as stepHandler from '../../../../lib/step-handler'
-import * as transitionHandler from '../../../../lib/transition-handler'
+import type * as WorkflowExecutor from '../../../../lib/workflow-executor'
+import type * as TransitionHandler from '../../../../lib/transition-handler'
 import { z } from 'zod'
 import {
   workflowsTag,
@@ -29,14 +32,17 @@ import {
 } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 
 const logger = createLogger('workflows')
 
 // Validation schema
 const advanceWorkflowSchema = z.object({
   toStepId: z.string().optional(), // Optional - will auto-select if not provided
-  triggerData: z.record(z.string(), z.any()).optional(), // Optional trigger data
-  contextUpdates: z.record(z.string(), z.any()).optional(), // Optional context updates
+  triggerData: z.record(z.string(), z.unknown()).optional(), // Optional trigger data
+  contextUpdates: z.record(z.string(), z.unknown()).optional(), // Optional context updates
 })
 
 type AdvanceWorkflowInput = z.infer<typeof advanceWorkflowSchema>
@@ -77,25 +83,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const params = await context.params
     const instanceId = params.id
 
-    // Load and verify instance
-    const instance = await em.findOne(WorkflowInstance, {
-      id: instanceId,
-      tenantId,
-      organizationId,
-    })
-
-    if (!instance) {
-      return NextResponse.json(
-        { error: 'Workflow instance not found' },
-        { status: 404 }
-      )
-    }
-
     // Check permission
     const rbacService = container.resolve('rbacService')
     const hasPermission = await rbacService.userHasAllFeatures(
       auth.sub,
-      ['workflows.instances.create'], // Using create permission for advancing
+      ['workflows.instances.advance'],
       { tenantId, organizationId }
     )
 
@@ -107,7 +99,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     // Parse request body
-    const body = await request.json().catch(() => ({}))
+    const body = await readJsonSafe<Record<string, unknown>>(request, {})
     const validation = advanceWorkflowSchema.safeParse(body)
 
     if (!validation.success) {
@@ -121,122 +113,206 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     const input: AdvanceWorkflowInput = validation.data
+    const requestedContextUpdates = input.contextUpdates && Object.keys(input.contextUpdates).length > 0
+      ? input.contextUpdates
+      : undefined
 
-    // Check workflow status
-    if (instance.status === 'COMPLETED') {
+    if (requestedContextUpdates) {
+      const allowed = await rbacService.userHasAllFeatures(
+        auth.sub,
+        ['workflows.instances.update_context'],
+        { tenantId, organizationId },
+      )
+      if (!allowed) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+      }
+    }
+
+    const workflowExecutor = container.resolve<typeof WorkflowExecutor>('workflowExecutor')
+    const transitionHandler = container.resolve<typeof TransitionHandler>('transitionHandler')
+    const reserved = workflowExecutor.findReservedContextKeys(requestedContextUpdates ?? {})
+    if (reserved.length > 0) {
       return NextResponse.json(
-        { error: 'Workflow already completed' },
+        { error: 'Validation failed', details: { reserved } },
         { status: 400 }
       )
     }
 
-    if (instance.status === 'CANCELLED') {
-      return NextResponse.json(
-        { error: 'Workflow is cancelled' },
-        { status: 400 }
+    const advancement = await em.transactional(async (transaction) => {
+      const instance = await findOneWithDecryption(
+        transaction,
+        WorkflowInstance,
+        { id: instanceId, tenantId, organizationId },
+        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { tenantId, organizationId },
       )
-    }
+      if (!instance) {
+        return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
+      }
 
-    if (instance.status === 'FAILED') {
-      return NextResponse.json(
-        { error: 'Workflow has failed. Use retry endpoint to retry.' },
-        { status: 400 }
-      )
-    }
+      // Check workflow status
+      if (instance.status === 'COMPLETED') {
+        return NextResponse.json(
+          { error: 'Workflow already completed' },
+          { status: 400 }
+        )
+      }
 
-    // Apply context updates if provided
-    if (input.contextUpdates) {
-      await workflowExecutor.updateWorkflowContext(
-        em,
-        instanceId,
-        input.contextUpdates
-      )
-      await em.flush()
-    }
+      if (instance.status === 'CANCELLED') {
+        return NextResponse.json(
+          { error: 'Workflow is cancelled' },
+          { status: 400 }
+        )
+      }
 
-    // Build evaluation context
-    const evalContext: transitionHandler.TransitionEvaluationContext = {
-      workflowContext: instance.context,
-      userId: auth.sub,
-      triggerData: input.triggerData,
-    }
+      if (instance.status === 'COMPENSATED') {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          {
+            error: translate(
+              'workflows.instances.errors.compensatedNotAdvanceable',
+              'This run was compensated and cannot be advanced.',
+            ),
+          },
+          { status: 400 }
+        )
+      }
 
-    // Find valid transitions from current step
-    const validTransitions = await transitionHandler.findValidTransitions(
-      em,
-      instance,
-      instance.currentStepId!,
-      evalContext
-    )
+      if (instance.status === 'FAILED') {
+        return NextResponse.json(
+          { error: 'Workflow has failed. Use retry endpoint to retry.' },
+          { status: 400 }
+        )
+      }
 
-    const validTransitionsList = validTransitions.filter((t) => t.isValid)
+      const definition = await findDefinitionForInstance(transaction, instance, { tenantId, organizationId })
+      const step = definition?.definition.steps.find((entry) => entry.stepId === instance.currentStepId)
+      if (!step || instance.status !== 'RUNNING' || step.stepType === 'USER_TASK'
+        || step.stepType === 'SUB_WORKFLOW' || hasInvokeAgentActivity(step)
+        || step.stepType === 'WAIT_FOR_SIGNAL' || step.stepType === 'WAIT_FOR_TIMER'
+        || step.stepType === 'WAIT_FOR_CONDITION') {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({
+          error: translate('workflows.instances.errors.stepNotManuallyAdvanceable', 'This workflow step cannot be advanced manually.'),
+          code: 'WORKFLOW_STEP_NOT_MANUALLY_ADVANCEABLE',
+        }, { status: 409 })
+      }
 
-    if (validTransitionsList.length === 0) {
-      return NextResponse.json(
-        {
-          error: 'No valid transitions available',
-          currentStepId: instance.currentStepId,
-          reason: 'All transitions blocked by conditions or business rules',
+      const guarded = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: { userId: auth.sub, tenantId, organizationId, organizationScope: scope },
+        input: {
+          resourceKind: 'workflows.instance',
+          resourceId: instanceId,
+          operation: 'update',
+          mutationPayload: requestedContextUpdates ? { context: requestedContextUpdates } : undefined,
         },
-        { status: 400 }
-      )
-    }
+      })
+      if (!guarded.ok) return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
 
-    // Select transition
-    let selectedTransition: any
-    if (input.toStepId) {
-      // User specified target step
-      const matchingTransition = validTransitionsList.find(
-        (t) => t.transition?.toStepId === input.toStepId
+      const rawContextUpdates = requestedContextUpdates && (guarded.modifiedPayload?.context ?? requestedContextUpdates)
+      const contextUpdates = z.record(z.string(), z.unknown()).optional().safeParse(rawContextUpdates)
+      if (!contextUpdates.success) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+      }
+      const guardedReserved = workflowExecutor.findReservedContextKeys(contextUpdates.data ?? {})
+      if (guardedReserved.length > 0) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json({
+          error: translate('errors.invalid_input', 'Invalid input'),
+          details: { reserved: guardedReserved },
+        }, { status: 400 })
+      }
+
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: 'workflows.instance',
+        resourceId: instanceId,
+        current: instance.updatedAt,
+        request,
+      })
+      const workflowContext = { ...instance.context, ...contextUpdates.data }
+      // Build evaluation context
+      const evalContext: TransitionHandler.TransitionEvaluationContext = {
+        container,
+        workflowContext,
+        userId: auth.sub,
+        triggerData: input.triggerData,
+      }
+
+      // Find valid transitions from current step
+      const validTransitions = await transitionHandler.findValidTransitions(
+        transaction,
+        instance,
+        instance.currentStepId!,
+        evalContext
       )
 
-      if (!matchingTransition) {
+      const validTransitionsList = validTransitions.filter((t) => t.isValid)
+
+      if (validTransitionsList.length === 0) {
+        return NextResponse.json(
+          {
+            error: 'No valid transitions available',
+            currentStepId: instance.currentStepId,
+            reason: 'All transitions blocked by conditions or business rules',
+          },
+          { status: 400 }
+        )
+      }
+
+      const selectedTransition = (input.toStepId
+        ? validTransitionsList.find((entry) => entry.transition?.toStepId === input.toStepId)
+        : validTransitionsList[0])?.transition
+
+      if (!selectedTransition) {
         return NextResponse.json(
           {
             error: `No valid transition to step '${input.toStepId}'`,
-            availableTransitions: validTransitionsList.map((t) => ({
-              toStepId: t.transition?.toStepId,
-              toStepName: t.transition?.toStepName,
+            availableTransitions: validTransitionsList.map((entry) => ({
+              toStepId: entry.transition?.toStepId,
+              toStepName: entry.transition?.toStepName,
             })),
           },
           { status: 400 }
         )
       }
 
-      selectedTransition = matchingTransition.transition
-    } else {
-      // Auto-select first valid transition
-      selectedTransition = validTransitionsList[0].transition
-    }
+      // Execute transition
+      const execContext: TransitionHandler.TransitionExecutionContext = {
+        workflowContext,
+        userId: auth.sub,
+        triggerData: input.triggerData,
+      }
 
-    // Execute transition
-    const execContext: transitionHandler.TransitionExecutionContext = {
-      workflowContext: instance.context,
-      userId: auth.sub,
-      triggerData: input.triggerData,
-    }
-
-    const transitionResult = await transitionHandler.executeTransition(
-      em,
-      container,
-      instance,
-      selectedTransition.fromStepId,
-      selectedTransition.toStepId,
-      execContext
-    )
-
-    if (!transitionResult.success) {
-      return NextResponse.json(
-        {
-          error: 'Transition failed',
-          reason: transitionResult.error || 'Unknown error',
-        },
-        { status: 400 }
+      const transitionResult = await transitionHandler.executeTransition(
+        transaction,
+        container,
+        instance,
+        selectedTransition.fromStepId,
+        selectedTransition.toStepId,
+        execContext
       )
-    }
 
-    // Reload instance to get updated state
-    await em.refresh(instance)
+      if (!transitionResult.success) {
+        return NextResponse.json(
+          {
+            error: 'Transition failed',
+            reason: transitionResult.error || 'Unknown error',
+          },
+          { status: 400 }
+        )
+      }
+
+      await transaction.refresh(instance)
+      return { instance, selectedTransition, guarded }
+    })
+    if (advancement instanceof NextResponse) return advancement
+
+    const { instance, selectedTransition, guarded } = advancement
+    await guarded.runAfterSuccess()
 
     // Execute workflow to check if we can auto-progress further
     const executionResult = await workflowExecutor.executeWorkflow(
@@ -288,7 +364,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['workflows.instances.create'],
+  requireFeatures: ['workflows.instances.advance'],
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -297,7 +373,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Manually advance workflow to next step',
-      description: 'Manually advance a workflow instance to the next step. Useful for manual progression, step-by-step testing, user-triggered transitions, and approval flows. Validates transitions and auto-progresses if possible.',
+      description: 'Manually advance a workflow instance to the next step. Validates and executes a transition on a running step eligible for manual progression. Waiting steps use their dedicated completion path.',
       requestBody: {
         contentType: 'application/json',
         schema: advanceWorkflowRequestSchema,
@@ -310,6 +386,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 404, description: 'Workflow instance not found', schema: workflowErrorSchema },
+        { status: 409, description: 'Current step cannot be advanced manually', schema: workflowErrorSchema },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },
       ],
     },

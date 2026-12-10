@@ -7,7 +7,9 @@ export function createStandaloneInstallEnv(cacheRoot: string): NodeJS.ProcessEnv
   return {
     ...process.env,
     YARN_ENABLE_IMMUTABLE_INSTALLS: '0',
+    YARN_ENABLE_HARDENED_MODE: '0',
     YARN_ENABLE_GLOBAL_CACHE: '0',
+    YARN_GLOBAL_FOLDER: path.join(cacheRoot, '.yarn-global'),
     YARN_ENABLE_MIRROR: '0',
     YARN_CACHE_FOLDER: path.join(cacheRoot, '.yarn-cache'),
   }
@@ -48,8 +50,8 @@ export function runCommand(command: string, args: string[], options: RunOptions)
   return `${result.stdout ?? ''}${result.stderr ?? ''}`
 }
 
-export async function ensureVerdaccioPublished(rootDir: string): Promise<void> {
-  runCommand('yarn', ['registry:publish'], { cwd: rootDir })
+export async function ensureVerdaccioPublished(rootDir: string, env?: NodeJS.ProcessEnv): Promise<void> {
+  runCommand('yarn', ['registry:publish'], { cwd: rootDir, env })
 }
 
 export function createAppBin(rootDir: string): string {

@@ -315,6 +315,8 @@
   "ecommerce.notifications.store.assortmentEmpty.title": "일부 구매자에게 스토어 상품 구성이 비어 있습니다",
   "ecommerce.notifications.store.channelBindingMissing.body": "기본 채널 바인딩이 구성될 때까지 스토어프런트가 요청을 처리할 수 없습니다.",
   "ecommerce.notifications.store.channelBindingMissing.title": "스토어에 기본 판매 채널이 없습니다",
+  "ecommerce.optionalRequires.customer_accounts": "구매자 로그인 및 스토어 도메인 라우팅",
+  "ecommerce.optionalRequires.customer_groups": "고객 그룹별 가격, 상품 구성 및 구매 조건",
   "ecommerce.search.badge.store": "스토어",
   "ecommerce.search.status.active": "활성",
   "ecommerce.search.status.archived": "보관됨",

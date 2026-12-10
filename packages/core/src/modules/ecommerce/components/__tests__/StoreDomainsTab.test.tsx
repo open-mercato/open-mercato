@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { StoreDomainsTab } from '../StoreDomainsTab'
 import type { StoreAdminRecord } from '../storeAdmin'
@@ -53,6 +54,10 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: (...args: unknown[]) => flashMock(...args) }))
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: jest.fn(() => true),
+}))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: confirmMock, ConfirmDialogElement: null }),
@@ -176,6 +181,7 @@ describe('StoreDomainsTab', () => {
     deleteCrudMock.mockReset().mockResolvedValue({ ok: true })
     confirmMock.mockReset()
     flashMock.mockReset()
+    jest.mocked(useModuleEnabled).mockReset().mockReturnValue(true)
     scopedHeaderCalls.length = 0
     access = {
       isResolved: true,
@@ -198,6 +204,15 @@ describe('StoreDomainsTab', () => {
     expect(screen.getByText(/give it a path prefix such as \/de/)).toBeTruthy()
     const links = screen.getAllByText('Open domain management').map((node) => node.closest('a')?.getAttribute('href'))
     expect(links).toContain('/backend/customer_accounts/settings/domain')
+  })
+
+  it('hides the domain management link when Customer Accounts is disabled', async () => {
+    jest.mocked(useModuleEnabled).mockReturnValue(false)
+    mockApi([])
+    renderTab()
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalled())
+    expect(screen.queryByRole('link', { name: 'Open domain management' })).toBeNull()
   })
 
   it.each([

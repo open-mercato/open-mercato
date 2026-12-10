@@ -30,6 +30,7 @@
 // =============================================================================
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { withRequiredFeatures } from './featureGuard'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
   emitCrudSideEffects,
@@ -39,6 +40,7 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
@@ -48,6 +50,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { JsonValue } from '@open-mercato/shared/lib/json'
 import { E } from '#generated/entities.ids.generated'
 import {
+  InventoryBalance,
   InventoryLot,
   type InventoryLotStatus,
   ProductInventoryProfile,
@@ -59,7 +62,9 @@ import {
 } from '../data/entities'
 import {
   inventoryLotCreateSchema,
+  inventoryLotDateOrderingSchema,
   inventoryLotUpdateSchema,
+  keepClearedInventoryLotDates,
   productInventoryProfileCreateSchema,
   productInventoryProfileUpdateSchema,
   warehouseCreateSchema,
@@ -140,8 +145,19 @@ async function buildCrudLog(
   }
 }
 
-async function loadWarehouse(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
-  const warehouse = await findOneWithDecryption(em, Warehouse, { id, deletedAt: null }, undefined, resolveScope(ctx))
+async function loadWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  options?: { lock?: boolean },
+) {
+  const warehouse = await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id, deletedAt: null },
+    options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
+    resolveScope(ctx),
+  )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
@@ -616,6 +632,36 @@ async function rejectInactivePrimaryWarehouse(ctx: CommandRuntimeContext): Promi
   throw new CrudHttpError(422, { error: message, fieldErrors: { isPrimary: message } })
 }
 
+/** Callers must hold a PESSIMISTIC_WRITE lock on `warehouse`'s row (`loadWarehouse(..., { lock: true })`) before calling this, inside the same transaction that then sets `deletedAt` — otherwise a concurrent inventory command taking the same lock via `requireWarehouse` (commands/shared.ts) or the reservation service's `requireScopedWarehouse` can commit new stock between this check and the archive write. */
+async function assertWarehouseHasNoStock(em: EntityManager, ctx: CommandRuntimeContext, warehouse: Warehouse): Promise<void> {
+  const stockedBalance = await findOneWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      warehouse: warehouse.id,
+      tenantId: warehouse.tenantId,
+      organizationId: warehouse.organizationId,
+      deletedAt: null,
+      $or: [
+        { quantityOnHand: { $ne: '0' } },
+        { quantityReserved: { $ne: '0' } },
+        { quantityAllocated: { $ne: '0' } },
+      ],
+    },
+    undefined,
+    resolveScope(ctx, { tenantId: warehouse.tenantId, organizationId: warehouse.organizationId }),
+  )
+  if (!stockedBalance) return
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate(
+      'wms.validation.warehouse.deleteHasStock',
+      'This warehouse still holds inventory. Release its reservations and allocations, then adjust its stock to zero before archiving it.',
+    ),
+    code: 'warehouse_has_stock',
+  })
+}
+
 const WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT = 'wms_warehouses_org_primary_unique_idx'
 
 /**
@@ -645,6 +691,11 @@ async function restoreDemotedPrimaryWarehouses(
     if (!record) continue
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
+    if (snapshot.isPrimary) {
+      if (record.deletedAt || !record.isActive) continue
+      const currentPrimaries = await loadDemotedPrimarySnapshots(em, record.organizationId, record.tenantId, record.id)
+      if (currentPrimaries.length > 0) continue
+    }
     record.isPrimary = snapshot.isPrimary
   }
 }
@@ -865,24 +916,41 @@ const createWarehouseCommand: CommandHandler<
     const after = payload?.after
     if (!after) return
     const em = resolveEm(ctx)
-    const record = await findOneWithDecryption(
-      em,
-      Warehouse,
-      { id: after.id },
-      undefined,
-      resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
-    )
+    let record: Warehouse | null = null
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          async () => {
+            record = await findOneWithDecryption(
+              em,
+              Warehouse,
+              { id: after.id },
+              { lockMode: LockMode.PESSIMISTIC_WRITE },
+              resolveScope(ctx, { tenantId: after.tenantId, organizationId: after.organizationId }),
+            )
+            if (!record) return
+            ensureTenantScope(ctx, record.tenantId)
+            ensureOrganizationScope(ctx, record.organizationId)
+            if (!record.deletedAt) await assertWarehouseHasNoStock(em, ctx, record)
+            record.deletedAt = new Date()
+          },
+          async () => {
+            if (!record) return
+            await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
+          },
+        ],
+        { transaction: true, label: 'wms.warehouses.create.undo' },
+      )
+    } catch (err) {
+      if (isUniqueViolation(err, WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT)) {
+        await rejectPrimaryWarehouseConflict()
+      }
+      throw err
+    }
     if (!record) return
-    ensureTenantScope(ctx, record.tenantId)
-    ensureOrganizationScope(ctx, record.organizationId)
-    record.deletedAt = new Date()
-    await em.flush()
     await persistWarehouseCustomFields(ctx, after, buildCustomFieldResetMap(undefined, after.custom ?? undefined))
     await emitWarehouseCrudSideEffects(ctx, 'deleted', record, 'undo')
-    if (payload.demotedPrimariesBefore?.length) {
-      await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
-      await em.flush()
-    }
   },
 }
 
@@ -998,58 +1066,82 @@ const updateWarehouseCommand: CommandHandler<
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    let record = await findOneWithDecryption(
+    const record = await findOneWithDecryption(
       em,
       Warehouse,
       { id: before.id },
       undefined,
       resolveScope(ctx, { tenantId: before.tenantId, organizationId: before.organizationId }),
     )
-    if (!record) {
-      record = em.create(Warehouse, {
-        id: before.id,
-        organizationId: before.organizationId,
-        tenantId: before.tenantId,
-        name: before.name,
-        code: before.code,
-        isActive: before.isActive,
-        isPrimary: before.isPrimary,
-        addressLine1: before.addressLine1,
-        city: before.city,
-        postalCode: before.postalCode,
-        country: before.country,
-        timezone: before.timezone,
-        metadata: before.metadata,
-        createdAt: new Date(before.createdAt),
-        updatedAt: new Date(before.updatedAt),
-      })
-      em.persist(record)
-    } else {
-      ensureTenantScope(ctx, before.tenantId)
-      ensureOrganizationScope(ctx, before.organizationId)
-      record.name = before.name
-      record.code = before.code
-      record.isActive = before.isActive
-      record.isPrimary = before.isPrimary
-      record.addressLine1 = before.addressLine1
-      record.city = before.city
-      record.postalCode = before.postalCode
-      record.country = before.country
-      record.timezone = before.timezone
-      record.metadata = before.metadata
-      record.deletedAt = null
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
+    const primaryFlagUnchanged = payload.after?.isPrimary === before.isPrimary
+    const restoredPrimary = primaryFlagUnchanged
+      ? !!record && record.isPrimary && !record.deletedAt && before.isActive
+      : before.isPrimary
+    const target = record ?? em.create(Warehouse, {
+      id: before.id,
+      organizationId: before.organizationId,
+      tenantId: before.tenantId,
+      name: before.name,
+      code: before.code,
+      isActive: before.isActive,
+      isPrimary: false,
+      addressLine1: before.addressLine1,
+      city: before.city,
+      postalCode: before.postalCode,
+      country: before.country,
+      timezone: before.timezone,
+      metadata: before.metadata,
+      createdAt: new Date(before.createdAt),
+      updatedAt: new Date(before.updatedAt),
+    })
+    try {
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            if (!record) {
+              em.persist(target)
+              return
+            }
+            record.name = before.name
+            record.code = before.code
+            record.isActive = before.isActive
+            record.isPrimary = false
+            record.addressLine1 = before.addressLine1
+            record.city = before.city
+            record.postalCode = before.postalCode
+            record.country = before.country
+            record.timezone = before.timezone
+            record.metadata = before.metadata
+            record.deletedAt = null
+          },
+          async () => {
+            if (!restoredPrimary) return
+            await enforcePrimaryWarehouse(em, before.organizationId, before.tenantId, before.id)
+          },
+          () => {
+            target.isPrimary = restoredPrimary
+          },
+          async () => {
+            await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
+          },
+        ],
+        { transaction: true, label: 'wms.warehouses.update.undo' },
+      )
+    } catch (err) {
+      if (isUniqueViolation(err, WMS_WAREHOUSE_PRIMARY_UNIQUE_CONSTRAINT)) {
+        await rejectPrimaryWarehouseConflict()
+      }
+      throw err
     }
-    await em.flush()
     await persistWarehouseCustomFields(
       ctx,
       before,
       buildCustomFieldResetMap(before.custom ?? undefined, payload.after?.custom ?? undefined),
     )
-    await emitWarehouseCrudSideEffects(ctx, 'updated', record, 'undo')
-    if (payload.demotedPrimariesBefore?.length) {
-      await restoreDemotedPrimaryWarehouses(em, ctx, payload.demotedPrimariesBefore)
-      await em.flush()
-    }
+    await emitWarehouseCrudSideEffects(ctx, 'updated', target, 'undo')
   },
 }
 
@@ -1064,9 +1156,20 @@ const deleteWarehouseCommand: CommandHandler<{ id?: string }, { warehouseId: str
   async execute(input, ctx) {
     const warehouseId = requireId(input?.id, 'Warehouse')
     const em = resolveEm(ctx)
-    const warehouse = await loadWarehouse(em, ctx, warehouseId)
-    warehouse.deletedAt = new Date()
-    await em.flush()
+    let warehouse!: Warehouse
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          warehouse = await loadWarehouse(em, ctx, warehouseId, { lock: true })
+          await assertWarehouseHasNoStock(em, ctx, warehouse)
+        },
+        () => {
+          warehouse.deletedAt = new Date()
+        },
+      ],
+      { transaction: true, label: 'wms.warehouses.delete' },
+    )
     await emitWarehouseCrudSideEffects(ctx, 'deleted', warehouse)
     return { warehouseId: warehouse.id }
   },
@@ -1231,15 +1334,16 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneUpdateSchema, rawInput ?? {})
     const em = resolveEm(ctx)
     const zone = await loadZone(em, ctx, parsed.id)
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      zone.warehouse = warehouse
+    const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
+    const code = parsed.code ?? zone.code
+    if (code !== zone.code || warehouseChanged) {
+      await ensureZoneCodeUnique(em, warehouseId, zone.tenantId, zone.organizationId, code, zone.id)
     }
-    const warehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
-    if (parsed.code !== undefined && parsed.code !== zone.code) {
-      await ensureZoneCodeUnique(em, warehouseId, zone.tenantId, zone.organizationId, parsed.code, zone.id)
-      zone.code = parsed.code
-    }
+    if (warehouse) zone.warehouse = warehouse
+    zone.code = code
     if (parsed.name !== undefined) zone.name = parsed.name
     if (parsed.priority !== undefined) zone.priority = parsed.priority
     if (parsed.metadata !== undefined) zone.metadata = toJsonValue(parsed.metadata)
@@ -1272,6 +1376,7 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, payload?.after?.custom))
@@ -1308,6 +1413,7 @@ const deleteWarehouseZoneCommand: CommandHandler<{ id?: string }, { zoneId: stri
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureZoneCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     const record = await restoreZoneFromSnapshot(em, before)
     await em.flush()
     await writeZoneCustomFields(ctx, record, buildCustomFieldResetMap(before.custom, undefined))
@@ -1327,6 +1433,8 @@ async function restoreLocationFromSnapshot(em: EntityManager, before: WarehouseL
     // Parent may have been deleted independently — fall back to root level
     // rather than blocking the undo (the audit log still records the original
     // parent id for manual reconciliation).
+    const parentWarehouseId = parentRef ? (typeof parentRef.warehouse === 'string' ? parentRef.warehouse : parentRef.warehouse.id) : null
+    if (parentWarehouseId !== before.warehouseId) parentRef = null
   }
   let record = await findOneWithDecryption(em, WarehouseLocation, { id: before.id }, undefined, scope)
   if (!record) {
@@ -1435,18 +1543,26 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const parsed = warehouseLocationUpdateSchema.parse(rawInput ?? {})
     const em = resolveEm(ctx)
     const location = await loadLocation(em, ctx, parsed.id)
-    if (parsed.warehouseId !== undefined) {
-      const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
-      location.warehouse = warehouse
-    }
-    const warehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+    const currentWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
+    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouseId = warehouse ? warehouse.id : currentWarehouseId
+    const warehouseChanged = warehouseId !== currentWarehouseId
+    let parent = location.parent ?? null
     if (parsed.parentId !== undefined) {
-      location.parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
+      parent = await resolveParentLocation(em, ctx, warehouseId, parsed.parentId)
+    } else if (warehouseChanged && parent) {
+      const scope = { tenantId: location.tenantId, organizationId: location.organizationId }
+      const current = await findOneWithDecryption(em, WarehouseLocation, { id: parent.id, ...scope, deletedAt: null }, undefined, scope)
+      const parentWarehouseId = current ? (typeof current.warehouse === 'string' ? current.warehouse : current.warehouse.id) : null
+      if (parentWarehouseId !== warehouseId) parent = null
     }
-    if (parsed.code !== undefined && parsed.code !== location.code) {
-      await ensureLocationCodeUnique(em, warehouseId, location.tenantId, location.organizationId, parsed.code, location.id)
-      location.code = parsed.code
+    const code = parsed.code ?? location.code
+    if (code !== location.code || warehouseChanged) {
+      await ensureLocationCodeUnique(em, warehouseId, location.tenantId, location.organizationId, code, location.id)
     }
+    if (warehouse) location.warehouse = warehouse
+    location.parent = parent
+    location.code = code
     if (parsed.type !== undefined) location.type = parsed.type
     if (parsed.isActive !== undefined) location.isActive = parsed.isActive
     if (parsed.capacityUnits !== undefined) location.capacityUnits = toNumericString(parsed.capacityUnits)
@@ -1480,6 +1596,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
@@ -1513,6 +1630,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    await ensureLocationCodeUnique(em, before.warehouseId, before.tenantId, before.organizationId, before.code, before.id)
     await restoreLocationFromSnapshot(em, before)
     await em.flush()
   },
@@ -1828,6 +1946,10 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
   },
 }
 
+function patchedOrStoredDate(patched: Date | null | undefined, stored: Date | null | undefined): Date | undefined {
+  return (patched !== undefined ? patched : stored) ?? undefined
+}
+
 const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId: string }> = {
   id: 'wms.lots.update',
   prepare: async (input, ctx) => {
@@ -1837,9 +1959,16 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
     return before ? { before } : {}
   },
   async execute(rawInput, ctx) {
-    const parsed = inventoryLotUpdateSchema.parse(rawInput ?? {})
+    const parsed = keepClearedInventoryLotDates(rawInput, inventoryLotUpdateSchema.parse(rawInput ?? {}))
     const em = resolveEm(ctx)
     const lot = await loadLot(em, ctx, parsed.id)
+    if (parsed.manufacturedAt !== undefined || parsed.bestBeforeAt !== undefined || parsed.expiresAt !== undefined) {
+      inventoryLotDateOrderingSchema.parse({
+        manufacturedAt: patchedOrStoredDate(parsed.manufacturedAt, lot.manufacturedAt),
+        bestBeforeAt: patchedOrStoredDate(parsed.bestBeforeAt, lot.bestBeforeAt),
+        expiresAt: patchedOrStoredDate(parsed.expiresAt, lot.expiresAt),
+      })
+    }
     const nextVariantId = parsed.catalogVariantId ?? lot.catalogVariantId
     const nextLotNumber = parsed.lotNumber ?? lot.lotNumber
     if (
@@ -1988,18 +2117,18 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   },
 }
 
-registerCommand(createWarehouseCommand)
-registerCommand(updateWarehouseCommand)
-registerCommand(deleteWarehouseCommand)
-registerCommand(createWarehouseZoneCommand)
-registerCommand(updateWarehouseZoneCommand)
-registerCommand(deleteWarehouseZoneCommand)
-registerCommand(createWarehouseLocationCommand)
-registerCommand(updateWarehouseLocationCommand)
-registerCommand(deleteWarehouseLocationCommand)
-registerCommand(createProductInventoryProfileCommand)
-registerCommand(updateProductInventoryProfileCommand)
-registerCommand(deleteProductInventoryProfileCommand)
-registerCommand(createInventoryLotCommand)
-registerCommand(updateInventoryLotCommand)
-registerCommand(deleteInventoryLotCommand)
+registerCommand(withRequiredFeatures(createWarehouseCommand, [['wms.manage_warehouses']]))
+registerCommand(withRequiredFeatures(updateWarehouseCommand, [['wms.manage_warehouses']]))
+registerCommand(withRequiredFeatures(deleteWarehouseCommand, [['wms.manage_warehouses']]))
+registerCommand(withRequiredFeatures(createWarehouseZoneCommand, [['wms.manage_zones']]))
+registerCommand(withRequiredFeatures(updateWarehouseZoneCommand, [['wms.manage_zones']]))
+registerCommand(withRequiredFeatures(deleteWarehouseZoneCommand, [['wms.manage_zones']]))
+registerCommand(withRequiredFeatures(createWarehouseLocationCommand, [['wms.manage_locations']]))
+registerCommand(withRequiredFeatures(updateWarehouseLocationCommand, [['wms.manage_locations']]))
+registerCommand(withRequiredFeatures(deleteWarehouseLocationCommand, [['wms.manage_locations']]))
+registerCommand(withRequiredFeatures(createProductInventoryProfileCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(updateProductInventoryProfileCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(deleteProductInventoryProfileCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(createInventoryLotCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(updateInventoryLotCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(deleteInventoryLotCommand, [['wms.manage_inventory']]))

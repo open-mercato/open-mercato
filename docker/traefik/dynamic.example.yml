@@ -2,8 +2,7 @@
 #
 # Use this when running Traefik outside Docker (or with a different
 # orchestrator) and you cannot rely on compose-managed labels. Replace the
-# `${...}` placeholders with concrete values before deploying — Traefik's file
-# provider does not interpolate environment variables.
+# placeholder values with your deployment settings before enabling the provider.
 #
 # To enable: in `traefik.yml` swap the `providers.docker` block for
 #   providers:
@@ -22,24 +21,31 @@ http:
       entryPoints:
         - websecure
       service: app-upstream
+      middlewares:
+        - secure-transport
       tls:
         certResolver: letsencrypt
 
     # Catch-all for custom domains. Lower priority means the platform router
     # wins on overlap.
     customer-domains:
-      rule: "HostRegexp(`{any:.+}`)"
+      rule: "HostRegexp(`.+`)"
       priority: 1
       entryPoints:
         - websecure
       service: app-upstream
       middlewares:
+        - secure-transport
         - inject-domain-check-secret
         - domain-check
       tls:
         certResolver: letsencrypt
 
   middlewares:
+    secure-transport:
+      headers:
+        stsSeconds: 31536000
+
     # Adds the shared secret to the original request so ForwardAuth can pass
     # it through to the app's domain-check endpoint. Replace
     # DOMAIN_CHECK_SECRET_HERE with the same value used in the app

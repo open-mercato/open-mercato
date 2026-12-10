@@ -2,9 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { ConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -225,9 +225,11 @@ export function VectorSearchSection({
   const fetchActivityLogs = React.useCallback(async () => {
     setActivityLoading(true)
     try {
-      const response = await fetch('/api/query_index/status')
-      if (response.ok) {
-        const body = await response.json() as { logs?: ActivityLog[]; errors?: ActivityLog[] }
+      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
+      const body = call.result
+      if (call.ok && body) {
         const allLogs: ActivityLog[] = []
         if (body.logs) {
           allLogs.push(...body.logs)
@@ -265,7 +267,7 @@ export function VectorSearchSection({
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 
-  useAppEvent('om:bridge:reconnected', () => {
+  useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, () => {
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 

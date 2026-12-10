@@ -1,3 +1,4 @@
+import { filterResultsByVisibility } from './lib/result-visibility'
 import type {
   SearchStrategy,
   SearchStrategyId,
@@ -9,8 +10,15 @@ import type {
   PresenterEnricherFn,
 } from './types'
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
-import { mergeAndRankResults } from './lib/merger'
+import { mergeAndRankResults, searchResultMergeKey } from './lib/merger'
+import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
 import { searchError } from './lib/debug'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+
+function preferFullTokenMatches(results: SearchResult[]): SearchResult[] {
+  const kept = new Set(preferFullMatches(results.filter((result) => result.source === 'tokens')))
+  return results.filter((result) => result.source !== 'tokens' || kept.has(result))
+}
 
 /**
  * Default merge configuration.
@@ -18,6 +26,8 @@ import { searchError } from './lib/debug'
 const DEFAULT_MERGE_CONFIG: ResultMergeConfig = {
   duplicateHandling: 'highest_score',
 }
+
+const TOKEN_VISIBILITY_RETRY_LIMIT = 100
 
 /**
  * Cache TTL for strategy availability checks.
@@ -198,6 +208,9 @@ export class SearchService {
 
     // Collect successful results, log failures
     const allResults: SearchResult[] = []
+    for (const result of results) {
+      if (result.status === 'rejected' && isEncryptionUnavailableError(result.reason)) throw result.reason
+    }
     for (let i = 0; i < results.length; i++) {
       const result = results[i]
       if (result.status === 'fulfilled') {
@@ -230,7 +243,28 @@ export class SearchService {
         return [{ ...result, organizationId: null }]
       })
     const merged = mergeAndRankResults(scoped, this.mergeConfig)
-    const visible = await this.filterResultsByVisibility(merged, options)
+    const readable = await this.filterResultsByVisibility(merged, options)
+    const readableKeys = new Set(readable.map(searchResultMergeKey))
+    const readableRows = scoped.filter((result) => readableKeys.has(searchResultMergeKey(result)))
+    const preferredRows = preferFullTokenMatches(readableRows)
+    const visible = preferredRows.length === readableRows.length
+      ? readable
+      : mergeAndRankResults(preferredRows, this.mergeConfig)
+
+    const pageSize = options.limit
+    if (
+      visible.length === 0 && merged.length > 0 && options.viewer && options.offset === undefined
+      && pageSize && pageSize <= TOKEN_VISIBILITY_RETRY_LIMIT
+      && allResults.filter((result) => result.source === 'tokens').length === pageSize
+    ) {
+      const nextPage = await this.search(query, {
+        ...options,
+        strategies: ['tokens'],
+        offset: pageSize,
+        limit: TOKEN_VISIBILITY_RETRY_LIMIT,
+      })
+      return nextPage.filter((result) => result.source === 'tokens').slice(0, pageSize)
+    }
 
     // Enrich results missing presenter or navigation metadata
     return this.enrichResultsWithPresenter(visible, options.tenantId, options.organizationId)
@@ -242,42 +276,7 @@ export class SearchService {
    * viewer or the hook throws (fail closed).
    */
   private async filterResultsByVisibility(results: SearchResult[], options: SearchOptions): Promise<SearchResult[]> {
-    if (!this.resolveResultFilter || results.length === 0) return results
-    const resultsByEntity = new Map<string, SearchResult[]>()
-    for (const result of results) {
-      const bucket = resultsByEntity.get(result.entityId)
-      if (bucket) bucket.push(result)
-      else resultsByEntity.set(result.entityId, [result])
-    }
-    const denied = new Set<SearchResult>()
-    for (const [entityId, entityResults] of resultsByEntity) {
-      const filterResults = this.resolveResultFilter(entityId)
-      if (!filterResults) continue
-      if (!options.viewer) {
-        for (const result of entityResults) denied.add(result)
-        continue
-      }
-      try {
-        const allowed = new Set(await filterResults({
-          entityId,
-          results: entityResults,
-          tenantId: options.tenantId,
-          organizationId: options.organizationId ?? null,
-          organizationIds: options.organizationIds ?? null,
-          viewer: options.viewer,
-        }))
-        for (const result of entityResults) {
-          if (!allowed.has(result)) denied.add(result)
-        }
-      } catch (error) {
-        searchError('SearchService', 'Result visibility filter failed', {
-          entityId,
-          error: error instanceof Error ? error.message : error,
-        })
-        for (const result of entityResults) denied.add(result)
-      }
-    }
-    return denied.size ? results.filter((result) => !denied.has(result)) : results
+    return filterResultsByVisibility(results, options, this.resolveResultFilter)
   }
 
   /**
@@ -294,8 +293,8 @@ export class SearchService {
 
     try {
       return await this.presenterEnricher(results, tenantId, organizationId)
-    } catch {
-      // Enrichment failed, return results as-is
+    } catch (error) {
+      if (isEncryptionUnavailableError(error)) throw error
       return results
     }
   }
@@ -345,11 +344,12 @@ export class SearchService {
    * Bulk index multiple records.
    *
    * @param records - Records to index
+   * @param strategyId - Restrict writes to this strategy when provided
    */
-  async bulkIndex(records: IndexableRecord[]): Promise<void> {
+  async bulkIndex(records: IndexableRecord[], strategyId?: SearchStrategyId): Promise<void> {
     if (records.length === 0) return
 
-    const strategies = await this.getAvailableStrategies()
+    const strategies = await this.getAvailableStrategies(strategyId === undefined ? undefined : [strategyId])
 
     const results = await Promise.allSettled(
       strategies.map((strategy) => {

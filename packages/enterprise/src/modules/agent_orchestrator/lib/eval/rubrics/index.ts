@@ -30,7 +30,13 @@ const RUBRIC_TUNING_KEYS = Object.keys(rubricTuningShape) as Array<keyof typeof 
 export type JudgeRubricInput = z.input<typeof judgeRubricSchema>
 export type RubricSource = 'builtin' | 'agent'
 export type ResolvedRubric = { key: string; source: RubricSource; rubric: JudgeRubric }
-export type RubricDescriptor = { key: string; title: string; titleKey?: string; source: RubricSource }
+/**
+ * One library entry as served to the assertion form: the key a `{ rubricRef }`
+ * names, a display title, where it comes from, and — when the caller may read
+ * it — the rubric itself so the form can show its wording, steps and scoring
+ * read-only.
+ */
+export type RubricDescriptor = { key: string; title: string; titleKey?: string; source: RubricSource; rubric?: JudgeRubric }
 
 export type JudgeRubricResolution =
   | { ok: true; rubric: JudgeRubric; rubricRef: string | null }
@@ -43,12 +49,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Validates `defineAgent({ evalRubrics })` at registration. A malformed rubric
- * throws immediately rather than surfacing as a skipped judge result later.
+ * Validates `defineAgent({ evalRubrics })` and a file agent's
+ * `rubrics/<key>.json` at registration. A malformed rubric throws immediately
+ * rather than surfacing as a skipped judge result later.
  */
 export function parseAgentEvalRubrics(
   agentId: string,
-  input: Record<string, JudgeRubricInput> | undefined,
+  input: Record<string, JudgeRubricInput> | Record<string, unknown> | undefined,
 ): Record<string, JudgeRubric> | undefined {
   if (input === undefined) return undefined
   const parsed: Record<string, JudgeRubric> = {}
@@ -96,7 +103,9 @@ export function isKnownRubricRef(appliesTo: string, ref: string): boolean {
 export function listRubrics(agentId?: string | null): RubricDescriptor[] {
   const own = agentId ? agentRubrics.get(agentId) : undefined
   const agentEntries: RubricDescriptor[] = own
-    ? [...own.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map((key) => ({ key, title: key, source: 'agent' as const }))
+    ? [...own.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, rubric]) => ({ key, title: key, source: 'agent' as const, rubric }))
     : []
   const shadowed = new Set(agentEntries.map((entry) => entry.key))
   const builtinEntries: RubricDescriptor[] = BUILTIN_RUBRICS.filter((entry) => !shadowed.has(entry.key)).map((entry) => ({
@@ -104,6 +113,7 @@ export function listRubrics(agentId?: string | null): RubricDescriptor[] {
     title: entry.title,
     titleKey: entry.titleKey,
     source: 'builtin' as const,
+    rubric: entry.rubric,
   }))
   return [...agentEntries, ...builtinEntries]
 }

@@ -23,6 +23,7 @@ import {
 import { buildCartResponseEnvelope } from '../../../lib/cartView'
 import type { CartViewWarning } from '../../../lib/cartView'
 import { resolveCartWarningMessage } from '../../../lib/warningMessages'
+import { hashCartToken } from '../../../lib/token'
 import { enforceCartRateLimit } from '../../../lib/rateLimit'
 
 // Step 7.3 — `POST /current/merge` -> `cart.merge` (§10 "Merge a guest cart into the
@@ -46,11 +47,11 @@ export async function POST(request: Request) {
     const container = await createRequestContainer()
     const token = readCartToken(request)
 
-    const limited = await enforceCartRateLimit(container, request, 'mutate', token)
-    if (limited) return limited
-
     const resolved = await resolveRouteContextOrError(request, container, { fresh: true })
     if (!resolved.ok) return resolved.response
+
+    const limited = await enforceCartRateLimit(container, request, 'mutate', token, resolved.routeContext.storeId)
+    if (limited) return limited
     if (!token) return notFoundCartResponse()
 
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -99,6 +100,7 @@ export async function POST(request: Request) {
       tenantId: resolved.routeContext.tenantId,
       organizationId: resolved.routeContext.organizationId,
       sourceToken: body.sourceToken,
+      targetTokenHash: hashCartToken(token),
       routeContext: resolved.routeContext,
     }
     const { result } = await commandBus.execute<CartMergeInput, CartMergeResult>(mergeCartCommand.id, {
@@ -146,11 +148,11 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { contentType: 'application/json', schema: cartMergeRequestSchema },
       responses: [{ status: 200, description: 'Merge applied; the envelope carries the surviving cart, a rotated token, and mergeSummary (§10.1/§7.2)' }],
       errors: [
-        { status: 400, description: 'Invalid request body, the source and target resolve to the same cart, or `cart_merge_scope_mismatch` (different store or currency)' },
+        { status: 400, description: 'Invalid request body, identical source and target, cart_merge_scope_mismatch (different store or currency), or cart_quantity_invalid for an unsupported computed quantity' },
         { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or sourceToken does not resolve a different basket — an `abandoned` cart on either side is reactivated rather than rejected (§9)' },
         { status: 409, description: 'Optimistic-lock conflict' },
         { status: 429, description: 'Rate limited' },
-        { status: 503, description: 'No store context resolvable for this request (§6a.1a)' },
+        { status: 503, description: 'No store context resolvable for this request (§6a.1a), rate limiter unavailable, or cart_busy after 15 seconds waiting for the cart lock. The locked merge phases did not run; earlier activity/context/repricing may have persisted. Retry the same request after Retry-After: 1 second.' },
       ],
     },
   },

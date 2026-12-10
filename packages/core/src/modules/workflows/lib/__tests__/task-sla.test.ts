@@ -248,14 +248,46 @@ describe('runTaskSlaJob', () => {
     )
   })
 
-  test('a redelivered breach job is a no-op: the conditional claim matches zero rows', async () => {
-    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+  test('a redelivered breach job is a no-op when the current task is already breached', async () => {
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask
+      ? makeTask({ escalatedAt: new Date() })
+      : null)
+    ;(mockEm.findOne as jest.Mock).mockResolvedValueOnce(makeTask() as never)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
 
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, jobOptions)
 
     expect(outcome).toBe('noop')
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  test('retries an open task after a competing assignment wins the breach claim', async () => {
+    const initialTask = makeTask()
+    const reassignedTask = makeTask({ assignedTo: 'user-2' })
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? reassignedTask : null)
+    ;(mockEm.findOne as jest.Mock).mockResolvedValueOnce(initialTask as never)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValueOnce(0 as never).mockResolvedValue(1 as never)
+
+    await expect(runTaskSlaJob(mockEm, mockContainer as never, jobOptions))
+      .rejects.toThrow('[internal] Task SLA breach claim changed; retry required')
+    expect(mockEmit).not.toHaveBeenCalled()
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockEm.findOne).toHaveBeenCalledWith(
+      UserTask,
+      { id: taskId, tenantId, organizationId },
+      { disableIdentityMap: true },
+    )
+
+    await expect(runTaskSlaJob(mockEm, mockContainer as never, jobOptions)).resolves.toBe('breached')
+    expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(UserTask, expect.objectContaining({
+      assignedTo: 'user-2',
+      tenantId,
+      organizationId,
+    }), expect.any(Object))
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+    expect(mockLogWorkflowEvent).toHaveBeenCalledTimes(1)
+    await expect(runTaskSlaJob(mockEm, mockContainer as never, jobOptions)).resolves.toBe('noop')
+    expect(mockEmit).toHaveBeenCalledTimes(1)
   })
 
   test('a completed task makes the job a no-op', async () => {
@@ -285,7 +317,8 @@ describe('runTaskSlaJob', () => {
     expect(outcome).toBe('noop')
     expect(mockEm.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: taskId, tenantId, organizationId })
+      expect.objectContaining({ id: taskId, tenantId, organizationId }),
+      { disableIdentityMap: true },
     )
   })
 
@@ -439,6 +472,7 @@ describe('breach routing (spec §6.1 §4)', () => {
       }),
       nativeUpdate: jest.fn<() => Promise<number>>().mockResolvedValue(1),
       flush: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      transactional: jest.fn(async (callback: (em: EntityManager) => Promise<unknown>) => callback(mockEm)),
     } as unknown as jest.Mocked<EntityManager>
 
     mockEmit.mockResolvedValue(undefined as never)
@@ -447,10 +481,32 @@ describe('breach routing (spec §6.1 §4)', () => {
   test('a wired SLA-breach route is followed and the task is escalated', async () => {
     setDefinition(null, [normalRoute, breachRoute])
 
+    let transactionActive = false
+    const executionTransactionStates: boolean[] = []
+    mockEm.transactional.mockImplementation(async (callback) => {
+      transactionActive = true
+      try {
+        return await callback(mockEm)
+      } finally {
+        transactionActive = false
+      }
+    })
+    mockExecuteWorkflow.mockImplementation(async () => {
+      executionTransactionStates.push(transactionActive)
+    })
+
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, jobOptions)
 
     expect(outcome).toBe('breached')
     expect(task.status).toBe('ESCALATED')
+    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(mockEm.nativeUpdate).toHaveBeenCalledWith(UserTask, expect.objectContaining({
+      id: taskId,
+      tenantId,
+      organizationId,
+      status: 'PENDING',
+      escalatedAt: null,
+    }), expect.objectContaining({ status: 'ESCALATED', escalatedAt: expect.any(Date) }))
     expect(mockExitStep).toHaveBeenCalled()
     expect(mockExecuteTransition).toHaveBeenCalledWith(
       mockEm,
@@ -461,6 +517,7 @@ describe('breach routing (spec §6.1 §4)', () => {
       expect.objectContaining({ transitionId: 't_breach' }),
     )
     expect(mockExecuteWorkflow).toHaveBeenCalled()
+    expect(executionTransactionStates).toEqual([false])
     expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
       mockEm,
       expect.objectContaining({
@@ -483,6 +540,45 @@ describe('breach routing (spec §6.1 §4)', () => {
       'fulfil',
       expect.objectContaining({ transitionId: 't_approved' }),
     )
+  })
+
+  test.each([
+    { onBreach: null, transitions: [breachRoute], current: { status: 'COMPLETED', assignedTo: 'user-1' } },
+    {
+      onBreach: { action: 'reassign', reassignTo: 'supervisors' },
+      transitions: [],
+      current: { status: 'PENDING', assignedTo: 'current-owner' },
+    },
+  ])('does not apply stale breach handling or advance the run (%j)', async ({
+    onBreach, transitions, current,
+  }) => {
+    setDefinition(onBreach, transitions)
+    const stored = { ...task, ...current }
+    mockEm.nativeUpdate.mockImplementation(async (_entity, where, changes) => {
+      if (typeof where !== 'object' || !('status' in where) || !('assignedTo' in where)) return 0
+      if (where.status !== stored.status || where.assignedTo !== stored.assignedTo) {
+        mockEm.findOne.mockResolvedValueOnce(stored as never)
+        return 0
+      }
+      Object.assign(stored, changes)
+      return 1
+    })
+
+    const job = runTaskSlaJob(mockEm, mockContainer as never, jobOptions)
+    if (current.status === 'PENDING') {
+      await expect(job).rejects.toThrow('[internal] Task SLA breach claim changed; retry required')
+    } else {
+      await expect(job).resolves.toBe('noop')
+    }
+
+    expect(stored).toMatchObject({ ...current, escalatedAt: null })
+    expect(task).toMatchObject({ status: 'PENDING', assignedTo: 'user-1', escalatedAt: null })
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+    expect(mockExitStep).not.toHaveBeenCalled()
+    expect(mockExecuteTransition).not.toHaveBeenCalled()
+    expect(mockExecuteWorkflow).not.toHaveBeenCalled()
   })
 
   test('an unwired breach falls back to reassign', async () => {
@@ -711,6 +807,7 @@ describe('breach handling on a closed run', () => {
       }),
       nativeUpdate: jest.fn<() => Promise<number>>().mockResolvedValue(1),
       flush: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      transactional: jest.fn(async (callback: (em: EntityManager) => Promise<unknown>) => callback(mockEm)),
     } as unknown as jest.Mocked<EntityManager>
 
     mockEmit.mockResolvedValue(undefined as never)

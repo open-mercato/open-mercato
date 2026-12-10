@@ -2,7 +2,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { extractPhoneDigits, validatePhoneNumber } from '@open-mercato/shared/lib/phone'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { buildAttachmentAccessAuth, type AttachmentService, type OpenedScopedAttachment } from '@open-mercato/core/modules/attachments'
 import type {
   DataMapping,
   DataSyncAdapter,
@@ -14,11 +17,10 @@ import type {
 import type { ExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
 import { SyncMapping } from '../../../data_sync/data/entities'
 import { CustomerAddress, CustomerEntity } from '../../../customers/data/entities'
-import { Attachment } from '../../../attachments/data/entities'
 import { CustomFieldDef } from '../../../entities/data/entities'
 import { SyncExcelUpload } from '../../data/entities'
 import { parseCsvDocumentBatches, parseCsvStreamMetadata, type CsvPreviewRow } from '../parser'
-import { createSyncExcelUploadReadStream } from '../upload-storage'
+import { scopedSyncExcelUpload } from '../upload-storage'
 import { E } from '#generated/entities.ids.generated'
 
 type SyncExcelCursor = {
@@ -1011,6 +1013,11 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
       throw new Error(`Unsupported sync_excel entity type: ${input.entityType}`)
     }
 
+    const auth = buildAttachmentAccessAuth({ ...input.scope, userId: input.requestedBy ?? null })
+    if (!auth) {
+      const { t } = await resolveTranslations()
+      throw new Error(t('sync_excel.import.errors.missingSubject', 'Start this CSV import from a signed-in session.'))
+    }
     const container = await createRequestContainer()
     const em = container.resolve('em') as EntityManager
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -1028,24 +1035,12 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
     upload.status = 'importing'
     await em.flush()
 
+    let source: OpenedScopedAttachment | undefined
     try {
-      const attachment = await findOneWithDecryption(
-        em,
-        Attachment,
-        {
-          id: upload.attachmentId,
-          organizationId: input.scope.organizationId,
-          tenantId: input.scope.tenantId,
-        },
-        undefined,
-        input.scope,
-      )
-
-      if (!attachment) {
-        throw new Error('CSV upload attachment could not be found.')
-      }
-
-      const document = await parseCsvStreamMetadata(await createSyncExcelUploadReadStream(attachment))
+      const attachmentService = container.resolve<AttachmentService>('attachmentService')
+      if (!attachmentService.openScoped) throw new Error('[internal] Attachment service cannot open scoped uploads')
+      source = await attachmentService.openScoped(scopedSyncExcelUpload(upload, auth))
+      const document = await parseCsvStreamMetadata(source.openStream())
       const startOffset = cursor?.uploadId === upload.id ? cursor.offset : 0
       const commandContext = buildCommandContext(container, input.scope)
       const customFieldDefinitions = await loadImportCustomFieldDefinitions(em, input.scope)
@@ -1056,7 +1051,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
       })
       let batchIndex = 0
 
-      for await (const batch of parseCsvDocumentBatches(await createSyncExcelUploadReadStream(attachment), {
+      for await (const batch of parseCsvDocumentBatches(source.openStream(), {
         batchSize: input.batchSize,
         startOffset,
       })) {
@@ -1102,6 +1097,10 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
       upload.status = 'failed'
       await em.flush()
       throw error
+    } finally {
+      await source?.release().catch((error: unknown) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.upload_cleanup_failed' })
+      })
     }
   },
 }

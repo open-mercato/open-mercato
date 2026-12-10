@@ -367,7 +367,7 @@ function asNumber(value: unknown): number | null {
   return null
 }
 
-function extractRationale(payload: unknown): string | null {
+export function extractRationale(payload: unknown): string | null {
   // Goes through the shared resolver rather than a bare typeof check: an
   // encrypted jsonb payload arrives decrypted-but-unparsed (a JSON string), and
   // the bare check silently dropped the rationale for exactly the proposals

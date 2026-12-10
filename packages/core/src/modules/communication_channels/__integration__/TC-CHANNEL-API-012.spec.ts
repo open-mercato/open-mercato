@@ -16,6 +16,8 @@ import {
   stableScheduleUuid,
 } from '@open-mercato/core/modules/communication_channels/lib/automatic-sync'
 
+export const integrationMeta = { dependsOnModules: ['scheduler'] }
+
 /**
  * TC-CHANNEL-API-012 — GET /me/channels reports whether the caller's organization is polled.
  *
@@ -92,7 +94,7 @@ test.describe('TC-CHANNEL-API-012: me/channels reports automatic sync per organi
       })
 
       const userEmail = `qa-channel-api-012-${stamp}@acme.com`
-      const userPassword = 'Valid1!Pass'
+      const userPassword = 'QaValid1!Pass'
       userId = await createUserFixture(request, adminToken, {
         email: userEmail,
         password: userPassword,

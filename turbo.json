@@ -1,7 +1,7 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "concurrency": "32",
-  "globalEnv": ["NODE_ENV"],
+  "globalEnv": ["NODE_ENV", "OM_ENABLE_ENTERPRISE_MODULES", "OM_ENABLE_ENTERPRISE_MODULES_BACKUPS", "OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT", "OM_BUILD_NODE_OPTIONS"],
   "globalDependencies": ["scripts/build-package.mjs", "scripts/watch.mjs", "scripts/lib/add-js-extension.mjs"],
   "tasks": {
     "build": {
@@ -59,7 +59,8 @@
     },
     "generate": {
       "cache": false,
-      "outputs": [".mercato/**"]
+      "outputs": [".mercato/**"],
+      "passThroughEnv": ["CACHE_*"]
     },
     "db:generate": {
       "cache": false,
@@ -67,7 +68,8 @@
     },
     "db:migrate": {
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["DATABASE_URL", "OM_TENANT_RLS*", "TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER", "OM_SEARCH_*"]
     },
     "db:greenfield": {
       "cache": false,
@@ -75,12 +77,13 @@
     },
     "reinstall": {
       "cache": false,
-      "outputs": []
+      "outputs": [],
+      "passThroughEnv": ["TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER", "OM_SEARCH_*"]
     },
     "initialize": {
       "cache": false,
       "outputs": [],
-      "passThroughEnv": ["OM_INIT_DEV_AUTOSTART"]
+      "passThroughEnv": ["OM_INIT_DEV_AUTOSTART", "DATABASE_URL", "APP_URL", "NEXT_PUBLIC_APP_URL", "TENANT_DATA_ENCRYPTION*", "VAULT_*", "OM_KMS_*", "OM_ENCRYPTION_*", "ALLOW_DERIVED_KMS_FALLBACK", "LOOKUP_HASH_PEPPER", "OM_SEARCH_*"]
     },
     "seed:defaults": {
       "cache": false,

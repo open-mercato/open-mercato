@@ -276,6 +276,8 @@ export const attributeExtractor: AiAgentDefinition = {
 
 The runtime delegates to Vercel AI SDK's `generateObject` / `streamObject` and returns the parsed result.
 
+A schema only proves the result is well-formed. Agent Orchestrator agents (`defineAgent`) can also check it against its evidence and the run — quotes appear in the input, cited ids exist, cited records were read, plus domain rules written in code — see [Output integrity](./output-integrity).
+
 ## Agent tools
 
 An object-mode agent can be published as one tool, so an MCP client, `POST /api/ai_assistant/tools/execute` or another agent can call it and get the structured output back. Declare `mcpTool` on the agent; the tool loader registers one tool per declaration at startup.
@@ -365,6 +367,8 @@ When the runtime invokes a tool handler it injects the matching `AiToolDefinitio
 
 Precedence for every setting is **`callSettings` > `modelSettings` > provider default**. HTTP callers pass `callSettings` in the `POST /api/ai_assistant/ai/run-object` body; unknown keys are rejected with `400`.
 
+When the model's answer does not match the agent's `output` schema, or a tool loop ends without a final answer, `run-object` returns `502` with `code: "structured_output_invalid"`. The response, the warning log and the telemetry report never include the model's answer text. When run recording is enabled, the run record is still written with status `failed`. A retry can succeed. If a model misses the schema often, tighten the prompt or pick a stronger model.
+
 Agent Orchestrator agents accept the same HTTP contract (strict keys, capped values, no `providerOptions`) on their own run doors:
 
 | Door | Where `callSettings` go | Invalid value |
@@ -375,6 +379,8 @@ Agent Orchestrator agents accept the same HTTP contract (strict keys, capped val
 | Workflow `INVOKE_AGENT` | `config.callSettings` on the activity (static values). | The step fails |
 
 File-defined agents (`agents/<id>/`) run on the native runtime by default and accept `callSettings` like code agents. OpenCode cannot apply per-call settings, so for an agent that runs there these doors refuse non-empty `callSettings` with `422` and `code: "agent_call_settings_unsupported"` instead of running on the agent's defaults. The ai-assistant dispatcher path refuses them too: `agent_call_settings_unsupported` for MCP agent tools, `422 dispatch_option_unsupported` on `run-object`.
+
+`defineAgent` accepts `allowRuntimeOverride` (and the deprecated `allowRuntimeModelOverride` alias) and forwards it to the projected ai-assistant definition. An agent that sets `allowRuntimeOverride: false` runs only on its own `modelSettings`: the three HTTP doors above refuse non-empty `callSettings` with `400` and `code: "runtime_override_disabled"`.
 
 ```ts
 const result = await runAiAgentObject({

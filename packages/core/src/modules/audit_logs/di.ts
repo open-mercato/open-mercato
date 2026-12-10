@@ -1,16 +1,93 @@
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
-import { asClass } from 'awilix'
+import { asClass, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import {
+  databaseUsageRetentionProviderKey,
+  type ModuleRetentionPolicyProvider,
+} from '@open-mercato/shared/lib/db/retentionProvider'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
-import { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
+import {
+  AccessLogService,
+  resolveAccessLogRetentionConfig,
+} from '@open-mercato/core/modules/audit_logs/services/accessLogService'
+
+export function createAuditLogsRetentionProvider(
+  env: Record<string, string | undefined> = process.env,
+): ModuleRetentionPolicyProvider {
+  return {
+    moduleId: 'audit_logs',
+    resolvePolicy({ canonicalEntityId }) {
+      if (canonicalEntityId === 'audit_logs.AccessLog') {
+        const config = resolveAccessLogRetentionConfig(env)
+        const intervalSeconds = config.rotateIntervalMs === 0
+          ? 0
+          : Math.max(1, Math.round(config.rotateIntervalMs / 1000))
+        return {
+          status: 'active',
+          moduleId: 'audit_logs',
+          canonicalEntityId,
+          triggerKind: 'write_triggered',
+          policySourceKey: 'database_usage.retention.auditAccess.source',
+          summaryKey: 'database_usage.retention.auditAccess.summary',
+          guidanceKeys: [
+            'database_usage.retention.auditAccess.guidanceIdleWrites',
+            'database_usage.retention.guidance.spaceReuse',
+          ],
+          operatorRoute: '/backend/audit-logs',
+          effectiveRules: [
+            {
+              labelKey: 'database_usage.retention.auditAccess.ruleCoreLabel',
+              valueKey: 'database_usage.retention.auditAccess.ruleCoreValue',
+              valueParams: {
+                days: config.coreRetentionDays,
+                kinds: config.coreResourceKinds.join(', '),
+              },
+            },
+            {
+              labelKey: 'database_usage.retention.auditAccess.ruleNonCoreLabel',
+              valueKey: 'database_usage.retention.auditAccess.ruleNonCoreValue',
+              valueParams: { hours: config.nonCoreRetentionHours },
+            },
+            {
+              labelKey: 'database_usage.retention.auditAccess.ruleIntervalLabel',
+              valueKey:
+                config.rotateIntervalMs === 0
+                  ? 'database_usage.retention.auditAccess.ruleIntervalImmediate'
+                  : 'database_usage.retention.auditAccess.ruleIntervalValue',
+              valueParams: config.rotateIntervalMs === 0 ? undefined : { seconds: intervalSeconds },
+            },
+          ],
+        }
+      }
+      if (canonicalEntityId === 'audit_logs.ActionLog') {
+        return {
+          status: 'unsupported',
+          moduleId: 'audit_logs',
+          canonicalEntityId,
+          triggerKind: 'none',
+          policySourceKey: 'database_usage.retention.auditAction.source',
+          summaryKey: 'database_usage.retention.auditAction.summary',
+          guidanceKeys: [
+            'database_usage.retention.auditAction.guidanceHistory',
+            'database_usage.retention.guidance.spaceReuse',
+          ],
+          operatorRoute: '/backend/audit-logs',
+        }
+      }
+      return null
+    },
+  }
+}
 
 export function register(container: AppContainer) {
   container.register({
     actionLogService: asClass(ActionLogService).scoped(),
+    actionLogHistoryService: asClass(ActionLogService).scoped(),
   })
 
   container.register({
     accessLogService: asClass(AccessLogService).scoped(),
+    [databaseUsageRetentionProviderKey('audit_logs')]: asValue(createAuditLogsRetentionProvider()),
   })
 }
 

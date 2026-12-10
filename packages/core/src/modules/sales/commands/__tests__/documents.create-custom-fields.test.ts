@@ -3,6 +3,10 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as encryptionToggles from '@open-mercato/shared/lib/encryption/toggles'
+import { SalesOrder, SalesQuote } from '../../data/entities'
+import { CustomerAddress } from '../../../customers/data/entities'
 import { orderCreateSchema, quoteCreateSchema } from '../../data/validators'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 
@@ -72,10 +76,13 @@ const TEST_ORG_ID = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
 function buildHarness() {
   let inTransaction = false
   const persist = jest.fn()
+  const create = jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data }))
+  const generate = jest.fn(async () => ({ number: 'DOC-1' }))
+  const userHasAllFeatures = jest.fn(async () => false)
   let em: Record<string, unknown>
   em = {
     fork: () => em,
-    create: (_entity: unknown, data: Record<string, unknown>) => ({ ...data }),
+    create,
     persist,
     find: async () => [],
     findOne: async () => null,
@@ -101,7 +108,8 @@ function buildHarness() {
     dataEngine: asValue({}),
     eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
-    salesDocumentNumberGenerator: asValue({ generate: async () => ({ number: 'DOC-1' }) }),
+    salesDocumentNumberGenerator: asValue({ generate }),
+    rbacService: asValue({ userHasAllFeatures }),
   })
 
   const ctx: CommandRuntimeContext = {
@@ -112,7 +120,7 @@ function buildHarness() {
     organizationIds: [TEST_ORG_ID],
   }
 
-  return { ctx, persist }
+  return { ctx, create, generate, userHasAllFeatures, persist, isInTransaction: () => inTransaction }
 }
 
 const line = {
@@ -174,6 +182,46 @@ describe('sales document create commands — customFields (GSM-296)', () => {
     expect(handler).toBeTruthy()
     return handler!
   }
+
+  it.each([
+    ['order', 'sales.orders.create', SalesOrder],
+    ['quote', 'sales.quotes.create', SalesQuote],
+  ] as const)('freezes the original CRM copy in the %s create redo transaction', async (kind, command, Document) => {
+    const { ctx, create, isInTransaction, userHasAllFeatures } = buildHarness()
+    ctx.auth = { sub: 'staff-user', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID }
+    userHasAllFeatures.mockResolvedValue(true)
+    const toggle = jest.spyOn(encryptionToggles, 'isTenantDataEncryptionEnabled').mockReturnValue(false)
+    const sourceId = 'cccccccc-cccc-4ccc-accc-cccccccccccc'
+    const customerId = 'dddddddd-dddd-4ddd-addd-dddddddddddd'
+    const frozen = { note: 'Original copy' }
+    const findOne = jest.mocked(findOneWithDecryption)
+    findOne.mockImplementation(async (_em, entity) => {
+      if (entity === CustomerAddress) {
+        expect(isInTransaction()).toBe(true)
+        return { id: sourceId, customValues: { note: 'Later CRM edit' } }
+      }
+      if (entity === Document) {
+        expect(isInTransaction()).toBe(true)
+        const index = create.mock.calls.findIndex(([type]) => type === Document)
+        return create.mock.results[index].value
+      }
+      return null
+    })
+    try {
+      const input = buildInput({ customerEntityId: customerId, customerSnapshot: {}, shippingAddressId: sourceId,
+        shippingAddressSnapshot: { addressLine1: '12 Elm' }, copyShippingAddressCustomValues: true })
+      const after = { [kind]: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID,
+        shippingAddressId: sourceId, addressCustomValues: { shipping: frozen } } }
+      const handler = getHandler(command)
+      const result = await handler.redo!({ input, ctx, logEntry: { commandPayload: { undo: { after } } } })
+      findOne.mockClear()
+      expect(await handler.captureAfter?.(input, result, ctx)).toMatchObject({ [kind]: { addressCustomValues: { shipping: frozen } } })
+      expect(findOne).not.toHaveBeenCalled()
+    } finally {
+      findOne.mockReset().mockResolvedValue(null)
+      toggle.mockRestore()
+    }
+  })
 
   it.each([
     ['sales.orders.create', 'sales.sales_order_line'],
@@ -284,5 +332,45 @@ describe('sales document create commands — customFields (GSM-296)', () => {
     )
 
     expect(customFieldWritesFor('sales.sales_order')).toHaveLength(0)
+  })
+})
+
+describe('sales document create commands — document number permissions', () => {
+  const scope = { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }
+  const actor = { sub: 'staff-user', tenantId: TEST_TENANT_ID, orgId: TEST_ORG_ID }
+
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  const documents = [
+    ['sales.orders.create', 'orderNumber', 'order'],
+    ['sales.quotes.create', 'quoteNumber', 'quote'],
+    ['sales.invoices.create', 'invoiceNumber', 'invoice'],
+    ['sales.credit_memos.create', 'creditMemoNumber', 'credit_memo'],
+  ] as const
+
+  it.each(documents)('%s protects manual numbers and still generates numbers', async (commandId, numberField, kind) => {
+    const handler = commandRegistry.get<unknown, unknown>(commandId)!
+    const { ctx, create, generate, userHasAllFeatures } = buildHarness()
+    ctx.auth = actor
+    const input = buildInput()
+
+    await expect(handler.execute({ ...input, [numberField]: 'MANUAL-1' }, ctx)).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeatures).toHaveBeenCalledWith(actor.sub, ['sales.documents.number.edit'], scope)
+    expect(generate).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+
+    userHasAllFeatures.mockClear()
+    await handler.execute(input, ctx)
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(generate).toHaveBeenCalledWith({ ...scope, kind })
+    expect(create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ [numberField]: 'DOC-1' }))
+
+    userHasAllFeatures.mockResolvedValue(true)
+    generate.mockClear()
+    await handler.execute({ ...input, [numberField]: 'MANUAL-1' }, ctx)
+    expect(generate).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ [numberField]: 'MANUAL-1' }))
   })
 })

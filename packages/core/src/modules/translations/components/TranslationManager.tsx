@@ -7,26 +7,27 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Tabs, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { showRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Save, Plus, X } from 'lucide-react'
+import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
+import { readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { defaultLocale, locales as defaultLocales } from '@open-mercato/shared/lib/i18n/config'
+import { useSupportedLocales, useT } from '@open-mercato/shared/lib/i18n/context'
+import { defaultLocale, locales as shippedLocales } from '@open-mercato/shared/lib/i18n/config'
 import { ISO_639_1, isValidIso639, getIso639Label } from '@open-mercato/shared/lib/i18n/iso639'
 import { formatEntityLabel, buildEntityListUrl, getRecordLabel, resolveBaseValue } from '../lib/helpers'
 import { resolveFieldList } from '../lib/resolve-field-list'
 import type { ResolvedField } from '../lib/resolve-field-list'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 
-const logger = createLogger('translations').child({ component: 'TranslationManager' })
 
 const TRANSLATION_MUTATION_CONTEXT_ID = 'translations.entity-translations'
 const SUPPORTED_LOCALES_MUTATION_CONTEXT_ID = 'translations.supported-locales'
@@ -46,6 +47,8 @@ type TranslationsResponse = {
   entityType: string
   entityId: string
   translations: Record<string, Record<string, unknown>>
+  editorVersion?: string
+  hasHiddenFields?: boolean
   createdAt?: string
   updatedAt?: string
 }
@@ -57,7 +60,25 @@ type TranslationLocales = {
   servable: string[]
 }
 
+function readTranslationRequestScopeKey(): string {
+  const cookies = typeof document === 'undefined' ? null : document.cookie
+  return JSON.stringify([
+    parseSelectedTenantCookie(cookies),
+    parseSelectedOrganizationCookie(cookies),
+    readRequestOrganizationScope() !== null,
+  ])
+}
+
+function useDefaultTranslationLocales(): string[] {
+  const supportedLocales = useSupportedLocales()
+  return React.useMemo(
+    () => supportedLocales.filter((locale) => shippedLocales.includes(locale)),
+    [supportedLocales],
+  )
+}
+
 function useTranslationLocales() {
+  const defaultLocales = useDefaultTranslationLocales()
   return useQuery<TranslationLocales>({
     queryKey: ['translation-locales'],
     queryFn: async () => {
@@ -76,6 +97,16 @@ function useTranslationLocales() {
   })
 }
 
+function readTranslationFields(data: TranslationsResponse | null | undefined) {
+  const parsed: Record<string, Record<string, string>> = {}
+  for (const [locale, fields] of Object.entries(data?.translations ?? {})) {
+    parsed[locale] = Object.fromEntries(Object.entries(fields).map(([key, val]) =>
+      [key, typeof val === 'string' ? val : ''],
+    ))
+  }
+  return parsed
+}
+
 export function TranslationManager({
   entityType: propEntityType,
   recordId: propRecordId,
@@ -87,22 +118,35 @@ export function TranslationManager({
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const isEmbedded = mode === 'embedded'
+  const [openedScopeKey] = React.useState(readTranslationRequestScopeKey)
+  const hasEditorScopeChanged = () => isEmbedded && readTranslationRequestScopeKey() !== openedScopeKey
+  const scopeChangedMessage = t(
+    'translations.manager.errors.organizationChanged',
+    'The organization selection changed. Close and reopen the translation editor to continue.',
+  )
+  const assertEditorScope = () => {
+    if (hasEditorScopeChanged()) throw new Error(scopeChangedMessage)
+  }
 
-  const [selectedEntityType, setSelectedEntityType] = React.useState(propEntityType ?? '')
-  const [selectedRecordId, setSelectedRecordId] = React.useState(propRecordId ?? '')
+  const [{ selectedEntityType, selectedRecordId }, setSelection] = React.useState({
+    selectedEntityType: propEntityType ?? '',
+    selectedRecordId: propRecordId ?? '',
+  })
   const [activeLocale, setActiveLocale] = React.useState('')
   const [editedTranslations, setEditedTranslations] = React.useState<Record<string, Record<string, string>>>({})
   const editedTranslationsRef = React.useRef<Record<string, Record<string, string>>>({})
   const [hasUserEdited, setHasUserEdited] = React.useState(false)
   const hasUserEditedRef = React.useRef(false)
+  const saveInFlightRef = React.useRef(false)
 
   const entityType = isEmbedded ? (propEntityType ?? '') : selectedEntityType
   const recordId = isEmbedded ? (propRecordId ?? '') : selectedRecordId
 
   const { data: localeData } = useTranslationLocales()
+  const defaultLocales = useDefaultTranslationLocales()
   // Memoized: `locales` feeds effect dependency lists below, and a fresh array
   // on every render while the query is still loading would re-fire them.
-  const locales = React.useMemo(() => localeData?.locales ?? [...defaultLocales], [localeData])
+  const locales = React.useMemo(() => localeData?.locales ?? [...defaultLocales], [localeData, defaultLocales])
 
   React.useEffect(() => {
     if (locales.length > 0 && (!activeLocale || !locales.includes(activeLocale))) {
@@ -111,12 +155,11 @@ export function TranslationManager({
   }, [locales, activeLocale])
 
   React.useEffect(() => {
-    if (isEmbedded && propEntityType) setSelectedEntityType(propEntityType)
-  }, [isEmbedded, propEntityType])
-
-  React.useEffect(() => {
-    if (isEmbedded && propRecordId) setSelectedRecordId(propRecordId)
-  }, [isEmbedded, propRecordId])
+    if (isEmbedded) setSelection({
+      selectedEntityType: propEntityType ?? '',
+      selectedRecordId: propRecordId ?? '',
+    })
+  }, [isEmbedded, propEntityType, propRecordId])
 
   const { data: entities, isLoading: loadingEntities, error: entitiesError } = useQuery<{ items: EntityOption[] }>({
     queryKey: ['entities-list', scopeVersion],
@@ -201,60 +244,40 @@ export function TranslationManager({
     isError: translationError,
     refetch: refetchTranslation,
   } = useQuery<TranslationsResponse | null>({
-    queryKey: ['entity-translation', entityType, recordId, scopeVersion],
+    queryKey: ['entity-translation', entityType, recordId, scopeVersion, isEmbedded ? openedScopeKey : null],
     enabled: !!entityType && !!recordId,
     queryFn: async () => {
+      assertEditorScope()
       const res = await apiCall<TranslationsResponse>(
         `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
       )
       if (!res.ok) {
         if (res.response?.status === 404) return null
-        return null
+        throw new Error(t('translations.manager.errors.loadTranslation', 'Failed to load translations'))
       }
       return res.result ?? null
     },
   })
 
-  // Optimistic lock keys off the TRANSLATION ROW'S OWN version (`updatedAt` from
-  // the GET response), not the host entity's: the host's EAV `entityType`
-  // (`module:entity`) has no reliable server-side mapping to a registered
-  // optimistic-lock reader, so the route enforces against the translation row's
-  // own `updated_at`. `null` for a brand-new translation (no existing row → the
-  // header is omitted and the route enforces nothing on insert).
-  const translationRowUpdatedAt = React.useMemo(() => {
-    const value = translationData?.updatedAt
-    return typeof value === 'string' && value.trim().length > 0 ? value : null
-  }, [translationData])
-
-  const translationSignature = React.useMemo(() => JSON.stringify(translationData ?? null), [translationData])
-  const lastTranslationSignatureRef = React.useRef<string | null>(null)
+  // Freeze the version and values together while a draft is dirty. Background
+  // refetches may observe a newer row before the operator clicks Save.
+  const persistedRef = React.useRef<TranslationsResponse | null>(null)
+  const draftKey = JSON.stringify([entityType, recordId, scopeVersion])
+  const draftKeyRef = React.useRef<string | null>(draftKey)
+  React.useEffect(() => () => { draftKeyRef.current = null }, [draftKey])
 
   React.useEffect(() => {
-    const sig = translationSignature
-    if (sig === lastTranslationSignatureRef.current && hasUserEditedRef.current) return
-    lastTranslationSignatureRef.current = sig
-
-    if (!translationData?.translations) {
-      if (!hasUserEditedRef.current) {
-        editedTranslationsRef.current = {}
-        setEditedTranslations({})
-      }
-      return
+    if (draftKeyRef.current !== draftKey) {
+      draftKeyRef.current = draftKey
+      hasUserEditedRef.current = false
+      setHasUserEdited(false)
     }
-
-    const parsed: Record<string, Record<string, string>> = {}
-    for (const [locale, fields] of Object.entries(translationData.translations)) {
-      if (!fields || typeof fields !== 'object') continue
-      parsed[locale] = {}
-      for (const [key, val] of Object.entries(fields)) {
-        parsed[locale][key] = typeof val === 'string' ? val : ''
-      }
-    }
-    if (!hasUserEditedRef.current) {
-      editedTranslationsRef.current = parsed
-      setEditedTranslations(parsed)
-    }
-  }, [translationSignature, translationData])
+    if (hasUserEditedRef.current) return
+    persistedRef.current = translationData ?? null
+    const parsed = readTranslationFields(translationData)
+    editedTranslationsRef.current = parsed
+    setEditedTranslations(parsed)
+  }, [draftKey, translationData, hasUserEdited])
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -266,39 +289,119 @@ export function TranslationManager({
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: TRANSLATION_MUTATION_CONTEXT_ID })
 
+  const retryInEditorScope = async () => {
+    if (!hasEditorScopeChanged()) {
+      const succeeded = await retryLastMutation()
+      if (succeeded || !hasEditorScopeChanged()) return succeeded
+    }
+    flash(scopeChangedMessage, 'error')
+    return false
+  }
+
+  const refreshDraftOnConflict = (message: string) => {
+    const isCurrentEditor = () => draftKeyRef.current === draftKey && !hasEditorScopeChanged()
+    if (!isCurrentEditor()) return
+    const original = persistedRef.current
+    void refetchTranslation().then((refreshed) => {
+      if (!isCurrentEditor() || persistedRef.current !== original) return
+      if (refreshed.isError) {
+        showEditorConflict(message)
+        return
+      }
+      const current = refreshed.data ?? null
+      const next = readTranslationFields(current)
+      let dirty = false
+      for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
+        for (const [key, draft] of Object.entries(fields)) {
+          const originalValue = original?.translations[locale]?.[key] ?? ''
+          if (draft === originalValue || draft.trim() === originalValue) continue
+          const serverValue = next[locale]?.[key] ?? ''
+          if (draft === serverValue || draft.trim() === serverValue) continue
+          const localeFields = next[locale] ??= {}
+          localeFields[key] = draft
+          dirty = true
+        }
+      }
+      persistedRef.current = current
+      editedTranslationsRef.current = next
+      hasUserEditedRef.current = dirty
+      setEditedTranslations(next)
+      setHasUserEdited(dirty)
+    })
+  }
+
+  const showEditorConflict = (message: string) => {
+    showRecordConflict({
+      message,
+      currentUpdatedAt: null,
+      onRefresh: () => refreshDraftOnConflict(message),
+    })
+  }
+
   const mutation = useMutation({
     mutationFn: async () => {
       if (!entityType || !recordId) {
         throw new Error(t('translations.manager.errors.selectRecord', 'Select an entity and record before saving'))
       }
+      const persisted = persistedRef.current
       const body: Record<string, Record<string, string | null>> = {}
+      let removed = false
+      let updated = false
       for (const [locale, fields] of Object.entries(editedTranslationsRef.current)) {
         const localeFields: Record<string, string | null> = {}
-        let hasValues = false
         for (const [key, val] of Object.entries(fields)) {
-          if (val && val.trim().length > 0) {
+          const original = persisted?.translations?.[locale]?.[key]
+          if (val === (original ?? '')) {
+            if (typeof original === 'string' || original === null) localeFields[key] = original
+          } else if (val.trim()) {
             localeFields[key] = val.trim()
-            hasValues = true
+            if (val.trim() !== original) updated = true
+          } else if (typeof original === 'string' && original.length > 0) {
+            removed = true
           }
         }
-        if (hasValues) body[locale] = localeFields
+        if (Object.keys(localeFields).length > 0) body[locale] = localeFields
       }
-      if (Object.keys(body).length === 0) {
-        logger.warn('Save skipped: payload is empty — no locale contains any non-empty field')
+      if (!removed && !updated) {
         throw new Error(t('translations.manager.errors.nothingToSave', 'Nothing to save — enter a translation first'))
       }
+      const deleteRecord = removed && Object.keys(body).length === 0 && !persisted?.hasHiddenFields
+      assertEditorScope()
+      const submittedDraft = editedTranslationsRef.current
+      const isCurrentDraft = () => draftKeyRef.current === draftKey &&
+        editedTranslationsRef.current === submittedDraft && !hasEditorScopeChanged()
       return runMutation({
+        isCurrent: isCurrentDraft,
+        onSuccess: async () => {
+          if (!isCurrentDraft()) return
+          const refreshed = await refetchTranslation()
+          if (!isCurrentDraft()) return
+          // The write committed even if this GET failed. A clean editor can
+          // adopt the new baseline when the operator retries the failed read.
+          if (!refreshed.isError) persistedRef.current = refreshed.data ?? null
+          hasUserEditedRef.current = false
+          setHasUserEdited(false)
+          flash(removed && !updated
+            ? t('translations.manager.flash.removed', 'Translations removed')
+            : t('translations.manager.flash.saved', 'Translations saved'), 'success')
+        },
         operation: async () => {
           const res = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(translationRowUpdatedAt),
-            () => apiCall(
-              `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
-              {
-                method: 'PUT',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body),
-              },
-            ),
+            buildOptimisticLockHeader(persisted?.updatedAt),
+            () => {
+              assertEditorScope()
+              return apiCall(
+                `/api/translations/${encodeURIComponent(entityType)}/${encodeURIComponent(recordId)}`,
+                {
+                  method: deleteRecord ? 'DELETE' : 'PUT',
+                  headers: {
+                    'content-type': 'application/json',
+                    'x-om-translation-editor-version': persisted?.editorVersion ?? 'absent',
+                  },
+                  ...(deleteRecord ? {} : { body: JSON.stringify(body) }),
+                },
+              )
+            },
           )
           if (!res.ok) {
             await raiseCrudError(res.response, t('translations.manager.errors.save', 'Failed to save translations'))
@@ -312,27 +415,42 @@ export function TranslationManager({
           resourceKind: 'translation',
           resourceId: recordId,
           data: translationData ?? null,
-          retryLastMutation,
+          retryLastMutation: isEmbedded ? retryInEditorScope : retryLastMutation,
         },
         mutationPayload: body,
       })
     },
-    onSuccess: () => {
-      flash(t('translations.manager.flash.saved', 'Translations saved'), 'success')
-      hasUserEditedRef.current = false
-      setHasUserEdited(false)
-      void refetchTranslation()
-    },
     onError: (err: unknown) => {
-      if (surfaceRecordConflict(err, t)) return
+      if (hasEditorScopeChanged()) {
+        flash(scopeChangedMessage, 'error')
+        return
+      }
+      const conflictMessage = t(
+        'ui.forms.flash.recordModified',
+        'This record was modified by someone else. Refresh and try again.',
+      )
+      if (surfaceRecordConflict(err, t, {
+        onRefresh: draftKeyRef.current === draftKey ? () => refreshDraftOnConflict(conflictMessage) : undefined,
+      })) return
       const message = err instanceof Error ? err.message : t('translations.manager.errors.save', 'Failed to save translations')
+      if (err instanceof Error && 'status' in err && err.status === 409 &&
+        'code' in err && err.code === 'translation_editor_conflict') {
+        if (draftKeyRef.current === draftKey) showEditorConflict(message)
+        return
+      }
       flash(message, 'error')
     },
   })
 
+  const saveTranslations = React.useCallback(() => {
+    if (saveInFlightRef.current || !hasUserEditedRef.current || !entityType || !recordId || loadingTranslation || translationError) return
+    saveInFlightRef.current = true
+    mutation.mutate(undefined, {
+      onSettled: () => { saveInFlightRef.current = false },
+    })
+  }, [entityType, recordId, loadingTranslation, translationError, mutation])
+
   const updateFieldValue = (locale: string, fieldKey: string, value: string) => {
-    hasUserEditedRef.current = true
-    setHasUserEdited(true)
     const next = {
       ...editedTranslationsRef.current,
       [locale]: {
@@ -340,6 +458,14 @@ export function TranslationManager({
         [fieldKey]: value,
       },
     }
+    const hasChanges = Object.entries(next).some(([lang, fields]) =>
+      Object.entries(fields).some(([key, draft]) => {
+        const stored = persistedRef.current?.translations?.[lang]?.[key]
+        return draft !== (stored ?? '') && draft.trim() !== (stored ?? '')
+      }),
+    )
+    hasUserEditedRef.current = hasChanges
+    setHasUserEdited(hasChanges)
     editedTranslationsRef.current = next
     setEditedTranslations(next)
   }
@@ -357,9 +483,9 @@ export function TranslationManager({
         <ComboboxInput
           value={selectedRecordId}
           onChange={(next) => {
-            setSelectedRecordId(next)
-            hasUserEditedRef.current = false
-            setHasUserEdited(false)
+            setSelection((current) => current.selectedEntityType !== entityType || current.selectedRecordId === next
+              ? current
+              : { ...current, selectedRecordId: next })
           }}
           placeholder={t('translations.manager.searchRecords', 'Search records...')}
           loadSuggestions={loadRecordSuggestions}
@@ -400,11 +526,12 @@ export function TranslationManager({
       )
     }
     if (translationError) {
+      if (hasEditorScopeChanged()) return <ErrorMessage label={scopeChangedMessage} />
       return (
         <ErrorMessage
           label={t('translations.manager.errors.loadTranslation', 'Failed to load translations')}
           action={(
-            <Button variant="outline" size="sm" onClick={() => void refetchTranslation()}>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetchTranslation()}>
               {t('translations.manager.actions.retry', 'Retry')}
             </Button>
           )}
@@ -420,13 +547,14 @@ export function TranslationManager({
     }
 
     const localeTranslations = editedTranslations[activeLocale] ?? {}
+    const translationLabel = `${t('translations.manager.fields.translation', 'Translation')} (${activeLocale.toUpperCase()})`
 
     return (
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[480px] text-sm">
-          <thead>
+      <div className="min-w-0">
+        <table className="block w-full table-fixed text-sm sm:table">
+          <thead className="sr-only sm:not-sr-only sm:table-header-group">
             <tr className="text-xs uppercase tracking-wide text-muted-foreground">
-              <th className="px-3 py-2 text-left w-[140px]">
+              <th className="w-1/4 px-3 py-2 text-left">
                 {t('translations.manager.fields.field', 'Field')}
               </th>
               {!compact && (
@@ -434,23 +562,30 @@ export function TranslationManager({
                   {t('translations.manager.fields.baseValue', 'Base value')}
                 </th>
               )}
-              <th className="px-3 py-2 text-left">
-                {t('translations.manager.fields.translation', 'Translation')} ({activeLocale.toUpperCase()})
+              <th className="w-1/2 px-3 py-2 text-left">
+                {translationLabel}
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="block sm:table-row-group">
             {fieldList.map((field) => {
               const baseVal = field.baseValue ?? getBaseValue(field.key)
               const translatedVal = localeTranslations[field.key] ?? ''
+              const isPropertyTranslation = entityType === 'entities:custom_field_def' || entityType === 'dictionaries:dictionary_entry'
+              const fieldLabel = isPropertyTranslation && field.key === 'label'
+                ? t('translations.manager.fields.label', 'Label')
+                : isPropertyTranslation && field.key === 'description'
+                  ? t('translations.manager.fields.description', 'Description')
+                  : field.label
+              const inputLabel = `${fieldLabel} — ${translationLabel}`
 
               return (
-                <tr key={field.key} className="border-t">
-                  <td className="px-3 py-2 align-top text-xs font-medium text-muted-foreground">
-                    {field.label}
+                <tr key={field.key} className="block border-t py-2 sm:table-row sm:py-0">
+                  <td className="block break-words px-3 py-1 text-xs font-medium text-muted-foreground sm:table-cell sm:py-2 sm:align-top">
+                    {fieldLabel}
                   </td>
                   {!compact && (
-                    <td className="px-3 py-2 align-top text-xs text-muted-foreground max-w-[200px]">
+                    <td className="block break-words px-3 py-1 text-xs text-muted-foreground sm:table-cell sm:py-2 sm:align-top">
                       {baseVal ? (
                         <span className="line-clamp-3">{baseVal}</span>
                       ) : (
@@ -458,17 +593,20 @@ export function TranslationManager({
                       )}
                     </td>
                   )}
-                  <td className="px-3 py-2 align-top">
+                  <td className="block px-3 py-1 sm:table-cell sm:py-2 sm:align-top">
                     {field.multiline ? (
-                      <textarea
-                        className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      <Textarea
+                        aria-label={inputLabel}
                         rows={3}
+                        disabled={mutation.isPending}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
                         placeholder={baseVal || field.label}
                       />
                     ) : (
                       <Input
+                        aria-label={inputLabel}
+                        disabled={mutation.isPending}
                         value={translatedVal}
                         onChange={(e) => updateFieldValue(activeLocale, field.key, e.target.value)}
                         placeholder={baseVal || field.label}
@@ -488,12 +626,12 @@ export function TranslationManager({
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault()
-        if (entityType && recordId && !mutation.isPending) mutation.mutate()
+        saveTranslations()
       }
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
-  }, [entityType, recordId, mutation])
+  }, [saveTranslations])
 
   if (compact) {
     return (
@@ -504,8 +642,8 @@ export function TranslationManager({
           <Button
             type="button"
             size="sm"
-            onClick={() => mutation.mutate()}
-            disabled={mutation.isPending || !entityType || !recordId}
+            onClick={saveTranslations}
+            disabled={!hasUserEdited || mutation.isPending || loadingTranslation || translationError || !entityType || !recordId}
             data-testid="translations-save"
           >
             <Save className="mr-2 h-3 w-3" />
@@ -539,10 +677,9 @@ export function TranslationManager({
                   <ComboboxInput
                     value={selectedEntityType}
                     onChange={(next) => {
-                      setSelectedEntityType(next)
-                      setSelectedRecordId('')
-                      hasUserEditedRef.current = false
-                      setHasUserEdited(false)
+                      setSelection((current) => current.selectedEntityType === next
+                        ? current
+                        : { selectedEntityType: next, selectedRecordId: '' })
                     }}
                     placeholder={t('translations.manager.placeholder', 'Select an entity')}
                     suggestions={entitySuggestions}
@@ -571,8 +708,8 @@ export function TranslationManager({
         <div className="flex justify-end">
           <Button
             type="button"
-            onClick={() => mutation.mutate()}
-            disabled={mutation.isPending || loadingEntities || !!entitiesError || !entityType || !recordId}
+            onClick={saveTranslations}
+            disabled={!hasUserEdited || mutation.isPending || loadingTranslation || translationError || loadingEntities || !!entitiesError || !entityType || !recordId}
             data-testid="translations-save"
           >
             <Save className="mr-2 h-4 w-4" />

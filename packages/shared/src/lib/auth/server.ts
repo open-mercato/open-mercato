@@ -4,8 +4,16 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { isKmsDriverError } from '@open-mercato/shared/lib/encryption/kms-driver'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { isSuperAdminAuth } from './superAdmin'
+
+export { isSuperAdminAuth }
 
 function readRequestPathname(req: Request): string | null {
   try {
@@ -45,6 +53,7 @@ type AuthResolutionStatus = 'authenticated' | 'missing' | 'invalid' | 'error'
 type AuthResolution = {
   auth: AuthContext
   status: AuthResolutionStatus
+  retryAfterMs?: number
 }
 
 // Thrown by `resolveCanonicalInteractiveAuthContext` when the canonical auth
@@ -87,6 +96,26 @@ export function attachTrustedAuthContext(
 ): Request {
   ;(request as unknown as Record<symbol, TrustedAuthContextEnvelope>)[TRUSTED_AUTH_CONTEXT_SYMBOL] = envelope
   return request
+}
+
+export function isDispatcherTrustedAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBooleanWithDefault(env.OM_DISPATCHER_TRUSTED_AUTH, true)
+}
+
+/**
+ * Hand the API dispatcher's auth resolution to the route handler it is about to call, so
+ * `getAuthFromRequest(req)` inside the handler (CRUD factory `ensureAuth`, hand-written routes)
+ * reuses it instead of building another request container and re-running the session-integrity
+ * queries (#2958). Only an `authenticated` resolution is shared: `missing`/`invalid` cost no
+ * session queries to recompute, and a transient `error` must stay retryable inside the handler.
+ * `OM_DISPATCHER_TRUSTED_AUTH=off` restores per-call re-resolution.
+ */
+export function shareDispatcherAuthResolution(request: Request, resolution: AuthResolution): boolean {
+  if (resolution.status !== 'authenticated' || !resolution.auth) return false
+  if (!isDispatcherTrustedAuthEnabled()) return false
+  if (readTrustedAuthContext(request)) return false
+  attachTrustedAuthContext(request, { auth: resolution.auth, status: resolution.status })
+  return true
 }
 
 function readTrustedAuthContext(request: Request): TrustedAuthContextEnvelope | null {
@@ -152,11 +181,6 @@ function resolveOrganizationOverride(raw: string | undefined): CookieOverride {
   return { applied: true, value: trimmed }
 }
 
-function isSuperAdminAuth(auth: AuthContext | null | undefined): boolean {
-  if (!auth) return false
-  return (auth as Record<string, unknown>).isSuperAdmin === true
-}
-
 function applySuperAdminScope(
   auth: AuthContext,
   tenantCookie: string | undefined,
@@ -191,6 +215,17 @@ function applySuperAdminScope(
 }
 
 async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
+    () => resolveApiKeyIdentity(secret),
+  )
+}
+
+function isKeyStoreUnavailableError(err: unknown): boolean {
+  return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
+}
+
+async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
   const cached = cache.get(secret)
@@ -201,22 +236,38 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
   const cachedAuth = cached && !verifiedSessionKeyId && regularApiKeyAuthContexts.has(cached)
     ? cached as Exclude<AuthContext, null>
     : null
-  if (cachedAuth && !cachedAuth.tenantId) return cachedAuth
   try {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
-    if (cachedAuth?.tenantId) {
-      const tenant = await findOneWithDecryption(em, Tenant, { id: cachedAuth.tenantId, deletedAt: null, isActive: true })
-      if (!tenant) {
+    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+    if (cachedAuth) {
+      if (cachedAuth.tenantId) {
+        const tenant = await findOneWithDecryption(em, Tenant, { id: cachedAuth.tenantId, deletedAt: null, isActive: true })
+        if (!tenant) {
+          cache.setMiss(secret)
+          return null
+        }
+      }
+      const liveKey = cachedAuth.keyId
+        ? await findOneWithDecryption(em, ApiKey, {
+          id: cachedAuth.keyId,
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+          deletedAt: null,
+        }, { fields: ['expiresAt'], disableIdentityMap: true }, {
+          tenantId: cachedAuth.tenantId,
+          organizationId: cachedAuth.orgId,
+        })
+        : null
+      if (!liveKey || (liveKey.expiresAt && liveKey.expiresAt.getTime() <= Date.now())) {
         cache.setMiss(secret)
         return null
       }
       return cachedAuth
     }
     const { findApiKeyBySecret } = await import('@open-mercato/core/modules/api_keys/services/apiKeyService')
-    const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
     const { isSessionBoundApiKey, resolveApiKeyRoleIds } = await import('@open-mercato/core/modules/api_keys/services/sessionKeyRoles')
     const { Role, RoleAcl, User } = await import('@open-mercato/core/modules/auth/data/entities')
 
@@ -274,8 +325,12 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
 
     if (cache.shouldWriteLastUsed(record.id)) {
       try {
-        record.lastUsedAt = new Date()
-        await em.persist(record).flush()
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
       } catch {
         // best-effort update; ignore write failures
       }
@@ -351,11 +406,12 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     }
     return auth
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) throw err
     // A transient DB failure (pool exhausted, `max_connections` reached, DB
-    // restarting) means we could not confirm the key — NOT that it is invalid.
+    // restarting) or an unavailable encryption key means we could not confirm the key — NOT that it is invalid.
     // Surface it so callers return a retryable 503 instead of masking it as an
     // auth miss (401). Genuine misses already returned `null` above.
-    if (isTransientDbError(err)) {
+    if (isTransientDbError(err) || isKeyStoreUnavailableError(err)) {
       throw new AuthResolutionUnavailableError(err)
     }
     return null
@@ -376,21 +432,27 @@ async function resolveCanonicalInteractiveAuthContext(auth: AuthContext): Promis
   if (!auth || auth.isApiKey) return auth
   if (typeof auth.sub !== 'string' || auth.sub.trim().length === 0) return null
 
-  try {
-    const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
-      import('@open-mercato/shared/lib/di/container'),
-      import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
-    ])
-    const container = await createRequestContainer()
-    const em = container.resolve('em') as EntityManager
-    return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
-  } catch (err) {
-    // A thrown error here means we could not check the token against the
-    // database (DB down, pool exhausted, timeout). This is NOT the same as the
-    // token being invalid — surface it so callers keep the session intact and
-    // fail the request transiently instead of force-logging the user out.
-    throw new AuthResolutionUnavailableError(err)
-  }
+  const actorTenant = typeof auth.actorTenantId === 'string' ? auth.actorTenantId : auth.tenantId
+  return runWithDatabaseExecutionContext(
+    { kind: 'identity', tenantId: actorTenant, source: 'identity', operation: 'staff-session-authentication' },
+    async () => {
+      try {
+        const [{ createRequestContainer }, { resolveCanonicalStaffAuthContext }] = await Promise.all([
+          import('@open-mercato/shared/lib/di/container'),
+          import('@open-mercato/core/modules/auth/lib/sessionIntegrity'),
+        ])
+        const container = await createRequestContainer()
+        const em = container.resolve('em') as EntityManager
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+      } catch (err) {
+        // A thrown error here means we could not check the token against the
+        // database (DB down, pool exhausted, timeout). This is NOT the same as the
+        // token being invalid — surface it so callers keep the session intact and
+        // fail the request transiently instead of force-logging the user out.
+        throw new AuthResolutionUnavailableError(err)
+      }
+    },
+  )
 }
 
 export async function resolveAuthFromCookiesDetailed(): Promise<AuthResolution> {
@@ -486,6 +548,9 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   try {
     apiAuth = await resolveApiKeyAuth(apiKey)
   } catch (err) {
+    if (err instanceof ApiKeyVerificationRateLimitError) {
+      return { auth: null, status: 'error', retryAfterMs: err.retryAfterMs }
+    }
     // Only a transient canonical-resolution failure maps to 'error' (retryable
     // 503), mirroring the interactive-token path above. Anything else is an
     // unexpected bug — rethrow so it surfaces as a 500 rather than being masked

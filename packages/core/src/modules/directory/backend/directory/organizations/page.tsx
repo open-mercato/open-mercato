@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/directory/extension-points'
 import Link from 'next/link'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -68,7 +69,7 @@ export default function DirectoryOrganizationsPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [page, setPage] = React.useState(1)
   const [status, setStatus] = React.useState<string>('all')
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [canManage, setCanManage] = React.useState(false)
   const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
@@ -187,6 +188,7 @@ export default function DirectoryOrganizationsPage() {
     formId: string
     resourceKind: string
     resourceId: string
+    operation: 'delete'
     retryLastMutation: () => Promise<boolean>
   }>({
     contextId: deleteMutationContextId,
@@ -213,9 +215,10 @@ export default function DirectoryOrganizationsPage() {
           ),
         ),
         context: {
-          formId: deleteMutationContextId,
+          formId: `${deleteMutationContextId}:${org.id}`,
           resourceKind: 'directory.organization',
           resourceId: org.id,
+          operation: 'delete',
           retryLastMutation: retryDeleteMutation,
         },
       })

@@ -1,0 +1,162 @@
+# Starter GitHub Actions workflow for Agent Orchestrator evaluations.
+# Copy into `.github/workflows/agent-evals.yml` and adjust agent ID, file paths,
+# and the synthetic data setup for your project.
+#
+# Dual-track design:
+#   1. `eval-offline` (Pull Request gate): replays recorded model + tool fixtures
+#      with `--offline true` — deterministic, fast, zero LLM API keys or spend.
+#   2. `eval-live` (Nightly schedule / manual dispatch): calls the real model
+#      against an isolated eval tenant to catch provider or prompt drift.
+#
+# Docs: apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx
+
+name: agent-evals
+
+on:
+  pull_request:
+    paths:
+      - 'evals/**'
+      - 'packages/**/agent_orchestrator/**'
+      - 'apps/**/agents/**'
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: 'Run the live nightly eval job manually'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  OM_ENABLE_ENTERPRISE_MODULES: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+
+jobs:
+  eval-offline:
+    name: Agent evals (offline PR gate)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: eval
+          POSTGRES_PASSWORD: local-eval
+          POSTGRES_DB: eval
+        options: >-
+          --health-cmd "pg_isready -U eval -d eval"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      DATABASE_URL: postgresql://eval:local-eval@127.0.0.1:5432/eval
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn build:packages
+      - run: yarn generate
+      - run: yarn build:packages
+      - name: Validate eval-set file
+        run: yarn mercato agent_orchestrator eval-set validate evals/marketing.eval.yaml
+      - name: Initialize disposable eval database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          yarn mercato init --no-examples --no-demo-users \
+            --email=eval-admin@example.invalid --password=LocalEvalExample123!
+          # Seed any additional synthetic data needed by your agent here.
+          scope=$(docker exec "$POSTGRES_CONTAINER" psql -U eval -d eval -At \
+            -c 'SELECT tenant_id, id FROM organizations WHERE deleted_at IS NULL LIMIT 1')
+          IFS='|' read -r tenant org <<< "$scope"
+          test -n "$tenant"
+          test -n "$org"
+          printf 'OM_EVAL_TENANT_ID=%s\nOM_EVAL_ORG_ID=%s\n' "$tenant" "$org" >> "$GITHUB_ENV"
+      - name: Run offline eval gate (no LLM API keys)
+        run: |
+          yarn mercato agent_orchestrator eval \
+            --agent marketing_validator \
+            --cases evals/marketing.eval.yaml \
+            --replay evals/fixtures \
+            --offline true \
+            --on-fixture-miss error \
+            --fixture-match strict \
+            --gate true \
+            --min-pass-score 1 \
+            --report eval-report-offline \
+            --format json,md,junit
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f eval-report-offline/report.md ]; then
+            cat eval-report-offline/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-offline
+          path: eval-report-offline
+
+  eval-live:
+    name: Agent evals (nightly live)
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_live))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn build:packages
+      - run: yarn generate
+      - run: yarn build:packages
+      - name: Validate eval-set file
+        run: yarn mercato agent_orchestrator eval-set validate evals/marketing.live.eval.yaml
+      - name: Run live eval suite
+        env:
+          OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
+          OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
+          DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          yarn mercato agent_orchestrator eval \
+            --agent marketing_validator \
+            --cases evals/marketing.live.eval.yaml \
+            --replay evals/fixtures \
+            --on-fixture-miss error \
+            --fixture-match ordered \
+            --temperature 0 \
+            --seed 7 \
+            --repeat 3 \
+            --gate true \
+            --fail-on-flaky true \
+            --min-pass-score 0.9 \
+            --report eval-report-live \
+            --format json,md,junit
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f eval-report-live/report.md ]; then
+            cat eval-report-live/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-live
+          path: eval-report-live

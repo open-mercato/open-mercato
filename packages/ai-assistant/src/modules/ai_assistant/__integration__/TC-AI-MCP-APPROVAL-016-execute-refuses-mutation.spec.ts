@@ -15,6 +15,8 @@ import {
   type ScopedUserFixture,
 } from './helpers/mcpFixtures';
 
+export const integrationMeta = { dependsOnModules: ['customers'] };
+
 /**
  * TC-AI-MCP-APPROVAL-016 — `/tools/execute` refuses mutation tools in every mutation mode.
  * Sources: `.ai/specs/2026-10-31-issue-3805-direct-tool-mutation-approval.md` and

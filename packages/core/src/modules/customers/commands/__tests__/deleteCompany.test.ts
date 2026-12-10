@@ -34,8 +34,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
+  CustomerCompanyBilling,
   CustomerEntity,
   CustomerPersonCompanyLink,
+  CustomerPersonCompanyRole,
   CustomerDealCompanyLink,
   CustomerPersonProfile,
 } from '../../data/entities'
@@ -96,12 +98,17 @@ function isSoftDeletedLinkFilter(where: unknown): boolean {
 type OperationLog = Array<{ op: 'findOne' | 'count'; entity: unknown; options?: unknown }>
 
 function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog = []): jest.Mocked<Pick<EntityManager,
-  'fork' | 'findOne' | 'find' | 'count' | 'nativeDelete' | 'nativeUpdate' | 'remove' | 'flush' | 'transactional' | 'create' | 'persist' | 'getReference'
+  'fork' | 'findOne' | 'find' | 'count' | 'execute' | 'nativeDelete' | 'nativeUpdate' | 'remove' | 'flush' | 'transactional' | 'create' | 'persist' | 'getReference'
 >> {
   let residualSoftDeletedLinks = counts.softDeletedPersonLinks ?? 0
   let companyRemoved = false
   const em: any = {
     fork: jest.fn().mockReturnThis(),
+    execute: jest.fn(async (sql: string) => {
+      if (sql.includes("current_setting('lock_timeout')")) return [{ previous: '0' }]
+      if (sql.includes("set_config('lock_timeout'") || sql.includes('pg_advisory_xact_lock')) return []
+      throw new Error(`[internal] Unexpected test SQL: ${sql}`)
+    }),
     findOne: jest.fn(async (ctor: any, _where: any, options?: any) => {
       opLog.push({ op: 'findOne', entity: ctor, options })
       if (ctor === CustomerEntity) return entity
@@ -184,7 +191,54 @@ describe('customers.companies.delete — dependent guard', () => {
     await handler.execute({ body: { id: COMPANY_ID } }, ctx)
 
     expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('pg_advisory_xact_lock'), [`customers:company-hierarchy:${TENANT_ID}:${ORG_ID}`],
+    )
     expect(em.remove).toHaveBeenCalledWith(entity)
+  })
+
+  it('removes company roles and billing in the delete transaction and captures both for undo', async () => {
+    const entity = makeCompanyEntity()
+    const em = makeEm(entity)
+    const handler = commandRegistry.get('customers.companies.delete') as CommandHandler
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+    const updatedAt = new Date('2026-02-01T00:00:00.000Z')
+    const billing = {
+      id: 'billing-1', bankName: 'Test bank', bankAccountMasked: '****1234',
+      paymentTerms: 'net 30', preferredCurrency: 'EUR', createdAt, updatedAt,
+    }
+    const role = { id: 'role-1', personEntity: { id: 'person-1' }, companyEntity: entity, roleValue: 'buyer', createdAt }
+    mockFindWithDecryption.mockImplementation((async (_em: unknown, ctor: unknown) =>
+      ctor === CustomerPersonCompanyRole ? [role] : []) as unknown as () => Promise<never[]>)
+    mockFindOneWithDecryption.mockImplementation(async (manager, ctor, where, options) => {
+      if (ctor === CustomerCompanyBilling) return billing
+      return (manager as EntityManager).findOne(ctor as typeof CustomerEntity, where as object, options as object)
+    })
+
+    try {
+      const result = await handler.execute({ body: { id: COMPANY_ID } }, makeCtx(em))
+
+      expect(em.nativeDelete).toHaveBeenCalledWith(CustomerPersonCompanyRole, {
+        id: { $in: [role.id] },
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+      })
+      expect(em.nativeDelete).toHaveBeenCalledWith(CustomerCompanyBilling, {
+        id: billing.id,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+      })
+      expect(result).toMatchObject({
+        dependencies: {
+          roles: [{ id: role.id, personId: 'person-1', companyId: COMPANY_ID, roleValue: 'buyer', createdAt }],
+          billing,
+        },
+      })
+    } finally {
+      mockFindWithDecryption.mockImplementation(async () => [])
+      mockFindOneWithDecryption.mockImplementation(async (manager, ctor, where, options) =>
+        (manager as EntityManager).findOne(ctor as typeof CustomerEntity, where as object, options as object))
+    }
   })
 
   it('removes residual soft-deleted person links so the company delete does not break the foreign key', async () => {

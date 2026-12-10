@@ -9,6 +9,7 @@ const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const ORG_ID = '123e4567-e89b-12d3-a456-426614174002'
 const USER_ID = '123e4567-e89b-12d3-a456-426614174010'
 const ALL_ORGS = '__all__'
+const OTHER_ORG_ID = '123e4567-e89b-12d3-a456-426614174003'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockResolveFeatureCheckContext = jest.fn()
@@ -75,6 +76,12 @@ jest.mock('@open-mercato/core/modules/auth/services/sidebarPreferencesService', 
   findSidebarPreference: jest.fn(async () => null),
 }))
 
+jest.mock('../installationSuperAdmin', () => ({
+  isLiveInstallationSuperAdmin: jest.fn(async () => true),
+}))
+
+import { buildAdminNav } from '@open-mercato/ui/backend/utils/nav'
+import { isLiveInstallationSuperAdmin } from '../installationSuperAdmin'
 import { resolveBackendChromePayload } from '../backendChrome'
 
 function resolve(selectedOrganizationId: string | null = ORG_ID) {
@@ -116,6 +123,20 @@ function allOrganizationsSelection(fallbackOrganizationId: string | null) {
     organizationId: fallbackOrganizationId,
     scope: { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_ID },
     allowedOrganizationIds: null,
+  }
+}
+
+function emptyOrganizationScope(shape: 'allowedIds' | 'filterIds') {
+  const allowedIds = shape === 'allowedIds' ? [] : null
+  return {
+    organizationId: null,
+    scope: {
+      selectedId: null,
+      filterIds: shape === 'filterIds' ? [] : allowedIds,
+      allowedIds,
+      tenantId: TENANT_ID,
+    },
+    allowedOrganizationIds: allowedIds,
   }
 }
 
@@ -222,6 +243,28 @@ describe('resolveBackendChromePayload — currentOrganization', () => {
     expect(payload.brand).toBeNull()
   })
 
+  it.each(['allowedIds', 'filterIds'] as const)(
+    'loads no organization when the scope is explicitly empty (%s: []), whatever the request names',
+    async (shape) => {
+      mockResolveFeatureCheckContext.mockResolvedValue(emptyOrganizationScope(shape))
+      mockGetSelectedOrganizationFromRequest.mockReturnValue(OTHER_ORG_ID)
+      mockFindOneWithDecryption.mockResolvedValue({
+        id: OTHER_ORG_ID,
+        name: 'Contoso GmbH',
+        logoUrl: 'https://cdn.example.com/contoso.png',
+      })
+
+      const selectedByRequest = await resolve(OTHER_ORG_ID)
+      const fallbackToHome = await resolve(null)
+
+      expect(selectedByRequest.brand).toBeNull()
+      expect(selectedByRequest.currentOrganization).toBeNull()
+      expect(fallbackToHome.brand).toBeNull()
+      expect(fallbackToHome.currentOrganization).toBeNull()
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    },
+  )
+
   it('scopes the organization lookup to the resolved tenant and organization', async () => {
     mockFindOneWithDecryption.mockResolvedValue({ id: ORG_ID, name: 'Northwind Ltd', logoUrl: null })
 
@@ -229,5 +272,33 @@ describe('resolveBackendChromePayload — currentOrganization', () => {
 
     const [, , where] = mockFindOneWithDecryption.mock.calls[0]
     expect(where).toMatchObject({ id: ORG_ID, tenant: TENANT_ID, deletedAt: null })
+  })
+})
+
+describe('installation superadmin navigation lookup', () => {
+  async function resolveNavigationCheck(isSuperAdmin: boolean, isApiKey = false) {
+    jest.mocked(isLiveInstallationSuperAdmin).mockClear()
+    mockResolveFeatureCheckContext.mockResolvedValue(concreteSelection(ORG_ID))
+    await resolveBackendChromePayload({
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin, isApiKey },
+      locale: 'en',
+      modules: [],
+      translate: (_key, fallback) => fallback,
+    })
+    expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
+    const [, context] = jest.mocked(buildAdminNav).mock.lastCall!
+    return context.auth?.canAccessInstallationAdmin
+  }
+
+  it.each([[false, false], [true, true]])('skips the live lookup for ineligible actors (%j, %j)', async (isSuperAdmin, isApiKey) => {
+    const canAccess = await resolveNavigationCheck(isSuperAdmin, isApiKey)
+    expect(await canAccess?.()).toBe(false)
+    expect(isLiveInstallationSuperAdmin).not.toHaveBeenCalled()
+  })
+
+  it('only checks an eligible actor on demand and shares the lookup', async () => {
+    const canAccess = await resolveNavigationCheck(true)
+    expect(await Promise.all([canAccess?.(), canAccess?.()])).toEqual([true, true])
+    expect(isLiveInstallationSuperAdmin).toHaveBeenCalledTimes(1)
   })
 })

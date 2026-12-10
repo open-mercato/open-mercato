@@ -36,6 +36,7 @@ function initializeHarness(runtimePath, functionName, { args = [], setupMode = f
     startPackageWatch: () => launches.push('watch'),
     launchMonorepoAppDev: () => launches.push('monorepo-app'),
     launchStandaloneDev: () => launches.push('standalone-app'),
+    adoptKeyFilledByInitialize() {},
   }
   return {
     run: () => runInNewContext(`${declaration}\n${source.slice(start, end)}\n${functionName}()`, context),
