@@ -61,6 +61,7 @@ const resourceIdentitySchema = z.string().min(1).max(4096)
 const capabilitiesSchema = z.object({
   maxPayloadBytes: z.number().int().positive(),
   maxDelayMs: z.number().int().nonnegative(),
+  delayGranularityMs: z.number().int().positive().optional(),
   leaseRenewal: z.boolean(),
   abandonment: z.boolean(),
   deadLetter: z.enum(['none', 'best-effort', 'guaranteed']),
@@ -86,7 +87,7 @@ const envelopeSchema = z.object({
   queueName: queueNameSchema,
   id: z.string().min(1).regex(/^(?!\d+$)[a-zA-Z0-9_-]+$/),
   createdAt: z.iso.datetime({ offset: true }),
-  availableAt: z.iso.datetime({ offset: true }).optional(),
+  availableAt: z.iso.datetime({ offset: true }).optional().catch(undefined),
   payload: z.unknown(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 })
@@ -519,14 +520,11 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
       }
       const id = options?.jobId ?? randomUUID()
       const now = Date.now()
-      const createdAt = new Date(now).toISOString()
-      const availableAt = delayMs > 0 ? new Date(now + delayMs).toISOString() : undefined
       const envelope: QueueDriverEnvelope<Payload> = {
         version: QUEUE_DRIVER_CONTRACT_VERSION,
         queueName: name,
         id,
-        createdAt,
-        ...(availableAt ? { availableAt } : {}),
+        createdAt: new Date(now).toISOString(),
         payload,
         metadata: attachTraceMetadata(undefined),
       }
@@ -538,6 +536,15 @@ export function createExternalQueueProducer<Payload = unknown>(name: string): {
         throw new QueueDriverError('invalid_envelope', context)
       }
       if (Buffer.byteLength(encoded) > route.capabilities.maxPayloadBytes) throw new QueueDriverError('payload_too_large', context)
+      if (delayMs > 0) {
+        const granularityMs = route.capabilities.delayGranularityMs ?? 1
+        const effectiveDelayMs = Math.ceil(delayMs / granularityMs) * granularityMs
+        const readyAt = new Date(now + effectiveDelayMs)
+        if (Number.isFinite(readyAt.getTime())) {
+          const withTiming = `${encoded.slice(0, -1)},"availableAt":${JSON.stringify(readyAt.toISOString())}}`
+          if (Buffer.byteLength(withTiming) <= route.capabilities.maxPayloadBytes) encoded = withTiming
+        }
+      }
       if (!decodeQueueEnvelope(encoded, name, route.capabilities.maxPayloadBytes)) throw new QueueDriverError('invalid_envelope', context)
       const timeoutMs = Math.min(options?.timeoutMs ?? defaultTimeoutMs, host.initialization?.timeoutMs ?? defaultTimeoutMs)
       await withDeadline((signal) => runtime.driver.publish(route, encoded, { delayMs, signal }), timeoutMs, 'publish_uncertain', context)

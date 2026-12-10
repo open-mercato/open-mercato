@@ -7,6 +7,7 @@ export type QueueDriverEdition = 'oss' | 'enterprise'
 export type QueueDriverCapabilities = {
   maxPayloadBytes: number
   maxDelayMs: number
+  delayGranularityMs?: number
   leaseRenewal: boolean
   abandonment: boolean
   deadLetter: 'none' | 'best-effort' | 'guaranteed'

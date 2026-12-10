@@ -107,7 +107,7 @@ When telemetry is enabled, every queue driver (local, BullMQ, and external queue
 
 | Metric | Kind | Unit | Labels | Notes |
 | --- | --- | --- | --- | --- |
-| `om.queue.wait_time` | histogram | `s` | `queue.name` | Time from a job becoming runnable (after any configured delay) until worker execution starts. Recorded on every attempt for local queues and on first delivery for BullMQ and external drivers (whose brokers do not expose a per-retry ready timestamp). |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` | Time from a job becoming runnable (after any configured delay) until worker execution starts. Recorded on every attempt for local queues and on first delivery for BullMQ and external drivers (whose brokers do not expose a per-retry ready timestamp). Delayed external jobs use the broker delay granularity when advertised. If the readiness timestamp is missing or invalid, wait is estimated from enqueue time. |
 | `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome` (`ok` \| `failed`) | Worker handler execution time; excludes quarantined, refused, and payload-open deferred deliveries. |
 | `om.queue.job.retries` | counter | `{job}` | `queue.name` | Incremented on retried executions (`attemptNumber > 1`). |
 | `om.queue.job.stalled` | counter | `{job}` | `queue.name` | BullMQ stalled-job redelivery signal. |

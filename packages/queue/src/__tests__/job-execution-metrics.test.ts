@@ -718,18 +718,19 @@ describe('queue execution metrics', () => {
       })
     })
 
-    it('adds availableAt on delayed enqueue and measures wait_time from availableAt instead of createdAt', async () => {
+    it('uses the broker delay granularity for the readiness timestamp and measures wait from it', async () => {
       const { runtime, metrics } = runtimeStub()
       registerTelemetryRuntime(runtime)
-      const driver = buildDriverFixture()
+      const driver = buildDriverFixture({ delayGranularityMs: 1000 })
       await runtimeModule.initializeQueueProviders([driver.registration])
 
       const producer = runtimeModule.createExternalQueueProducer<{ id: number }>(queueName)
-      await producer.enqueue({ id: 3 }, { delayMs: 15_000 })
+      await producer.enqueue({ id: 3 }, { delayMs: 15_001 })
 
       const envelope = JSON.parse(driver.published[0].encoded) as QueueDriverEnvelope<{ id: number }>
       expect(typeof envelope.availableAt).toBe('string')
-      expect(Date.parse(envelope.availableAt!) - Date.parse(envelope.createdAt)).toBe(15_000)
+      expect(Date.parse(envelope.availableAt!) - Date.parse(envelope.createdAt)).toBe(16_000)
+      expect(driver.published[0].delayMs).toBe(15_001)
 
       // Shift timestamps so createdAt is 30s ago and availableAt is 0.6s ago.
       envelope.createdAt = new Date(Date.now() - 30_000).toISOString()
@@ -752,6 +753,35 @@ describe('queue execution metrics', () => {
       const waitMetric = metrics.find((m) => m.name === 'om.queue.wait_time')
       expect(waitMetric?.value).toBeGreaterThanOrEqual(0.4)
       expect(waitMetric?.value).toBeLessThan(20)
+    })
+
+    it('preserves the advertised byte budget and accepts older envelopes with invalid timing metadata', async () => {
+      const { runtime, metrics } = runtimeStub()
+      registerTelemetryRuntime(runtime)
+      const driver = buildDriverFixture()
+      await runtimeModule.initializeQueueProviders([driver.registration])
+      const producer = runtimeModule.createExternalQueueProducer<string>(queueName)
+      const jobId = 'limit-job'
+      await producer.enqueue('', { jobId })
+      const baselineBytes = Buffer.byteLength(driver.published[0].encoded)
+      const payload = 'a'.repeat(4096 - baselineBytes)
+
+      await producer.enqueue(payload, { jobId, delayMs: 1000 })
+      const encoded = driver.published[1].encoded
+      expect(Buffer.byteLength(encoded)).toBe(4096)
+      expect(JSON.parse(encoded)).not.toHaveProperty('availableAt')
+
+      const handler = jest.fn(async (_job: QueuedJob<string>) => {})
+      await runtimeModule.startExternalQueueWorker<string>(queueName, handler, { concurrency: 1 })
+      await expect(driver.dispatch.options!.deliver(encoded, 1)).resolves.toBe('ack')
+      expect(handler.mock.calls[0][0].payload).toBe(payload)
+
+      const legacy = JSON.parse(driver.published[0].encoded)
+      legacy.availableAt = { unrelated: true }
+      legacy.createdAt = new Date(Date.now() - 2000).toISOString()
+      metrics.length = 0
+      await expect(driver.dispatch.options!.deliver(JSON.stringify(legacy), 1)).resolves.toBe('ack')
+      expect(metrics.find((metric) => metric.name === 'om.queue.wait_time')?.value).toBeGreaterThanOrEqual(2)
     })
 
     it('records no execution metrics for quarantine, concurrency-refused, or post-close deliveries', async () => {
