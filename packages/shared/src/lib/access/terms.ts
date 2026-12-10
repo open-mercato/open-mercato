@@ -103,7 +103,8 @@ export function compileRowAccessTermSql(term: RowAccessTerm, options: RowAccessS
 }
 
 export function compileRowAccessTermsSql(terms: RowAccessTerm[], options: RowAccessSqlOptions): RawBuilder<SqlBool> {
-  return compileRowAccessTermSql({ op: 'or', terms }, options)
+  if (terms.length === 0) return compileRowAccessTermSql({ op: 'or', terms: [] }, options)
+  return compileRowAccessTermSql({ op: 'and', terms }, options)
 }
 
 export function compileRowAccessDecisionSql(
@@ -185,6 +186,6 @@ export function compileRowAccessTermsFilter(
     resolveProperty: options.resolveProperty ?? ((column) => column),
     primaryKey: options.primaryKey ?? 'id',
   }
-  const compiled = compileFilterTerm({ op: 'or', terms }, resolved)
+  const compiled = compileFilterTerm({ op: terms.length === 0 ? 'or' : 'and', terms }, resolved)
   return compiled === NO_PROPERTY ? null : compiled
 }

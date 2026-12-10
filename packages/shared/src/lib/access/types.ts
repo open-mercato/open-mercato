@@ -35,7 +35,7 @@ export type RowAccessTerm =
   | { op: 'exists'; table: string; joinColumn: string; parentColumn?: string; where: RowAccessTerm[] }
 
 /**
- * `terms` grants access to a row when ANY of its terms matches (an empty list matches no row).
+ * `terms` grants access to a row when ALL of its terms match, so adding a term can only narrow access. An empty list matches no row.
  * `fingerprint` must change whenever the terms change; it is appended to cache keys.
  */
 export type RowAccessDecision =

@@ -12,6 +12,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Shared access contract, term AST compiler, facade, subject helpers and fixture provider | dispatch:capable | done | 0cf8d59089 |
+| 1 | 1.1-review-fix | Top-level access terms are AND-ed so adding a term only narrows | inline | done | cb05517a3e |
 | 2 | 2.1 | Route feature context (S4) and explicit effective organization (S3) | dispatch:capable | todo | — |
 | 3 | 3.1 | Row access hook in both query engines and both CRUD branches (S1) | dispatch:capable | todo | — |
 | 4 | 4.1 | Field access validation and projection (S5) | dispatch:capable | todo | — |

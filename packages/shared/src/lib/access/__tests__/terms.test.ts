@@ -77,11 +77,11 @@ describe('compileRowAccessTermSql', () => {
     })
   })
 
-  test('decision terms are OR-ed; deny is false; unrestricted is null', () => {
+  test('decision terms are AND-ed; an empty list, deny and false match nothing; unrestricted is null', () => {
     expect(render(compileRowAccessTermsSql([
       { op: 'eq', column: 'a', value: 1 },
       { op: 'eq', column: 'b', value: 2 },
-    ], { alias: 't' }))).toEqual({ sql: '("t"."a" = $1 or "t"."b" = $2)', params: [1, 2] })
+    ], { alias: 't' }))).toEqual({ sql: '("t"."a" = $1 and "t"."b" = $2)', params: [1, 2] })
     expect(render(compileRowAccessTermsSql([], { alias: 't' })).sql).toBe('false')
     expect(compileRowAccessDecisionSql({ kind: 'unrestricted' }, { alias: 't' })).toBeNull()
     const denied = compileRowAccessDecisionSql({ kind: 'deny', reason: 'x' }, { alias: 't' })
@@ -140,11 +140,11 @@ describe('compileRowAccessTermsFilter', () => {
     })
   })
 
-  test('maps columns to properties and ORs top-level terms', () => {
+  test('maps columns to properties and ANDs top-level terms', () => {
     expect(compileRowAccessTermsFilter(
       [{ op: 'eq', column: 'owner_user_id', value: 'u' }, { op: 'eq', column: 'team_id', value: 't' }],
       { resolveProperty: (column) => column.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase()) },
-    )).toEqual({ $or: [{ ownerUserId: 'u' }, { teamId: 't' }] })
+    )).toEqual({ $and: [{ ownerUserId: 'u' }, { teamId: 't' }] })
   })
 
   test('empty or / in match nothing, empty and matches everything', () => {
