@@ -1,4 +1,5 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   commandRegistry,
   registerCommand,
@@ -6,9 +7,26 @@ import {
   CommandBus,
   isCommandInterceptorError,
   withAuditCorrelation,
+  getTransactionLifetime,
 } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { resetCommandTelemetryWarningsForTests } from '@open-mercato/shared/lib/commands/command-bus'
 import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import type { CommandInterceptor, CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  registerLoggerExtension,
+  resetLoggerExtension,
+  type LoggerExtensionRecord,
+} from '@open-mercato/shared/lib/logger'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryRuntime,
+  type TelemetrySpan,
+  type TelemetrySpanAttributes,
+  type TelemetrySpanOptions,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 describe('CommandBus', () => {
   afterEach(() => {
@@ -796,6 +814,695 @@ describe('CommandBus', () => {
       expect((error as Error).message).toBe('Blocked')
       expect((error as { status?: number }).status).toBeUndefined()
       expect((error as { body?: unknown }).body).toBeUndefined()
+    })
+  })
+
+  describe('telemetry instrumentation', () => {
+    type RecordedSpan = {
+      name: string
+      options?: TelemetrySpanOptions
+      attributes: TelemetrySpanAttributes
+      parentName: string | null
+      ended: boolean
+    }
+
+    const makeCtx = (extra: Record<string, unknown> = {}) => {
+      const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+      container.register({
+        actionLogService: asValue({
+          log: jest.fn(async () => ({ id: 'log-1' })),
+        }),
+        ...extra,
+      })
+      return {
+        container,
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
+        organizationScope: null,
+        selectedOrganizationId: 'org-1',
+        organizationIds: null,
+      }
+    }
+
+    const createFakeTelemetry = (overrides: Partial<TelemetryRuntime> = {}) => {
+      const spans: RecordedSpan[] = []
+      const activeStack: RecordedSpan[] = []
+      const recordHistogram = (overrides.recordHistogram as jest.Mock | undefined) ?? jest.fn()
+      const withSpan = jest.fn(
+        <T,>(name: string, fn: (span: TelemetrySpan) => T, options?: TelemetrySpanOptions): T => {
+          const entry: RecordedSpan = {
+            name,
+            options,
+            attributes: { ...(options?.attributes ?? {}) },
+            parentName: activeStack.length > 0 ? activeStack[activeStack.length - 1]!.name : null,
+            ended: false,
+          }
+          spans.push(entry)
+          activeStack.push(entry)
+          const span: TelemetrySpan = {
+            setAttributes(attrs) {
+              Object.assign(entry.attributes, attrs)
+            },
+          }
+          const finish = () => {
+            entry.ended = true
+            activeStack.pop()
+          }
+          try {
+            const out = fn(span)
+            if (out && typeof (out as PromiseLike<unknown>).then === 'function') {
+              return (out as unknown as Promise<unknown>).finally(finish) as unknown as T
+            }
+            finish()
+            return out
+          } catch (err) {
+            finish()
+            throw err
+          }
+        },
+      )
+
+      const runtime: TelemetryRuntime = {
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        withSpan,
+        recordHistogram,
+        recordHttpDuration: jest.fn(),
+        reportError: jest.fn(),
+        shutdown: jest.fn(async () => undefined),
+        ...overrides,
+      }
+
+      return { runtime, spans, activeStack, withSpan, recordHistogram }
+    }
+
+    const mockPerformanceNow = (values: number[]) => {
+      let index = 0
+      return jest.spyOn(performance, 'now').mockImplementation(() => {
+        const value = values[Math.min(index, values.length - 1)]
+        index += 1
+        return value
+      })
+    }
+
+    const buildTransactionalEm = () => {
+      let inTx = false
+      return {
+        isInTransaction: () => inTx,
+        begin: jest.fn(async () => { inTx = true }),
+        commit: jest.fn(async () => { inTx = false }),
+        rollback: jest.fn(async () => { inTx = false }),
+        flush: jest.fn(async () => undefined),
+        getUnitOfWork: () => ({
+          computeChangeSets: () => undefined,
+          getChangeSets: () => [],
+        }),
+      } as unknown as EntityManager
+    }
+
+    afterEach(() => {
+      resetTelemetryRuntime()
+      resetCommandTelemetryWarningsForTests()
+      resetLoggerExtension()
+      jest.restoreAllMocks()
+    })
+
+    it('emits an internal span and duration histogram in seconds for a successful execute', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([100, 350])
+
+      registerCommand({
+        id: 'customers.people.create',
+        execute: jest.fn(async () => ({ id: 'person-1' })),
+      })
+
+      const res = await new CommandBus().execute('customers.people.create', {
+        input: { name: 'Ada' },
+        ctx: makeCtx(),
+      })
+
+      expect(res.result).toEqual({ id: 'person-1' })
+      expect(spans).toHaveLength(1)
+      expect(spans[0]).toMatchObject({
+        name: 'command customers.people.create',
+        options: {
+          kind: 'internal',
+          attributes: {
+            'command.id': 'customers.people.create',
+            'command.mode': 'execute',
+          },
+        },
+        ended: true,
+      })
+      expect(recordHistogram).toHaveBeenCalledTimes(1)
+      expect(recordHistogram).toHaveBeenCalledWith(
+        'om.command.duration',
+        0.25,
+        {
+          'command.id': 'customers.people.create',
+          'command.mode': 'execute',
+          outcome: 'ok',
+        },
+        's',
+      )
+    })
+
+    it('records outcome=error, sets span-only error.type, and rethrows throwing handlers unchanged', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([10, 60, 100, 140, 200, 230, 300, 320])
+
+      const conflictErr = new CrudHttpError(409, { error: 'stale_record' })
+      registerCommand({
+        id: 'test.telemetry.conflict',
+        execute: jest.fn(async () => { throw conflictErr }),
+      })
+      const boomErr = new TypeError('bad field')
+      registerCommand({
+        id: 'test.telemetry.type-error',
+        execute: jest.fn(async () => { throw boomErr }),
+      })
+      registerCommand({
+        id: 'test.telemetry.interceptor-blocked',
+        execute: jest.fn(async () => ({ ok: true })),
+      })
+      registerCommand({
+        id: 'test.telemetry.non-error',
+        execute: jest.fn(async () => { throw 'raw-string-error' }),
+      })
+      registerCommandInterceptors([{
+        moduleId: 'test',
+        interceptors: [{
+          id: 'test.telemetry.blocker',
+          targetCommand: 'test.telemetry.interceptor-blocked',
+          beforeExecute: async () => ({ ok: false, message: 'blocked', status: 422 }),
+        }],
+      }])
+
+      const bus = new CommandBus()
+      await expect(bus.execute('test.telemetry.conflict', { input: {}, ctx: makeCtx() })).rejects.toBe(conflictErr)
+      await expect(bus.execute('test.telemetry.type-error', { input: {}, ctx: makeCtx() })).rejects.toBe(boomErr)
+      await expect(bus.execute('test.telemetry.interceptor-blocked', { input: {}, ctx: makeCtx() })).rejects.toThrow('blocked')
+      await expect(bus.execute('test.telemetry.non-error', { input: {}, ctx: makeCtx() })).rejects.toBe('raw-string-error')
+
+      expect(spans.map((s) => s.attributes['error.type'])).toEqual([
+        'http_409',
+        'TypeError',
+        'http_422',
+        'unknown_error',
+      ])
+      expect(recordHistogram).toHaveBeenCalledTimes(4)
+      for (const [, , labels, unit] of recordHistogram.mock.calls) {
+        expect(labels).toMatchObject({ 'command.mode': 'execute', outcome: 'error' })
+        expect(labels).not.toHaveProperty('error.type')
+        expect(unit).toBe('s')
+      }
+    })
+
+    it('records command.mode=redo when options.redoLogEntry is set', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([10, 90])
+
+      registerCommand({
+        id: 'test.telemetry.redo',
+        execute: jest.fn(async () => ({ redone: true })),
+      })
+
+      const redoLogEntry = {
+        id: 'source-log-1',
+        commandId: 'test.telemetry.redo',
+        commandPayload: { value: 1 },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      } as never
+
+      const res = await new CommandBus().execute('test.telemetry.redo', {
+        input: { value: 1 },
+        ctx: makeCtx({
+          actionLogService: asValue({
+            claimForRedo: jest.fn(async () => true),
+            log: jest.fn(async () => ({ id: 'redo-log-2' })),
+          }),
+        }),
+        redoLogEntry,
+      })
+
+      expect(res.result).toEqual({ redone: true })
+      expect(spans[0]).toMatchObject({
+        name: 'command test.telemetry.redo',
+        attributes: { 'command.id': 'test.telemetry.redo', 'command.mode': 'redo' },
+      })
+      expect(recordHistogram).toHaveBeenCalledWith(
+        'om.command.duration',
+        0.08,
+        { 'command.id': 'test.telemetry.redo', 'command.mode': 'redo', outcome: 'ok' },
+        's',
+      )
+    })
+
+    it('records command.mode=undo on undo() including non-undoable registered commands', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([100, 220, 300, 315])
+
+      const undoFn = jest.fn(async () => undefined)
+      registerCommand({
+        id: 'test.telemetry.undoable',
+        execute: jest.fn(async () => ({ ok: true })),
+        undo: undoFn,
+      })
+      registerCommand({
+        id: 'test.telemetry.not-undoable',
+        execute: jest.fn(async () => ({ ok: true })),
+      })
+
+      const bus = new CommandBus()
+      await bus.undo(
+        'undo-tok-1',
+        makeCtx({
+          actionLogService: asValue({
+            findByUndoToken: jest.fn(async () => ({
+              id: 'log-undo-1',
+              commandId: 'test.telemetry.undoable',
+              commandPayload: { id: 'r1' },
+              tenantId: 'tenant-1',
+              organizationId: 'org-1',
+            })),
+            claimForUndo: jest.fn(async () => true),
+            markUndone: jest.fn(async () => undefined),
+          }),
+        }),
+      )
+
+      expect(undoFn).toHaveBeenCalledTimes(1)
+      expect(spans[0]).toMatchObject({
+        name: 'command test.telemetry.undoable',
+        attributes: { 'command.id': 'test.telemetry.undoable', 'command.mode': 'undo' },
+      })
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        1,
+        'om.command.duration',
+        0.12,
+        { 'command.id': 'test.telemetry.undoable', 'command.mode': 'undo', outcome: 'ok' },
+        's',
+      )
+
+      await expect(
+        bus.undo(
+          'undo-tok-2',
+          makeCtx({
+            actionLogService: asValue({
+              findByUndoToken: jest.fn(async () => ({
+                id: 'log-undo-2',
+                commandId: 'test.telemetry.not-undoable',
+                commandPayload: {},
+                tenantId: 'tenant-1',
+                organizationId: 'org-1',
+              })),
+            }),
+          }),
+        ),
+      ).rejects.toThrow('Command test.telemetry.not-undoable is not undoable')
+
+      expect(spans[1]).toMatchObject({
+        name: 'command test.telemetry.not-undoable',
+        attributes: {
+          'command.id': 'test.telemetry.not-undoable',
+          'command.mode': 'undo',
+          'error.type': 'Error',
+        },
+      })
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        2,
+        'om.command.duration',
+        0.015,
+        { 'command.id': 'test.telemetry.not-undoable', 'command.mode': 'undo', outcome: 'error' },
+        's',
+      )
+    })
+
+    it('emits no span or histogram carrying raw IDs for unknown commands or missing undo tokens', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+
+      const bus = new CommandBus()
+      await expect(
+        bus.execute('unregistered.arbitrary.user_input_12345', { input: {}, ctx: makeCtx() }),
+      ).rejects.toThrow('Command handler not registered')
+
+      await expect(
+        bus.undo(
+          'expired-token',
+          makeCtx({
+            actionLogService: asValue({
+              findByUndoToken: jest.fn(async () => null),
+            }),
+          }),
+        ),
+      ).rejects.toThrow('Undo token expired or not found')
+
+      await expect(
+        bus.undo(
+          'token-with-unknown-command',
+          makeCtx({
+            actionLogService: asValue({
+              findByUndoToken: jest.fn(async () => ({
+                id: 'log-unknown',
+                commandId: 'unregistered.from.db_999',
+                commandPayload: {},
+              })),
+            }),
+          }),
+        ),
+      ).rejects.toThrow('Command handler not registered')
+
+      expect(spans).toHaveLength(0)
+      expect(recordHistogram).not.toHaveBeenCalled()
+    })
+
+    it('nests spans and records independent histogram points for re-entrant nested commands', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([100, 120, 170, 250])
+
+      const bus = new CommandBus()
+      registerCommand({
+        id: 'test.telemetry.inner',
+        execute: jest.fn(async () => ({ inner: true })),
+      })
+      registerCommand({
+        id: 'test.telemetry.outer',
+        execute: jest.fn(async (_input, ctx) => {
+          await bus.execute('test.telemetry.inner', { input: {}, ctx })
+          return { outer: true }
+        }),
+      })
+
+      await bus.execute('test.telemetry.outer', { input: {}, ctx: makeCtx() })
+
+      expect(spans).toHaveLength(2)
+      expect(spans[0]).toMatchObject({
+        name: 'command test.telemetry.outer',
+        parentName: null,
+        ended: true,
+      })
+      expect(spans[1]).toMatchObject({
+        name: 'command test.telemetry.inner',
+        parentName: 'command test.telemetry.outer',
+        ended: true,
+      })
+      expect(recordHistogram).toHaveBeenCalledTimes(2)
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        1,
+        'om.command.duration',
+        0.05,
+        { 'command.id': 'test.telemetry.inner', 'command.mode': 'execute', outcome: 'ok' },
+        's',
+      )
+      expect(recordHistogram).toHaveBeenNthCalledWith(
+        2,
+        'om.command.duration',
+        0.15,
+        { 'command.id': 'test.telemetry.outer', 'command.mode': 'execute', outcome: 'ok' },
+        's',
+      )
+    })
+
+    it('tags command.post_commit=deferred and excludes deferred post-commit work in ambient execute and joined atomic undo', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      // Ambient execute: [10, 40], then deferred post-commit runs after execute returns
+      // Joined atomic undo: [200, 260], then deferred post-commit runs after undo returns
+      mockPerformanceNow([10, 40, 200, 260])
+
+      const em = buildTransactionalEm()
+      const bus = new CommandBus()
+      const afterExecute = jest.fn(async () => undefined)
+      const afterUndo = jest.fn(async () => undefined)
+
+      registerCommand({
+        id: 'test.telemetry.ambient',
+        atomicReplay: true,
+        execute: jest.fn(async (input, ctx) => {
+          await ctx.beforeTransactionalWrite?.(em, input)
+          return { id: 'amb-1' }
+        }),
+        undo: jest.fn(async () => undefined),
+      })
+      registerCommandInterceptors([{
+        moduleId: 'test',
+        interceptors: [{
+          id: 'test.telemetry.deferred-check',
+          targetCommand: 'test.telemetry.ambient',
+          afterExecute,
+          afterUndo,
+        }],
+      }])
+
+      await withAtomicFlush(em, [async () => {
+        const lifetime = getTransactionLifetime(em) ?? undefined
+        await bus.execute('test.telemetry.ambient', {
+          input: {},
+          ctx: {
+            ...makeCtx(),
+            transactionalEm: em,
+            transactionLifetime: lifetime,
+          },
+        })
+        // Span and histogram already finished before transaction commit triggers afterExecute
+        expect(spans[0]).toMatchObject({
+          name: 'command test.telemetry.ambient',
+          ended: true,
+          attributes: {
+            'command.id': 'test.telemetry.ambient',
+            'command.mode': 'execute',
+            'command.post_commit': 'deferred',
+          },
+        })
+        expect(afterExecute).not.toHaveBeenCalled()
+        expect(recordHistogram).toHaveBeenCalledTimes(1)
+        expect(recordHistogram).toHaveBeenNthCalledWith(
+          1,
+          'om.command.duration',
+          0.03,
+          { 'command.id': 'test.telemetry.ambient', 'command.mode': 'execute', outcome: 'ok' },
+          's',
+        )
+      }], { transaction: true, label: 'ambient-execute-test' })
+
+      expect(afterExecute).toHaveBeenCalledTimes(1)
+      expect(recordHistogram).toHaveBeenCalledTimes(1)
+
+      await withAtomicFlush(em, [async () => {
+        const lifetime = getTransactionLifetime(em) ?? undefined
+        await bus.undo('undo-tok-atomic', {
+          ...makeCtx({
+            em: asValue(em),
+            actionLogService: asValue({
+              findByUndoToken: jest.fn(async () => ({
+                id: 'log-atomic-1',
+                commandId: 'test.telemetry.ambient',
+                commandPayload: {},
+                tenantId: 'tenant-1',
+                organizationId: 'org-1',
+              })),
+              claimForUndo: jest.fn(async () => true),
+              markUndone: jest.fn(async () => undefined),
+            }),
+          }),
+          transactionalEm: em,
+          transactionLifetime: lifetime,
+        })
+        expect(spans[1]).toMatchObject({
+          name: 'command test.telemetry.ambient',
+          ended: true,
+          attributes: {
+            'command.id': 'test.telemetry.ambient',
+            'command.mode': 'undo',
+            'command.post_commit': 'deferred',
+          },
+        })
+        expect(afterUndo).not.toHaveBeenCalled()
+        expect(recordHistogram).toHaveBeenCalledTimes(2)
+        expect(recordHistogram).toHaveBeenNthCalledWith(
+          2,
+          'om.command.duration',
+          0.06,
+          { 'command.id': 'test.telemetry.ambient', 'command.mode': 'undo', outcome: 'ok' },
+          's',
+        )
+      }], { transaction: true, label: 'ambient-undo-test' })
+
+      expect(afterUndo).toHaveBeenCalledTimes(1)
+      expect(recordHistogram).toHaveBeenCalledTimes(2)
+    })
+
+    it('tags command.post_commit=deferred on joined ambient atomic-replay redo execute()', async () => {
+      const { runtime, spans, recordHistogram } = createFakeTelemetry()
+      registerTelemetryRuntime(runtime)
+      mockPerformanceNow([100, 175])
+
+      const em = buildTransactionalEm()
+      const bus = new CommandBus()
+      const afterExecute = jest.fn(async () => undefined)
+      registerCommand({
+        id: 'test.telemetry.atomic-redo-joined',
+        atomicReplay: true,
+        execute: jest.fn(async () => ({ id: 'redo-1' })),
+        undo: jest.fn(async () => undefined),
+      })
+      registerCommandInterceptors([{
+        moduleId: 'test',
+        interceptors: [{
+          id: 'test.telemetry.atomic-redo-after',
+          targetCommand: 'test.telemetry.atomic-redo-joined',
+          afterExecute,
+        }],
+      }])
+
+      await withAtomicFlush(em, [async () => {
+        const lifetime = getTransactionLifetime(em) ?? undefined
+        await bus.execute('test.telemetry.atomic-redo-joined', {
+          input: {},
+          ctx: {
+            ...makeCtx({
+              em: asValue(em),
+              actionLogService: asValue({
+                claimForRedo: jest.fn(async () => true),
+                log: jest.fn(async () => ({ id: 'redo-log-joined' })),
+              }),
+            }),
+            transactionalEm: em,
+            transactionLifetime: lifetime,
+          },
+          redoLogEntry: {
+            id: 'source-log-joined',
+            commandId: 'test.telemetry.atomic-redo-joined',
+            commandPayload: {},
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+          } as never,
+        })
+
+        expect(spans[0]).toMatchObject({
+          name: 'command test.telemetry.atomic-redo-joined',
+          ended: true,
+          attributes: {
+            'command.id': 'test.telemetry.atomic-redo-joined',
+            'command.mode': 'redo',
+            'command.post_commit': 'deferred',
+          },
+        })
+        expect(afterExecute).not.toHaveBeenCalled()
+        expect(recordHistogram).toHaveBeenCalledWith(
+          'om.command.duration',
+          0.075,
+          { 'command.id': 'test.telemetry.atomic-redo-joined', 'command.mode': 'redo', outcome: 'ok' },
+          's',
+        )
+      }], { transaction: true, label: 'ambient-atomic-redo-test' })
+
+      expect(afterExecute).toHaveBeenCalledTimes(1)
+    })
+
+    it('isolates throwing recordHistogram on ok and error paths and throttles warnings per commandId', async () => {
+      const warnings: LoggerExtensionRecord[] = []
+      registerLoggerExtension({
+        emit(record) {
+          if (record.level === 'warn') warnings.push(record)
+        },
+      })
+
+      const metricErr = new Error('[internal] telemetry sink down')
+      const { runtime, recordHistogram } = createFakeTelemetry({
+        recordHistogram: jest.fn(() => {
+          throw metricErr
+        }),
+      })
+      registerTelemetryRuntime(runtime)
+      // 1st fail at 10ms (logged), 2nd fail at 1010ms (throttled),
+      // other command fail at 2010ms (logged), 3rd fail of first command at 31020ms (logged again),
+      // failing command at 32010ms (throttled for first command, original error preserved)
+      mockPerformanceNow([0, 10, 1_000, 1_010, 2_000, 2_010, 31_000, 31_020, 32_000, 32_010])
+
+      registerCommand({
+        id: 'test.telemetry.metric-fail-a',
+        execute: jest.fn(async (input: { shouldThrow?: boolean }) => {
+          if (input?.shouldThrow) throw new Error('handler failure')
+          return { ok: true }
+        }),
+      })
+      registerCommand({
+        id: 'test.telemetry.metric-fail-b',
+        execute: jest.fn(async () => ({ ok: 'b' })),
+      })
+
+      const bus = new CommandBus()
+      await expect(bus.execute('test.telemetry.metric-fail-a', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+      await expect(bus.execute('test.telemetry.metric-fail-a', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toMatchObject({
+        message: 'Command duration metric recording failed',
+        fields: {
+          commandId: 'test.telemetry.metric-fail-a',
+          metric: 'om.command.duration',
+          err: metricErr,
+        },
+      })
+
+      await expect(bus.execute('test.telemetry.metric-fail-b', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: 'b' } })
+      expect(warnings).toHaveLength(2)
+      expect(warnings[1]?.fields?.commandId).toBe('test.telemetry.metric-fail-b')
+
+      await expect(bus.execute('test.telemetry.metric-fail-a', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+      expect(warnings).toHaveLength(3)
+
+      await expect(
+        bus.execute('test.telemetry.metric-fail-a', { input: { shouldThrow: true }, ctx: makeCtx() }),
+      ).rejects.toThrow('handler failure')
+      expect(recordHistogram).toHaveBeenCalledTimes(5)
+    })
+
+    it('isolates throwing span.setAttributes and older runtimes missing optional hooks', async () => {
+      registerCommand({
+        id: 'test.telemetry.partial-runtime',
+        execute: jest.fn(async (input: { fail?: boolean }) => {
+          if (input?.fail) throw new Error('command failed')
+          return { ok: true }
+        }),
+      })
+
+      // Older runtime without withSpan or recordHistogram
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        recordHttpDuration: jest.fn(),
+        reportError: jest.fn(),
+        shutdown: jest.fn(async () => undefined),
+      })
+      const bus = new CommandBus()
+      await expect(bus.execute('test.telemetry.partial-runtime', { input: {}, ctx: makeCtx() })).resolves.toMatchObject({ result: { ok: true } })
+
+      // Runtime whose span.setAttributes throws
+      registerTelemetryRuntime({
+        canUseGlobalTracePropagation: () => false,
+        captureTraceContext: () => ({}),
+        continueTrace: (_carrier, _name, fn) => fn(),
+        withSpan: (_name, fn) => fn({
+          setAttributes() {
+            throw new Error('broken span')
+          },
+        }),
+        recordHttpDuration: jest.fn(),
+        reportError: jest.fn(),
+        shutdown: jest.fn(async () => undefined),
+      })
+      await expect(
+        bus.execute('test.telemetry.partial-runtime', { input: { fail: true }, ctx: makeCtx() }),
+      ).rejects.toThrow('command failed')
     })
   })
 })
