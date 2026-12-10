@@ -59,9 +59,9 @@ Pass a least-privilege `SearchViewer` from Agent Orchestrator's `ContextResolver
 
 ### Phase 1: Wire `viewer` through retrieval source, context resolver, and native runner
 
-- [ ] 1.1 Add optional `viewer` to `RetrievalScope` and enforce entity ACL in `readRetrievalSource`
-- [ ] 1.2 Build least-privilege `SearchViewer` and wire through `ContextResolver`
-- [ ] 1.3 Resolve effective tool ACL before context assembly in `NativeAgentRunner`
+- [x] 1.1 Add optional `viewer` to `RetrievalScope` and enforce entity ACL in `readRetrievalSource` — db5ad128bd
+- [x] 1.2 Build least-privilege `SearchViewer` and wire through `ContextResolver` — b58b5a299b
+- [x] 1.3 Resolve effective tool ACL before context assembly in `NativeAgentRunner` — f230381473
 
 ### Phase 2: Tests and documentation
 
