@@ -1,5 +1,9 @@
 # Upgrade Notes
 
+## Encryption compatibility preflight budget
+
+The setup compatibility check now allows five minutes by default. Set `OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS` to a whole number from `1000` to `3600000` milliseconds when a large database needs a different budget. PostgreSQL statements use that limit; client and subprocess limits add bounded cleanup grace. Invalid values, canceled queries and sample limits block setup without database or KMS writes. Existing encryption keys, data and KMS selection remain unchanged.
+
 ### v0.10 encrypted-search short-term backport (#11748)
 
 Encrypted fields now return no matches for a term shorter than the tokenizer minimum, instead of dropping that filter. Known plaintext fields retain a bounded, folded containment predicate even while the plaintext-ILIKE opt-in is off, so short fragments and period suffixes are no longer discarded by tokenization. Word-order and existing Latin/diacritic folding remain supported. No schema migration, token-hash change or reindex is needed. The upstream token-containment helper and additive normalizer exports are carried with their tests; existing public signatures and flag defaults are unchanged.
