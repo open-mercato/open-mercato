@@ -31,6 +31,7 @@ import { admitRequest } from '@open-mercato/shared/lib/runtime/request-gate'
 import { resolveApiInterceptorRoutePath } from '@open-mercato/shared/lib/modules/api-route-identity'
 import { getApiInterceptorsForRoute } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { runApiInterceptorsBefore } from '@open-mercato/shared/lib/crud/interceptor-runner'
+import { runRequestScopeAfterInterceptors } from '@open-mercato/shared/lib/crud/request-after-interceptors'
 import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { bindRouteFeatureContext, getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import {
@@ -739,9 +740,14 @@ async function routeAdmittedRequest(
     try {
       const routePath = auth ? resolveApiInterceptorRoutePath(req) ?? '' : ''
       const requestInterceptors = auth
-        ? getApiInterceptorsForRoute(routePath, method, 'request').filter((entry) => entry.interceptor.before)
+        ? getApiInterceptorsForRoute(routePath, method, 'request')
+            .filter((entry) => entry.interceptor.before || entry.interceptor.after)
         : []
-      if (auth && requestInterceptors.length > 0) {
+      const interceptorRequest = auth && requestInterceptors.length > 0
+        ? { method, url: req.url, headers: Object.fromEntries(req.headers.entries()) }
+        : null
+      let interceptorContext: Omit<InterceptorContext, 'metadata'> | null = null
+      if (auth && interceptorRequest) {
         const container = await ensureContainer()
         const acl = requestInterceptors.some((entry) => entry.interceptor.features?.length)
           ? await container.resolve<RbacService>('rbacService').loadAcl(auth.sub, {
@@ -750,22 +756,25 @@ async function routeAdmittedRequest(
             })
           : null
         const userFeatures = acl?.isSuperAdmin ? ['*'] : acl?.features ?? []
+        interceptorContext = {
+          auth,
+          routePattern: match.route.path,
+          userId: auth.sub,
+          tenantId: auth.tenantId ?? '',
+          organizationId: auth.orgId ?? '',
+          effectiveOrganizationId: getRouteFeatureContext(req)?.effectiveOrganizationId ?? null,
+          em: container.resolve<InterceptorContext['em']>('em'),
+          container,
+          userFeatures,
+        }
+      }
+      if (auth && interceptorRequest && interceptorContext && requestInterceptors.some((entry) => entry.interceptor.before)) {
         const admission = await runApiInterceptorsBefore({
           routePath,
           method,
           scope: 'request',
-          request: { method, url: req.url, headers: Object.fromEntries(req.headers.entries()) },
-          context: {
-            auth,
-            routePattern: match.route.path,
-            userId: auth.sub,
-            tenantId: auth.tenantId ?? '',
-            organizationId: auth.orgId ?? '',
-            effectiveOrganizationId: getRouteFeatureContext(req)?.effectiveOrganizationId ?? null,
-            em: container.resolve<InterceptorContext['em']>('em'),
-            container,
-            userFeatures,
-          },
+          request: interceptorRequest,
+          context: interceptorContext,
         })
         if (!admission.ok) {
           await emitLifecycleEvent(applicationLifecycleEvents.requestAuthorizationDenied, {
@@ -781,7 +790,7 @@ async function routeAdmittedRequest(
       }
       const handlerContext: HandlerContext = { params: match.params, auth }
       const runHandler = () => runWithCacheTenant(auth?.tenantId ?? null, () => handler(req, handlerContext))
-      const response = methodMetadata?.skipModuleResourceUsageTracking !== true
+      const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {
             moduleId: match.route.moduleId,
@@ -792,6 +801,16 @@ async function routeAdmittedRequest(
           runHandler,
         )
         : await runHandler()
+      const response = interceptorRequest && interceptorContext
+        && requestInterceptors.some((entry) => entry.interceptor.after)
+        ? await runRequestScopeAfterInterceptors({
+            response: handlerResponse,
+            routePath,
+            method,
+            request: interceptorRequest,
+            context: interceptorContext,
+          })
+        : handlerResponse
       const finalResponse = markOrganizationAdjusted(
         req,
         authResolution.status === 'invalid' && response.status === 401

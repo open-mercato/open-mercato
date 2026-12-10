@@ -6,6 +6,7 @@ import type { AuthContext } from '../auth/server'
 
 export type ApiInterceptorMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export type ApiInterceptorScope = 'route' | 'request'
+export type InterceptorResponseKind = 'json' | 'stream' | 'other'
 
 export type InterceptorRequest = {
   method: ApiInterceptorMethod
@@ -49,6 +50,11 @@ export type InterceptorContext = {
   extensionHeaders?: ParsedExtensionHeaders
   auth?: AuthContext
   routePattern?: string
+  /**
+   * Set for request-scope `after` hooks only. `json` responses can be rewritten; `stream` and
+   * `other` responses pass through untouched and the hook result is ignored.
+   */
+  responseKind?: InterceptorResponseKind
 }
 
 export type InterceptorBeforeResult = {
@@ -64,6 +70,12 @@ export type InterceptorBeforeResult = {
 export type InterceptorAfterResult = {
   merge?: Record<string, unknown>
   replace?: Record<string, unknown>
+  /**
+   * Request-scope `after` hooks only: replaces the response status (200-599), for example 404
+   * together with `replace: { error: 'Not found' }`. A non-2xx status ends the chain.
+   * Route-scope runners ignore it.
+   */
+  statusCode?: number
 }
 
 export type ApiInterceptor = {

@@ -44,6 +44,10 @@ function hasRequiredFeatures(features: string[] | undefined, userFeatures: strin
   return authorizeFeatures(features ?? [], { grantedFeatures: userFeatures ?? [] })
 }
 
+function isReplacementStatus(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 200 && value <= 599
+}
+
 function isTimeoutError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith('INTERCEPTOR_TIMEOUT:')
 }
@@ -224,33 +228,43 @@ export async function runApiInterceptorsAfter(args: {
   response: InterceptorResponse
   context: Omit<InterceptorContext, 'metadata'>
   metadataByInterceptor?: Record<string, Record<string, unknown> | undefined>
+  scope?: ApiInterceptorScope
 }): Promise<RunInterceptorsAfterResult> {
   const { routePath, method, context } = args
+  const requestScope = args.scope === 'request'
   let body: Record<string, unknown> = { ...(args.response.body ?? {}) }
   let headers: Record<string, string> = { ...(args.response.headers ?? {}) }
+  let statusCode = args.response.statusCode
 
-  const interceptors = getApiInterceptorsForRoute(routePath, method)
+  const interceptors = getApiInterceptorsForRoute(routePath, method, args.scope)
   for (const entry of interceptors) {
     const interceptor = entry.interceptor
-    if (!interceptor.after) continue
+    const after = interceptor.after
+    if (!after) continue
     if (!hasRequiredFeatures(interceptor.features, context.userFeatures)) continue
 
     try {
       const timeoutMs = interceptor.timeoutMs ?? DEFAULT_TIMEOUT_MS
-      const result = await runWithTimeout(
-        interceptor.after(
-          args.request,
-          { statusCode: args.response.statusCode, body, headers },
-          { ...context, metadata: args.metadataByInterceptor?.[interceptor.id] },
-        ),
-        timeoutMs,
-        interceptor.id,
+      const invoke = () => after.call(
+        interceptor,
+        args.request,
+        { statusCode, body, headers },
+        { ...context, metadata: args.metadataByInterceptor?.[interceptor.id] },
       )
+      const task = requestScope ? runWithRequestScopeAcquisition(invoke) : invoke()
+      const result = await runWithTimeout(task, timeoutMs, interceptor.id)
       if (!result) continue
       if (result.replace && typeof result.replace === 'object') {
         body = { ...result.replace }
       } else if (result.merge && typeof result.merge === 'object') {
         body = { ...body, ...result.merge }
+      }
+      if (requestScope && result.statusCode !== undefined) {
+        if (!isReplacementStatus(result.statusCode)) {
+          throw new TypeError('[internal] Request-scoped after interceptors must return a status between 200 and 599')
+        }
+        statusCode = result.statusCode
+        if (statusCode >= 300) break
       }
     } catch (error) {
       if (isTimeoutError(error)) {
@@ -276,7 +290,7 @@ export async function runApiInterceptorsAfter(args: {
 
   return {
     ok: true,
-    statusCode: args.response.statusCode,
+    statusCode,
     body,
     headers,
   }

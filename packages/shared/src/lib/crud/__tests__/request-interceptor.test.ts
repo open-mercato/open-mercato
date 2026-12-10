@@ -106,4 +106,30 @@ describe('request-scoped API admission', () => {
     await body
     expect(dispose).toHaveBeenCalledTimes(1)
   })
+  test('runs request-scoped after hooks only in request scope and honors a status replacement', async () => {
+    const routeAfter = jest.fn(async () => ({ merge: { route: true } }))
+    const requestAfter = jest.fn(async () => ({ statusCode: 404, replace: { error: 'Not found' } }))
+    register([
+      { id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], after: routeAfter },
+      admission({ before: undefined, after: requestAfter }),
+    ])
+    const response = { statusCode: 200, body: { ok: true }, headers: {} }
+    expect(await runApiInterceptorsAfter({ ...args, response })).toEqual({ ok: true, statusCode: 200, body: { ok: true, route: true }, headers: {} })
+    expect(requestAfter).not.toHaveBeenCalled()
+    expect(await runApiInterceptorsAfter({ ...args, response, scope: 'request' }))
+      .toEqual({ ok: true, statusCode: 404, body: { error: 'Not found' }, headers: {} })
+    expect(routeAfter).toHaveBeenCalledTimes(1)
+  })
+
+  test('ignores statusCode from route-scoped after hooks', async () => {
+    register([{ id: 'example.route', targetRoute: 'sales/*', methods: ['GET'], after: async () => ({ statusCode: 404 }) }])
+    const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} } })
+    expect(result.statusCode).toBe(200)
+  })
+
+  test.each([99, 150, 600, 200.5])('fails closed on an invalid request-scoped status %p', async (statusCode) => {
+    register([admission({ before: undefined, after: async () => ({ statusCode }) })])
+    const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} }, scope: 'request' })
+    expect(result).toMatchObject({ ok: false, statusCode: 500 })
+  })
 })
