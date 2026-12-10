@@ -142,6 +142,15 @@ An MCP `tools/call` whose `_sessionToken` cannot be verified because tenant encr
 
 `enqueue` on a queue created with `createModuleQueue` now throws `QueueProducerRouteError` (a `QueueDriverError`, code `invalid_route`) when `QUEUE_ROUTES` routes that queue to an external driver. Before, the job was written to Local or BullMQ, where no worker consumed it. Publish with `createRoutedQueueProducer`, or remove the queue from `QUEUE_ROUTES`. Drain old Local or BullMQ jobs before routing a queue: a handler that re-enqueues to its own queue with `createModuleQueue` throws while the route is set. `createQueue` is unchanged and is not checked.
 
+## Queue payload encryption (#10178)
+
+Workers can read sealed payloads and legacy jobs from Redis and the local queue store. Deploy
+updated readers with a shared `QUEUE_PAYLOAD_ENCRYPTION_KEY` before setting
+`QUEUE_PAYLOAD_ENCRYPTION_MODE=write` on producers. Existing jobs keep their stored format. See
+the [queue rollout and rollback instructions](packages/queue/README.md#encrypt-persisted-job-payloads).
+
+See the [queue payload compatibility specification](.ai/specs/2026-12-01-queue-payload-encryption.md#migration--backward-compatibility).
+
 ## Request-container memo flag compatibility (#2977)
 
 `OM_REQUEST_CONTAINER_MEMO=on` now selects the audited process DI root from #8989 when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicitly configured `OM_PROCESS_CONTAINER_ROOT` takes precedence, including `off`. Both options default to off. To use the alias with a copied `.env.example`, remove the explicit `OM_PROCESS_CONTAINER_ROOT=off` entry; otherwise that entry intentionally keeps the optimization disabled.
