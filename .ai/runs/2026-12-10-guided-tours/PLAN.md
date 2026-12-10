@@ -42,6 +42,7 @@ PR: #12162
 | 2 | 2.2-review-fix | Allow guided-tours frame-ancestors dependency in create-app CSP test | inline | done | 6582efaf7f |
 | 3 | 3.8-review-fix | Address om-auto-review-pr findings | inline | done | cb7488d26d |
 | 3 | 3.8-ci-fix | Fix CI: module coupling, Dockerfile package manifest, explicit sort comparator | inline | done | see-git-log |
+| 3 | 3.8-ci-fix-2 | Register anchor coverage gate as a repo-wide guard | inline | done | see-git-log |
 
 ### 3.4-review-fix Await guarded mutation bridge instead of unguarded saves
 - Standalone saves must never bypass useGuardedMutation: replace the unguarded fallback with a deferred runner that waits for the StandaloneMutationBridge.
@@ -57,6 +58,9 @@ PR: #12162
 
 ### 3.8-ci-fix Fix CI: module coupling, Dockerfile package manifest, explicit sort comparator
 - check:module-coupling R1 (setup.ts imported the feature_toggles entity) → resolve the entity class from ORM metadata and skip when absent; Dockerfile copies packages/guided-tours/package.json in both install stages; serializeTourParams sort gets an explicit comparator (#3620 rule).
+
+### 3.8-ci-fix-2 Register anchor coverage gate as a repo-wide guard
+- The coverage gate reads other packages, so it must run unfiltered: add it to REPO_WIDE_GUARDS in scripts/repo-wide-guards.mjs.
 
 ## Goal
 

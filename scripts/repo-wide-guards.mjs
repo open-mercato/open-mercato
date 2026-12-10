@@ -294,6 +294,17 @@ export const REPO_WIDE_GUARDS = [
     ],
   },
   {
+    workspace: '@open-mercato/guided-tours',
+    workspaceDir: 'packages/guided-tours',
+    jestConfig: 'jest.config.cjs',
+    tests: [
+      {
+        path: 'src/modules/guided_tours/__tests__/anchor-coverage.test.ts',
+        scans: 'every packages/*/src/modules and apps/mercato/src/modules — tour-anchors.ts / guided-tours.ts registries against module sources, backend routes, events and en locales (guided tours coverage gate)',
+      },
+    ],
+  },
+  {
     workspace: '@open-mercato/telemetry',
     workspaceDir: 'packages/telemetry',
     jestConfig: 'jest.config.cjs',
