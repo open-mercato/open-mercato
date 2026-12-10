@@ -647,3 +647,7 @@ ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover &
 ## 2026-12-10 — #12135
 
 STABLE MCP default: unset `OM_MCP_MUTATION_MODE` in prod → `approval` (was `direct`). Fail-open unset removed; explicit `direct` kept. Steps 1–3 [@kmrosiek decision](https://github.com/open-mercato/open-mercato/pull/12135#issuecomment-7587288575). [Guide][up].
+
+## Installation monitoring and production configuration (2026-12-10, #12212)
+
+STABLE HTTP authorization (§7). Feature-only tenant access to installation-wide status becomes 403. Retaining that access during a bridge would continue the cross-tenant disclosure. Named acknowledgment of the Emergency Security Exception is pending. Production deployment defaults require a separate compatibility decision. [Record](upgrade-notes/compatibility-records/2026-12-10-platform-operator-access.md) · [Migration](upgrade-notes/unreleased/2026-12-10-platform-operator-access.md).
