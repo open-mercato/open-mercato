@@ -35,6 +35,7 @@ import { setCacheProviderManifestLoader } from '@open-mercato/shared/lib/cache/p
 import { setKmsDriverManifestLoader } from '@open-mercato/shared/lib/encryption/kms-driver'
 import { setBackupStorageProviderManifestLoader } from '@open-mercato/shared/lib/backups/storage-driver'
 import { setSearchTokenProviderManifestLoader } from '@open-mercato/shared/lib/search/tokenProvider'
+import { registerGuidedTourRegistryLoader } from '@open-mercato/shared/lib/guided-tours/registry-loader'
 
 applyModuleOverridesFromEnabledModules(enabledModules)
 registerEventModuleConfigs(eventModuleConfigs)
@@ -47,6 +48,13 @@ setKmsDriverManifestLoader(() => import('@/.mercato/generated/kms-drivers.genera
 setQueueProviderManifestLoader(() => import('@/.mercato/generated/queue-providers.generated'))
 setBackupStorageProviderManifestLoader(() => import('@/.mercato/generated/backup-storage-providers.generated'))
 setSearchTokenProviderManifestLoader(() => import('@/.mercato/generated/search-token-providers.generated'))
+registerGuidedTourRegistryLoader(async () => {
+  const [anchors, tours] = await Promise.all([
+    import('@/.mercato/generated/tour-anchors.generated'),
+    import('@/.mercato/generated/guided-tours.generated'),
+  ])
+  return { tourAnchorEntries: anchors.tourAnchorEntries, guidedTourEntries: tours.guidedTourEntries }
+})
 runBootstrapRegistrations()
 
 type ServerFoundationBootstrapData = Omit<

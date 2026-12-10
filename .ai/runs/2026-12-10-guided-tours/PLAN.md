@@ -23,7 +23,7 @@
 | 2 | 2.2 | frame-ancestors wiring in next.config with template sync | dispatch | done | see-git-log |
 | 2 | 2.3 | DOM anchor resolver and position tracker | group:A | done | see-git-log |
 | 2 | 2.4 | Spotlight overlay and tour popover | group:A | done | see-git-log |
-| 2 | 2.5 | Bootstrap injection widget with lazy runtime chunks | dispatch:capable | todo | — |
+| 2 | 2.5 | Bootstrap injection widget with lazy runtime chunks | dispatch:capable | done | see-git-log |
 | 2 | 2.6 | om-guided-tour v1 protocol schemas and contract test | group:B | todo | — |
 | 2 | 2.7 | Embedded postMessage driver | group:B | todo | — |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | todo | — |
