@@ -46,11 +46,12 @@ export function createPostgresRankedService(
     withStorageModeRetry: <T>(
       db: SearchTokenProbeExecutor,
       operation: (mode: SearchTokenStorageMode) => Promise<T>,
+      options?: { inCallerTx?: boolean },
     ) => Promise<T>
     lookupEntityTypeId: (
       db: SearchTokenDbExecutor,
       entityType: string,
-      options?: { bypassNegativeCache?: boolean },
+      options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
     ) => Promise<number | null>
     lookupEntityTypeIds: (db: SearchTokenDbExecutor, entityTypes: Iterable<string>) => Promise<Map<string, number>>
   },
@@ -93,6 +94,7 @@ export function createPostgresRankedService(
 
     const rows = await deps.withStorageModeRetry(db as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode !== 'compact_v2') {
+        if (!legacyHashes.length) return []
         if (validatedParentArms.length > 0) {
           const legacyArms: RawBuilder<unknown>[] = []
           const directPredicates: RawBuilder<boolean>[] = [
@@ -476,6 +478,7 @@ export function createPostgresRankedService(
     input: LogicalEntityPurgeInput,
   ): Promise<void> => {
     const executor = input.trx ?? db
+    const inCallerTx = Boolean(input.trx) || isTransactionalExecutor(executor)
     const normalizedOrganizationId =
       typeof input.organizationId === 'string' && input.organizationId.trim().length > 0
         ? input.organizationId.trim()
@@ -505,7 +508,6 @@ export function createPostgresRankedService(
       tableName: 'search_tokens' | 'search_tokens_v2',
       entityTypeId: number,
     ): Promise<void> => {
-      const inTx = Boolean(input.trx) || isTransactionalExecutor(executor)
       let cursorId: string | null = null
       while (true) {
         let idQuery = (executor as any)
@@ -537,7 +539,7 @@ export function createPostgresRankedService(
             await acquireShadowLocks(trx, input.entityType, candidateIds)
             await deleteFromTable(trx, tableName, entityTypeId, candidateIds)
           }
-          if (inTx) {
+          if (inCallerTx) {
             await deleteLockedBatch(executor)
           } else {
             await runReadCommittedTransaction(executor, deleteLockedBatch)
@@ -552,6 +554,7 @@ export function createPostgresRankedService(
       if (mode === 'compact_v2') {
         const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
           bypassNegativeCache: true,
+          inCallerTx,
         })
         if (entityTypeId === null) return
         await purgeCompactTableLocked('search_tokens', entityTypeId)
@@ -562,12 +565,13 @@ export function createPostgresRankedService(
       if (mode === 'legacy_v1_with_shadow') {
         const entityTypeId = await deps.lookupEntityTypeId(executor, input.entityType, {
           bypassNegativeCache: true,
+          inCallerTx,
         })
         if (entityTypeId !== null) {
           await purgeCompactTableLocked('search_tokens_v2', entityTypeId)
         }
       }
-    })
+    }, { inCallerTx })
   }
 
   return {
