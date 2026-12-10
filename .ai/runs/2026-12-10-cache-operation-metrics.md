@@ -43,8 +43,8 @@ Add optional, exception-safe operation and fallback observability to `@open-merc
 
 ### Phase 2: Core bootstrap telemetry wiring
 
-- [ ] 2.1 Implement createCacheTelemetryObserver and wire cache creation in packages/core/src/bootstrap.ts
-- [ ] 2.2 Update fallback tests and add telemetry mapping tests in packages/core/src/__tests__/
+- [x] 2.1 Implement createCacheTelemetryObserver and wire cache creation in packages/core/src/bootstrap.ts — 4926b5cfaa
+- [x] 2.2 Update fallback tests and add telemetry mapping tests in packages/core/src/__tests__/ — 4926b5cfaa
 
 ### Phase 3: Documentation and verification
 
