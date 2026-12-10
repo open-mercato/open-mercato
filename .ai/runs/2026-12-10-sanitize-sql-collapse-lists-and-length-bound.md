@@ -47,7 +47,7 @@ Extend `sanitizeSqlStatement()` in `@open-mercato/telemetry` to collapse `ARRAY[
 
 ### Phase 1: Characterize existing behavior
 
-- [ ] 1.1 Add characterization test for current `requestHook` behavior
+- [x] 1.1 Add characterization test for current `requestHook` behavior — 11152004ce
 
 ### Phase 2: Tokenizer list collapsing and length bound
 
