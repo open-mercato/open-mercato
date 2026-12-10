@@ -33,3 +33,8 @@
 
 ## 2026-12-10 — step 3.1
 - Migration `Migration20261210120000_guided_tours` and module snapshot were hand-written: `yarn db:generate` needs a live Postgres, unavailable here. Entity-first, SQL mirrors the entity; regenerate-check when a DB is available.
+
+## 2026-12-10T14:06:33Z — checkpoint 4 (steps 3.1..3.5 + 3.4-review-fix) and safety stop
+- Standalone backend (entity, command, events, APIs, privacy, setup) and frontend (engine, launchers, help menu, dialog) landed; checks green (see checkpoint-4-checks.md).
+- Delegations: 3.1/3.5 standard, 3.2/3.4 capable, 3.3 cheap. 3.4-review-fix done inline by the main session (removed unguarded save fallback).
+- Safety stop: 21 Steps landed since run start (> ~20). Dispatch halted for user review; PR stays draft, Status: in-progress, in-progress lock released. Resume with om-auto-continue-pr-loop 12162 at Step 3.6.

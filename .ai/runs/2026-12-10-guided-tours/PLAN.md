@@ -28,12 +28,12 @@
 | 2 | 2.7 | Embedded postMessage driver | group:B | done | ecfebfacc1 |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | done | 9f53fb17c0 |
 | 2 | 2.9 | Embedded mode documentation | dispatch:cheap | done | eefdb40c11 |
-| 3 | 3.1 | GuidedTourState entity and migration | dispatch | done | see-git-log |
-| 3 | 3.2 | Tour state command, events, tours/states API and privacy | dispatch:capable | done | see-git-log |
-| 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | done | see-git-log |
-| 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | done | see-git-log |
-| 3 | 3.4-review-fix | Await guarded mutation bridge instead of unguarded saves | inline | done | see-git-log |
-| 3 | 3.5 | Help menu item and guided tours dialog | dispatch | done | see-git-log |
+| 3 | 3.1 | GuidedTourState entity and migration | dispatch | done | 279a9f4da4 |
+| 3 | 3.2 | Tour state command, events, tours/states API and privacy | dispatch:capable | done | 3ac2dd58b3 |
+| 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | done | c2b2192426 |
+| 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | done | e2f28b2cb3 |
+| 3 | 3.4-review-fix | Await guarded mutation bridge instead of unguarded saves | inline | done | fcb372c2ac |
+| 3 | 3.5 | Help menu item and guided tours dialog | dispatch | done | 5c36710e2e |
 | 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | todo | — |
 | 3 | 3.7 | Standalone integration tests | dispatch | todo | — |
 | 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | todo | — |
