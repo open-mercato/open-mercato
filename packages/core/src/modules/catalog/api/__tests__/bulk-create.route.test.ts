@@ -28,7 +28,9 @@ jest.mock('../../lib/catalogQueue', () => ({
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { QueuePublicationTimeoutError } from '@open-mercato/queue/publication'
 import { runBulkCreateMutationGuards } from '../../lib/bulkCreateMutationGuards'
+import { CATALOG_BULK_ENQUEUE_TIMEOUT_MS } from '../../lib/enqueueBulkJob'
 import { POST as postProductsBulkCreate } from '../products/bulk-create/route'
 import { POST as postCategoriesBulkCreate } from '../categories/bulk-create/route'
 
@@ -84,6 +86,7 @@ describe('catalog bulk-create routes — organization scoping', () => {
     )
     expect(mockQueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({ scope: expect.objectContaining({ organizationId: 'org-b' }) }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
   })
 
@@ -109,6 +112,7 @@ describe('catalog bulk-create routes — organization scoping', () => {
     )
     expect(mockQueue.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({ scope: expect.objectContaining({ organizationId: 'org-b' }) }),
+      { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
     )
   })
 
@@ -251,7 +255,43 @@ describe('catalog bulk-create routes — organization scoping', () => {
     })
     expect(failJob).toHaveBeenCalledWith(
       '11111111-1111-4111-8111-111111111111',
-      { errorMessage: 'The bulk operation could not be queued' },
+      {
+        errorMessage: 'The bulk operation could not be queued',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'failed' },
+      },
+      { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
+    )
+  })
+
+  it.each([
+    ['products', postProductsBulkCreate, { items: [{ title: 'Widget' }] }],
+    ['categories', postCategoriesBulkCreate, { items: [{ name: 'Tools' }] }],
+  ])('%s/bulk-create records an uncertain non-restartable failure and answers 500 on enqueue timeout', async (resource, post, body) => {
+    const failJob = jest.fn(async () => undefined)
+    mockContainer.resolve.mockImplementation((token: string) =>
+      token === 'progressService' ? { createJob, failJob } : null,
+    )
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({ selectedId: 'org-home' })
+    mockQueue.enqueue.mockRejectedValueOnce(new QueuePublicationTimeoutError(CATALOG_BULK_ENQUEUE_TIMEOUT_MS))
+
+    const response = await post(request(`/api/catalog/${resource}/bulk-create`, body))
+
+    expect(response.status).toBe(500)
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      progressJobId: '11111111-1111-4111-8111-111111111111',
+      message: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+    })
+    expect(failJob).toHaveBeenCalledWith(
+      '11111111-1111-4111-8111-111111111111',
+      {
+        errorMessage: 'Could not confirm the bulk operation was queued in time. It will not run — please try again.',
+        nonRestartable: true,
+        onlyFromPending: true,
+        meta: { enqueueOutcome: 'uncertain' },
+      },
       { tenantId: 'tenant-1', organizationId: 'org-home', userId: 'user-1' },
     )
   })

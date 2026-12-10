@@ -50,7 +50,7 @@ const OUT_OF_SCOPE_COUNT = 12;
 const SUGGEST_LIMIT = 8;
 const TOKEN_INDEX_TIMEOUT_MS = 60_000;
 const MARKER_ALPHABET = 'bcdfghjkmnpqrstvwxz';
-const SUGGEST_RESPONSE_KEYS = ['categories', 'effectiveLocale', 'products', 'suggestions'];
+const SUGGEST_RESPONSE_KEYS = ['categories', 'effectiveLocale', 'partialMatch', 'products', 'suggestions'];
 const SUGGEST_PRODUCT_KEYS = ['defaultMediaUrl', 'formattedPrice', 'handle', 'id', 'title'];
 
 type SearchFixture = {
@@ -77,10 +77,11 @@ async function waitForSearchTokens(productIds: string[]): Promise<boolean> {
   while (Date.now() < deadline) {
     const indexed = await withClient(async (client) => {
       const result = await client.query<{ indexed: string }>(
-        `select count(distinct entity_id) as indexed
-           from search_tokens
-          where entity_type = 'catalog:catalog_product'
-            and entity_id = any($1::text[])`,
+        `select count(distinct st.entity_id) as indexed
+           from search_tokens st
+           join search_token_entity_types et on et.id = st.entity_type
+          where et.name = 'catalog:catalog_product'
+            and st.entity_id = any($1::uuid[])`,
         [productIds],
       );
       return Number(result.rows[0]?.indexed ?? 0);
@@ -230,6 +231,7 @@ test.describe('TC-ECOM-016: storefront search suggest', () => {
       expectSuggestShape(groupMarker.suggest, 'group marker');
       expect(groupMarker.suggest?.products.length, 'a full page for the restricted buyer').toBe(SUGGEST_LIMIT);
       expect(productIdsOf(groupMarker.suggest).every((id) => inScope.has(id))).toBe(true);
+      expect(groupMarker.suggest?.partialMatch).toBe(false);
       expect((groupMarker.suggest?.categories ?? []).map((entry) => entry.id)).toEqual([fixture.inCategoryId]);
 
       const bothMarkers = `${fixture.marker} ${fixture.secondMarker}`;
@@ -247,6 +249,8 @@ test.describe('TC-ECOM-016: storefront search suggest', () => {
         expectSuggestShape(groupBoth.suggest, 'group both markers');
         expect(groupBoth.suggest?.products.length, 'tokens: scope applied inside the ranking query').toBe(SUGGEST_LIMIT);
         expect(productIdsOf(groupBoth.suggest).every((id) => inScope.has(id))).toBe(true);
+        expect(groupBoth.suggest?.partialMatch, 'tokens: no in-scope product holds both words').toBe(true);
+        expect(anonymousBoth.suggest?.partialMatch, 'tokens: the unrestricted buyer has full matches').toBe(false);
       }
     } finally {
       await cleanupStorefrontCatalogFixtures(request, token, tracker);

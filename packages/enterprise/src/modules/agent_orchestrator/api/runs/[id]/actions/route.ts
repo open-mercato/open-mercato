@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentProposal, AgentRun } from '../../../../data/entities'
 import { resolveActionAgentAttribution } from '../../../../lib/identity/actionAgentAttribution'
@@ -110,8 +111,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!parsedQuery.success) return NextResponse.json({ error: 'Invalid query' }, { status: 400 })
   const { page, pageSize } = parsedQuery.data
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? undefined }
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const scope = { tenantId: auth.tenantId, organizationId: organizationId ?? undefined }
   const em = (container.resolve('em') as EntityManager).fork()
 
   const run = await findOneWithDecryption(
@@ -119,7 +121,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     AgentRun,
     { id: parsedId.data, ...scope, deletedAt: null },
     undefined,
-    { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    { tenantId: auth.tenantId, organizationId },
   )
   if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 

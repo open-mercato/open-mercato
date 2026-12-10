@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { privateDirectory, readBoundedFile } from './artifacts'
 import { BackupError } from './errors'
+import { captureSnapshotKmsCustody, verifyPostgresKmsCustody } from './kms-custody'
 import { samePhysicalDatabase } from './snapshot'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -44,7 +45,7 @@ interface PgClient {
   end(): Promise<void>
   on(event: 'error', listener: () => void): unknown
   once(event: 'end', listener: () => void): unknown
-  query<Row extends object = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: Row[]; rowCount: number | null }>
+  query<Row extends object = Record<string, unknown>>(text: string, values?: readonly unknown[]): Promise<{ rows: Row[]; rowCount: number | null }>
   query<Submitted extends { submit(connection: unknown): void }>(submitted: Submitted): Submitted
 }
 const PgClient: new (config: PgClientConfig) => PgClient = Client
@@ -351,7 +352,8 @@ export function createPostgresSource(options: NativeOptions): BackupSource {
       await verifyTools(options, identity.serverMajor)
       const connections = await control.query<{ capacity: number; used: number }>("SELECT current_setting('max_connections')::int AS capacity, (SELECT count(*)::int FROM pg_stat_activity) AS used")
       if (connections.rows[0].capacity - connections.rows[0].used < (options.jobs ?? 2) + 7) throw failure('BACKUP_CONNECTION_BUDGET')
-      await control.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      const snapshotConnection = control
+      await snapshotConnection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
       const snapshotRow = (await control.query<{ snapshot: string; evidence: string }>('SELECT pg_export_snapshot() AS snapshot, pg_current_snapshot()::text AS evidence')).rows[0]
       if (!/^[0-9A-Fa-f-]+$/.test(snapshotRow.snapshot)) throw failure('BACKUP_SNAPSHOT_INVALID')
       const [, xmax, active] = snapshotRow.evidence.split(':')
@@ -447,6 +449,7 @@ export function createPostgresSource(options: NativeOptions): BackupSource {
       const catalogDigest = digest(JSON.stringify({ schemaFingerprint, entities: entities.map(({ key, schema, table, columns, primaryKeys, kind, largeObjectOid, copyFormat }) => ({ key, schema, table, columns, primaryKeys, kind, largeObjectOid, copyFormat })), foreignKeys, catalog }))
       return {
         identity, evidence: { xmax, xipList: active ? active.split(',') : [] }, catalogDigest, migrationFingerprint, entities, foreignKeys,
+        kmsCustody() { return captureSnapshotKmsCustody(snapshotConnection) },
         async boundary() {
           const fresh = await connect(options, service)
           try {
@@ -669,6 +672,15 @@ function postgresTarget(options: NativeOptions, bound?: { client: PgClient; runI
     },
     async analyze() { await (await current()).query('ANALYZE') },
     async migrationFingerprint() { return databaseMigrationFingerprint(await current()) },
+    async verifyKmsCustody(expected) {
+      const connection = await current()
+      await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      try {
+        return await verifyPostgresKmsCustody(connection, expected)
+      } finally {
+        await connection.query('ROLLBACK')
+      }
+    },
     async readCanary(entity, check) {
       const keys = entity.primaryKeys ?? []
       if (entity.kind === 'large-object' || !entity.columns.includes(check.field) || !keys.length || keys.length > 64

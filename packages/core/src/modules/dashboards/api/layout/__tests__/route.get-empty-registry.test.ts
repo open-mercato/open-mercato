@@ -57,6 +57,8 @@ jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
 }))
 
 import { GET } from '../route'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 const savedItems = [
   { id: layoutItemId, widgetId: 'sales-summary', order: 0, priority: 0, size: 'md' },
@@ -74,6 +76,7 @@ describe('#5041: dashboards layout GET with an empty widget registry', () => {
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.getEffectiveFeatures.mockResolvedValue(['dashboards.view'])
     resolveAllowedWidgetIdsMock.mockResolvedValue([])
+    jest.mocked(findOneWithDecryption).mockResolvedValue(null)
   })
 
   it('serves the saved layout untouched and persists nothing', async () => {
@@ -101,6 +104,24 @@ describe('#5041: dashboards layout GET with an empty widget registry', () => {
     expect(response.status).toBe(200)
     expect(em.create).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('omits unreadable identity fields from display without changing stored data', async () => {
+    em.findOne.mockResolvedValue({ layoutJson: [...savedItems] })
+    loadAllWidgetsMock.mockResolvedValue([])
+    const sealed = encryptWithAesGcm('Test user', Buffer.alloc(32, 7).toString('base64')).raw
+    const user = { name: sealed, email: 'readable@example.test' }
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(user)
+
+    const response = await GET(buildRequest())
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      context: { userName: null, userEmail: user.email, userLabel: user.email },
+      meta: { degraded: true },
+    })
+    expect(user.name).toBe(sealed)
     expect(em.flush).not.toHaveBeenCalled()
   })
 

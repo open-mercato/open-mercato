@@ -228,6 +228,7 @@ export type OtlpProviderOptions = {
  * `db.query.text` (stable semconv, 0.73+) and `db.statement` (older releases).
  */
 export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as const
+export const PG_STATEMENT_MAX_SCAN_BYTES = 65_536
 
 /**
  * PII guard (telemetry spec Privacy / R12). The single source of truth for pg
@@ -236,15 +237,21 @@ export const PG_STATEMENT_ATTRIBUTE_KEYS = ['db.query.text', 'db.statement'] as 
  * - `enhancedDatabaseReporting: false` keeps the bound parameter VALUES array
  *   off the span. This must never be flipped on.
  * - `requestHook` rewrites the statement text with every literal replaced by
- *   `?`. MikroORM inlines parameters into the SQL before it reaches `pg`, so
- *   without this the statement itself carries record content and ids. When the
- *   text cannot be tokenized the hook fails closed with a fixed marker.
+ *   `?`, collapses `IN`/`ARRAY`/`VALUES` lists for stable statement grouping,
+ *   and bounds scanning at `PG_STATEMENT_MAX_SCAN_BYTES`. MikroORM inlines
+ *   parameters into the SQL before it reaches `pg`, so without this the
+ *   statement itself carries record content and ids. When the text cannot be
+ *   tokenized the hook fails closed with a fixed marker.
  */
 export const PG_INSTRUMENTATION_OPTIONS = {
   enhancedDatabaseReporting: false,
   requestHook: (span, { query }) => {
     if (typeof query.text !== 'string' || query.text.length === 0) return
-    const statement = sanitizeSqlStatement(query.text) ?? REDACTED_SQL_STATEMENT
+    const statement =
+      sanitizeSqlStatement(query.text, {
+        collapseLists: true,
+        maxScanBytes: PG_STATEMENT_MAX_SCAN_BYTES,
+      }) ?? REDACTED_SQL_STATEMENT
     for (const key of PG_STATEMENT_ATTRIBUTE_KEYS) span.setAttribute(key, statement)
   },
 } as const satisfies PgInstrumentationConfig
@@ -296,7 +303,11 @@ export class OtlpProvider implements TelemetryProvider {
         new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
       ],
       metricReaders: this.options.metricReaders ?? [
-        new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+        new PeriodicExportingMetricReader({
+          exporter: new OTLPMetricExporter(),
+          exportIntervalMillis: env.metricExportIntervalMs,
+          exportTimeoutMillis: env.metricExportTimeoutMs,
+        }),
       ],
       instrumentations: this.options.instrumentations ?? [
         new PgInstrumentation(PG_INSTRUMENTATION_OPTIONS),

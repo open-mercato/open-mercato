@@ -32,8 +32,8 @@ Extends: .ai/specs/enterprise/2026-07-08-automated-database-backups.md
 - **Worker** `backups:run` (queue `backups-run`, concurrency 1, `schedulerSafe: true`) calls the engine facade `createBackup({ sourceService, output: workspace, recipients: OM_BACKUP_RECIPIENTS_FILE, signal, progressSink })` (`backups/lib/engine/index.ts` in #9333), then uploads the sealed artifact to the backup target and records the run. Plaintext is never offered from the UI (`OM_BACKUP_REQUIRE_ENCRYPTION` semantics are forced on for UI/scheduled runs).
 - **Schedules** live in the existing scheduler (`schedulerService.register`, `scopeType: 'system'`, `targetType: 'queue'`, `targetQueue: 'backups-run'`, `sourceModule: 'backups'`), so cron parsing, enable/disable, BullMQ sync and local execution are reused. The Backups page edits them through a small module API instead of sending operators to the generic scheduler UI; the generic UI still shows them. Default schedule seeded disabled-until-configured: `0 2 * * *`, enabled only when a backup target and recipients are configured (otherwise the page shows setup steps).
 - **Verify** worker `backups:verify` runs the engine's offline `verifyBackup` (no DB connection) on a stored artifact; optional "verify after every scheduled backup" flag on the schedule payload.
-- **Resume**: a failed run whose engine status is `resumable` shows **Resume**, which enqueues `createBackup({ resume: backupId })` on the same workspace; when the workspace is gone (different worker host), resume is disabled with an explanation.
-- **Retention** worker `backups:retention` (daily) deletes artifacts past `OM_BACKUP_RETENTION_DAYS` (default 35, the erasure-durability bound of 07-08), never the newest completed backup.
+- **Resume**: a failed run whose engine status is `resumable` shows **Resume**, which enqueues `createBackup({ resume: backupId })` on the owning recovery volume. A single dedicated consumer or worker replicas mounting the same volume consume the queue. The API uses the recorded recovery mode and the worker validates the volume marker and required files before opening the engine.
+- **Retention** worker `backups:retention` (daily) deletes artifacts past `OM_BACKUP_RETENTION_DAYS` (default 35, the erasure-durability bound of 07-08), including partial archives and orphaned multipart uploads from failed or interrupted runs. It protects the newest completed backup and skips active execution and verification attempts. Partial cleanup requires the original storage target and recovery volume. Legacy partial runs with a known target and volume but no expiry use their recorded finish time and the configured retention window.
 - **Target**: env-only (`OM_BACKUP_S3_*` or `OM_BACKUP_OUTPUT_DIR`), never editable in the UI — unchanged 07-08 decision; the page shows a read-only summary.
 
 ### Alternatives considered
@@ -50,7 +50,7 @@ flowchart LR
   SCH[scheduler · system schedule]:::existing --> Q
   Q --> W[backups:run worker]
   W --> E[#9333 engine facade createBackup]:::existing
-  E -->|NDJSON progress| PS[progress sink → backup_runs.progress + ProgressJob]
+  E -->|NDJSON progress| PS[progress sink → backup_runs.progress]
   E --> WS[(worker workspace)]
   WS --> UP[artifact uploader → OM_BACKUP target]
   API -->|verify| QV[(backups-verify)] --> V[verifyBackup offline]
@@ -59,15 +59,15 @@ flowchart LR
 
 Takeaway: the UI only enqueues and observes; every backup byte goes through the reviewed engine, and restore never leaves the CLI.
 
-Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s.
+Single-flight: a `backup_runs` row in `running` **with `last_heartbeat_at` younger than 10 min** blocks new runs (409) — scheduled jobs that find one no-op with a log line. The single-flight check itself marks an older `running` row `interrupted` (resumable) before admitting the new run, so a crashed worker never blocks backups longer than 10 min. Worker heartbeat every 5 s. A delivery for an existing ledger row claims it by moving it from pending to running within the single-flight transaction. Deliveries for rows outside pending status are skipped. Scheduled firings use a unique delivery key to return the recorded outcome on replay. Backup executions and verification attempts each carry a separate owner ID and heartbeat. Only the current owner can write progress or publish a result. Retention and deletion serialize archive access with verification admission. Sealed S3 uploads and deletion on the recovery volume share a workspace lock.
 
-Workspace and upload: the worker requires a **persistent workspace volume** (`OM_BACKUP_WORKSPACE`, the private persistent recovery volume #9333 adds for Docker) and uploads each chunk as soon as the engine seals it (journal-driven uploader), mirroring the journal to the target. Free space needed is bounded by in-flight chunks, not database size; resume works on the same host from the local journal, and on a new host only after the local workspace is restored from the mirror (v1: same-host only; documented).
+Workspace and upload use a persistent private worker volume (`OM_BACKUP_WORKSPACE`). For S3, the engine journals the digest and size of each encrypted chunk before uploading it. After S3 acknowledges a successful upload, the engine can remove the local chunk. The encrypted journal and recovery keys stay on the private volume. Resuming verifies evicted chunks by streaming them from S3 and comparing their ciphertext digests and sizes to the authenticated checkpoint. Chunk staging grows with in-flight chunks. The encrypted index and manifest stay local through sealing, and the worker uploads the manifest last. Any worker that mounts the original recovery volume can resume. The database stores the random volume marker ID and the last known recovery mode.
 
 ## 📝 Data Model
 
-`backup_runs` (renames 07-08's `backup_run`; instance-scoped, no `tenant_id`/`organization_id` — deviation and compensating controls exactly as 07-08 *Data Model*): `id`, `status` (`pending` | `running` | `completed` | `failed` | `interrupted` | `expired` | `deleted`), `trigger` (`schedule` | `manual` | `cli`), `schedule_id` null, `triggered_by_user_id` null, `engine_backup_id`, `started_at`, `finished_at`, `size_bytes`, `chunk_count`, `manifest_sha256`, `recipient_set_fingerprint`, `consistency` (`single-snapshot` | `quiesced` | `multi-snapshot`), `engine_version`, `storage_prefix`, `progress` jsonb (overall + last N entity states, throttled to 1 write / 2 s), `last_heartbeat_at`, `resumable` bool, `verify_status` (`none` | `running` | `passed` | `failed`), `verified_at`, `retention_expires_at`, `error_code`, `created_at`, `updated_at`. System-managed rows — exempt from the optimistic-lock UI contract. Indexes per 07-08.
+`backup_runs` (renames 07-08's `backup_run`; instance-scoped, no `tenant_id`/`organization_id` — deviation and compensating controls exactly as 07-08 *Data Model*): `id`, `status` (`pending` | `running` | `completed` | `failed` | `interrupted` | `expired` | `deleted`), `trigger` (`schedule` | `manual` | `cli`), `schedule_id` null, `triggered_by_user_id` null, `engine_backup_id`, `started_at`, `finished_at`, `size_bytes`, `chunk_count`, `manifest_sha256`, `recipient_set_fingerprint`, `consistency` (`single-snapshot` | `quiesced` | `multi-snapshot`), `engine_version`, `storage_prefix`, `progress` jsonb (overall + last N entity states, throttled to 1 write / 2 s), `last_heartbeat_at`, `resumable` bool, `recovery_workspace` jsonb (opaque volume ID and recovery mode), `verify_status` (`none` | `running` | `passed` | `failed`), `verified_at`, `retention_expires_at`, `error_code`, `created_at`, `updated_at`. System-managed rows — exempt from the optimistic-lock UI contract. Indexes per 07-08.
 
-No schedule table: schedules are scheduler rows filtered by `sourceModule = 'backups'`.
+Schedules use system-scoped scheduler rows owned by the backups module. The schedules API returns each row's `updatedAt`. The Backups form submits its complete loaded version snapshot as `expectedVersions` and receives the standard 409 conflict if a schedule was changed, added, or deleted. Legacy API clients may omit the snapshot. Schedule replacements apply the guarded payload and commit registrations and removals in one transaction. Queue synchronization runs after commit.
 
 ## 📝 API Contracts
 
@@ -78,14 +78,14 @@ No schedule table: schedules are scheduler rows filtered by `sourceModule = 'bac
 | `GET /api/backups/status` | view | `{ freshnessState: 'ok'\|'stale'\|'never', lastCompletedAt, lastStatus, archiveCount, totalSizeBytes, recipientSetFingerprint, recipientCount, target: { kind: 's3'\|'directory', label }, configured: boolean, missing: string[] }` (unchanged shape + additive fields; uptime-monitor target) |
 | `GET /api/backups/runs` | view | keyset list, `pageSize ≤ 100`, `status?` |
 | `GET /api/backups/runs/:id` | view | run + `progress` (per-entity) |
-| `POST /api/backups/runs` | manage | `{ label?: string }` → `202 { runId, progressJobId }`; 409 `backup_running`; 412 `backup_not_configured` |
-| `POST /api/backups/runs/:id/resume` | manage | only when `resumable` and workspace present |
+| `POST /api/backups/runs` | manage | `{ label?: string }` → `202 { runId, progressJobId: null }`; 409 `backup_running`; 412 `backup_not_configured` |
+| `POST /api/backups/runs/:id/resume` | manage | only when `resumable` with recovery state recorded or a legacy local workspace present. The worker validates the workspace before execution. |
 | `POST /api/backups/runs/:id/verify` | manage | → `202 { runId }` |
 | `GET /api/backups/runs/:id/manifest` | view | the artifact's non-secret `manifest.json` (no recipients' private parts, no keys) |
-| `DELETE /api/backups/runs/:id` | manage | deletes the artifact and marks the row `deleted`; refused for the newest completed backup |
+| `DELETE /api/backups/runs/:id` | manage | reserves deletion against resume, then deletes the artifact. Directory deletion returns 200. S3 deletion with local recovery state returns 202 while the worker cleans both locations. The newest completed backup is protected. |
 | `GET/PUT /api/backups/schedules` | view / schedule | `{ schedules: [{ id, enabled, preset: 'daily'\|'twice_daily'\|'weekly'\|'custom', cron, timezone: 'UTC', verifyAfter: boolean, nextRunAt }] }` — validated cron (min interval 1 h), stored via `schedulerService` |
 
-Events: `backups.run.started|completed|failed|interrupted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user; scheduled failures are surfaced by freshness (tenant-less notification limitation from 07-08 stands).
+Events: `backups.run.started|completed|failed|interrupted|deleted`, `backups.verify.completed|failed` (ids, sizes, status only; `clientBroadcast: true`). Manual runs notify the triggering user. The authorized Backups page polls history while idle so it can observe scheduled runs and refresh freshness without broadcasting installation backup events to tenant users.
 
 ## 📝 UI/UX
 
@@ -137,7 +137,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 
 ## 📋 Phasing
 
-1. Entities/migration, status + runs API, run-now worker using the engine, upload, ProgressJob.
+1. Entities/migration, status + runs API, run-now worker using the engine, upload, and authorized progress polling.
 2. Schedules API on scheduler + seeded default; retention worker.
 3. Verify and resume.
 4. Backups page + i18n + integration tests; docs update (`apps/docs/docs/deployment/enterprise-backup-recovery.mdx`).
@@ -151,7 +151,7 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 
 ### Phase 2 — Schedules & retention
 1. `GET/PUT /schedules` via `schedulerService` (soft-optional `hasRegistration`); cron validation tests.
-2. Retention worker (never deletes newest completed); tests.
+2. Retention tests cover directory recovery files, S3 chunks and multipart uploads, sweeps before the first completed backup, and the newest-completed protection. Scheduler coverage confirms both queues are available to module-owned schedules and excluded from interactive scheduling.
 
 ### Phase 3 — Verify & resume
 1. Verify worker (offline engine verify) + endpoint; resume endpoint guarded by workspace presence.
@@ -160,6 +160,17 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 1. Page with KPI, run-now dialog, schedule form, live progress, history.
 2. Integration tests: TC-BACKUPS-UI-001 superadmin runs a backup now and sees it complete (small fixture DB, test recipients); TC-BACKUPS-UI-002 admin without features gets 403/no menu; TC-BACKUPS-UI-003 schedule save + next-run preview; TC-BACKUPS-UI-004 unconfigured state.
 
+## Migration & Backward Compatibility
+
+- The additive Enterprise migrations create the instance-wide `backup_runs` ledger and add nullable recovery, execution, verification, delivery, and deletion metadata. Existing ledger rows remain readable with those fields unset. Tenant exports classify `backup_runs` as global and exclude it.
+- Stop workers and drain their queues before rolling back ledger migrations. The recovery and operation-state migrations remove only their additive columns and indexes. Rolling back initial table creation removes the ledger and its history. Retain the encrypted archives and protected recovery material separately before rolling back the initial migration.
+- Backup schedules still accept the original PUT body. The Backups editor sends `expectedVersions` and receives the standard 409 conflict when the schedule collection changed.
+- Backup run and resume responses retain the nullable `progressJobId` field. Progress is read from the authorized Backups API. Backup events with a staff recipient carry both tenant and recipient IDs. The shared tenant-wide progress feed receives no backup job.
+- Directory deletion keeps its existing 200 response. S3 deletion can return 202 when queued. The run is marked deleted only after target and recovery-volume cleanup succeed. Retry deletion if either cleanup fails.
+- The CLI and standalone engine retain their local archive behavior. The optional `chunkStorage` adapter enables S3 checkpointing for managed backups without changing the existing CLI arguments or archive schema.
+- Each worker records a nullable storage-target fingerprint before writing archive data. Retention and manual deletion keep the run retryable if the target differs or its identity is unknown. A legacy deletion claim cannot establish the archive origin. See the deployment guide for target migration and legacy cleanup.
+- Worker consumers need the original private recovery volume and configured S3 target to resume evicted chunks or remove local staging. Use one consumer or mount the same recovery volume on every backup worker. Completed archives retain the existing manifest and verification format.
+
 ## Final Compliance Report — 2026-11-25
 
 - Instance-scoped entity deviation inherited from 07-08 with the same compensating controls. ✅
@@ -167,6 +178,12 @@ Prototype: [`.ai/prototypes/discovery/data-exit-kit/revision-001/index.html#back
 - Reuses scheduler, queue, progress, engine — no parallel mechanisms. ✅
 
 ## Changelog
+
+### 2026-12-08
+- Document versioned schedule replacement, post-commit queue synchronization, atomic worker claims, and the authorized polling fallback.
+- Add PostgreSQL regression coverage for duplicate run delivery and atomic schedule writes. Require a completed archive and successful offline verification in the configured browser lifecycle test.
+- Bind resume to the original worker recovery volume and reclaim acknowledged S3 chunks using authenticated journal checkpoints.
+- Extended by `.ai/specs/enterprise/2026-12-08-pluggable-backup-storage-providers.md`: generalized target storage beyond S3/directory to pluggable providers (`OM_BACKUP_STORAGE_PROVIDER`), added nullable `backup_runs.storage_provider_id`, widened status API/UI destination & restore hints, and archived Delta into `.ai/specs/enterprise/capabilities/backup-storage-providers.md`.
 
 ### 2026-11-25
 - Initial spec (autonomous, `om-auto-write-spec`).

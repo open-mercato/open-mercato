@@ -58,6 +58,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://<your-collector>:4318
 OTEL_EXPORTER_OTLP_HEADERS=<auth-header>=<key>
 OTEL_SERVICE_NAME=open-mercato
 OTEL_RESOURCE_ATTRIBUTES=deployment.environment=production
+# OTEL_METRIC_EXPORT_INTERVAL=60000  # ms (default 60000, min 1000; OTLP runtime sampler aligns to this interval)
+# OTEL_METRIC_EXPORT_TIMEOUT=30000   # ms (default 30000, min 1000, clamped <= OTEL_METRIC_EXPORT_INTERVAL)
 ```
 
 `otlp`, `signoz`, and `newrelic` select the same OTLP provider and differ
@@ -287,10 +289,24 @@ with `tags`, is your choice rather than an accident of the payload.
 
 ### Built-in runtime metrics
 
-An active provider starts one process-wide 10-second sampler. Disabled/noop
-telemetry starts no interval or event-loop monitor. The sampler also invokes
-shared metric collectors, which lets the primary PostgreSQL pool report state
-without making `@open-mercato/shared` depend on this package.
+An active provider starts one process-wide runtime sampler (10 seconds by
+default for non-OTLP backends such as `console`). Disabled/noop telemetry starts
+no interval or event-loop monitor. The sampler also invokes shared metric
+collectors, which lets the primary PostgreSQL pool report state without making
+`@open-mercato/shared` depend on this package.
+
+Under an OTLP backend, `PeriodicExportingMetricReader` defaults to OpenTelemetry's
+60,000 ms export interval (`OTEL_METRIC_EXPORT_INTERVAL`) and 30,000 ms timeout
+(`OTEL_METRIC_EXPORT_TIMEOUT`) so existing deployments do not incur higher OTLP
+metric-ingestion costs by default. The runtime sampler automatically aligns its
+sampling interval with the resolved `OTEL_METRIC_EXPORT_INTERVAL` so
+`monitorEventLoopDelay` windows and saturation gauges are not discarded between
+exports. For high-resolution monitoring or load testing (where 10-second
+saturation spikes or 1-minute Prometheus `rate()` windows matter), set
+`OTEL_METRIC_EXPORT_INTERVAL=10000` to run both sampling and OTLP export every
+10 seconds. Both variables accept positive integer milliseconds (minimum 1,000 ms;
+invalid or non-positive values fall back to their defaults), and the timeout is
+clamped to at most the export interval so startup never fails.
 
 | Metric | Kind | Unit | Labels |
 | --- | --- | --- | --- |
@@ -412,8 +428,12 @@ consumer.
   `pg`, so a pg `requestHook` replaces every string, numeric and boolean
   literal with `?` and drops comments. A statement that cannot be tokenized is
   exported as `[redacted]` rather than as-is.
-- Not yet covered: the error message of a failed query (span status and
-  exception event) can still quote a value, e.g. a duplicate-key detail.
+- Failed Postgres query spans are sanitized by `createRedactingSpanProcessor`
+  (`packages/telemetry/src/provider/redacting-span-processor.ts`):
+  `redactPostgresException` strips `exception.stacktrace` and drops any
+  `exception.message` that does not match the sanitized PostgreSQL error
+  classification format, and `redactPostgresStatus` replaces raw span
+  `status.message` values with that classification or omits them.
 - Metric labels must remain low-cardinality and must never contain tenant,
   organization, or user IDs.
 

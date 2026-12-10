@@ -7,7 +7,7 @@ import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService, runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -114,6 +114,7 @@ describeWithPostgres('people create on a Vault-only instance during a Vault outa
   })
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()

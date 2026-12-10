@@ -128,6 +128,7 @@ export async function PATCH(
         submissionId,
         principal.principal,
         principal.role,
+        principal.invitationExpiresAt,
       )
     }
     return NextResponse.json(body)

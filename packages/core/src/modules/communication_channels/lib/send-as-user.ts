@@ -132,13 +132,23 @@ export async function sendAsUser(
   options?: SendAsUserOptions,
 ): Promise<SendAsUserResult> {
   if (!input.body.plain && !input.body.html) {
-    return { ok: false, status: 422, error: 'Either body.plain or body.html is required' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.sendBodyRequired', 'Either body.plain or body.html is required'),
+    }
   }
   // Re-validate here (not only in the HTTP route's zod schema) because this
   // facade is also reachable via DI; `input.to[0]` below would otherwise become
   // `undefined` for an empty recipient list.
   if (!Array.isArray(input.to) || input.to.length === 0) {
-    return { ok: false, status: 422, error: 'At least one recipient is required' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.sendRecipientRequired', 'At least one recipient is required'),
+    }
   }
 
   const draft = options?.draft
@@ -157,14 +167,26 @@ export async function sendAsUser(
     undefined,
     dscope,
   )
-  if (!channel) return { ok: false, status: 404, error: 'Channel not found' }
+  if (!channel) {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 404,
+      error: t('communication_channels.detail.notFound', 'Channel not found'),
+    }
+  }
   const { id, userId, providerKey, channelType } = channel
   if (
     !userId ||
     (userId !== actor.userId &&
       (await options?.authorizeNonOwner?.({ id, userId, providerKey, channelType }, actor)) !== true)
   ) {
-    return { ok: false, status: 403, error: 'You can only send through channels you own' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 403,
+      error: t('communication_channels.errors.sendOwnChannel', 'You can only send through channels you own'),
+    }
   }
 
   // Hub mutation guard: map known non-deliverable states (`requires_reauth`,
@@ -179,10 +201,30 @@ export async function sendAsUser(
     throw err
   }
   if (!channel.isActive || channel.status !== 'connected') {
+    const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled'),
+      }
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
     return {
       ok: false,
       status: 409,
-      error: `Channel is in status '${channel.status}' (not connected)`,
+      error: t(
+        'communication_channels.errors.sendNotConnected',
+        "Channel is in status '{status}' (not connected)",
+        { status: statusLabel },
+      ),
     }
   }
 
@@ -204,14 +246,26 @@ export async function sendAsUser(
 
   const attachmentRefs = requestedAttachments === undefined ? [] : parseOutboundAttachmentRefs(requestedAttachments)
   if (!attachmentRefs) {
-    return { ok: false, status: 422, error: '[internal] attachments must be attachment references' }
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 422,
+      error: t('communication_channels.errors.attachments.invalidReference', 'Select valid files to attach.'),
+    }
   }
 
   let storedAttachments: StoredOutboundAttachment[] = []
   if (attachmentRefs.length) {
     const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
     const adapter = adapterRegistry.get(channel.providerKey)
-    if (!adapter) return { ok: false, status: 409, error: '[internal] No channel adapter registered for this provider' }
+    if (!adapter) {
+      const { t } = await resolveTranslations()
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.sendAdapterUnavailable', 'The provider for this channel is unavailable.'),
+      }
+    }
     const validation = await validateOutboundAttachments({
       container,
       scope: { userId: actor.userId, tenantId, organizationId },

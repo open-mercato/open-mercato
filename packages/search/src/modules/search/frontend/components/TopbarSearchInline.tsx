@@ -59,7 +59,7 @@ import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/dire
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { resolveSearchMinTokenLength } from '@open-mercato/shared/lib/search/config'
-import { fetchGlobalSearchResults } from '../utils'
+import { fetchGlobalSearchResults, hasOnlyPartialMatches } from '../utils'
 
 const MIN_QUERY_LENGTH = resolveSearchMinTokenLength()
 const RESULTS_LISTBOX_ID = 'topbar-search-listbox'
@@ -470,6 +470,12 @@ export function TopbarSearchInline({
             <div role="status" className="px-3 py-3 text-sm text-muted-foreground">
               {t('search.dialog.empty.none', 'No results')}
             </div>
+          ) : null}
+
+          {!loading && hasOnlyPartialMatches(results) ? (
+            <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+              {t('search.results.partialMatchHint', 'No results contain all the words. Showing results that match some of them.')}
+            </p>
           ) : null}
 
           {results.length > 0 ? (

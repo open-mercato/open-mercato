@@ -120,7 +120,10 @@ export async function GET(req: Request) {
     userId: url.searchParams.get('userId'),
     tenantId: url.searchParams.get('tenantId') || undefined,
   })
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any
@@ -215,7 +218,10 @@ export async function PUT(req: Request) {
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({}))
   const parsed = putSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 })
+  if (!parsed.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('errors.invalid_input', 'Invalid input') }, { status: 400 })
+  }
   const container = await createRequestContainer()
   const em = container.resolve('em') as any
   const rbacService = container.resolve('rbacService') as any

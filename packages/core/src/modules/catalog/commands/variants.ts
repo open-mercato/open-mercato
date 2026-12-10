@@ -1,3 +1,4 @@
+import { captureDeletedTranslations, restoreDeletedTranslations, wereDeletedTranslationsCaptured, type DeletedTranslationSnapshot } from '@open-mercato/core/helpers/localization/deletedTranslations'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import {
@@ -41,6 +42,7 @@ import {
   commandActorScope,
   commandScopeWhere,
   ensureOrganizationScope,
+  ensureSameScope,
   ensureTenantScope,
   emitCatalogQueryIndexEvent,
   extractUndoPayload,
@@ -66,6 +68,7 @@ const variantCrudEvents: CrudEventsConfig = {
 }
 
 type VariantSnapshot = {
+  translations?: DeletedTranslationSnapshot[]
   id: string
   productId: string
   organizationId: string
@@ -1152,6 +1155,12 @@ const deleteVariantCommand: CommandHandler<
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
+      if (ctx.transactionalEm) {
+        const translations = await captureDeletedTranslations(em, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }, [
+          { entityType: E.catalog.catalog_product_variant, entityId: snapshot.id },
+        ])
+        if (translations.length) snapshot.translations = translations
+      }
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -1218,6 +1227,7 @@ const deleteVariantCommand: CommandHandler<
       organizationId: snapshot?.organizationId ?? record.organizationId,
       tenantId: snapshot?.tenantId ?? record.tenantId,
       action: 'deleted',
+      translationsHandled: wereDeletedTranslationsCaptured(em),
     })
     await emitCrudSideEffects({
       dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
@@ -1235,6 +1245,8 @@ const deleteVariantCommand: CommandHandler<
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as VariantSnapshot | undefined
     if (!before) return null
+    const publicSnapshot = { ...before }
+    delete publicSnapshot.translations
     const { translate } = await resolveTranslations()
     return {
       actionLabel: translate('catalog.audit.variants.delete', 'Delete product variant'),
@@ -1244,11 +1256,9 @@ const deleteVariantCommand: CommandHandler<
       parentResourceId: before.productId ?? null,
       tenantId: before.tenantId,
       organizationId: before.organizationId,
-      snapshotBefore: before,
+      snapshotBefore: publicSnapshot,
       payload: {
-        undo: {
-          before,
-        } satisfies VariantUndoPayload,
+        undo: { before } satisfies VariantUndoPayload,
       },
       context: { cacheAliases: ['catalog.price'] },
     }
@@ -1257,8 +1267,11 @@ const deleteVariantCommand: CommandHandler<
     const payload = extractUndoPayload<VariantUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let record = await em.findOne(CatalogProductVariant, { id: before.id })
+    if (record) ensureSameScope(record, before.organizationId, before.tenantId)
     if (!record) {
       const product = await requireProduct(em, before.productId, {
         tenantId: before.tenantId,
@@ -1285,14 +1298,19 @@ const deleteVariantCommand: CommandHandler<
       })
       em.persist(record)
     }
-    ensureTenantScope(ctx, before.tenantId)
-    ensureOrganizationScope(ctx, before.organizationId)
-    applyVariantSnapshot(record, before)
+    const restored = record
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    if (before.prices?.length) {
-      await restoreVariantPricesFromSnapshots(em, record, before.prices, dataEngine)
+    const restoreVariant = async () => {
+      applyVariantSnapshot(restored, before)
+      if (before.prices?.length) {
+        await restoreVariantPricesFromSnapshots(em, restored, before.prices, dataEngine)
+      }
     }
-    await em.flush()
+    const phases = [restoreVariant]
+    if (before.translations?.length) {
+      phases.push(() => restoreDeletedTranslations(em, { tenantId: before.tenantId, organizationId: before.organizationId }, before.translations))
+    }
+    await withAtomicFlush(em, phases, { transaction: Boolean(before.translations?.length), label: 'catalog.variants.delete:undo' })
     await capturePriceHistoryEntries(em, before.prices, 'undo', {
       metadata: { undoneCommand: 'catalog.variants.delete' },
       cache: resolveOmnibusCache(ctx.container),

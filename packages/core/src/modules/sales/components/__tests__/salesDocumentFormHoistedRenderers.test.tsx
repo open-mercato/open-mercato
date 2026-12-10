@@ -18,6 +18,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 jest.setTimeout(20000)
 
 const mockApiCall = jest.fn()
+let mockScopeVersion = 0
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChrome: () => ({ payload: { grantedFeatures: ['sales.documents.number.edit'] }, isReady: true }),
@@ -77,6 +78,11 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
             setValue: (value: unknown) => updateValue('documentNumber', value),
           })}
         </div>
+        <input
+          aria-label="Shipping delivery instructions"
+          value={String((values.shippingAddressCustomValues as Record<string, unknown> | undefined)?.memo ?? '')}
+          onChange={(event) => updateValue('shippingAddressCustomValues', { memo: event.target.value })}
+        />
         <div data-testid="billing">
           {billingField ? billingField.component({ ...fieldProps, id: 'billingAddressSection' }) : null}
         </div>
@@ -217,7 +223,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
-  useOrganizationScopeVersion: () => 1,
+  useOrganizationScopeVersion: () => mockScopeVersion,
   useOrganizationScopeDetail: () => ({ organizationId: 'org', tenantId: 'tenant' }),
 }))
 
@@ -383,6 +389,18 @@ describe('SalesDocumentForm hoisted renderers — behavior (#3173)', () => {
 
     expect(input.value).toBe('MANUAL-1')
     expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/sales/document-numbers')).toHaveLength(1)
+  })
+
+  it('discards the previous organization’s private address draft when switching scope', async () => {
+    const form = () => <SalesDocumentForm onCreated={jest.fn()} initialKind="order" />
+    const view = render(form())
+    const memo = () => view.getByRole<HTMLInputElement>('textbox', { name: 'Shipping delivery instructions' })
+    fireEvent.change(memo(), { target: { value: 'Previous organization instructions' } })
+    expect(memo().value).toBe('Previous organization instructions')
+    mockScopeVersion++
+    view.rerender(form())
+    expect(memo().value).toBe('')
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
   })
 
   it('renders the billing address section', async () => {

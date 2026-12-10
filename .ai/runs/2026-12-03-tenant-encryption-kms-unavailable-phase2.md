@@ -1,6 +1,6 @@
 # Execution plan — tenant encryption KMS-unavailable policy, Phase 2 (policy and enforcement)
 
-Source doc: .ai/specs/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 2, as revised on spec PR #11602, D27–D43)
+Source doc: .ai/specs/implemented/2026-11-25-tenant-encryption-kms-unavailable-policy.md (Phase 2, as revised on spec PR #11602, D27–D43)
 Spec PR: #11602 (design-only; the spec document merges through it)
 Stacked on: #11582 (Phase 1, branch `feat/tenant-encryption-kms-unavailable-phase1`) — this PR stays a draft and targets that branch until #11582 merges, then it is retargeted to `main`.
 

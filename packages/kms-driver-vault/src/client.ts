@@ -219,6 +219,7 @@ async function withRequestDeadline<T>(
 export class VaultKmsClient {
   private cache = new Map<string, VaultTenantDek>()
   private missing = new Map<string, { outcome: 'absent' | 'key_deleted'; until: number }>()
+  private pendingReads = new Map<string, Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }>>()
   private readonly vaultAddr: string
   private readonly vaultToken: string
   private readonly mountPath: string
@@ -314,10 +315,39 @@ export class VaultKmsClient {
   }
 
   private noteMissing(tenantId: string, outcome: VaultReadOutcome): void {
+    if (this.closed || this.cacheHit(tenantId)) return
     const missing = outcome.status === 'not_found'
       ? 'absent'
       : outcome.status === 'failed' && outcome.error.code === 'key_deleted' ? 'key_deleted' : null
     if (missing) this.missing.set(tenantId, { outcome: missing, until: this.now() + this.recoveryCooldownMs })
+  }
+
+  /**
+   * One Vault read of the tenant key, shared by every concurrent non-creating lookup of that tenant
+   * on this client (#11821): `getTenantDek` and `resolveTenantWriteDek` without `createIfMissing`.
+   * The read records the breaker transition and the missing-key memory once; each caller reads the
+   * shared outcome under its own contract (lenient `null` or strict `VaultKmsError`). A creating
+   * lookup never joins it and sends its own read (D66). The entry is dropped when the read settles,
+   * on `invalidateDek` and on `close`, so a later lookup starts a new read.
+   */
+  private readTenantKeyOnce(tenantId: string): Promise<{ outcome: VaultReadOutcome; entry: VaultTenantDek | null }> {
+    const pending = this.pendingReads.get(tenantId)
+    if (pending) return pending
+    const read = this.readVault(this.buildKeyPath(tenantId)).then((outcome) => {
+      const key = this.storedKey(outcome)
+      const entry = key ? { tenantId, key, fetchedAt: this.now() } : null
+      if (this.pendingReads.get(tenantId) === read) {
+        if (entry) this.remember(entry)
+        else this.noteMissing(tenantId, outcome)
+      }
+      return { outcome, entry }
+    })
+    this.pendingReads.set(tenantId, read)
+    const settle = () => {
+      if (this.pendingReads.get(tenantId) === read) this.pendingReads.delete(tenantId)
+    }
+    read.then(settle, settle)
+    return read
   }
 
   private answersRememberedMissing(tenantId: string, strict: boolean): boolean {
@@ -451,6 +481,7 @@ export class VaultKmsClient {
   }
 
   private remember(entry: VaultTenantDek): VaultTenantDek {
+    if (this.closed) return entry
     this.missing.delete(entry.tenantId)
     this.cache.set(entry.tenantId, entry)
     return entry
@@ -475,7 +506,8 @@ export class VaultKmsClient {
    * its circuit breaker is open and throws `VaultKmsError('unavailable')`; once the cooldown elapses
    * one read probes Vault again. "No tenant DEK found" is logged only when Vault answered that the
    * key is absent; a failed read has already logged its own reason. An `absent` or `key_deleted`
-   * answer is remembered for one cooldown and answered again without a request (QA F8).
+   * answer is remembered for one cooldown and answered again without a request (QA F8). Concurrent
+   * lookups of one tenant share one read.
    */
   async getTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
     const cached = this.cacheHit(tenantId)
@@ -484,17 +516,15 @@ export class VaultKmsClient {
       throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
     }
     if (this.answersRememberedMissing(tenantId, this.strict)) return null
-    const path = this.buildKeyPath(tenantId)
-    const outcome = await this.readVault(path)
-    this.noteMissing(tenantId, outcome)
-    const key = this.strict ? this.strictKey(outcome) : this.storedKey(outcome)
-    if (!key) {
+    const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+    if (this.strict) this.strictKey(outcome)
+    if (!entry) {
       if (outcome.status !== 'failed') {
-        this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path }, 'VAULT_DEK_OPERATION'))
+        this.logger.warn('No tenant DEK found in Vault', this.logContext({ tenantId, path: this.buildKeyPath(tenantId) }, 'VAULT_DEK_OPERATION'))
       }
       return null
     }
-    return this.remember({ tenantId, key, fetchedAt: this.now() })
+    return entry
   }
 
   async createTenantDek(tenantId: string): Promise<VaultTenantDek | null> {
@@ -533,7 +563,8 @@ export class VaultKmsClient {
    * (`denied`, `bad_route`, `key_deleted`, `unavailable`); a client without an address or token
    * throws `misconfigured`. A key it obtains is cached, so `getCachedTenantDek` sees it. Without
    * `createIfMissing` a remembered `absent` or `key_deleted` answer (one cooldown) is given again
-   * without a request; `createIfMissing` always reads (D66).
+   * without a request; `createIfMissing` always sends its own read (D66). Concurrent lookups of one
+   * tenant without `createIfMissing` share one read.
    */
   async resolveTenantWriteDek(
     tenantId: string,
@@ -546,13 +577,17 @@ export class VaultKmsClient {
     if (!this.isHealthy()) {
       throw new VaultKmsError('unavailable', 'Vault is cooling down after a failure; no request is sent.')
     }
-    if (options?.createIfMissing !== true && this.answersRememberedMissing(tenantId, true)) return null
+    if (options?.createIfMissing !== true) {
+      if (this.answersRememberedMissing(tenantId, true)) return null
+      const { outcome, entry } = await this.readTenantKeyOnce(tenantId)
+      this.strictKey(outcome)
+      return entry
+    }
     const path = this.buildKeyPath(tenantId)
     const read = await this.readVault(path)
     this.noteMissing(tenantId, read)
     const existing = this.strictKey(read)
     if (existing) return this.remember({ tenantId, key: existing, fetchedAt: this.now() })
-    if (options?.createIfMissing !== true) return null
     const key = generateVaultDek()
     const outcome = await this.writeVault(path, key, { cas: 0 })
     if (outcome === 'ok') {
@@ -573,6 +608,7 @@ export class VaultKmsClient {
   invalidateDek(tenantId: string): void {
     this.cache.delete(tenantId)
     this.missing.delete(tenantId)
+    this.pendingReads.delete(tenantId)
   }
 
   /**
@@ -690,5 +726,6 @@ export class VaultKmsClient {
   close(): void {
     this.closed = true
     this.cache.clear()
+    this.pendingReads.clear()
   }
 }

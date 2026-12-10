@@ -11,6 +11,7 @@ import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { omitAddressIndexValues } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 type SalesDocumentKind = 'order' | 'quote' | 'invoice' | 'credit_memo'
@@ -275,13 +276,17 @@ function buildIndexSource(
   ctx: SearchBuildContext,
   presenter: SearchResultPresenter,
   lines: string[],
+  entityId?: string,
 ): SearchIndexSource | null {
   appendCustomFieldLines(lines, ctx.customFields)
   if (!lines.length) return null
   return {
     text: lines,
     presenter,
-    checksumSource: { record: ctx.record, customFields: ctx.customFields },
+    checksumSource: {
+      record: omitAddressIndexValues(entityId, ctx.record),
+      customFields: ctx.customFields,
+    },
   }
 }
 
@@ -619,6 +624,11 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['order_number'],
+        excluded: ['address_custom_values', 'addressCustomValues'],
+        enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -630,7 +640,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Payment status', record.payment_status ?? record.paymentStatus)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildOrderPresenter(translate, record, ctx.customFields), lines, 'sales:sales_order')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -643,6 +653,11 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 10,
+      fieldPolicy: {
+        literalSearchFields: ['quote_number'],
+        excluded: ['address_custom_values', 'addressCustomValues'],
+        enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -653,7 +668,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'Valid until', record.valid_until ?? record.validUntil)
         appendLine(lines, 'External reference', record.external_reference ?? record.externalReference)
         appendLine(lines, 'Customer reference', record.customer_reference ?? record.customerReference)
-        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines)
+        return buildIndexSource(ctx, buildQuotePresenter(translate, record, ctx.customFields), lines, 'sales:sales_quote')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -806,6 +821,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.invoices.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['invoice_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -854,6 +873,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.credit_memos.manage'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        literalSearchFields: ['credit_memo_number'],
+        enumFields: ['status', 'currency_code'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -972,6 +995,7 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 7,
       filterResults: filterVisibleSalesDocumentAddresses,
+      fieldPolicy: { excluded: ['custom_values', 'customValues'] },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -982,7 +1006,7 @@ export const searchConfig: SearchModuleConfig = {
         appendLine(lines, 'City', record.city)
         appendLine(lines, 'Region', record.region)
         appendLine(lines, 'Country', record.country)
-        return buildIndexSource(ctx, buildDocumentAddressPresenter(translate, record), lines)
+        return buildIndexSource({ ...ctx, customFields: {} }, buildDocumentAddressPresenter(translate, record), lines, 'sales:sales_document_address')
       },
       formatResult: async (ctx) => {
         const { t: translate } = await resolveTranslations()

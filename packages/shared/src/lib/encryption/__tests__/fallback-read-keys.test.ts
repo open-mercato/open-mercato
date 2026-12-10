@@ -6,7 +6,7 @@ import { EncryptionUnavailableError } from '../encryptionUnavailableError'
 import { createLogger } from '../../logger'
 import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import { registerEntityIds } from '../entityIds'
-import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '../kms'
 import { TenantEncryptionSubscriber } from '../subscriber'
 import { TenantDataEncryptionService } from '../tenantDataEncryptionService'
 import { createEncryptionMapsExecutor } from './fixtures/encryptionMapsTable'
@@ -22,6 +22,10 @@ const fallbackSecret = 'fallback-read-keys-test-secret'
 const vaultKey = Buffer.alloc(32, 61).toString('base64')
 const unrelatedKey = Buffer.alloc(32, 62).toString('base64')
 const entityId = 'test:fallback_read_entity'
+
+beforeEach(() => {
+  resetKmsServiceForTests()
+})
 
 type DuckResponse = { ok: boolean; status: number; json: () => Promise<unknown> }
 
@@ -337,6 +341,7 @@ describe('read keys while Vault hangs, across services that each build their own
   it('lists the read keys again once the current key is invalidated after Vault recovers', async () => {
     configureVaultWithFallback()
     process.env.VAULT_REQUEST_TIMEOUT_MS = '20'
+    process.env.VAULT_RECOVERY_COOLDOWN_MS = '20'
     const tenantId = 'fallback-read-hanging-vault-recovery'
     let paused = true
     installHangingVault({ [tenantId]: vaultKey }, () => paused)
@@ -349,6 +354,7 @@ describe('read keys while Vault hangs, across services that each build their own
       .rejects.toBeInstanceOf(EncryptionUnavailableError)
 
     paused = false
+    await new Promise((resolve) => setTimeout(resolve, 50))
     duringOutage.invalidateDek(tenantId)
     const afterRecovery = new TenantDataEncryptionService(makePolicyEm(tenantId) as never)
 

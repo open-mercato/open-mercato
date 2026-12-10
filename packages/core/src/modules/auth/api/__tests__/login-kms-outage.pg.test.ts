@@ -3,7 +3,7 @@ import { hash as bcryptHash } from 'bcryptjs'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { createKmsService, type TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { createKmsService, type TenantDek, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import {
   defineKmsDriver,
   defineKmsDriverRegistration,
@@ -99,6 +99,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
   let userId = ''
 
   async function startAppProcess() {
+    resetKmsServiceForTests()
     const orm: MikroORM<PostgreSqlDriver> = await MikroORM.init(ormConfig)
     processes.push(orm)
     const kms = createKmsService()
@@ -228,7 +229,7 @@ describeWithPostgres('staff login on a Vault-only instance during a Vault outage
     expect(response.status).toBe(200)
     const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith('auth_token='))
     const claims = verifyJwt(decodeURIComponent(cookie!.split(';')[0].slice('auth_token='.length))) as AuthContext
-    expect(claims?.email).not.toBe(EMAIL)
+    expect(claims?.email).toBe(EMAIL)
 
     vault?.setMode('up')
     clearSharedKeyCaches()

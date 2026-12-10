@@ -1,5 +1,5 @@
 import { decryptWithAesGcm } from '../aes'
-import { createDerivedKeyKmsService, createKmsService, type KmsService, type TenantDek } from '../kms'
+import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests, type KmsService, type TenantDek } from '../kms'
 import { requireServiceWriteDek } from '../serviceKeys'
 import {
   TenantDataEncryptionService,
@@ -79,6 +79,7 @@ function buildService(kms: KmsService) {
 }
 
 beforeEach(() => {
+  resetKmsServiceForTests()
   process.env = { ...originalEnv }
   process.env.TENANT_DATA_ENCRYPTION = 'yes'
   delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
@@ -161,6 +162,7 @@ describe('requireWriteDek with provisionFirst (a brand-new tenant)', () => {
   describe('Vault with the env fallback key, Vault down', () => {
     it('rejects under reject with or without the option and never caches the derived key (D65)', async () => {
       configureVault({ fallback: true })
+      process.env.VAULT_RECOVERY_COOLDOWN_MS = '20'
       const vault = installFakeVault()
       vault.setMode('5xx')
       const tenantId = 'tenant-new-outage'
@@ -169,6 +171,7 @@ describe('requireWriteDek with provisionFirst (a brand-new tenant)', () => {
       await expect(buildService(createKmsService()).requireWriteDek(tenantId)).rejects.toMatchObject({ status: 503 })
       expect(vault.keyFor(tenantId)).toBeNull()
       vault.setMode('up')
+      await new Promise((resolve) => setTimeout(resolve, 50))
       expect((await buildService(createKmsService()).requireWriteDek(tenantId))?.key).toBe(vault.keyFor(tenantId))
     })
   })

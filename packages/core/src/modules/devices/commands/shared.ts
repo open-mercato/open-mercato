@@ -4,6 +4,14 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
 import { UserDevice } from '../data/entities'
+import type { CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { deactivateDeviceCommandSchema, registerDeviceCommandSchema, updateDeviceCommandSchema } from '../data/validators'
 
 export type DeviceSnapshot = {
   id: string
@@ -118,4 +126,63 @@ export function isDeviceUniqueViolation(error: unknown): boolean {
   if ((error as { code?: string }).code === PG_UNIQUE_VIOLATION) return true
   const message = (error as { message?: string }).message
   return typeof message === 'string' && message.toLowerCase().includes('duplicate key')
+}
+
+type DeviceReplayCommandKind = 'register' | 'update' | 'deactivate'
+
+const deviceReplaySchemas = {
+  register: registerDeviceCommandSchema,
+  update: updateDeviceCommandSchema,
+  deactivate: deactivateDeviceCommandSchema,
+}
+
+export async function authorizeDeviceReplay(
+  commandKind: DeviceReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const auth = ctx.auth
+  if (!auth?.tenantId || !auth.sub || auth.isApiKey) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+  if (logEntry.tenantId) ensureTenantScope(ctx, logEntry.tenantId)
+  const replayInput = operation === 'redo' ? deviceReplaySchemas[commandKind].parse(input) : null
+  if (replayInput) {
+    ensureTenantScope(ctx, replayInput.tenantId)
+    if (replayInput.organizationId) ensureOrganizationScope(ctx, replayInput.organizationId)
+  }
+  const snapshots = extractUndoPayload<DeviceUndoPayload>(logEntry)
+  const undoResourceId = commandKind === 'register' ? snapshots?.after?.id : snapshots?.before?.id
+  const resourceId = replayInput && 'id' in replayInput
+    ? replayInput.id
+    : operation === 'undo'
+      ? undoResourceId ?? logEntry.resourceId
+      : logEntry.resourceId
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+  const device = resourceId
+    ? await findOneWithDecryption(
+        em,
+        UserDevice,
+        { id: resourceId, tenantId: auth.tenantId },
+        { disableIdentityMap: true },
+        { tenantId: auth.tenantId, organizationId: null },
+      )
+    : null
+  const targetUserIds = new Set<string>()
+  if (device) {
+    if (device.organizationId) ensureOrganizationScope(ctx, device.organizationId)
+    targetUserIds.add(device.userId)
+  }
+  if (commandKind === 'register' && replayInput) targetUserIds.add(replayInput.userId)
+  for (const targetUserId of targetUserIds) {
+    if (targetUserId === auth.sub) continue
+    await assertActorCanModifySuperAdminUserTarget({
+      em,
+      rbacService: ctx.container.resolve('rbacService') as RbacService,
+      actorUserId: auth.sub,
+      tenantId: auth.tenantId,
+      organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+      targetUserId,
+    })
+  }
 }
