@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Open Mercato — Multi-Destination Backups Overview (Mockup Proposal)</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --sidebar: #fafafa;
+    --card: #ffffff;
+    --muted: #f5f5f5;
+    --muted-20: #fafafa;
+    --border: #e5e5e5;
+    --fg: #171717;
+    --muted-fg: #6b7280;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --accent-indigo-bg: rgba(99, 102, 241, 0.06);
+    --status-success-bg: #ecfdf5;
+    --status-success-text: #047857;
+    --status-success-dot: #10b981;
+    --status-warning-bg: #fffbeb;
+    --status-warning-text: #b45309;
+    --status-warning-dot: #f59e0b;
+    --status-info-bg: #eff6ff;
+    --status-info-text: #1d4ed8;
+    --status-info-dot: #3b82f6;
+    --status-neutral-bg: #f3f4f6;
+    --status-neutral-text: #374151;
+    --brand-lime: #B4F372;
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Consolas, Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .shell { display: flex; min-height: 100vh; }
+  /* Left icon rail */
+  .rail {
+    width: 56px;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 0;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+  .logo {
+    width: 34px; height: 34px; border-radius: 9999px;
+    background: linear-gradient(135deg, #B4F372 0%, #EEFB63 55%, #BC9AFF 100%);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 13px; color: #0c0c0c;
+    margin-bottom: 6px;
+  }
+  .rail-dot {
+    width: 32px; height: 32px; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    color: #525252;
+  }
+  .rail-dot.active { background: var(--muted); color: var(--fg); box-shadow: inset 3px 0 0 var(--fg); }
+  /* Settings sidebar */
+  .sidebar {
+    width: 224px;
+    border-right: 1px solid var(--border);
+    background: var(--sidebar);
+    padding: 14px 12px;
+    flex-shrink: 0;
+  }
+  .sidebar-head {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 13px; font-weight: 600; color: var(--fg);
+    padding: 4px 8px 14px;
+  }
+  .nav-group {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
+    color: var(--muted-fg); text-transform: uppercase;
+    padding: 10px 8px 6px;
+  }
+  .nav-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 8px;
+    font-size: 13px; color: #404040;
+  }
+  .nav-item.active {
+    background: #ffffff;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+  }
+  /* Main column */
+  .main-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar {
+    height: 48px;
+    border-bottom: 1px solid var(--border);
+    padding: 0 24px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 13px;
+  }
+  .crumb { display: flex; align-items: center; gap: 8px; color: var(--muted-fg); }
+  .crumb strong { color: var(--fg); font-weight: 600; }
+  .topbar-right { display: flex; align-items: center; gap: 10px; }
+  .pill-outline {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border); background: #fff;
+    border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 500;
+  }
+  .proposal-ribbon {
+    background: #f8fafc;
+    border-bottom: 1px solid var(--border);
+    padding: 6px 24px;
+    font-size: 12px;
+    color: #475569;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .proposal-ribbon strong { color: var(--fg); }
+  .content {
+    padding: 24px;
+    max-width: 1180px;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  /* Page header */
+  .page-header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  }
+  .page-title { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .page-sub { font-size: 14px; color: var(--muted-fg); margin-top: 2px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 8px; font-size: 13px; font-weight: 500;
+    padding: 8px 14px; border: 1px solid transparent; cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); }
+  .btn-outline { background: #fff; color: var(--fg); border-color: var(--border); }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+  /* Cards */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 18px 20px;
+  }
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; color: var(--muted-fg); }
+  .kpi-val { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; margin-top: 8px; }
+  .kpi-sub { font-size: 12px; color: var(--muted-fg); margin-top: 6px; }
+  /* Badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge-dot { width: 6px; height: 6px; border-radius: 9999px; }
+  .badge-success { background: var(--status-success-bg); color: var(--status-success-text); }
+  .badge-success .badge-dot { background: var(--status-success-dot); }
+  .badge-warning { background: var(--status-warning-bg); color: var(--status-warning-text); }
+  .badge-warning .badge-dot { background: var(--status-warning-dot); }
+  .badge-info { background: var(--status-info-bg); color: var(--status-info-text); }
+  .badge-info .badge-dot { background: var(--status-info-dot); }
+  .badge-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); }
+  .mono-chip {
+    display: inline-flex; align-items: center;
+    border: 1px solid var(--border); background: var(--muted);
+    border-radius: 9999px; padding: 1px 8px;
+    font-family: var(--font-mono); font-size: 11px; color: #262626;
+  }
+  /* Destinations section */
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-bottom: 14px;
+  }
+  .section-title { font-size: 15px; font-weight: 600; }
+  .section-sub { font-size: 12px; color: var(--muted-fg); margin-top: 2px; }
+  .dest-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .dest-card {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg);
+    padding: 15px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .dest-card.default-card { border-color: #d4d4d8; box-shadow: 0 1px 3px rgba(16,24,40,0.06); }
+  .dest-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .dest-id-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .icon-box {
+    width: 32px; height: 32px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--muted);
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0; color: var(--fg);
+  }
+  .dest-name { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .dest-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; }
+  .dest-loc {
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted-fg);
+    background: var(--muted-20); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 8px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .dest-stats {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+    font-size: 12px;
+  }
+  .dest-stat-label { font-size: 11px; color: var(--muted-fg); }
+  .dest-stat-val { font-weight: 600; color: var(--fg); margin-top: 1px; }
+  .dest-actions {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 10px; border-top: 1px solid var(--border);
+  }
+  /* Shared custody bar */
+  .custody-bar {
+    margin-top: 14px;
+    border: 1px solid var(--border);
+    background: var(--muted-20);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 12px;
+  }
+  .custody-items { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; color: var(--muted-fg); }
+  .custody-items strong { color: var(--fg); font-weight: 600; }
+  /* 2-col Schedules + Current Run */
+  .two-col { display: grid; grid-template-columns: 1.25fr 0.75fr; gap: 16px; }
+  .sched-list { display: flex; flex-direction: column; gap: 10px; }
+  .sched-row {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .sched-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .sched-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sched-name { font-size: 13px; font-weight: 600; }
+  .sched-detail { font-size: 12px; color: var(--muted-fg); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sched-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  /* Switch */
+  .switch {
+    width: 34px; height: 20px; border-radius: 9999px;
+    background: var(--accent-indigo); position: relative; flex-shrink: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; right: 2px;
+    width: 16px; height: 16px; border-radius: 9999px; background: #fff;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+  }
+  /* Active run + queue */
+  .progress-track {
+    height: 8px; border-radius: 9999px; background: var(--muted); overflow: hidden; margin: 10px 0 6px;
+  }
+  .progress-fill { height: 100%; width: 64%; background: var(--accent-indigo); border-radius: 9999px; }
+  .queue-box {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .queue-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border: 1px solid var(--border); background: var(--muted-20);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px;
+  }
+  /* History table */
+  .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .filter-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border); background: #fff;
+    border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 500; color: #404040;
+  }
+  .filter-chip.active {
+    border-color: var(--accent-indigo);
+    background: var(--accent-indigo-bg);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; font-size: 12px; font-weight: 500; color: var(--muted-fg);
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+  }
+  td { padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  .cli-hint {
+    margin-top: 12px;
+    background: var(--muted-20);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px; color: var(--muted-fg);
+  }
+  .cli-hint code { font-family: var(--font-mono); color: var(--fg); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="Module rail">
+    <div class="logo">OM</div>
+    <div class="rail-dot">▢</div>
+    <div class="rail-dot">▦</div>
+    <div class="rail-dot">▤</div>
+    <div class="rail-dot active">⚙</div>
+    <div class="rail-dot">◎</div>
+  </aside>
+
+  <aside class="sidebar" aria-label="Settings navigation">
+    <div class="sidebar-head">‹ Settings</div>
+    <div class="nav-group">System</div>
+    <div class="nav-item">System status</div>
+    <div class="nav-item">Modules</div>
+    <div class="nav-item">Queue status</div>
+    <div class="nav-item">Cache</div>
+    <div class="nav-item">Database Usage</div>
+    <div class="nav-item active">🛡 Backups</div>
+    <div class="nav-group">Auth</div>
+    <div class="nav-item">Users</div>
+    <div class="nav-item">Roles</div>
+    <div class="nav-item">API Keys</div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div class="crumb">⌂ <span>›</span> <strong>Backups</strong></div>
+      <div class="topbar-right">
+        <span class="pill-outline">✦ AI <span style="color:#6b7280">⌘L</span></span>
+        <span class="pill-outline">Acme Corp ▾</span>
+      </div>
+    </header>
+
+    <div class="proposal-ribbon">
+      <span><strong>UI Mockup Proposal</strong> — Multi-Destination Backups &amp; Per-Destination Scheduling (illustrative Open Mercato DS layout)</span>
+      <span><code>OM_BACKUP_DESTINATIONS=local-disk,offsite-ssh,r2-dr</code></span>
+    </div>
+
+    <main class="content">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Backups</h1>
+          <p class="page-sub">Whole-database encrypted backups across configured storage destinations. Restore stays a command-line operation for operators.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <a href="#current-run" style="font-size:12px;color:#525252;text-decoration:underline;">1 running · 1 queued</a>
+          <button class="btn btn-primary">Back up now</button>
+        </div>
+      </div>
+
+      <!-- KPI Row -->
+      <section class="kpi-grid">
+        <div class="card">
+          <div class="kpi-head"><span>Overall freshness</span><span class="badge badge-warning"><span class="badge-dot"></span>2 / 3 Fresh</span></div>
+          <div class="kpi-val">1 stale</div>
+          <div class="kpi-sub">Cloudflare R2 DR past 170 h threshold</div>
+        </div>
+        <div class="card">
+          <div class="kpi-head"><span>Encryption</span><span class="badge badge-neutral">age-x25519</span></div>
+          <div class="kpi-val">2 recipients</div>
+          <div class="kpi-sub">Fingerprint 6e8b…048b · gzip + age</div>
+        </div>
+        <div class="card">
+          <div class="kpi-head"><span>Stored archives</span><span class="badge badge-neutral">3 targets</span></div>
+          <div class="kpi-val">30 archives</div>
+          <div class="kpi-sub">536 MB total across all destinations</div>
+        </div>
+        <div class="card">
+          <div class="kpi-head"><span>Active schedules</span><span class="badge badge-success"><span class="badge-dot"></span>Scheduler on</span></div>
+          <div class="kpi-val">3 schedules</div>
+          <div class="kpi-sub">Next: Local NVMe · Dec 09, 00:00 UTC</div>
+        </div>
+      </section>
+
+      <!-- Multi-Destination Grid + Shared Custody Strip -->
+      <section class="card">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Storage destinations (3)</h2>
+            <p class="section-sub">Each destination has independent freshness, retention floor, and schedules. Credentials remain host env-only.</p>
+          </div>
+          <span class="badge badge-neutral">🔒 Credentials hidden · env-only</span>
+        </div>
+
+        <div class="dest-grid">
+          <!-- Destination 1: Local Disk -->
+          <article class="dest-card">
+            <div class="dest-top">
+              <div class="dest-id-row">
+                <div class="icon-box">💾</div>
+                <div>
+                  <div class="dest-name">Local NVMe</div>
+                  <div class="dest-meta">
+                    <span class="mono-chip">local-disk</span>
+                    <span class="mono-chip">open-mercato/directory</span>
+                  </div>
+                </div>
+              </div>
+              <span class="badge badge-success"><span class="badge-dot"></span>Fresh</span>
+            </div>
+            <div class="dest-loc">/srv/recovery/local-backups · Local</div>
+            <div class="dest-stats">
+              <div><div class="dest-stat-label">Last backup</div><div class="dest-stat-val">2 h ago · 18 MB</div></div>
+              <div><div class="dest-stat-label">Retention</div><div class="dest-stat-val">7 days (14 kept)</div></div>
+              <div><div class="dest-stat-label">Schedule</div><div class="dest-stat-val">Every 12 h</div></div>
+              <div><div class="dest-stat-label">Verified</div><div class="dest-stat-val">Passed 2 h ago</div></div>
+            </div>
+            <div class="dest-actions">
+              <button class="btn btn-outline btn-sm">Filter history</button>
+              <button class="btn btn-primary btn-sm">Back up now</button>
+            </div>
+          </article>
+
+          <!-- Destination 2: Offsite SSH -->
+          <article class="dest-card default-card">
+            <div class="dest-top">
+              <div class="dest-id-row">
+                <div class="icon-box">🖥</div>
+                <div>
+                  <div class="dest-name">EU Offsite SSH</div>
+                  <div class="dest-meta">
+                    <span class="mono-chip">offsite-ssh</span>
+                    <span class="badge badge-neutral">Default</span>
+                    <span class="mono-chip">open-mercato/ssh</span>
+                  </div>
+                </div>
+              </div>
+              <span class="badge badge-info"><span class="badge-dot"></span>Running 64%</span>
+            </div>
+            <div class="dest-loc">backup-eu.internal:2222 · /srv/backups</div>
+            <div class="dest-stats">
+              <div><div class="dest-stat-label">Last backup</div><div class="dest-stat-val">4 m ago · 18 MB</div></div>
+              <div><div class="dest-stat-label">Retention</div><div class="dest-stat-val">35 days (12 kept)</div></div>
+              <div><div class="dest-stat-label">Schedule</div><div class="dest-stat-val">Daily · 02:00 UTC</div></div>
+              <div><div class="dest-stat-label">Verified</div><div class="dest-stat-val">Auto-verify on</div></div>
+            </div>
+            <div class="dest-actions">
+              <button class="btn btn-outline btn-sm">Filter history</button>
+              <button class="btn btn-outline btn-sm" style="color:#6b7280;">Running…</button>
+            </div>
+          </article>
+
+          <!-- Destination 3: Cloudflare R2 -->
+          <article class="dest-card">
+            <div class="dest-top">
+              <div class="dest-id-row">
+                <div class="icon-box">☁</div>
+                <div>
+                  <div class="dest-name">Cloudflare R2 DR</div>
+                  <div class="dest-meta">
+                    <span class="mono-chip">r2-dr</span>
+                    <span class="mono-chip">open-mercato/cloudflare-r2</span>
+                  </div>
+                </div>
+              </div>
+              <span class="badge badge-warning"><span class="badge-dot"></span>Stale</span>
+            </div>
+            <div class="dest-loc">om-prod-dr/backups · eu · Remote</div>
+            <div class="dest-stats">
+              <div><div class="dest-stat-label">Last backup</div><div class="dest-stat-val">8 d ago · 18 MB</div></div>
+              <div><div class="dest-stat-label">Retention</div><div class="dest-stat-val">90 days (4 kept)</div></div>
+              <div><div class="dest-stat-label">Schedule</div><div class="dest-stat-val">Weekly · Sun 03:00</div></div>
+              <div><div class="dest-stat-label">Verified</div><div class="dest-stat-val">Passed 8 d ago</div></div>
+            </div>
+            <div class="dest-actions">
+              <button class="btn btn-outline btn-sm">Filter history</button>
+              <button class="btn btn-primary btn-sm">Back up now</button>
+            </div>
+          </article>
+        </div>
+
+        <div class="custody-bar">
+          <div class="custody-items">
+            <span>🔑 <strong>age X25519</strong> · 2 public keys (<code>6e8b…048b</code>)</span>
+            <span>🛡 <strong>Offline verify</strong>: <span class="badge badge-success"><span class="badge-dot"></span>Identity ready</span></span>
+            <span>🗄 <strong>PostgreSQL source</strong>: service bound</span>
+          </div>
+          <span style="color:#6b7280;">Configure via <code>OM_BACKUP_DESTINATIONS</code> on app &amp; worker hosts</span>
+        </div>
+      </section>
+
+      <!-- Schedules + Active Run & Queue -->
+      <div class="two-col">
+        <section class="card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Schedules (3)</h2>
+              <p class="section-sub">Independent UTC cron schedules per destination. Overlapping runs serialize automatically via FIFO queue.</p>
+            </div>
+            <button class="btn btn-outline btn-sm">+ Add schedule</button>
+          </div>
+
+          <div class="sched-list">
+            <div class="sched-row">
+              <div class="sched-main">
+                <div class="sched-title-row">
+                  <span class="sched-name">Twice-daily local snapshot</span>
+                  <span class="mono-chip">local-disk</span>
+                  <span class="badge badge-neutral">Every 12 h</span>
+                </div>
+                <div class="sched-detail">
+                  <code>0 0,12 * * *</code>
+                  <span>· Next: Dec 09, 2026, 00:00 UTC</span>
+                </div>
+              </div>
+              <div class="sched-controls">
+                <div class="switch" aria-label="Enabled"></div>
+                <button class="btn btn-outline btn-sm">Edit</button>
+              </div>
+            </div>
+
+            <div class="sched-row">
+              <div class="sched-main">
+                <div class="sched-title-row">
+                  <span class="sched-name">Nightly offsite SSH</span>
+                  <span class="mono-chip">offsite-ssh</span>
+                  <span class="badge badge-neutral">Daily</span>
+                  <span class="badge badge-success">Auto-verify</span>
+                </div>
+                <div class="sched-detail">
+                  <code>0 2 * * *</code>
+                  <span>· Next: Dec 09, 2026, 02:00 UTC</span>
+                </div>
+              </div>
+              <div class="sched-controls">
+                <div class="switch" aria-label="Enabled"></div>
+                <button class="btn btn-outline btn-sm">Edit</button>
+              </div>
+            </div>
+
+            <div class="sched-row">
+              <div class="sched-main">
+                <div class="sched-title-row">
+                  <span class="sched-name">Weekly R2 disaster recovery</span>
+                  <span class="mono-chip">r2-dr</span>
+                  <span class="badge badge-neutral">Weekly (Sun)</span>
+                  <span class="badge badge-success">Auto-verify</span>
+                </div>
+                <div class="sched-detail">
+                  <code>0 3 * * 0</code>
+                  <span>· Next: Dec 13, 2026, 03:00 UTC</span>
+                </div>
+              </div>
+              <div class="sched-controls">
+                <div class="switch" aria-label="Enabled"></div>
+                <button class="btn btn-outline btn-sm">Edit</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" id="current-run">
+          <div class="section-head" style="margin-bottom:8px;">
+            <div>
+              <h2 class="section-title">Current run &amp; queue</h2>
+              <p class="section-sub">Single-flight DB export (FIFO)</p>
+            </div>
+            <span class="badge badge-info"><span class="badge-dot"></span>Streaming</span>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+            <div>
+              <div style="font-size:13px;font-weight:600;">EU Offsite SSH <span class="mono-chip">offsite-ssh</span></div>
+              <div style="font-size:12px;color:#6b7280;margin-top:2px;">Manual · “Pre-release snapshot”</div>
+            </div>
+            <strong style="font-size:14px;">64%</strong>
+          </div>
+          <div class="progress-track"><div class="progress-fill"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:#6b7280;">
+            <span>58 / 91 entities · 11.4 MB uploaded</span>
+            <span>SFTP streaming</span>
+          </div>
+
+          <div class="queue-box">
+            <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:#6b7280;">Queued next (1)</div>
+            <div class="queue-item">
+              <div>
+                <strong>Local NVMe</strong> <span class="mono-chip">local-disk</span>
+                <div style="color:#6b7280;font-size:11px;margin-top:2px;">Manual · “Pre-release snapshot” · Waiting for active run</div>
+              </div>
+              <span class="badge badge-neutral">Pending</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- History Table -->
+      <section class="card">
+        <div class="section-head" style="margin-bottom:10px;">
+          <h2 class="section-title">History</h2>
+          <span style="font-size:12px;color:#6b7280;">Showing latest runs across all destinations</span>
+        </div>
+
+        <div class="filter-bar">
+          <span class="filter-chip active">All destinations (30)</span>
+          <span class="filter-chip">Local NVMe (14)</span>
+          <span class="filter-chip">EU Offsite SSH (12)</span>
+          <span class="filter-chip">Cloudflare R2 DR (4)</span>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>Started</th>
+              <th>Destination</th>
+              <th>Trigger</th>
+              <th>Status</th>
+              <th>Consistency</th>
+              <th>Size</th>
+              <th>Verified</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Dec 08, 2026, 18:28</strong><div style="font-size:11px;color:#6b7280;">Nightly offsite SSH</div></td>
+              <td><strong>EU Offsite SSH</strong><div><span class="mono-chip">offsite-ssh · open-mercato/ssh</span></div></td>
+              <td>Schedule</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Completed</span></td>
+              <td style="color:#6b7280;">single-snapshot</td>
+              <td>18 MB</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Passed</span></td>
+              <td style="color:#6b7280;">⋯</td>
+            </tr>
+            <tr>
+              <td><strong>Dec 08, 2026, 12:00</strong><div style="font-size:11px;color:#6b7280;">Twice-daily local snapshot</div></td>
+              <td><strong>Local NVMe</strong><div><span class="mono-chip">local-disk · open-mercato/directory</span></div></td>
+              <td>Schedule</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Completed</span></td>
+              <td style="color:#6b7280;">single-snapshot</td>
+              <td>18 MB</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Passed</span></td>
+              <td style="color:#6b7280;">⋯</td>
+            </tr>
+            <tr>
+              <td><strong>Nov 30, 2026, 03:00</strong><div style="font-size:11px;color:#6b7280;">Weekly R2 disaster recovery</div></td>
+              <td><strong>Cloudflare R2 DR</strong><div><span class="mono-chip">r2-dr · open-mercato/cloudflare-r2</span></div></td>
+              <td>Schedule</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Completed</span></td>
+              <td style="color:#6b7280;">single-snapshot</td>
+              <td>18 MB</td>
+              <td><span class="badge badge-success"><span class="badge-dot"></span>Passed</span></td>
+              <td style="color:#6b7280;">⋯</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="cli-hint">
+          Restore (CLI only): <code>mercato-backup restore --destination &lt;local-disk|offsite-ssh|r2-dr&gt; --artifact-id &lt;BACKUP_ID&gt; --target-service &lt;service&gt;</code> (see operator guide). No restore over HTTP.
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</body>
+</html>
