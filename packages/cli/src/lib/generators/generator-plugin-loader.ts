@@ -21,16 +21,22 @@ function propertyNameText(name: ts.PropertyName): string | null {
   return null
 }
 
+function isRequiredPluginLiteral(node: ts.ObjectLiteralExpression): boolean {
+  const assignments = node.properties.filter(ts.isPropertyAssignment)
+  const declaresId = node.properties.some((property) =>
+    (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
+    && propertyNameText(property.name) === 'id')
+  return declaresId && assignments.some((property) =>
+    propertyNameText(property.name) === 'required'
+    && property.initializer.kind === ts.SyntaxKind.TrueKeyword)
+}
+
 export function declaresRequiredGeneratorPlugin(source: string, sourceFile = 'generators.ts'): boolean {
   const parsed = ts.createSourceFile(sourceFile, source, ts.ScriptTarget.Latest, true, scriptKindFor(sourceFile))
   let found = false
   const visit = (node: ts.Node): void => {
     if (found) return
-    if (
-      ts.isPropertyAssignment(node)
-      && propertyNameText(node.name) === 'required'
-      && node.initializer.kind === ts.SyntaxKind.TrueKeyword
-    ) {
+    if (ts.isObjectLiteralExpression(node) && isRequiredPluginLiteral(node)) {
       found = true
       return
     }

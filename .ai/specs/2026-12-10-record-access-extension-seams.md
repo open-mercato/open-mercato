@@ -217,7 +217,7 @@ Reuse the existing mechanics instead of adding new ones:
   - **Baseline.** The first run on a tenant without a ledger records every enabled module whose default features any role already holds, without granting anything. A module none of whose default features is held by any role counts as newly enabled and is granted. Enabling the consumer module in the same deploy as this change therefore still works.
   - **Invalidation and log.** RBAC caches for the tenant are invalidated as `sync-role-acls` does today. Each grant is logged with module, role and features.
   - **Unchanged and opt-out.** `sync-role-acls` keeps its current full-merge behavior for operators who want it. `OM_AUTO_GRANT_MODULE_ROLE_FEATURES=false` turns the migrate step off.
-- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. Unmarked plugins keep the current silent behavior.
+- **Generator plugins** marked `required: true` fail `yarn generate` with the load error instead of being skipped. A plugin counts as marked when a plugin object literal in `generators.ts` (one that also declares `id`) sets `required: true`, or when a loaded plugin entry that is not a valid `GeneratorPlugin` carries `required: true`. Unmarked plugins are still skipped, but no longer silently: a failed load or an invalid entry prints a `[generate]` warning naming the module and the error (matches `UPGRADE_NOTES.md`).
 
 ## Architecture
 

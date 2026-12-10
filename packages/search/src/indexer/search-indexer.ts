@@ -19,6 +19,7 @@ import type { FulltextIndexJobPayload } from '../queue/fulltext-indexing'
 import type { VectorIndexJobPayload, VectorBatchRecord } from '../queue/vector-indexing'
 import { reportSearchError, searchDebug, searchDebugWarn, searchError, searchWarn } from '../lib/debug'
 import type { EncryptedCustomFieldKeysResolver } from '../lib/encrypted-custom-field-resolver'
+import { withoutAccessExcludedFields } from '../lib/access-excluded-index-fields'
 import { normalizeDefinitionKey } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
 
 /**
@@ -72,26 +73,6 @@ function withoutExcludedRecordCustomFields(
     filtered[key] = value
   }
   return removed ? filtered : record
-}
-
-function isAccessExcludedKey(key: string, excluded: ReadonlySet<string>): boolean {
-  if (excluded.has(key)) return true
-  if (!key.startsWith('cf:') && !key.startsWith('cf_')) return false
-  const bare = key.slice(3)
-  return excluded.has(bare) || excluded.has(`cf:${bare}`) || excluded.has(`cf_${bare}`)
-}
-
-function withoutAccessExcludedFields(
-  values: Record<string, unknown>,
-  excluded: ReadonlySet<string>,
-  customFieldKeys: boolean,
-): Record<string, unknown> {
-  const filtered: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(values)) {
-    if (isAccessExcludedKey(customFieldKeys ? `cf:${key}` : key, excluded)) continue
-    filtered[key] = value
-  }
-  return filtered
 }
 
 /**

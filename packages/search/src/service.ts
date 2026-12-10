@@ -12,7 +12,7 @@ import type {
 import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults, searchResultMergeKey } from './lib/merger'
 import { preferFullMatches } from '@open-mercato/shared/lib/search/partialMatch'
-import { searchError } from './lib/debug'
+import { reportSearchError, searchError } from './lib/debug'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { PresenterEnricherContext } from '@open-mercato/shared/modules/search'
 import {
@@ -345,7 +345,12 @@ export class SearchService {
         : await this.presenterEnricher(results, tenantId, organizationId)
     } catch (error) {
       if (isEncryptionUnavailableError(error)) throw error
-      return results
+      if (!context?.projectDocs) return results
+      searchError('SearchService', 'Presenter enrichment failed under field projection', {
+        error: error instanceof Error ? error.message : error,
+      })
+      reportSearchError('SearchService', error, 'search.presenter_projection_failed')
+      return []
     }
   }
 

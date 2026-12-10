@@ -52,26 +52,17 @@ export async function planSearchAccess(input: PlanSearchAccessInput): Promise<Se
   const governed = universe.filter((entityType) => queryHook.governs(entityType))
   if (governed.length === 0) return null
 
-  const restrictions: SearchAccessRestriction[] = []
-  for (const entityType of governed) {
+  const decided = await Promise.all(governed.map(async (entityType): Promise<SearchAccessRestriction | null> => {
     const entityId = entityType as EntityId
-    if (!subject) {
-      restrictions.push({ kind: 'deny', entityId })
-      continue
-    }
+    if (!subject) return { kind: 'deny', entityId }
     const decision = await queryHook.decide(entityType, subject)
-    if (decision.kind === 'unrestricted') continue
-    if (decision.kind === 'deny') {
-      restrictions.push({ kind: 'deny', entityId })
-      continue
-    }
+    if (decision.kind === 'unrestricted') return null
+    if (decision.kind === 'deny') return { kind: 'deny', entityId }
     const table = input.resolveEntityTable ? input.resolveEntityTable(entityId) : null
-    if (!table) {
-      restrictions.push({ kind: 'deny', entityId })
-      continue
-    }
-    restrictions.push({ kind: 'terms', entityId, table, terms: decision.terms, fingerprint: decision.fingerprint })
-  }
+    if (!table) return { kind: 'deny', entityId }
+    return { kind: 'terms', entityId, table, terms: decision.terms, fingerprint: decision.fingerprint }
+  }))
+  const restrictions = decided.filter((entry): entry is SearchAccessRestriction => entry !== null)
   if (restrictions.length === 0) return null
 
   return {

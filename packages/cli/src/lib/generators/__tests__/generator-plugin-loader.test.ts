@@ -20,6 +20,10 @@ describe('generator plugin loading', () => {
     expect(declaresRequiredGeneratorPlugin(requiredSource)).toBe(true)
     expect(declaresRequiredGeneratorPlugin(unmarkedSource)).toBe(false)
     expect(declaresRequiredGeneratorPlugin('export const generatorPlugins = [{ id: "x", "required": true')).toBe(true)
+    expect(declaresRequiredGeneratorPlugin(`const options = { required: true }
+export const generatorPlugins = [{ id: 'x', conventionFile: 'x.ts' }]`)).toBe(false)
+    expect(declaresRequiredGeneratorPlugin(`const id = 'x'
+export const generatorPlugins = [{ id, required: true, conventionFile: 'x.ts' }]`)).toBe(true)
   })
 
   test('returns valid plugins from generatorPlugins or the default export', async () => {

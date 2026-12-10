@@ -310,6 +310,24 @@ describe('SearchService record access', () => {
     expect(projected).toEqual({ display_name: 'Ada', phone: '••••' })
   })
 
+  it('drops the results instead of returning unprojected ones when enrichment fails under a field hook', async () => {
+    const presenterEnricher = jest.fn(async () => { throw new Error('projection failed') })
+    const { service } = createService({ fieldLevels: { [PERSON]: { email: 'hidden' } }, presenterEnricher })
+
+    const results = await service.search('dress', { tenantId: 'tenant-1', entityTypes: [PERSON], viewer: { auth: viewerAuth } })
+
+    expect(results).toEqual([])
+  })
+
+  it('keeps the raw results when enrichment fails without a field hook', async () => {
+    const presenterEnricher = jest.fn(async () => { throw new Error('enrichment failed') })
+    const { service } = createService({ withHooks: false, presenterEnricher })
+
+    const results = await service.search('dress', { tenantId: 'tenant-1', entityTypes: [PERSON], viewer: { auth: viewerAuth } })
+
+    expect(results.length).toBeGreaterThan(0)
+  })
+
   it('calls the presenter enricher with the legacy arity when no field hook applies', async () => {
     const presenterEnricher = jest.fn(async (results: SearchResult[]) => results)
     const { service } = createService({ withHooks: false, presenterEnricher })

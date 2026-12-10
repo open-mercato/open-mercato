@@ -93,7 +93,7 @@ export function planModuleRoleFeatureGrants(input: {
         entry[roleName] = [...features]
         if (alreadyInUse) continue
         const held = input.heldFeaturesByRole.get(roleName) ?? []
-        const missing = features.filter((feature) => !held.includes(feature))
+        const missing = features.filter((feature) => !hasFeature(held, feature))
         if (missing.length > 0) grants.push({ moduleId: module.id, roleName, features: missing })
       }
       if (alreadyInUse) baselined.push(module.id)
@@ -107,7 +107,7 @@ export function planModuleRoleFeatureGrants(input: {
       const added = features.filter((feature) => !recordedFeatures.includes(feature))
       if (added.length === 0) continue
       const held = input.heldFeaturesByRole.get(roleName) ?? []
-      const missing = added.filter((feature) => !held.includes(feature))
+      const missing = added.filter((feature) => !hasFeature(held, feature))
       if (missing.length > 0) grants.push({ moduleId: module.id, roleName, features: missing })
       recorded[roleName] = [...recordedFeatures, ...added]
       changed = true
@@ -150,9 +150,24 @@ export async function applyNewModuleDefaultRoleFeatures(
   for (const role of roles) {
     if (!rolesByName.has(role.name)) rolesByName.set(role.name, role)
   }
+  const roleList = Array.from(rolesByName.values())
+  const acls = roleList.length > 0
+    ? await findWithDecryption(
+        em,
+        RoleAcl,
+        { role: { $in: roleList }, tenantId, deletedAt: null },
+        {},
+        { tenantId, organizationId: null },
+      )
+    : []
+  const aclByRoleId = new Map<string, RoleAcl>()
+  for (const acl of acls) {
+    const roleId = String(acl.role?.id ?? '')
+    if (roleId && !aclByRoleId.has(roleId)) aclByRoleId.set(roleId, acl)
+  }
   const heldFeaturesByRole = new Map<string, string[]>()
   for (const [roleName, role] of rolesByName) {
-    const acl = await findOneWithDecryption(em, RoleAcl, { role, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
+    const acl = aclByRoleId.get(String(role.id))
     heldFeaturesByRole.set(roleName, Array.isArray(acl?.featuresJson) ? [...acl.featuresJson] : [])
   }
 
@@ -242,7 +257,7 @@ export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
   for (const tenant of tenants) {
     const tenantId = String(tenant.id)
     try {
-      const grants = await applyNewModuleDefaultRoleFeatures(input.em, tenantId, input.modules)
+      const grants = await applyNewModuleDefaultRoleFeatures(input.em.fork(), tenantId, input.modules)
       result.grants += grants.length
       if (grants.length > 0) await invalidateTenantRbacCaches(input.resolve, tenantId)
     } catch (error) {
@@ -253,7 +268,6 @@ export async function applyNewModuleDefaultRoleFeaturesForAllTenants(input: {
         code: 'auth.module_role_feature_ledger_tenant_failed',
         attributes: { tenantId },
       })
-      input.em.clear()
     }
   }
   return result

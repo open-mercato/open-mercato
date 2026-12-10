@@ -12,8 +12,10 @@ jest.mock('../setup-app', () => ({
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { RoleAcl } from '@open-mercato/core/modules/auth/data/entities'
 import {
   applyNewModuleDefaultRoleFeatures,
+  applyNewModuleDefaultRoleFeaturesForAllTenants,
   DEFAULT_ROLE_FEATURES_LEDGER_NAME,
   planModuleRoleFeatureGrants,
   type DefaultRoleFeaturesLedger,
@@ -111,11 +113,12 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
   test('grants a fresh module and records the ledger row', async () => {
     const adminRole = { id: 'role-admin', name: 'admin' }
     const employeeRole = { id: 'role-employee', name: 'employee' }
-    mockFindWithDecryption.mockResolvedValue([adminRole, employeeRole])
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
-      if (where.name === DEFAULT_ROLE_FEATURES_LEDGER_NAME) return { valueJson: {} }
-      return { featuresJson: [] }
-    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === RoleAcl
+        ? [{ role: adminRole, featuresJson: [] }, { role: employeeRole, featuresJson: [] }]
+        : [adminRole, employeeRole]
+    ))
+    mockFindOneWithDecryption.mockResolvedValue({ valueJson: {} })
     const flush = jest.fn().mockResolvedValue(undefined)
     const persist = jest.fn(() => ({ flush }))
     const em = { persist, create: jest.fn() } as unknown as EntityManager
@@ -131,11 +134,11 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
   })
 
   test('creates the ledger row on the first run of a tenant whose modules are already in use', async () => {
-    mockFindWithDecryption.mockResolvedValue([{ id: 'role-admin', name: 'admin' }])
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
-      if (where.name === DEFAULT_ROLE_FEATURES_LEDGER_NAME) return null
-      return { featuresJson: ['record_access.manage'] }
-    })
+    const adminRole = { id: 'role-admin', name: 'admin' }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === RoleAcl ? [{ role: adminRole, featuresJson: ['record_access.manage'] }] : [adminRole]
+    ))
+    mockFindOneWithDecryption.mockResolvedValue(null)
     const flush = jest.fn().mockResolvedValue(undefined)
     const created = { id: 'ledger' }
     const em = {
@@ -153,5 +156,68 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
       tenantId: 'tenant-1',
       valueJson: { record_access: { admin: ['record_access.manage'] } },
     }))
+  })
+
+  test('loads every role ACL of the tenant in one query', async () => {
+    const adminRole = { id: 'role-admin', name: 'admin' }
+    const employeeRole = { id: 'role-employee', name: 'employee' }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === RoleAcl ? [] : [adminRole, employeeRole]
+    ))
+    mockFindOneWithDecryption.mockResolvedValue({ valueJson: {} })
+    const em = { persist: jest.fn(() => ({ flush: jest.fn() })), create: jest.fn() } as unknown as EntityManager
+
+    await applyNewModuleDefaultRoleFeatures(em, 'tenant-1', [records])
+
+    const aclCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === RoleAcl)
+    expect(aclCalls).toHaveLength(1)
+    expect(aclCalls[0][2]).toEqual(expect.objectContaining({ role: { $in: [adminRole, employeeRole] }, tenantId: 'tenant-1' }))
+  })
+})
+
+describe('wildcard-held features', () => {
+  test('a role holding a wildcard is not granted features it already covers', () => {
+    const plan = runPlan({}, [records], held({ admin: ['record_access.*'], employee: ['*'] }))
+    expect(plan.grants).toEqual([])
+    expect(plan.ledger.record_access).toEqual({ admin: ['record_access.manage'], employee: ['record_access.view'] })
+  })
+
+  test('a newly declared feature covered by a held wildcard is recorded without granting', () => {
+    const ledger: DefaultRoleFeaturesLedger = { record_access: { admin: ['record_access.manage'] } }
+    const extended: TestModule = { id: 'record_access', setup: { defaultRoleFeatures: { admin: ['record_access.manage', 'record_access.audit'] } } }
+    const plan = runPlan(ledger, [extended], held({ admin: ['record_access.*'] }))
+    expect(plan.grants).toEqual([])
+    expect(plan.ledger.record_access.admin).toEqual(['record_access.manage', 'record_access.audit'])
+  })
+})
+
+describe('applyNewModuleDefaultRoleFeaturesForAllTenants', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  test('runs every tenant on its own forked entity manager and isolates failures', async () => {
+    const forks: unknown[] = []
+    const fork = jest.fn(() => {
+      const forked = { persist: jest.fn(() => ({ flush: jest.fn() })), create: jest.fn() }
+      forks.push(forked)
+      return forked
+    })
+    const em = {
+      find: jest.fn().mockResolvedValue([{ id: 'tenant-a' }, { id: 'tenant-b' }]),
+      fork,
+    } as unknown as EntityManager
+    mockFindWithDecryption.mockImplementation(async (forkedEm: unknown, entity: unknown) => {
+      if (forkedEm === forks[0]) throw new Error('boom')
+      return entity === RoleAcl ? [] : [{ id: 'role-admin', name: 'admin' }]
+    })
+    mockFindOneWithDecryption.mockResolvedValue({ valueJson: {} })
+
+    const result = await applyNewModuleDefaultRoleFeaturesForAllTenants({ em, resolve: () => undefined, modules: [records] })
+
+    expect(fork).toHaveBeenCalledTimes(2)
+    expect(result.failedTenants).toEqual(['tenant-a'])
+    expect(result.grants).toBe(1)
+    expect(mockEnsureRoleAclFor).toHaveBeenCalledWith(forks[1], expect.anything(), 'tenant-b', ['record_access.manage'])
   })
 })

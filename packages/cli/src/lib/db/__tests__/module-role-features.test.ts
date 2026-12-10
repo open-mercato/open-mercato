@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { grantNewModuleRoleFeaturesAfterMigrate, isAutoGrantModuleRoleFeaturesEnabled } from '../module-role-features'
 
 const enabledModuleIds = ['auth', 'configs', 'directory', 'customers']
@@ -47,8 +48,15 @@ describe('grantNewModuleRoleFeaturesAfterMigrate', () => {
   })
 
   test('never throws, so a migration run is not reported as failed', async () => {
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
     const deps = buildDeps({ applyForAllTenants: jest.fn().mockRejectedValue(new Error('boom')) })
-    await expect(grantNewModuleRoleFeaturesAfterMigrate(deps)).resolves.toBe('failed')
+    try {
+      await expect(grantNewModuleRoleFeaturesAfterMigrate(deps)).resolves.toBe('failed')
+    } finally {
+      unregister()
+    }
     expect(deps.onWarn).toHaveBeenCalledWith(expect.stringContaining('boom'))
+    expect(reporter).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'auth.module_role_features_grant_failed' }))
   })
 })

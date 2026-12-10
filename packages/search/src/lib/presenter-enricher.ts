@@ -418,8 +418,9 @@ export function createPresenterEnricher(
     const allowed = await filterQueryIndexSearchRecords(db, scope, candidates)
     const allowedResults = new Set(allowed.map((candidate) => candidate.result))
     results = results.filter((result) => !scope.blockedEntityTypes.includes(result.entityId) && (!persistedSources.has(result.source) || allowedResults.has(result)))
+    const projecting = Boolean(context?.projectDocs)
     const shouldEnrich = (result: SearchResult): boolean =>
-      needsSearchResultEnrichment(result) || entityConfigMap.has(result.entityId as EntityId)
+      projecting || needsSearchResultEnrichment(result) || entityConfigMap.has(result.entityId as EntityId)
 
     const missingResults = results.filter(shouldEnrich)
     if (missingResults.length === 0) return results
@@ -524,6 +525,14 @@ export function createPresenterEnricher(
       if (!shouldEnrich(result)) return result
       const key = `${result.entityId}:${result.recordId}`
       const enriched = enrichmentMap.get(key)
+      if (projecting) {
+        return {
+          ...result,
+          presenter: enriched?.presenter ?? undefined,
+          url: result.url ?? enriched?.url,
+          links: enriched?.links ?? result.links,
+        }
+      }
       if (!enriched) return result
       return {
         ...result,

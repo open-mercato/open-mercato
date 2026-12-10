@@ -24,6 +24,7 @@ import { EmbeddingService } from './embedding'
 import { logVectorOperation } from '../lib/vector-logs'
 import { reportSearchError, searchDebug, searchDebugWarn, searchWarn } from '../../lib/debug'
 import { extractSearchableFields } from '../../lib/field-policy'
+import { withoutAccessExcludedFields } from '../../lib/access-excluded-index-fields'
 
 type ContainerResolver = () => unknown
 type CustomFieldExclusion = Set<string> | 'all'
@@ -176,6 +177,12 @@ export type VectorIndexServiceOptions = {
   eventBus?: {
     emitEvent(event: string, payload: any, options?: any): Promise<void>
   }
+  /**
+   * Fields the record access hook keeps out of every index for an entity and tenant
+   * (`AccessScopeQueryHook.excludedIndexFields`), removed before any build callback runs,
+   * the same way `SearchIndexer` applies them.
+   */
+  resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 }
 
 type IndexRecordArgs = {
@@ -477,7 +484,11 @@ export class VectorIndexService {
       }
     }
     const scopeOrg = args.organizationId ?? null
-    const { record, customFields } = this.extractRecordPayload(args.entityId, raw)
+    const accessExcluded = new Set(
+      this.opts.resolveExcludedIndexFields ? await this.opts.resolveExcludedIndexFields(args.entityId, args.tenantId) : [],
+    )
+    const visibleRaw = accessExcluded.size > 0 ? withoutAccessExcludedFields(raw, accessExcluded, false) : raw
+    const { record, customFields } = this.extractRecordPayload(args.entityId, visibleRaw)
     const resolvedOrgId = scopeOrg ?? (record.organization_id ?? record.organizationId ?? null)
     const exclusion = await exclusions(args.entityId, args.tenantId)
     const buildRecord = withoutExcludedRecordCustomFields(record, exclusion)

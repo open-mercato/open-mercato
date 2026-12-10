@@ -1,4 +1,5 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export const AUTO_GRANT_MODULE_ROLE_FEATURES_ENV = 'OM_AUTO_GRANT_MODULE_ROLE_FEATURES'
 
@@ -51,6 +52,7 @@ export async function grantNewModuleRoleFeaturesAfterMigrate(
     }
     return 'applied'
   } catch (error) {
+    reportTelemetryError(error, { module: 'auth', code: 'auth.module_role_features_grant_failed' })
     deps.onWarn?.(
       `[auth] Could not apply new module default role features: ${error instanceof Error ? error.message : String(error)}`,
     )
