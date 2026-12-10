@@ -51,8 +51,8 @@ Extend `sanitizeSqlStatement()` in `@open-mercato/telemetry` to collapse `ARRAY[
 
 ### Phase 2: Tokenizer list collapsing and length bound
 
-- [ ] 2.1 Implement `collapseLists`, `ARRAY[...]`, multi-row `VALUES`, and `maxScanBytes` in `sanitize-sql.ts`
-- [ ] 2.2 Add unit, edge-case, and linear-time tests
+- [x] 2.1 Implement `collapseLists`, `ARRAY[...]`, multi-row `VALUES`, and `maxScanBytes` in `sanitize-sql.ts` — 52a33a3691
+- [x] 2.2 Add unit, edge-case, and linear-time tests — 1b0ef207b5
 
 ### Phase 3: OTLP hook integration and upgrade notes
 
