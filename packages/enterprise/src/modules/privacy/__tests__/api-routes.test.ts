@@ -1,5 +1,5 @@
-import { POST as portalPost, GET as portalListGet } from '../api/portal/requests/route'
-import { GET as portalReceiptGet } from '../api/portal/requests/[receipt]/route'
+import { POST as portalPost, GET as portalListGet, metadata as portalRequestsMetadata } from '../api/portal/requests/route'
+import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../api/portal/requests/[receipt]/route'
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
 import * as accessMod from '../lib/access'
 import { captureTrustedRequestIp } from '../lib/ip'
@@ -30,6 +30,16 @@ describe('privacy API routes security and contracts', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('portal API routes opt out of staff platform auth so customer sessions reach resolvePrivacyPortalRequest', () => {
+    expect(portalRequestsMetadata).toEqual({
+      GET: { requireAuth: false, skipPlatformAuth: true },
+      POST: { requireAuth: false, skipPlatformAuth: true },
+    })
+    expect(portalReceiptMetadata).toEqual({
+      GET: { requireAuth: false, skipPlatformAuth: true },
+    })
   })
 
   it('portal POST rejects spoofed subject/scope fields with 422 and sets Cache-Control: no-store', async () => {

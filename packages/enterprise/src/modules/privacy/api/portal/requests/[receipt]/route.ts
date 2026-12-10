@@ -10,7 +10,7 @@ import type { PrivacyRequestService } from '../../../../lib/requestService'
 import { serializePortalReceipt } from '../../../../lib/serialize'
 
 export const metadata = {
-  GET: { requireCustomerAuth: true, requireCustomerFeatures: ['portal.privacy_requests.submit'] },
+  GET: { requireAuth: false, skipPlatformAuth: true },
 }
 
 export async function GET(req: Request, context: { params: Promise<{ receipt: string }> }) {
