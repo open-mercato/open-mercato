@@ -69,3 +69,4 @@ PR: #12214
 
 - [x] 2.1 Add unit tests and update search AGENTS.md note — f6d41c27d8
 - [x] Post-review fix: reuse allowlisted `toolAclGrantIntersection`, fix wiring ACL mock, add `reportError` and org-scope guard in `readRetrievalSource` — 559a300641, c6709566d0
+- [x] Post-review integration coverage: add real `SearchService` + `filterVisibleDocumentSections` + effective-ACL Jest integration test (`apps/mercato/src/__tests__/agent-orchestrator-retrieval-visibility.test.ts`) and live PostgreSQL Playwright spec (`TC-AGENT-RETRIEVAL-001-search-viewer-authorization.spec.ts`) covering allowed same-org, denied same-org, other-org, omitted viewer, missing `attachments.view`, and `superadmin` + narrow `runAs` (`toolAcl: 'intersect'`) in both `retrieve()` and `assemble()`
