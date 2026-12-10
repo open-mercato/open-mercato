@@ -45,6 +45,22 @@ describe('reportTelemetryError', () => {
     }
   })
 
+  it('uses the reporters registered when dispatch starts even if the runtime unregisters one', () => {
+    const reporter = jest.fn()
+    const dispose = registerTelemetryErrorReporter(reporter)
+    registerTelemetryRuntime(createRuntime({ reportError: () => dispose() }))
+    const error = new Error('[internal] lookup failed')
+    try {
+      reportTelemetryError(error)
+      expect(reporter).toHaveBeenCalledWith(error)
+
+      reportTelemetryError(error)
+      expect(reporter).toHaveBeenCalledTimes(1)
+    } finally {
+      dispose()
+    }
+  })
+
   it('avoids double reporting when the active runtime reportError is also registered as an error reporter', () => {
     const sharedReporter = jest.fn()
     const dispose = registerTelemetryErrorReporter(sharedReporter)

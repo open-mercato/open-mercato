@@ -134,17 +134,23 @@ export function registerTelemetryErrorReporter(reporter: TelemetryRuntime['repor
 
 export function reportTelemetryError(...args: Parameters<TelemetryRuntime['reportError']>): void {
   const runtime = getTelemetryRuntime()
+  const reporters = Array.from(store().errorReporters ?? [])
+  let runtimeReporter: TelemetryRuntime['reportError'] | undefined
   if (runtime) {
     try {
-      runtime.reportError(...args)
-    } catch {}
+      runtimeReporter = runtime.reportError
+      runtimeReporter?.call(runtime, ...args)
+    } catch {
+      // Re-reporting a sink failure here would re-enter error dispatch.
+    }
   }
-  const reporters = Array.from(store().errorReporters ?? [])
   for (const reporter of reporters) {
-    if (reporter === runtime?.reportError) continue
+    if (reporter === runtimeReporter) continue
     try {
       reporter(...args)
-    } catch {}
+    } catch {
+      continue
+    }
   }
 }
 
