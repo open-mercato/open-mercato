@@ -683,4 +683,188 @@ describe('tenant data encryption telemetry metrics', () => {
       },
     ])
   })
+
+  it('shares reportedMetricFailures across isolated module loads via globalThis Symbol.for', () => {
+    type MetricsModule = typeof import('../metrics')
+    const loadIsolatedMetrics = (): MetricsModule => {
+      let loaded: MetricsModule | null = null
+      jest.isolateModules(() => {
+        loaded = jest.requireActual('../metrics') as MetricsModule
+      })
+      if (!loaded) throw new Error('[internal] metrics module failed to load')
+      return loaded
+    }
+
+    const { reportError } = createRecordingRuntime({
+      recordMetric: jest.fn(() => {
+        throw new Error('metric sink boom')
+      }),
+    })
+
+    const copyA = loadIsolatedMetrics()
+    const copyB = loadIsolatedMetrics()
+    expect(copyA).not.toBe(copyB)
+
+    copyA.recordDekCacheMetric('service', 'hit')
+    expect(reportError).toHaveBeenCalledTimes(1)
+
+    const guardSymbol = Symbol.for('@open-mercato/shared/encryption-metric-failure-guard')
+    const guardSet = (globalThis as Record<symbol, unknown>)[guardSymbol]
+    expect(guardSet).toBeInstanceOf(Set)
+    expect((guardSet as Set<string>).has(ENCRYPTION_DEK_CACHE_METRIC)).toBe(true)
+
+    // Second isolated module copy reads the same globalThis guard and suppresses duplicates
+    copyB.recordDekCacheMetric('service', 'miss')
+    expect(reportError).toHaveBeenCalledTimes(1)
+
+    // Resetting through copyB clears the shared globalThis guard for copyA too
+    copyB.resetEncryptionMetricsFailureGuardForTests()
+    expect((guardSet as Set<string>).size).toBe(0)
+
+    copyA.recordDekCacheMetric('service', 'hit')
+    expect(reportError).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-reports metric sink failures after a successful recovery emit', async () => {
+    let shouldFail = true
+    const points: TelemetryMetricPoint[] = []
+    const { reportError } = createRecordingRuntime({
+      recordMetric: jest.fn((point: TelemetryMetricPoint) => {
+        if (shouldFail) throw new Error('transient sink failure')
+        points.push(point)
+      }),
+    })
+    const key = generateDek()
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async (tenantId: string): Promise<TenantDek> => ({
+        tenantId,
+        key,
+        fetchedAt: Date.now(),
+      })),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    const sealed = encryptWithAesGcm('recover-me', key).value
+
+    // Initial failures: reported once per metric name (2 total)
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-recovery')
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-recovery')
+    expect(reportError).toHaveBeenCalledTimes(2)
+
+    // Recovery: successful emit clears the failure guard for both metric names
+    shouldFail = false
+    const recovered = await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-recovery')
+    expect(recovered.secret).toBe('recover-me')
+    expect(points.map((p) => p.name)).toEqual([
+      ENCRYPTION_DEK_CACHE_METRIC,
+      ENCRYPTION_DECRYPT_DURATION_METRIC,
+    ])
+
+    // Re-failure: reports again once per metric name (4 total) and suppresses further duplicates
+    shouldFail = true
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-recovery')
+    await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-recovery')
+    expect(reportError).toHaveBeenCalledTimes(4)
+  })
+
+  it('swallows logger.warn throws inside the metric failure catch block without breaking decryption', async () => {
+    const warnMock = jest.fn(() => {
+      throw new Error('logger sink boom')
+    })
+    const { reportError } = createRecordingRuntime({
+      recordMetric: jest.fn(() => {
+        throw new Error('metric sink boom')
+      }),
+    })
+
+    let IsolatedService: typeof TenantDataEncryptionService | null = null
+    jest.isolateModules(() => {
+      const mockLogger = {
+        debug: jest.fn(),
+        info: jest.fn(),
+        warn: warnMock,
+        error: jest.fn(),
+        child: () => mockLogger,
+      }
+      jest.doMock('../../logger', () => ({
+        createLogger: () => mockLogger,
+      }))
+      const mod = require('../tenantDataEncryptionService') as typeof import('../tenantDataEncryptionService')
+      IsolatedService = mod.TenantDataEncryptionService
+    })
+    expect(IsolatedService).not.toBeNull()
+
+    const key = generateDek()
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async (tenantId: string): Promise<TenantDek> => ({
+        tenantId,
+        key,
+        fetchedAt: Date.now(),
+      })),
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new IsolatedService!(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    const sealed = encryptWithAesGcm('still-decrypts', key).value
+
+    const result = await service.decryptEntityPayload('customers:person', { secret: sealed }, 'tenant-logger-throw')
+    expect(result.secret).toBe('still-decrypts')
+    expect(reportError).toHaveBeenCalledTimes(2)
+    expect(warnMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('still records pass-1 decrypt duration when getOtherReadDeks throws after pass-1 decryptFields', async () => {
+    const { points } = createRecordingRuntime()
+    let clockMs = 800
+    jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
+
+    const primaryKey = generateDek()
+    const otherKey = generateDek()
+    const getTenantReadDeks = jest.fn(async () => {
+      clockMs += 200
+      throw new Error('fallback key listing failed')
+    })
+    const kms: KmsService = {
+      isHealthy: () => true,
+      getTenantDek: jest.fn(async (tenantId: string): Promise<TenantDek> => ({
+        tenantId,
+        key: primaryKey,
+        fetchedAt: Date.now(),
+      })),
+      getTenantReadDeks,
+      createTenantDek: jest.fn(async () => null),
+    }
+    const service = new TenantDataEncryptionService(makePolicyEm() as never, { kms, isolatedKeyCache: true })
+    const origDecryptFields = (service as unknown as {
+      decryptFields: (obj: Record<string, unknown>, fields: unknown[], deks: readonly TenantDek[]) => Record<string, unknown>
+    }).decryptFields.bind(service)
+    jest.spyOn(
+      service as unknown as { decryptFields: (...args: unknown[]) => Record<string, unknown> },
+      'decryptFields',
+    ).mockImplementation((...args: unknown[]) => {
+      clockMs += 4.5
+      return origDecryptFields(
+        args[0] as Record<string, unknown>,
+        args[1] as unknown[],
+        args[2] as readonly TenantDek[],
+      )
+    })
+
+    const sealedWithOther = encryptWithAesGcm('needs-other-key', otherKey).value
+    await expect(
+      service.decryptEntityPayload('customers:person', { secret: sealedWithOther }, 'tenant-throw-other-deks'),
+    ).rejects.toBeInstanceOf(EncryptionUnavailableError)
+
+    expect(getTenantReadDeks).toHaveBeenCalledWith('tenant-throw-other-deks')
+    const durationPoints = points.filter((p) => p.name === ENCRYPTION_DECRYPT_DURATION_METRIC)
+    expect(durationPoints).toEqual([
+      {
+        kind: 'histogram',
+        name: ENCRYPTION_DECRYPT_DURATION_METRIC,
+        value: 0.0045,
+        unit: 's',
+      },
+    ])
+  })
 })
