@@ -2,8 +2,28 @@
 import { randomUUID } from 'crypto'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
+<<<<<<< HEAD
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+=======
+import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
+import {
+  PasswordHasherBusyError,
+  createPasswordHasher,
+  setPasswordHasher,
+} from '@open-mercato/shared/lib/auth/passwordHasher'
+
+jest.mock('bcryptjs', () => {
+  const actual = jest.requireActual('bcryptjs')
+  return { ...actual, compare: jest.fn((...args: [string, string]) => actual.compare(...args)) }
+})
+import { checkAuthRateLimit, resetAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+>>>>>>> cfd8282085 (fix(auth): record password login bookkeeping after session eligibility (#8138) (#12072))
 import { NextResponse } from 'next/server'
 
 const tenantId = randomUUID()
@@ -71,6 +91,10 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     registerApiInterceptors([])
     jest.clearAllMocks()
     mockTenantLookup.mockResolvedValue({ id: tenantId })
+    jest.mocked(checkAuthRateLimit).mockImplementation(async ({ compoundConfig }) => ({
+      error: null,
+      compoundKey: compoundConfig ? 'login-key' : null,
+    }))
   })
 
   test.each(['inactive', 'soft-deleted', 'missing'])('rejects a correct password for an %s tenant with the generic 401', async () => {
@@ -87,7 +111,66 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
+<<<<<<< HEAD
   test('returns the existing generic 401 when session eligibility changes after password verification', async () => {
+=======
+  test('records successful password bookkeeping after session eligibility succeeds', async () => {
+    authServiceMock.createSession.mockImplementationOnce(async () => {
+      expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+      expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+      expect(resetAuthRateLimit).not.toHaveBeenCalled()
+      return { session: { id: 'session-1' }, token: 'session-token' }
+    })
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+    expect(response.status).toBe(200)
+    expect(authServiceMock.updateLastLoginAt).toHaveBeenCalledTimes(1)
+    expect(authServiceMock.rehashPasswordIfNeeded).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'user@example.com' }),
+      'secret',
+    )
+    expect(resetAuthRateLimit).toHaveBeenCalledWith('login-key', expect.objectContaining({ keyPrefix: 'login' }))
+  })
+
+  test('uses the verified sign-in address when the stored email is unreadable', async () => {
+    const email = 'user@example.com'
+    const sealed = encryptWithAesGcm(email, Buffer.alloc(32, 7).toString('base64')).raw
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: sealed, passwordHash: 'hash', tenantId, organizationId: orgId },
+    ])
+
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email, password: 'secret' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(signJwt).toHaveBeenCalledWith(expect.objectContaining({ email }))
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ email: sealed }),
+      expect.any(Date),
+      expect.objectContaining({ email: sealed }),
+    )
+  })
+
+  test('does not rehash when the password is wrong', async () => {
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false as never)
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'wrongpass' }),
+    }))
+    expect(response.status).toBe(401)
+    expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'invalid_password',
+    })
+  })
+
+  test('audits final session denial without recording successful login bookkeeping', async () => {
+>>>>>>> cfd8282085 (fix(auth): record password login bookkeeping after session eligibility (#8138) (#12072))
     authServiceMock.createSession.mockRejectedValueOnce(new AuthSessionRejectedError())
     const response = await POST(new Request('http://localhost/api/auth/login', {
       method: 'POST',
@@ -97,6 +180,29 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(response.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+    expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'account_deactivated',
+    })
+  })
+
+  test('revokes the provisional session if recording the login timestamp fails', async () => {
+    authServiceMock.updateLastLoginAt.mockRejectedValueOnce(new Error('[internal] Timestamp write failed'))
+    const response = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: 'user@example.com', password: 'secret' }),
+    }))
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ ok: false, error: 'An error occurred. Please try again.' })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).not.toHaveBeenCalled()
   })
 
   test('accepts application/x-www-form-urlencoded login payloads', async () => {
@@ -127,9 +233,8 @@ describe('POST /api/auth/login with custom route interceptors', () => {
 
   test('rejects a correct password for a deactivated user with the generic 401', async () => {
     const deactivated = { id: 1, email: 'user@example.com', passwordHash: 'hash', tenantId, organizationId: orgId, isConfirmed: false }
-    authServiceMock.findUsersByEmail.mockResolvedValueOnce([deactivated] as never)
-    authServiceMock.findUserByEmailAndTenant.mockResolvedValueOnce(deactivated as never)
-    authServiceMock.verifyPassword.mockResolvedValueOnce(true as never)
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([deactivated])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(true)
 
     const req = new Request('http://localhost/api/auth/login', {
       method: 'POST',
@@ -141,15 +246,16 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     // Must be indistinguishable from a wrong password so the response never reveals
     // that the account exists but is deactivated.
     expect(await res.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
-
-    // The audit stream is a different audience than the caller: it MUST be able to tell
-    // a disabled account apart from a mistyped password.
-    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
-    expect(emitAuthEvent as jest.Mock).toHaveBeenCalledWith(
-      'auth.login.failed',
-      expect.objectContaining({ reason: 'account_deactivated' }),
-    )
+    expect(authServiceMock.updateLastLoginAt).not.toHaveBeenCalled()
+    expect(authServiceMock.rehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(resetAuthRateLimit).not.toHaveBeenCalled()
+    expect(emitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(emitAuthEvent).toHaveBeenCalledWith('auth.login.failed', {
+      email: 'user@example.com',
+      reason: 'account_deactivated',
+    })
   })
 
   test('returns 400 for malformed multipart login bodies instead of throwing', async () => {
@@ -501,9 +607,8 @@ describe('POST /api/auth/login with custom route interceptors', () => {
     expect(body.refreshToken).toBeUndefined()
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
-    const { emitAuthEvent } = await import('@open-mercato/core/modules/auth/events')
-    expect(emitAuthEvent as jest.Mock).not.toHaveBeenCalledWith('auth.login.success', expect.anything())
-    expect(emitAuthEvent as jest.Mock).toHaveBeenCalledWith(
+    expect(emitAuthEvent).not.toHaveBeenCalledWith('auth.login.success', expect.anything())
+    expect(emitAuthEvent).toHaveBeenCalledWith(
       'auth.login.failed',
       expect.objectContaining({ email: 'user@example.com', reason: 'after_interceptor_failed' }),
     )
