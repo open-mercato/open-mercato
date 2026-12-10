@@ -235,101 +235,10 @@ Judges are model calls and therefore noisy. Keep them at `warn` and gate on dete
 
 ## Sample GitHub Actions workflow
 
-A ready-to-copy dual-track template ships at `starters/ci/agent-evals.yml`. It splits pull-request gating from live model testing:
+Copy `starters/ci/agent-evals.yml` into `.github/workflows/` and set your agent ID and case file paths. Both jobs build the packages and generate the app registry with Agent Orchestrator enabled.
 
-- **`eval-offline` (every PR):** runs `--replay evals/fixtures --offline true --on-fixture-miss error --fixture-match strict` with **zero LLM provider API keys** and zero inference spend.
-- **`eval-live` (nightly schedule / manual dispatch):** calls the configured model provider against an isolated eval tenant with pinned `--temperature 0 --seed 7 --repeat 3 --fail-on-flaky true` and `--fixture-match ordered` so minor argument rewordings still hit recorded tool fixtures (or drop `--replay` to hit live tools).
-
-```yaml
-name: agent-evals
-on:
-  pull_request:
-    paths: ['evals/**', 'packages/**/agent_orchestrator/**', 'apps/**/agents/**']
-  schedule:
-    - cron: '0 3 * * *'
-  workflow_dispatch:
-    inputs:
-      run_live:
-        description: 'Run the live nightly eval job manually'
-        required: false
-        default: false
-        type: boolean
-
-permissions:
-  contents: read
-
-jobs:
-  eval-offline:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    env:
-      OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
-      OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
-      DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: yarn
-      - run: yarn install --immutable
-      - run: yarn build:packages
-      - run: yarn mercato agent_orchestrator eval-set validate evals/marketing.eval.yaml
-      - name: Run offline eval gate (no LLM API keys)
-        run: |
-          yarn mercato agent_orchestrator eval \
-            --agent marketing_validator \
-            --cases evals/marketing.eval.yaml \
-            --replay evals/fixtures --offline true \
-            --on-fixture-miss error --fixture-match strict \
-            --gate true --min-pass-score 1 \
-            --report eval-report-offline --format json,md,junit
-      - name: Job summary
-        if: always()
-        run: cat eval-report-offline/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: eval-report-offline
-          path: eval-report-offline
-
-  eval-live:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_live == true)
-    runs-on: ubuntu-latest
-    env:
-      OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
-      OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
-      DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: yarn
-      - run: yarn install --immutable
-      - run: yarn build:packages
-      - run: yarn mercato agent_orchestrator eval-set validate evals/marketing.eval.yaml
-      - name: Run live eval suite
-        run: |
-          yarn mercato agent_orchestrator eval \
-            --agent marketing_validator \
-            --cases evals/marketing.eval.yaml \
-            --replay evals/fixtures --on-fixture-miss error --fixture-match ordered \
-            --temperature 0 --seed 7 --repeat 3 \
-            --gate true --fail-on-flaky true --min-pass-score 0.9 \
-            --report eval-report-live --format json,md,junit
-      - name: Job summary
-        if: always()
-        run: cat eval-report-live/report.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: eval-report-live
-          path: eval-report-live
-```
-
-Use a tenant that exists only for evals, and set the provider key variable your configured model provider expects only on the nightly `eval-live` job. The tenant and organization may be passed with `--tenant` / `--org` or through `OM_EVAL_TENANT_ID` / `OM_EVAL_ORG_ID`. For a nightly run that exercises live tools against the eval tenant, drop `--replay` (or pass `--on-fixture-miss live`).
+- **Offline PR gate.** The job initializes a disposable PostgreSQL service and uses no repository secrets or model provider keys. Add any synthetic records and agent principals your cases need in the initialization step. It runs `--replay evals/fixtures --offline true --on-fixture-miss error --fixture-match strict`.
+- **Nightly live eval.** The job runs on the default branch and uses the configured provider and a dedicated eval database. Set `EVAL_DATABASE_URL`, `OM_EVAL_TENANT_ID`, `OM_EVAL_ORG_ID`, and the provider key in the repository. Use a separate live manifest without `fixtures.model` entries because those entries opt individual cases into model replay. Keep `--replay` and `--fixture-match ordered` to replay tool calls while sampling the live model. To exercise live tools against the eval tenant, remove `--replay`, `--fixture-match`, and `--on-fixture-miss` and use a manifest without tool fixtures or mocks.
 
 ## Import and export APIs
 

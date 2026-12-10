@@ -1,6 +1,6 @@
 # Starter GitHub Actions workflow for Agent Orchestrator evaluations.
 # Copy into `.github/workflows/agent-evals.yml` and adjust agent ID, file paths,
-# and repository secrets for your project.
+# and the synthetic data setup for your project.
 #
 # Dual-track design:
 #   1. `eval-offline` (Pull Request gate): replays recorded model + tool fixtures
@@ -31,25 +31,58 @@ on:
 permissions:
   contents: read
 
+env:
+  OM_ENABLE_ENTERPRISE_MODULES: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
+
 jobs:
   eval-offline:
     name: Agent evals (offline PR gate)
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: eval
+          POSTGRES_PASSWORD: local-eval
+          POSTGRES_DB: eval
+        options: >-
+          --health-cmd "pg_isready -U eval -d eval"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
     env:
-      OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
-      OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
-      DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
+      DATABASE_URL: postgresql://eval:local-eval@127.0.0.1:5432/eval
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
+      - run: corepack enable
       - run: yarn install --immutable
+      - run: yarn build:packages
+      - run: yarn generate
       - run: yarn build:packages
       - name: Validate eval-set file
         run: yarn mercato agent_orchestrator eval-set validate evals/marketing.eval.yaml
+      - name: Initialize disposable eval database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          yarn mercato init --no-examples --no-demo-users \
+            --email=eval-admin@example.invalid --password=LocalEvalExample123!
+          # Seed any additional synthetic data needed by your agent here.
+          scope=$(docker exec "$POSTGRES_CONTAINER" psql -U eval -d eval -At \
+            -c 'SELECT tenant_id, id FROM organizations WHERE deleted_at IS NULL LIMIT 1')
+          IFS='|' read -r tenant org <<< "$scope"
+          test -n "$tenant"
+          test -n "$org"
+          printf 'OM_EVAL_TENANT_ID=%s\nOM_EVAL_ORG_ID=%s\n' "$tenant" "$org" >> "$GITHUB_ENV"
       - name: Run offline eval gate (no LLM API keys)
         run: |
           yarn mercato agent_orchestrator eval \
@@ -77,28 +110,34 @@ jobs:
 
   eval-live:
     name: Agent evals (nightly live)
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_live == true)
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_live))
     runs-on: ubuntu-latest
-    env:
-      OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
-      OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
-      DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
+      - run: corepack enable
       - run: yarn install --immutable
       - run: yarn build:packages
+      - run: yarn generate
+      - run: yarn build:packages
       - name: Validate eval-set file
-        run: yarn mercato agent_orchestrator eval-set validate evals/marketing.eval.yaml
+        run: yarn mercato agent_orchestrator eval-set validate evals/marketing.live.eval.yaml
       - name: Run live eval suite
+        env:
+          OM_EVAL_TENANT_ID: ${{ secrets.OM_EVAL_TENANT_ID }}
+          OM_EVAL_ORG_ID: ${{ secrets.OM_EVAL_ORG_ID }}
+          DATABASE_URL: ${{ secrets.EVAL_DATABASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           yarn mercato agent_orchestrator eval \
             --agent marketing_validator \
-            --cases evals/marketing.eval.yaml \
+            --cases evals/marketing.live.eval.yaml \
             --replay evals/fixtures \
             --on-fixture-miss error \
             --fixture-match ordered \
