@@ -207,6 +207,9 @@ export function DashboardScreenV2() {
   const [ownShares, setOwnShares] = React.useState<Record<string, ViewShareAudience>>({})
   const [canShareOrganization, setCanShareOrganization] = React.useState(false)
   const [viewingShared, setViewingShared] = React.useState<SharedDashboardView | null>(null)
+  // The date range of a view shared by someone else is the viewer's own and is never stored; the
+  // personal range stays untouched while it is open and comes back when the viewer leaves it.
+  const [sharedDateRange, setSharedDateRange] = React.useState<DashboardGlobalDateRange | null>(null)
   // Filters of the open own view (stored with it, like its date range) and the user's own
   // filter sets for views shared with them.
   const [viewFilters, setViewFilters] = React.useState<DashboardViewFilter[]>([])
@@ -533,13 +536,18 @@ export function DashboardScreenV2() {
   }, [pendingScrollId, layout])
 
   const handleDateRangeChange = React.useCallback((next: DashboardGlobalDateRange) => {
+    if (viewingShared) {
+      setSharedDateRange(next)
+      setRefreshToken((value) => value + 1)
+      return
+    }
     dateRangeTouchedRef.current = true
     setDateRange(next)
     dateRangeRef.current = next
     setRefreshToken((value) => value + 1)
     // Persisting mid-draft would flush unsaved layout items; Save picks the range up.
     if (!editingRef.current) queueLayoutSave(layoutRef.current, next)
-  }, [queueLayoutSave])
+  }, [queueLayoutSave, viewingShared])
 
   // Filters of an own view are stored with the view, like its date range, so everyone it is shared
   // with opens it the same way. On a view shared by someone else the change is the viewer's own.
@@ -988,10 +996,7 @@ export function DashboardScreenV2() {
     if (editingRef.current) return
     setViewingShared(view)
     setSettingsId(null)
-    const nextRange = normalizeDateRange(view.preferences?.dateRange ?? undefined)
-    dateRangeTouchedRef.current = true
-    dateRangeRef.current = nextRange
-    setDateRange(nextRange)
+    setSharedDateRange(normalizeDateRange(view.preferences?.dateRange ?? undefined))
     setRefreshToken((value) => value + 1)
   }, [])
 
@@ -1007,6 +1012,7 @@ export function DashboardScreenV2() {
 
   const handleExitShared = React.useCallback(() => {
     setViewingShared(null)
+    setSharedDateRange(null)
     setRefreshToken((value) => value + 1)
   }, [])
 
@@ -1023,7 +1029,7 @@ export function DashboardScreenV2() {
       id,
       name: view.name,
       items: sortLayout(view.items),
-      preferences: view.preferences ?? { dateRange: dateRangeRef.current },
+      preferences: view.preferences ?? { dateRange: sharedDateRange ?? dateRangeRef.current },
     }
     const nextPresets = [...base, preset]
     presetsRef.current = nextPresets
@@ -1031,10 +1037,11 @@ export function DashboardScreenV2() {
     activePresetIdRef.current = id
     setActivePresetId(id)
     setViewingShared(null)
+    setSharedDateRange(null)
     applyPresetContent(preset)
     queueLayoutSave(layoutRef.current, dateRangeRef.current, nextPresets, id)
     flash(t('dashboard.v2.share.savedCopy', { name: view.name }), 'success')
-  }, [applyPresetContent, canConfigure, presetsWithLiveActive, queueLayoutSave, t, viewingShared])
+  }, [applyPresetContent, canConfigure, presetsWithLiveActive, queueLayoutSave, sharedDateRange, t, viewingShared])
 
   const handleHideShared = React.useCallback(async (view: SharedDashboardView) => {
     const payload = { ownerUserId: view.ownerUserId, presetId: view.presetId }
@@ -1075,8 +1082,12 @@ export function DashboardScreenV2() {
   const briefMeta = metaById.get(DASHBOARD_BRIEF_WIDGET_ID) ?? null
   const pageMeta = !editing && !viewingShared && homeMode === 'brief' ? briefMeta : null
   const effectiveHomeMode: DashboardHomeMode = pageMeta ? homeMode : 'grid'
-  const widgetContext = React.useMemo<DashboardWidgetRenderContext>(() => ({ userId: context?.userId ?? '', tenantId: context?.tenantId ?? null, organizationId: context?.organizationId ?? null, userName: context?.userName ?? null, userEmail: context?.userEmail ?? null, userLabel: context?.userLabel ?? null, dateRange, editing: editing && canConfigure }), [canConfigure, context, dateRange, editing])
-  const injectionContext = React.useMemo(() => ({ layout, widgetCatalog: catalog, allowedWidgetIds, canConfigure, editing, userContext: widgetContext, dateRange }), [allowedWidgetIds, canConfigure, catalog, dateRange, editing, layout, widgetContext])
+  const shownDateRange = React.useMemo(
+    () => (viewingShared ? sharedDateRange ?? normalizeDateRange(viewingShared.preferences?.dateRange ?? undefined) : dateRange),
+    [dateRange, sharedDateRange, viewingShared],
+  )
+  const widgetContext = React.useMemo<DashboardWidgetRenderContext>(() => ({ userId: context?.userId ?? '', tenantId: context?.tenantId ?? null, organizationId: context?.organizationId ?? null, userName: context?.userName ?? null, userEmail: context?.userEmail ?? null, userLabel: context?.userLabel ?? null, dateRange: shownDateRange, editing: editing && canConfigure }), [canConfigure, context, editing, shownDateRange])
+  const injectionContext = React.useMemo(() => ({ layout, widgetCatalog: catalog, allowedWidgetIds, canConfigure, editing, userContext: widgetContext, dateRange: shownDateRange }), [allowedWidgetIds, canConfigure, catalog, editing, layout, shownDateRange, widgetContext])
 
   const sharedKey = viewingShared ? sharedViewKey(viewingShared) : null
   const sharedViewDefaults = React.useMemo(() => normalizeViewFilters(viewingShared?.preferences?.filters), [viewingShared])
@@ -1110,7 +1121,7 @@ export function DashboardScreenV2() {
   return (
     <DashboardCatalogProvider value={catalogContextValue}>
     <div className="flex flex-col gap-8">
-      <DashboardHeader dateRange={dateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
+      <DashboardHeader dateRange={shownDateRange} canConfigure={canConfigure && !viewingShared} editing={editing} editingName={activePresetName} presets={presets} activePresetId={activePresetId} maxPresets={MAX_DASHBOARD_PRESETS} sharedViews={sharedViews} ownShares={ownShares} canShareOrganization={canShareOrganization} activeSharedKey={viewingShared ? sharedViewKey(viewingShared) : null} onSelectPreset={handleSelectPreset} onSelectShared={handleSelectShared} onCreateView={handleCreateView} onDateRangeChange={handleDateRangeChange} onRefreshAll={() => setRefreshToken((value) => value + 1)} homeMode={effectiveHomeMode} briefAvailable={!!briefMeta} onSelectBrief={briefMeta && !editing ? handleSelectBrief : undefined} homeDefault={homeDefault} toolsVisible={toolsVisible} onToggleTools={canConfigure && !viewingShared && !pageMeta ? toggleTools : undefined} filterRow={pageMeta || editing || (viewDimensions.length === 0 && effectiveViewFilters.length === 0) ? null : <ViewFilterRow dimensions={viewDimensions} value={effectiveViewFilters} onChange={handleViewFiltersChange} onReset={hasPersonalSet ? handleResetSharedFilters : undefined} />} />
       {editing ? null : <h1 className="sr-only">{pageHeading}</h1>}
       {!error && degraded && (
         <Alert status="warning">

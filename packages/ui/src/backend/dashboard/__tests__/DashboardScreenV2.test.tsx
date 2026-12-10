@@ -441,6 +441,42 @@ describe('DashboardScreenV2', () => {
     expect((apiCall as jest.Mock).mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
 
+  it('keeps the personal date range apart from the range of a view shared by someone else', async () => {
+    const sharedView = {
+      ownerUserId: 'owner-2',
+      ownerLabel: 'Grace',
+      presetId: 'shared-1',
+      name: 'Team pipeline',
+      items: [{ id: 'shared-item', widgetId: 'foo', order: 0, size: 'md' }],
+      preferences: { dateRange: { preset: 'custom', from: '2026-05-01', to: '2026-05-31', compare: 'previous_period' } },
+      isDefault: true,
+      hidden: false,
+    }
+    ;(apiCall as jest.Mock).mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return { ok: true, status: 200, result: { ok: true, updatedAt: '2026-11-10T11:00:00.000Z' } }
+      if (url.startsWith('/api/dashboards/views/shared')) return { ok: true, status: 200, result: { views: [sharedView] } }
+      if (url.startsWith('/api/dashboards/views/shares')) return { ok: true, status: 200, result: { views: {} } }
+      return { ok: true, status: 200, result: layoutResponse }
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: ({ context }: DashboardWidgetComponentProps) => <div>{`range ${context.dateRange?.preset} ${context.dateRange?.from ?? ''}`}</div>,
+    })
+    const putCalls = () => (apiCall as jest.Mock).mock.calls.filter(([, init]) => init?.method === 'PUT')
+
+    renderWithProviders(<DashboardScreenV2 />, { dict: { ...dict, 'dashboard.v2.share.backToMine': 'Back to my dashboard' } })
+    expect(await screen.findByText('range custom 2026-05-01')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTitle('2026-05-01 - 2026-05-31'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Last 30 days' })) })
+    expect(await screen.findByText(/^range last_30_days/)).toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to my dashboard' }))
+    expect(await screen.findByText('range custom 2026-06-01')).toBeInTheDocument()
+    expect(putCalls()).toHaveLength(0)
+  })
+
   it('waits for a widget module before adding it, so a setup wizard still opens', async () => {
     const wizardWidget = { ...layoutResponse.widgets[0], id: 'bar', title: 'Widget Bar', loaderKey: 'bar.loader' }
     let finishLoad!: (module: DashboardWidgetModule) => void
