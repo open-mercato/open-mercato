@@ -95,7 +95,7 @@
     <a href="#s17">17 Confirm warnings</a>
     <a href="#s18">18 Calendar</a>
     <a href="#s20">20 Product</a>
-    <a href="#s21">21 Services</a>
+    <a href="#s21">21 Hourly booking</a>
     <a href="#s22">22 Free dates</a>
     <a href="#s23">23 Pages</a>
     <a href="#s24">24 Public page</a>
@@ -244,7 +244,7 @@
           <div class="tl-group" data-when="default free" data-tags="Vets"><span class="swatch c-blue"></span>Vets</div>
           <div class="tl-row" data-when="default free" data-tags="Vets"><div class="tl-label">Dr Anna Nowak<small>Person, Staff</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div>
             <a draggable="false" class="tl-bar c-blue" style="grid-column:2/5" href="#s5" data-goto="s5" title="BK-1031, Kowalski">Kowalski, Hospital stay</a>
-            <a draggable="false" class="tl-bar c-blue lane-top" style="grid-column:7/9" href="#s5" data-goto="s5" title="BK-1044, Lewandowska">Lewandowska, Hospital stay</a><a draggable="false" class="tl-bar c-blue awaiting lane-bottom" style="grid-column:7/8;background:var(--status-warning-bg);border-color:var(--status-warning-border);color:var(--status-warning-text)" href="#s25" data-goto="s25" title="BK-2231, Kowalski, Consultation, not confirmed yet">Kowalski, Consultation</a>
+            <a draggable="false" class="tl-bar c-blue lane-top" style="grid-column:7/9" href="#s5" data-goto="s5" title="BK-1044, Lewandowska">Lewandowska, Hospital stay</a><a draggable="false" class="tl-bar c-blue awaiting lane-bottom" data-request-bar style="grid-column:7/8;background:var(--status-warning-bg);border-color:var(--status-warning-border);color:var(--status-warning-text)" href="#s25" data-goto="s25" title="BK-2231, Kowalski, Consultation, not confirmed yet">Kowalski, Consultation</a>
           </div>
           <div class="tl-row" style="min-height:4.5rem" data-tags="Vets"><div class="tl-label">Dr Piotr Zaręba<small>Person, Staff</small></div><div class="tl-day" style="grid-column:2/3"></div><div class="tl-day" style="grid-column:3/4"></div><div class="tl-day today" style="grid-column:4/5"></div><div class="tl-day off" style="grid-column:5/6"></div><div class="tl-day off" style="grid-column:6/7"></div><div class="tl-day" style="grid-column:7/8"></div><div class="tl-day" style="grid-column:8/9"></div>
             <a draggable="false" data-pair="clash-1038" class="tl-bar c-blue conflict lane-top" style="grid-column:3/5" href="#s5" data-goto="s5" data-goto-state="conflict" title="BK-1038, Dąbrowska"><svg><use href="#ic-warn"/></svg>Dąbrowska, Neutering</a>
@@ -863,8 +863,8 @@
     <div class="page-head"><div><h1 class="t-page-title">Timeline</h1><p>Wed 4 Nov – Tue 10 Nov 2026</p></div></div>
     <div class="empty" style="min-height:24rem"></div>
     <div class="popover" data-layer="popover" style="position:absolute;top:3.5rem;right:1.5rem;width:24rem;z-index:var(--z-index-modal)">
-      <div class="row between" style="padding:0.5rem 0.75rem"><span class="t-card-title">Notifications</span><span class="badge badge-neutral">4</span></div>
-      <a class="menu-item" href="#s25" data-goto="s25"><svg><use href="#ic-clock"/></svg><span><b>New booking request, Kowalski</b><br><span class="t-hint">Consultation, Mon 9 Nov at 10:15, 24 h to confirm or decline</span></span></a>
+      <div class="row between" style="padding:0.5rem 0.75rem"><span class="t-card-title">Notifications</span><span class="badge badge-neutral" data-notification-count>4</span></div>
+      <a class="menu-item" data-phase="4" href="#s25" data-goto="s25"><svg><use href="#ic-clock"/></svg><span><b>New booking request, Kowalski</b><br><span class="t-hint"><span data-request-field="id">BK-2231</span>, Consultation, <span data-request-field="label">Mon 9 Nov at 10:15</span>, <span data-request-notice>24 h to confirm or decline</span></span></span></a>
       <a class="menu-item" href="#s5" data-goto="s5"><svg><use href="#ic-warn"/></svg><span><b>Conflict on Dr Piotr Zaręba</b><br><span class="t-hint">2 bookings overlap Thu 5 – Fri 6 Nov</span></span></a>
       <a class="menu-item" href="#s6" data-goto="s6"><svg><use href="#ic-clock"/></svg><span><b>Dąbrowska has no theatre</b><br><span class="t-hint">Needed by 5 Nov, overdue</span></span></a>
       <a class="menu-item" href="#s6" data-goto="s6"><svg><use href="#ic-clock"/></svg><span><b>Lewandowska needs a vet</b><br><span class="t-hint">Needed by 12 Nov, in 3 working days</span></span></a>
@@ -873,7 +873,7 @@
   <div class="notes">
     <div class="note"><b>1</b><span>Two conflicts of one subject merge into one notification; gaps merge by target. A dismissed notification does not come back the next morning.</span></div>
     <div class="note"><b>2</b><span>Sent only to holders of <code>bookings.manage_bookings</code>; the hourly scan and every write resolve notifications whose problem is gone.</span></div>
-    <div class="note"><b>3</b><span>A request from the public page arrives here as soon as it is made, while it already holds its slot on the day board. Opening it goes to confirm or decline, screen 25, and the owner gets an e-mail either way.</span></div>
+    <div class="note" data-phase="4"><b>3</b><span>A request from the public page arrives here as soon as it is made, while it already holds its slot on the day board. Opening it goes to confirm or decline, screen 25, and the owner gets an e-mail either way.</span></div>
   </div>
 </section>
 
@@ -942,11 +942,11 @@
   </div>
   <div class="frame" data-shell="app" data-url="/backend/bookings?view=calendar" data-nav="s2" data-crumbs="Bookings|Timeline|Calendar">
     <div class="page-head">
-      <div><h1 class="t-page-title" data-when="day jump">Mon 9 Nov 2026</h1><h1 class="t-page-title" data-when="week">Dr Anna Nowak</h1><p data-when="day jump">Europe/Warsaw</p><p data-when="week">Week 9–13 Nov 2026, Europe/Warsaw</p></div><div class="row"><button class="btn btn-outline" data-goto="s22"><svg><use href="#ic-search"/></svg> First free dates</button><button class="btn btn-primary" data-goto="s21"><svg><use href="#ic-plus"/></svg> New booking</button></div>
+      <div><h1 class="t-page-title" data-when="day jump"><span data-board-day>Mon 9 Nov</span> 2026</h1><h1 class="t-page-title" data-when="week">Dr Anna Nowak</h1><p data-when="day jump">Europe/Warsaw</p><p data-when="week">Week 9–13 Nov 2026, Europe/Warsaw</p></div><div class="row"><button class="btn btn-outline" data-goto="s22"><svg><use href="#ic-search"/></svg> First free dates</button><button class="btn btn-primary" data-goto="s21"><svg><use href="#ic-plus"/></svg> New booking</button></div>
     </div>
-    <div class="tl-toolbar" style="border:1px solid var(--border);border-radius:var(--radius-lg);margin-bottom:0.75rem"><div class="row"><button class="btn btn-outline btn-icon btn-sm" aria-label="Previous" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov"><svg><use href="#ic-chevron-left"/></svg></button><button class="btn btn-outline btn-sm" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov">Today</button><button class="btn btn-outline btn-icon btn-sm" aria-label="Next" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov"><svg><use href="#ic-chevron-right"/></svg></button></div><button class="btn btn-outline btn-sm" data-goto="s18" data-goto-state="jump"><svg><use href="#ic-calendar"/></svg> <span data-when="day jump">Mon 9 Nov 2026</span><span data-when="week">9 &ndash; 13 Nov 2026</span></button><span class="grow"></span><div class="segmented"><button type="button" aria-selected="false" data-goto="s2">Timeline</button><button type="button" aria-selected="true" data-pick="1">Calendar</button></div></div>
+    <div class="tl-toolbar" style="border:1px solid var(--border);border-radius:var(--radius-lg);margin-bottom:0.75rem"><div class="row"><button class="btn btn-outline btn-icon btn-sm" aria-label="Previous" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov"><svg><use href="#ic-chevron-left"/></svg></button><button class="btn btn-outline btn-sm" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov">Today</button><button class="btn btn-outline btn-icon btn-sm" aria-label="Next" data-toast="The prototype draws one day, Mon 9 Nov, and one week, Mon 9 to Fri 13 Nov"><svg><use href="#ic-chevron-right"/></svg></button></div><button class="btn btn-outline btn-sm" data-goto="s18" data-goto-state="jump"><svg><use href="#ic-calendar"/></svg> <span data-when="day jump"><span data-board-day>Mon 9 Nov</span> 2026</span><span data-when="week">9 &ndash; 13 Nov 2026</span></button><span class="grow"></span><div class="segmented"><button type="button" aria-selected="false" data-goto="s2">Timeline</button><button type="button" aria-selected="true" data-pick="1">Calendar</button></div></div>
     <div class="row wrap"><select class="select" style="width:auto" data-when="day jump"><option>All subjects</option><option>Dr Anna Nowak</option><option>Dr Piotr Zaręba</option><option>Consulting room 1</option><option>Theatre A</option><option>X-ray room</option><option>Dog pen 1</option></select><select class="select" style="width:auto" data-when="week"><option>Subject: Dr Anna Nowak</option><option>Subject: Dr Piotr Zaręba</option><option>Subject: Consulting room 1</option><option>Subject: Theatre A</option><option>Subject: X-ray room</option><option>Subject: Dog pen 1</option><option>Target: Jan Kowalski</option></select><span class="grow"></span><div class="segmented"><button type="button" aria-selected="true" data-when="day jump" data-pick="1">Day</button><button type="button" aria-selected="false" data-when="week" data-goto="s18" data-goto-state="day">Day</button><button type="button" aria-selected="false" data-when="day jump" data-goto="s18" data-goto-state="week">Week</button><button type="button" aria-selected="true" data-when="week" data-pick="1">Week</button><button type="button" aria-selected="false" disabled title="Month is not drawn in this round">Month</button><button type="button" aria-selected="false" disabled title="Agenda is not drawn in this round">Agenda</button></div></div>
-    <div data-when="day jump"><div class="cal cal-scroll"><div class="cal-day"><div class="cal-dayhead">Mon 9 Nov</div><div class="cal-dayhead">Dr Anna Nowak<small>Vet</small></div><div class="cal-dayhead">Dr Piotr Zaręba<small>Vet</small></div><div class="cal-dayhead">Consulting room 1<small>Consulting room</small></div><div class="cal-dayhead">Theatre A<small>Theatre</small></div><div class="cal-dayhead">X-ray room<small>Imaging</small></div><div class="cal-dayhead">Dog pen 1<small>Boarding pen</small></div><div class="cal-allday cal-allday-label">All day</div><div class="cal-allday"><a draggable="false" class="cal-strip c-teal" href="#s5" data-goto="s5">Lewandowska, Hospital stay, 2 days</a></div><div class="cal-allday"></div><div class="cal-allday"><a draggable="false" class="cal-strip c-teal" href="#s5" data-goto="s5">Lewandowska, Hospital stay, 2 days</a></div><div class="cal-allday"></div><div class="cal-allday"></div><div class="cal-allday"><a draggable="false" class="cal-strip c-rose" href="#s5" data-goto="s5">Cichy, Boarding, 5 days</a></div><div class="cal-col" style="grid-column:2" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:3" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:4" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:5" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:6" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:7" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-hourlabel" style="grid-row:3/7">08:00</div><div class="cal-hourlabel" style="grid-row:7/11">09:00</div><div class="cal-hourlabel" style="grid-row:11/15">10:00</div><div class="cal-hourlabel" style="grid-row:15/19">11:00</div><div class="cal-hourlabel" style="grid-row:19/23">12:00</div><div class="cal-hourlabel" style="grid-row:23/27">13:00</div><div class="cal-hourlabel" style="grid-row:27/31">14:00</div><div class="cal-hourlabel" style="grid-row:31/35">15:00</div><div class="cal-hourlabel" style="grid-row:35/39">16:00</div><div class="cal-hourlabel" style="grid-row:39/43">17:00</div><div class="cal-off" style="grid-column:2;grid-row:39/43"></div><div class="cal-off" style="grid-column:3;grid-row:3/7"></div><div class="cal-off" style="grid-column:5;grid-row:27/43"></div><div class="cal-off" style="grid-column:6;grid-row:3/7"></div><div class="cal-off" style="grid-column:6;grid-row:23/43"></div><div class="cal-break" style="grid-column:2;grid-row:19/21">Break, lunch 12:00&ndash;12:30</div><div class="cal-break" style="grid-column:3;grid-row:23/25">Break, lunch 13:00&ndash;13:30</div><div class="cal-break" style="grid-column:5;grid-row:19/23">Cleaning 12:00&ndash;13:00</div><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:2;grid-row:5/6" href="#s5" data-goto="s5" title="08:30 Nowicki, Vaccination"><b>08:30</b>Nowicki, Vaccination</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:2;grid-row:7/8" href="#s5" data-goto="s5" title="09:00 Kowalski, Consultation"><b>09:00</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-blue awaiting is-short" style="grid-column:2;grid-row:12/13" href="#s25" data-goto="s25" title="10:15 Kowalski, Consultation, not confirmed yet"><b>10:15</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-blue" style="grid-column:2;grid-row:27/30" href="#s5" data-goto="s5"><b>14:00</b>Dąbrowska, Dental scale</a><a draggable="false" class="cal-slot c-blue" style="grid-column:3;grid-row:9/15" href="#s5" data-goto="s5"><b>09:30</b>Cichy, Dog neutering</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:3;grid-row:17/18" href="#s5" data-goto="s5" title="11:30 Lewandowska, Consultation"><b>11:30</b>Lewandowska, Consultation</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:3;grid-row:31/33" href="#s5" data-goto="s5" title="15:00 Szymańska, Second opinion"><b>15:00</b>Szymańska, Second opinion</a><a draggable="false" class="cal-slot c-teal is-short" style="grid-column:4;grid-row:7/8" href="#s5" data-goto="s5" title="09:00 Kowalski, Consultation"><b>09:00</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-teal is-short" style="grid-column:4;grid-row:17/18" href="#s5" data-goto="s5" title="11:30 Lewandowska, Consultation"><b>11:30</b>Lewandowska, Consultation</a><a draggable="false" class="cal-slot c-amber" style="grid-column:5;grid-row:9/15" href="#s5" data-goto="s5"><b>09:30</b>Cichy, Dog neutering</a><a draggable="false" class="cal-slot c-violet is-short" style="grid-column:6;grid-row:11/13" href="#s5" data-goto="s5" title="10:00 Dąbrowska, X-ray"><b>10:00</b>Dąbrowska, X-ray</a><a draggable="false" class="cal-slot c-violet is-short" style="grid-column:6;grid-row:15/17" href="#s5" data-goto="s5" title="11:00 Jankowski, X-ray"><b>11:00</b>Jankowski, X-ray</a></div></div></div>
+    <div data-when="day jump"><div class="cal cal-scroll"><div class="cal-day"><div class="cal-dayhead" data-board-day>Mon 9 Nov</div><div class="cal-dayhead">Dr Anna Nowak<small>Vet</small></div><div class="cal-dayhead">Dr Piotr Zaręba<small>Vet</small></div><div class="cal-dayhead">Consulting room 1<small>Consulting room</small></div><div class="cal-dayhead">Theatre A<small>Theatre</small></div><div class="cal-dayhead">X-ray room<small>Imaging</small></div><div class="cal-dayhead">Dog pen 1<small>Boarding pen</small></div><div class="cal-allday cal-allday-label">All day</div><div class="cal-allday"><a draggable="false" class="cal-strip c-teal" href="#s5" data-goto="s5">Lewandowska, Hospital stay, 2 days</a></div><div class="cal-allday"></div><div class="cal-allday"><a draggable="false" class="cal-strip c-teal" href="#s5" data-goto="s5">Lewandowska, Hospital stay, 2 days</a></div><div class="cal-allday"></div><div class="cal-allday"></div><div class="cal-allday"><a draggable="false" class="cal-strip c-rose" href="#s5" data-goto="s5">Cichy, Boarding, 5 days</a></div><div class="cal-col" style="grid-column:2" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:3" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:4" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:5" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:6" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-col" style="grid-column:7" data-goto="s21" aria-label="New booking on this day"></div><div class="cal-hourlabel" style="grid-row:3/7">08:00</div><div class="cal-hourlabel" style="grid-row:7/11">09:00</div><div class="cal-hourlabel" style="grid-row:11/15">10:00</div><div class="cal-hourlabel" style="grid-row:15/19">11:00</div><div class="cal-hourlabel" style="grid-row:19/23">12:00</div><div class="cal-hourlabel" style="grid-row:23/27">13:00</div><div class="cal-hourlabel" style="grid-row:27/31">14:00</div><div class="cal-hourlabel" style="grid-row:31/35">15:00</div><div class="cal-hourlabel" style="grid-row:35/39">16:00</div><div class="cal-hourlabel" style="grid-row:39/43">17:00</div><div class="cal-off" style="grid-column:2;grid-row:39/43"></div><div class="cal-off" style="grid-column:3;grid-row:3/7"></div><div class="cal-off" style="grid-column:5;grid-row:27/43"></div><div class="cal-off" style="grid-column:6;grid-row:3/7"></div><div class="cal-off" style="grid-column:6;grid-row:23/43"></div><div class="cal-break" style="grid-column:2;grid-row:19/21">Break, lunch 12:00&ndash;12:30</div><div class="cal-break" style="grid-column:3;grid-row:23/25">Break, lunch 13:00&ndash;13:30</div><div class="cal-break" style="grid-column:5;grid-row:19/23">Cleaning 12:00&ndash;13:00</div><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:2;grid-row:5/6" href="#s5" data-goto="s5" title="08:30 Nowicki, Vaccination"><b>08:30</b>Nowicki, Vaccination</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:2;grid-row:7/8" href="#s5" data-goto="s5" title="09:00 Kowalski, Consultation"><b>09:00</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-blue awaiting is-short" data-request-bar style="grid-column:2;grid-row:12/13" href="#s25" data-goto="s25" title="10:15 Kowalski, Consultation, not confirmed yet"><b>10:15</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-blue" style="grid-column:2;grid-row:27/30" href="#s5" data-goto="s5"><b>14:00</b>Dąbrowska, Dental scale</a><a draggable="false" class="cal-slot c-blue" style="grid-column:3;grid-row:9/15" href="#s5" data-goto="s5"><b>09:30</b>Cichy, Dog neutering</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:3;grid-row:17/18" href="#s5" data-goto="s5" title="11:30 Lewandowska, Consultation"><b>11:30</b>Lewandowska, Consultation</a><a draggable="false" class="cal-slot c-blue is-short" style="grid-column:3;grid-row:31/33" href="#s5" data-goto="s5" title="15:00 Szymańska, Second opinion"><b>15:00</b>Szymańska, Second opinion</a><a draggable="false" class="cal-slot c-teal is-short" style="grid-column:4;grid-row:7/8" href="#s5" data-goto="s5" title="09:00 Kowalski, Consultation"><b>09:00</b>Kowalski, Consultation</a><a draggable="false" class="cal-slot c-teal is-short" style="grid-column:4;grid-row:17/18" href="#s5" data-goto="s5" title="11:30 Lewandowska, Consultation"><b>11:30</b>Lewandowska, Consultation</a><a draggable="false" class="cal-slot c-amber" style="grid-column:5;grid-row:9/15" href="#s5" data-goto="s5"><b>09:30</b>Cichy, Dog neutering</a><a draggable="false" class="cal-slot c-violet is-short" style="grid-column:6;grid-row:11/13" href="#s5" data-goto="s5" title="10:00 Dąbrowska, X-ray"><b>10:00</b>Dąbrowska, X-ray</a><a draggable="false" class="cal-slot c-violet is-short" style="grid-column:6;grid-row:15/17" href="#s5" data-goto="s5" title="11:00 Jankowski, X-ray"><b>11:00</b>Jankowski, X-ray</a></div></div></div>
     <div class="cal" data-when="week"><div class="cal-grid">
       <div class="cal-dh"></div><div class="cal-dh">Mon 9</div><div class="cal-dh">Tue 10</div><div class="cal-dh">Wed 11</div><div class="cal-dh">Thu 12</div><div class="cal-dh">Fri 13</div>
       <div class="cal-h">08:00</div><div data-goto="s21" aria-label="New booking in this slot"></div><div><span class="cal-ev h2">08:00 Kowalski, Dog neutering</span></div><div data-goto="s21" aria-label="New booking in this slot"></div><div data-goto="s21" aria-label="New booking in this slot"></div><div data-goto="s21" aria-label="New booking in this slot"></div>
@@ -966,7 +966,7 @@
     <div class="note"><b>2</b><span>A booking in days is a strip across the top of its column, with the hour rows below it left clear. A dog boarded all week and a 10:00 consultation in the same room are two true things about that day, not a clash.</span></div>
     <div class="note"><b>3</b><span>Shaded hours come from each subject’s own availability in Staff and Resources, read through planner; the bookings module keeps no hours of its own. Dog pen 1 has none, so it is never shaded.</span></div>
     <div class="note"><b>4</b><span>A break is unavailability with a reason, drawn in the same shading as leave. The reasons come from the dictionary, with Break added to it.</span></div>
-    <div class="note"><b>5</b><span>The dashed 10:15 is a request from the public page. It holds the slot so the next owner does not see it free, and it waits 24 hours for staff to confirm or decline.</span></div>
+    <div class="note"><b>5</b><span>The dashed <span data-request-field="time">10:15</span> is a request from the public page. It holds the slot so the next owner does not see it free, and it waits 24 hours for staff to confirm or decline.</span></div>
     <div class="note"><b>6</b><span>Dragging follows the scale. On Day and on Week a booking moves in 15 minute steps and the time on it changes as it goes. On Day, dragging sideways moves it to another vet, room or pen, because the columns are the subjects; a drop where that one is already busy is marked as a clash, the same marking the timeline uses. On the week timeline of <a href="#s2" data-goto="s2">screen 2</a> the same booking moves by whole days instead and keeps its time of day, because a day column cannot express an hour.</span></div>
     <div class="note"><b>7</b><span>The 10:00 entry on Week carries two clocks, its own zone and the clinic’s. The prototype does not drag that one, because moving it would make one of the two wrong.</span></div>
     <div class="note"><b>8</b><span>Month and Agenda stay switched off in this round. The date button opens a month calendar for jumping; the prototype draws one day.</span></div>
@@ -1018,8 +1018,8 @@
 <section class="screen" id="s21" data-phase="2">
   <div class="screen-meta">
     <h2>21. New booking, by the hour</h2>
-    <p>The form that opens from New booking on the calendar and from a free start. It asks who it is for, what they need and when, then offers whoever is free at that time.</p>
-    <div class="screen-refs"><span class="ref">&sect;16 A booking of services</span><span class="ref">&sect;17 Pools</span><span class="ref">US-G5</span><span class="ref">US-G2</span></div>
+    <p>The form that opens from New booking on the calendar and from a free start. Choose a customer, named subjects and a time range. From phase 3, a service sets the duration and offers free subjects.</p>
+    <div class="screen-refs"><span class="ref">§18 Bookings in minutes</span><span class="ref" data-phase="3">§16 A booking of services</span><span class="ref" data-phase="3">§17 Pools</span><span class="ref" data-phase="3">US-G5</span><span class="ref" data-phase="3">US-G2</span></div>
     <div class="states" data-states="picked:Mon 9 at 10.30|p1145:Mon 9 at 11.45|p1230:Mon 9 at 12.30|p1330:Mon 9 at 13.30|p1100:Tue 10 at 11.00|p1115:Tue 10 at 11.15|p1130:Tue 10 at 11.30|p0900:Wed 11 at 09.00|p1430:Wed 11 at 14.30|nofree:A vet who is busy"></div>
   </div>
   <div class="frame" data-shell="app" data-url="/backend/bookings" data-nav="s2" data-crumbs="Bookings|Timeline">
@@ -1028,32 +1028,37 @@
       <div class="modal-head"><div class="t-section">New booking</div></div>
       <div class="modal-body stack-4">
         <div class="field"><label>Customer <span class="req">*</span></label><div class="combo" data-combo="s21-customer"><div class="input-group"><span class="addon"><svg><use href="#ic-search"/></svg></span><input class="input" value="Jan Kowalski" placeholder="Search customers" data-combo-input="1" data-search-in=".picker-s21-customer" /><button type="button" class="combo-clear" data-combo-clear="1" aria-label="Clear"><svg><use href="#ic-x"/></svg></button></div><div class="picker picker-s21-customer is-combo-closed" data-pick-group="s21-customer" role="listbox"><button type="button" class="picker-row" role="option" aria-selected="true" data-pick="1" data-search="jan kowalski"><span class="picker-name">Jan Kowalski</span><span class="picker-meta">no customer</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="marta lewandowska"><span class="picker-name">Marta Lewandowska</span><span class="picker-meta">Greenfield Rescue Centre</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="ewa dabrowska"><span class="picker-name">Ewa Dąbrowska</span><span class="picker-meta">Hill Farm</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="pawel nowicki"><span class="picker-name">Paweł Nowicki</span><span class="picker-meta">Hill Farm</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="tomasz jablonski"><span class="picker-name">Tomasz Jabłoński</span><span class="picker-meta">no customer</span></button></div></div></div>
-        <div class="field"><label>Service <span class="req">*</span></label><div class="combo" data-combo="s21-service"><div class="input-group"><span class="addon"><svg><use href="#ic-search"/></svg></span><input class="input" value="New patient consultation" placeholder="Search services" data-combo-input="1" data-search-in=".picker-s21-service" data-service-input="1" /><button type="button" class="combo-clear" data-combo-clear="1" aria-label="Clear"><svg><use href="#ic-x"/></svg></button></div><div class="picker picker-s21-service is-combo-closed" data-pick-group="s21-service" role="listbox"><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="consultation"><span class="picker-name">Consultation</span><span class="picker-meta">15 min</span><b class="num">PLN 140</b></button><button type="button" class="picker-row" role="option" aria-selected="true" data-pick="1" data-search="new patient consultation"><span class="picker-name">New patient consultation</span><span class="picker-meta">30 min</span><b class="num">PLN 200</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="second opinion"><span class="picker-name">Second opinion</span><span class="picker-meta">30 min</span><b class="num">PLN 240</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="vaccination"><span class="picker-name">Vaccination</span><span class="picker-meta">15 min</span><b class="num">PLN 120</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dental check"><span class="picker-name">Dental check</span><span class="picker-meta">20 min</span><b class="num">PLN 120</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dental scale and polish"><span class="picker-name">Dental scale and polish</span><span class="picker-meta">45 min</span><b class="num">PLN 450</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="x-ray"><span class="picker-name">X-ray</span><span class="picker-meta">30 min</span><b class="num">PLN 300</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="blood test"><span class="picker-name">Blood test</span><span class="picker-meta">15 min</span><b class="num">PLN 160</b></button></div></div><div class="t-hint" data-service-summary="1">30 minutes, PLN 200.00</div></div>
+        <div class="field" data-phase="3"><label>Service <span class="req">*</span></label><div class="combo" data-combo="s21-service"><div class="input-group"><span class="addon"><svg><use href="#ic-search"/></svg></span><input class="input" value="New patient consultation" placeholder="Search services" data-combo-input="1" data-search-in=".picker-s21-service" data-service-input="1" /><button type="button" class="combo-clear" data-combo-clear="1" aria-label="Clear"><svg><use href="#ic-x"/></svg></button></div><div class="picker picker-s21-service is-combo-closed" data-pick-group="s21-service" role="listbox"><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="consultation"><span class="picker-name">Consultation</span><span class="picker-meta">15 min</span><b class="num">PLN 140</b></button><button type="button" class="picker-row" role="option" aria-selected="true" data-pick="1" data-search="new patient consultation"><span class="picker-name">New patient consultation</span><span class="picker-meta">30 min</span><b class="num">PLN 200</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="second opinion"><span class="picker-name">Second opinion</span><span class="picker-meta">30 min</span><b class="num">PLN 240</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="vaccination"><span class="picker-name">Vaccination</span><span class="picker-meta">15 min</span><b class="num">PLN 120</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dental check"><span class="picker-name">Dental check</span><span class="picker-meta">20 min</span><b class="num">PLN 120</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dental scale and polish"><span class="picker-name">Dental scale and polish</span><span class="picker-meta">45 min</span><b class="num">PLN 450</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="x-ray"><span class="picker-name">X-ray</span><span class="picker-meta">30 min</span><b class="num">PLN 300</b></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="blood test"><span class="picker-name">Blood test</span><span class="picker-meta">15 min</span><b class="num">PLN 160</b></button></div></div><div class="t-hint" data-service-summary="1">30 minutes, PLN 200.00</div></div>
         <div class="field"><label>Note</label><input class="input" value="Luna, border collie. Anxious at the vet." placeholder="Anything worth knowing" /></div>
+        <div class="form-grid form-grid-2 is-later" data-before-phase="3">
+          <div class="field"><label for="s21-named-vet">Vet</label><select class="select" id="s21-named-vet"><option>Dr Anna Nowak</option><option>Dr Piotr Zaręba</option></select></div>
+          <div class="field"><label for="s21-named-room">Room (optional)</label><select class="select" id="s21-named-room"><option value="">No room</option><option>Consulting room 1</option><option>Theatre A</option><option>X-ray room</option></select></div>
+          <div class="field"><label for="s21-duration">Duration in minutes</label><select class="select" id="s21-duration"><option>15</option><option selected>30</option><option>45</option><option>60</option></select></div>
+        </div>
         <div class="field"><label>When <span class="req">*</span></label>
           <div data-pick-group="s21-slots">
             <div data-day-group="1"><div class="t-label">Mon 9 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" type="button" aria-pressed="true" data-pick="1" data-fits="90" data-start="Mon 9 Nov, 10:30" data-goto="s21" data-goto-state="picked">10:30</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="75" data-start="Mon 9 Nov, 11:45" data-goto="s21" data-goto-state="p1145">11:45</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="90" data-start="Mon 9 Nov, 12:30" data-goto="s21" data-goto-state="p1230">12:30</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="90" data-start="Mon 9 Nov, 13:30" data-goto="s21" data-goto-state="p1330">13:30</button></div></div>
             <div data-day-group="1" style="margin-top:0.75rem"><div class="t-label">Tue 10 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="60" data-start="Tue 10 Nov, 11:00" data-goto="s21" data-goto-state="p1100">11:00</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="90" data-start="Tue 10 Nov, 11:15" data-goto="s21" data-goto-state="p1115">11:15</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="45" data-start="Tue 10 Nov, 11:30" data-goto="s21" data-goto-state="p1130">11:30</button></div></div><div data-day-group="1" style="margin-top:0.75rem"><div class="t-label">Wed 11 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="60" data-start="Wed 11 Nov, 09:00" data-goto="s21" data-goto-state="p0900">09:00</button><button class="slot" type="button" aria-pressed="false" data-pick="1" data-fits="60" data-start="Wed 11 Nov, 14:30" data-goto="s21" data-goto-state="p1430">14:30</button></div></div>
           </div>
-          <div class="t-hint" data-no-start="1" style="display:none">No start in these two days is long enough for that service. <a href="#s22" data-goto="s22">Look further ahead</a></div><div class="t-hint" data-chosen-range="1">Mon 9 Nov, 10:30 to 11:00</div>
+          <div class="t-hint" data-phase="3" data-no-start="1" style="display:none">No start in these two days is long enough for that service. <a href="#s22" data-goto="s22">Look further ahead</a></div><div class="t-hint" data-chosen-range="1">Mon 9 Nov, 10:30 to 11:00</div>
         </div>
-        <div class="field"><label>Who is free</label>
+        <div class="field" data-phase="3"><label>Who is free</label>
           <div class="form-grid form-grid-2">
             <div class="field"><label>Vet</label><div class="combo" data-combo="s21-vet"><div class="input-group"><span class="addon"><svg><use href="#ic-search"/></svg></span><input class="input" value="Dr Piotr Zaręba" placeholder="Search vets" data-combo-input="1" data-search-in=".picker-s21-vet" data-who-input="vet" /><button type="button" class="combo-clear" data-combo-clear="1" aria-label="Clear"><svg><use href="#ic-x"/></svg></button></div><div class="picker picker-s21-vet is-combo-closed" data-pick-group="s21-vet" data-who-picker="vet" role="listbox"><button type="button" class="picker-row" role="option" aria-selected="true" data-pick="1" data-search="dr piotr zareba"><span class="picker-name">Dr Piotr Zaręba</span><span class="picker-meta">free</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dr anna nowak"><span class="picker-name">Dr Anna Nowak</span><span class="picker-meta">free</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dr hanna mazur"><span class="picker-name">Dr Hanna Mazur</span><span class="picker-meta">free</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dr marek sadowski"><span class="picker-name">Dr Marek Sadowski</span><span class="picker-meta">free</span></button></div></div></div>
             <div class="field"><label>Room</label><div class="combo" data-combo="s21-room"><div class="input-group"><span class="addon"><svg><use href="#ic-search"/></svg></span><input class="input" value="Consulting room 2" placeholder="Search rooms" data-combo-input="1" data-search-in=".picker-s21-room" data-who-input="room" /><button type="button" class="combo-clear" data-combo-clear="1" aria-label="Clear"><svg><use href="#ic-x"/></svg></button></div><div class="picker picker-s21-room is-combo-closed" data-pick-group="s21-room" data-who-picker="room" role="listbox"><button type="button" class="picker-row" role="option" aria-selected="true" data-pick="1" data-search="consulting room 2"><span class="picker-name">Consulting room 2</span><span class="picker-meta">free</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="consulting room 1"><span class="picker-name">Consulting room 1</span><span class="picker-meta">free</span></button><button type="button" class="picker-row" role="option" aria-selected="false" data-pick="1" data-search="dental theatre"><span class="picker-name">Dental theatre</span><span class="picker-meta">free</span></button></div></div></div>
           </div>
           
         </div>
-        <div class="alert alert-warning" data-when="nofree" data-busy-alert="1"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">Already booked</div><span data-busy-text="1">Dr Anna Nowak is booked by BK-1031, Jan Kowalski, at that time. Saving double books her.</span> <a href="#s22" data-goto="s22">Find another free start</a></div></div>
+        <div class="alert alert-warning" data-phase="3" data-when="nofree" data-busy-alert="1"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">Already booked</div><span data-busy-text="1">Dr Anna Nowak is booked by BK-1031, Jan Kowalski, at that time. Saving double books her.</span> <a href="#s22" data-goto="s22">Find another free start</a></div></div>
       </div>
       <div class="modal-foot"><span class="grow"></span><button class="btn btn-outline" data-goto="s18">Cancel</button><button class="btn btn-primary" data-saved-hourly="1" data-goto="s18">Save</button></div>
     </div>
   </div>
   <div class="notes">
-    <div class="note"><b>1</b><span>Customer, then service, then when, then who. The service sets the length and the price, so nothing has to be typed twice, and the starts offered are the ones that fit that length.</span></div>
+    <div class="note" data-phase="3"><b>1</b><span>Customer, then service, then when, then who. The service sets the length and the price, so nothing has to be typed twice, and the starts offered are the ones that fit that length.</span></div>
     <div class="note"><b>2</b><span>There is no Day field. The starts are grouped by day, the same way the public page and First free dates show them, so there is nothing to contradict.</span></div>
-    <div class="note"><b>3</b><span>The vet and the room lists put whoever is free at the chosen time first and fill in the first of them. The busy ones stay in the list, marked with what holds them, and picking one shows a warning rather than stopping the save.</span></div>
-    <div class="note"><b>4</b><span>A visit made of several services is built on <a href="#s22" data-goto="s22">First free dates</a>, where the whole length is searched for at once.</span></div>
+    <div class="note" data-phase="3"><b>3</b><span>The vet and the room lists put whoever is free at the chosen time first and fill in the first of them. The busy ones stay in the list, marked with what holds them, and picking one shows a warning rather than stopping the save.</span></div>
+    <div class="note" data-phase="3"><b>4</b><span>A visit made of several services is built on <a href="#s22" data-goto="s22">First free dates</a>, where the whole length is searched for at once.</span></div>
   </div>
 </section>
 
@@ -1165,7 +1170,7 @@
         <div class="alert alert-warning" data-when="taken"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">This slot was just taken</div>Someone booked 10:15 a moment ago. Here are other free times.</div></div>
         <div class="alert alert-info" data-when="down"><svg><use href="#ic-phone"/></svg><div><div class="alert-title">We can't show free times right now</div>Please call us at +48 22 000 00 00.</div></div>
         <div data-when="pick taken" data-pick-group="s24-slots"><div class="row"><button class="btn btn-outline btn-sm" aria-label="Earlier days" data-week-step="-1" disabled><svg><use href="#ic-chevron-left"/></svg></button><span class="grow"></span><span class="t-hint" data-week-label="1">Week of 9 Nov</span><button class="btn btn-ghost btn-sm" data-week-today="1">Today</button><span class="grow"></span><button class="btn btn-outline btn-sm" aria-label="Later days" data-week-step="1"><svg><use href="#ic-chevron-right"/></svg></button></div><div data-week="1" data-week-title="Week of 9 Nov"><div class="slots" style="margin-top:0.5rem" data-pick-group="s24-days-1"><button type="button" class="slot" aria-pressed="true" data-page="mon9"><b>Mon 9</b><span class="t-hint" style="display:block;font-size:0.625rem">5 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="tue10"><b>Tue 10</b><span class="t-hint" style="display:block;font-size:0.625rem">4 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="wed11"><b>Wed 11</b><span class="t-hint" style="display:block;font-size:0.625rem">5 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="thu12"><b>Thu 12</b><span class="t-hint" style="display:block;font-size:0.625rem">2 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="fri13"><b>Fri 13</b><span class="t-hint" style="display:block;font-size:0.625rem">6 free</span></button></div><div data-page-n="mon9"><div class="t-label" style="margin-top:0.75rem">Mon 9 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Mon 9 Nov, 08:00">08:00</button><button class="slot" aria-pressed="true" data-when="pick" data-pick="1" data-slot="Mon 9 Nov, 10:15">10:15</button><button class="slot" disabled data-when="taken" title="Someone booked this slot while the page was open">10:15</button><button class="slot" data-pick="1" data-slot="Mon 9 Nov, 10:30">10:30</button><button class="slot" data-pick="1" data-slot="Mon 9 Nov, 13:45">13:45</button><button class="slot" data-pick="1" data-slot="Mon 9 Nov, 15:00">15:00</button></div></div><div data-page-n="tue10"><div class="t-label" style="margin-top:0.75rem">Tue 10 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Tue 10 Nov, 11:00">11:00</button><button class="slot" data-pick="1" data-slot="Tue 10 Nov, 11:15">11:15</button><button class="slot" data-pick="1" data-slot="Tue 10 Nov, 11:30">11:30</button><button class="slot" data-pick="1" data-slot="Tue 10 Nov, 14:00">14:00</button></div></div><div data-page-n="wed11"><div class="t-label" style="margin-top:0.75rem">Wed 11 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Wed 11 Nov, 09:00">09:00</button><button class="slot" data-pick="1" data-slot="Wed 11 Nov, 09:30">09:30</button><button class="slot" data-pick="1" data-slot="Wed 11 Nov, 12:15">12:15</button><button class="slot" data-pick="1" data-slot="Wed 11 Nov, 16:00">16:00</button><button class="slot" data-pick="1" data-slot="Wed 11 Nov, 16:30">16:30</button></div></div><div data-page-n="thu12"><div class="t-label" style="margin-top:0.75rem">Thu 12 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Thu 12 Nov, 08:30">08:30</button><button class="slot" data-pick="1" data-slot="Thu 12 Nov, 13:00">13:00</button></div></div><div data-page-n="fri13"><div class="t-label" style="margin-top:0.75rem">Fri 13 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 08:00">08:00</button><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 08:15">08:15</button><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 11:45">11:45</button><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 14:30">14:30</button><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 15:15">15:15</button><button class="slot" data-pick="1" data-slot="Fri 13 Nov, 16:00">16:00</button></div></div></div><div data-week="2" data-week-title="Week of 16 Nov" class="is-week-off"><div class="slots" style="margin-top:0.5rem" data-pick-group="s24-days-2"><button type="button" class="slot" aria-pressed="true" data-page="mon16"><b>Mon 16</b><span class="t-hint" style="display:block;font-size:0.625rem">5 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="tue17"><b>Tue 17</b><span class="t-hint" style="display:block;font-size:0.625rem">3 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="wed18"><b>Wed 18</b><span class="t-hint" style="display:block;font-size:0.625rem">6 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="thu19"><b>Thu 19</b><span class="t-hint" style="display:block;font-size:0.625rem">4 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="fri20"><b>Fri 20</b><span class="t-hint" style="display:block;font-size:0.625rem">2 free</span></button></div><div data-page-n="mon16"><div class="t-label" style="margin-top:0.75rem">Mon 16 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Mon 16 Nov, 08:15">08:15</button><button class="slot" data-pick="1" data-slot="Mon 16 Nov, 09:00">09:00</button><button class="slot" data-pick="1" data-slot="Mon 16 Nov, 11:30">11:30</button><button class="slot" data-pick="1" data-slot="Mon 16 Nov, 14:00">14:00</button><button class="slot" data-pick="1" data-slot="Mon 16 Nov, 15:45">15:45</button></div></div><div data-page-n="tue17"><div class="t-label" style="margin-top:0.75rem">Tue 17 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Tue 17 Nov, 08:00">08:00</button><button class="slot" data-pick="1" data-slot="Tue 17 Nov, 10:45">10:45</button><button class="slot" data-pick="1" data-slot="Tue 17 Nov, 13:15">13:15</button></div></div><div data-page-n="wed18"><div class="t-label" style="margin-top:0.75rem">Wed 18 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 09:15">09:15</button><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 09:45">09:45</button><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 12:00">12:00</button><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 14:30">14:30</button><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 16:15">16:15</button><button class="slot" data-pick="1" data-slot="Wed 18 Nov, 16:45">16:45</button></div></div><div data-page-n="thu19"><div class="t-label" style="margin-top:0.75rem">Thu 19 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Thu 19 Nov, 08:30">08:30</button><button class="slot" data-pick="1" data-slot="Thu 19 Nov, 11:00">11:00</button><button class="slot" data-pick="1" data-slot="Thu 19 Nov, 11:15">11:15</button><button class="slot" data-pick="1" data-slot="Thu 19 Nov, 15:00">15:00</button></div></div><div data-page-n="fri20"><div class="t-label" style="margin-top:0.75rem">Fri 20 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Fri 20 Nov, 10:00">10:00</button><button class="slot" data-pick="1" data-slot="Fri 20 Nov, 13:45">13:45</button></div></div></div><div data-week="3" data-week-title="Week of 23 Nov" class="is-week-off"><div class="slots" style="margin-top:0.5rem" data-pick-group="s24-days-3"><button type="button" class="slot" aria-pressed="true" data-page="mon23"><b>Mon 23</b><span class="t-hint" style="display:block;font-size:0.625rem">6 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="tue24"><b>Tue 24</b><span class="t-hint" style="display:block;font-size:0.625rem">3 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="wed25"><b>Wed 25</b><span class="t-hint" style="display:block;font-size:0.625rem">4 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="thu26"><b>Thu 26</b><span class="t-hint" style="display:block;font-size:0.625rem">5 free</span></button><button type="button" class="slot" aria-pressed="false" data-page="fri27"><b>Fri 27</b><span class="t-hint" style="display:block;font-size:0.625rem">7 free</span></button></div><div data-page-n="mon23"><div class="t-label" style="margin-top:0.75rem">Mon 23 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 08:00">08:00</button><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 08:30">08:30</button><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 09:45">09:45</button><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 13:00">13:00</button><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 14:15">14:15</button><button class="slot" data-pick="1" data-slot="Mon 23 Nov, 16:30">16:30</button></div></div><div data-page-n="tue24"><div class="t-label" style="margin-top:0.75rem">Tue 24 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Tue 24 Nov, 09:30">09:30</button><button class="slot" data-pick="1" data-slot="Tue 24 Nov, 12:45">12:45</button><button class="slot" data-pick="1" data-slot="Tue 24 Nov, 15:30">15:30</button></div></div><div data-page-n="wed25"><div class="t-label" style="margin-top:0.75rem">Wed 25 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Wed 25 Nov, 08:15">08:15</button><button class="slot" data-pick="1" data-slot="Wed 25 Nov, 10:30">10:30</button><button class="slot" data-pick="1" data-slot="Wed 25 Nov, 11:45">11:45</button><button class="slot" data-pick="1" data-slot="Wed 25 Nov, 14:00">14:00</button></div></div><div data-page-n="thu26"><div class="t-label" style="margin-top:0.75rem">Thu 26 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Thu 26 Nov, 09:00">09:00</button><button class="slot" data-pick="1" data-slot="Thu 26 Nov, 13:30">13:30</button><button class="slot" data-pick="1" data-slot="Thu 26 Nov, 16:00">16:00</button><button class="slot" data-pick="1" data-slot="Thu 26 Nov, 16:30">16:30</button><button class="slot" data-pick="1" data-slot="Thu 26 Nov, 16:45">16:45</button></div></div><div data-page-n="fri27"><div class="t-label" style="margin-top:0.75rem">Fri 27 Nov</div><div class="slots" style="margin-top:0.5rem"><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 08:45">08:45</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 10:15">10:15</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 12:15">12:15</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 15:15">15:15</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 15:45">15:45</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 16:00">16:00</button><button class="slot" data-pick="1" data-slot="Fri 27 Nov, 16:30">16:30</button></div></div></div></div>
-        <div class="card card-pad row" data-when="details" style="align-items:flex-start;gap:1rem"><div class="grow"><div class="t-card-title">Consultation, 15 minutes</div><div class="muted">Mon 9 Nov at 10:15, any vet</div><div class="muted">PLN 140</div></div><button class="btn btn-outline btn-sm" data-goto="s24" data-goto-state="pick">Change</button></div>
+        <div class="card card-pad row" data-when="details" style="align-items:flex-start;gap:1rem"><div class="grow"><div class="t-card-title">Consultation, 15 minutes</div><div class="muted"><span data-slot-target="">Mon 9 Nov at 10:15</span>, any vet</div><div class="muted">PLN 140</div></div><button class="btn btn-outline btn-sm" data-goto="s24" data-goto-state="pick">Change</button></div>
         <div data-when="details" class="form-grid form-grid-2">
           <div class="field"><label>Full name <span class="req">*</span></label><input class="input" value="Jan Kowalski" /></div>
           <div class="field"><label>E-mail <span class="req">*</span></label><input class="input" value="jan.kowalski@example.com" /></div>
@@ -1176,7 +1181,7 @@
         <div data-when="received" class="stack-3" style="text-align:center">
           <div class="empty-icon" style="margin:0 auto"><svg><use href="#ic-clock"/></svg></div>
           <div class="t-section">Request received</div>
-          <p class="muted" style="margin:0">Consultation, Mon 9 Nov at 10:15, any vet.<br>The clinic will confirm within 24 hours. We will e-mail you either way.</p>
+          <p class="muted" style="margin:0"><span data-request-field="id">BK-2231</span>, Consultation, <span data-request-field="label">Mon 9 Nov at 10:15</span>, any vet.<br>The clinic will confirm within 24 hours. We will e-mail you either way.</p>
         </div>
         <div class="row" data-when="pick taken"><span class="grow"></span><button class="btn btn-primary" data-goto="s24" data-goto-state="details">Continue</button></div><div class="stack-2" data-when="details"><div class="row"><button class="btn btn-ghost" data-goto="s24" data-goto-state="pick">Back</button><span class="grow"></span><button class="btn btn-primary" data-needs-consent="1" disabled data-goto="s24" data-goto-state="received">Send request</button></div><div class="t-hint" style="text-align:right">This sends a request. The clinic still has to confirm it, so nothing is booked yet.</div></div>
       </div>
@@ -1201,11 +1206,12 @@
   <div class="frame" data-shell="app" data-url="/backend/bookings?booking=BK-2231" data-nav="s2" data-crumbs="Bookings|Timeline">
     <div class="empty" style="min-height:30rem"></div>
     <aside class="drawer" data-layer="drawer" aria-label="Request BK-2231">
-      <div class="drawer-head"><div class="grow"><div class="t-overline">BK-2231, from Consultations</div><div class="t-section">Consultation, Mon 9 Nov at 10:15</div></div><span class="badge badge-warning">Awaiting, 19 h left</span></div>
+      <div class="drawer-head"><div class="grow"><div class="t-overline"><span data-request-field="id">BK-2231</span>, from Consultations</div><div class="t-section">Consultation, <span data-request-field="label">Mon 9 Nov at 10:15</span></div></div><span class="badge badge-warning" data-when="review decline">Awaiting, 19 h left</span><span class="badge badge-success" data-when="confirmed">Confirmed</span><span class="badge badge-neutral" data-when="declined">Declined</span></div>
       <div class="drawer-body stack-4" data-when="review decline">
         <table class="table"><tbody>
           <tr><td class="muted">Owner</td><td>Jan Kowalski, jan.kowalski@example.com, +48 600 000 000</td></tr>
           <tr><td class="muted">Note</td><td>Luna, border collie. Anxious at the vet.<span class="t-hint">, as the owner wrote it</span></td></tr>
+          <tr><td class="muted">Requested slot</td><td><span data-request-field="label">Mon 9 Nov at 10:15</span></td></tr>
           <tr><td class="muted">Vet</td><td>Any → Dr Anna Nowak</td></tr>
         </tbody></table>
         <div class="field"><label>Link to a customer</label>
@@ -1218,14 +1224,14 @@
         </div>
         
       </div>
-      <div class="drawer-body stack-4" data-when="confirmed"><div class="alert alert-success"><svg><use href="#ic-check"/></svg><div><div class="alert-title">Confirmed</div>BK-2231 is now a booking: Jan Kowalski, Consultation, Mon 9 Nov at 10:15, with Dr Anna Nowak. The owner has been e-mailed.</div></div><div class="row"><button class="btn btn-outline btn-sm" data-goto="s18">Show it on the day board</button><button class="btn btn-outline btn-sm" data-goto="s5" data-goto-state="planned">Open the booking</button></div></div><div class="drawer-body stack-4" data-when="declined"><div class="alert alert-warning"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">Declined</div>BK-2231 is gone and 10:15 on Mon 9 Nov is free again. Jan Kowalski has been e-mailed.</div></div><div class="row"><button class="btn btn-outline btn-sm" data-goto="s18">Show the free slot</button><button class="btn btn-outline btn-sm" data-goto="s23" data-goto-state="list">Back to booking pages</button></div></div><div class="drawer-foot row" data-when="review decline"><button class="btn btn-destructive-outline btn-sm" data-goto="s25" data-goto-state="decline">Decline</button><span class="grow"></span><button class="btn btn-primary btn-sm" data-goto="s25" data-goto-state="confirmed"><svg><use href="#ic-check"/></svg> Confirm</button></div>
-      <div class="modal" data-layer="modal" data-when="decline" role="dialog" aria-label="Decline request"><div class="modal-head"><div class="t-section">Decline this request?</div><p class="muted" style="margin:0.25rem 0 0">Jan Kowalski, Consultation, Mon 9 Nov at 10:15</p></div><div class="modal-body stack-4"><div class="alert alert-warning"><svg><use href="#ic-warn"/></svg><div>This e-mails Jan Kowalski straight away and frees the slot. It cannot be undone.</div></div><div class="field"><label>Message to the owner (optional)</label><textarea class="textarea" rows="3" placeholder="We are fully booked that morning. Tuesday 10 Nov has free times."></textarea><div class="t-hint">Left empty, the e-mail says only that the request was declined.</div></div></div><div class="modal-foot"><span class="grow"></span><button class="btn btn-outline" data-goto="s25" data-goto-state="review">Keep it</button><button class="btn btn-destructive" data-goto="s25" data-goto-state="declined">Decline and e-mail</button></div></div>
+      <div class="drawer-body stack-4" data-when="confirmed"><div class="alert alert-success"><svg><use href="#ic-check"/></svg><div><div class="alert-title">Confirmed</div><span data-request-field="id">BK-2231</span> is now a booking: Jan Kowalski, Consultation, <span data-request-field="label">Mon 9 Nov at 10:15</span>, with Dr Anna Nowak. The owner has been e-mailed.</div></div><div class="row"><button class="btn btn-outline btn-sm" data-goto="s18">Show it on the day board</button><button class="btn btn-outline btn-sm" data-goto="s5" data-goto-state="planned">Open the booking</button></div></div><div class="drawer-body stack-4" data-when="declined"><div class="alert alert-warning"><svg><use href="#ic-warn"/></svg><div><div class="alert-title">Declined</div><span data-request-field="id">BK-2231</span> is gone and <span data-request-field="time">10:15</span> on <span data-request-field="day">Mon 9 Nov</span> is free again. Jan Kowalski has been e-mailed.</div></div><div class="row"><button class="btn btn-outline btn-sm" data-goto="s18">Show the free slot</button><button class="btn btn-outline btn-sm" data-goto="s23" data-goto-state="list">Back to booking pages</button></div></div><div class="drawer-foot row" data-when="review decline"><button class="btn btn-destructive-outline btn-sm" data-goto="s25" data-goto-state="decline">Decline</button><span class="grow"></span><button class="btn btn-primary btn-sm" data-goto="s25" data-goto-state="confirmed"><svg><use href="#ic-check"/></svg> Confirm</button></div>
+      <div class="modal" data-layer="modal" data-when="decline" role="dialog" aria-label="Decline request"><div class="modal-head"><div class="t-section">Decline this request?</div><p class="muted" style="margin:0.25rem 0 0"><span data-request-field="id">BK-2231</span>, Jan Kowalski, Consultation, <span data-request-field="label">Mon 9 Nov at 10:15</span></p></div><div class="modal-body stack-4"><div class="alert alert-warning"><svg><use href="#ic-warn"/></svg><div>This e-mails Jan Kowalski straight away and frees the slot. It cannot be undone.</div></div><div class="field"><label>Message to the owner (optional)</label><textarea class="textarea" rows="3" placeholder="We are fully booked that morning. Tuesday 10 Nov has free times."></textarea><div class="t-hint">Left empty, the e-mail says only that the request was declined.</div></div></div><div class="modal-foot"><span class="grow"></span><button class="btn btn-outline" data-goto="s25" data-goto-state="review">Keep it</button><button class="btn btn-destructive" data-goto="s25" data-goto-state="declined">Decline and e-mail</button></div></div>
     </aside>
   </div>
   <div class="notes">
     <div class="note"><b>0</b><span>Decline asks once before anything is sent, because it reaches a real person and cannot be taken back. The optional message is the difference between a rejection and an explanation. Confirm needs no second step: it is what the customer is waiting for.</span></div>
     <div class="note"><b>1</b><span>Confirm and decline are commands, not undoable. When the page asks for payment, confirming sends a Checkout payment link.</span></div>
-    <div class="note"><b>2</b><span>While this sits here it already holds its slot: it is drawn dashed on the day board, <a href="#s18" data-goto="s18" data-goto-state="day">screen 18</a>, so the next owner does not see 10:15 free. Declining frees it at once.</span></div>
+    <div class="note"><b>2</b><span>While this sits here it already holds its slot: it is drawn dashed on the day board, <a href="#s18" data-goto="s18" data-goto-state="day">screen 18</a>, so the next owner does not see <span data-request-field="time">10:15</span> free. Declining frees it at once.</span></div>
   </div>
 </section>
 
@@ -1284,7 +1290,7 @@
         navGroup('Settings', [['s1', 'Bookings settings', 'ic-settings']], activeId);
     var bell = viewer
       ? '<span class="icon-btn" aria-label="Notifications">' + icon('ic-bell') + '</span>'
-      : '<a class="icon-btn" href="#s14" data-goto="s14" aria-label="Notifications">' + icon('ic-bell') + '<span class="badge-count">4</span></a>';
+      : '<a class="icon-btn" href="#s14" data-goto="s14" aria-label="Notifications">' + icon('ic-bell') + '<span class="badge-count" data-notification-count>4</span></a>';
     frame.innerHTML = bar +
       '<div class="app' + tall + '">' +
         '<aside class="sidebar">' +
@@ -1403,6 +1409,13 @@
         var later = value !== 'all' && Number(target.getAttribute('data-phase')) > Number(value);
         node.classList.toggle('is-later', later);
       });
+      document.querySelectorAll('[data-before-phase]').forEach(function (node) {
+        node.classList.toggle('is-later', value === 'all' || Number(value) >= Number(node.getAttribute('data-before-phase')));
+      });
+      var notificationCount = document.querySelectorAll('#s14 .popover .menu-item:not(.is-later)').length;
+      document.querySelectorAll('[data-notification-count]').forEach(function (badge) {
+        badge.textContent = notificationCount;
+      });
       var current = document.querySelector('.screen.is-current');
       if (document.body.classList.contains('proto-focus') && current && current.classList.contains('is-filtered')) {
         var firstVisible = document.querySelector('.screen:not(.is-filtered)');
@@ -1440,7 +1453,7 @@
       var name = label.childNodes[0].textContent.trim();
       var spans = [];
       row.querySelectorAll('.tl-bar, .tl-summary').forEach(function (bar) {
-        if (bar.classList.contains('ghost')) return;
+        if (bar.classList.contains('ghost') || bar.style.display === 'none') return;
         var edges = String(bar.style.gridColumn || '').split('/');
         var first = Number(edges[0]);
         var last = Number(edges[1]) || first + 1;
@@ -2201,7 +2214,7 @@
   function calClash(grid, node, column, span) {
     var clash = false;
     grid.querySelectorAll('.cal-slot, .cal-break').forEach(function (other) {
-      if (other === node) return;
+      if (other === node || other.style.display === 'none') return;
       if (parseInt(other.style.gridColumn, 10) !== column) return;
       var theirs = calRowSpan(other);
       if (span.start < theirs.end && theirs.start < span.end) clash = true;
@@ -2648,7 +2661,7 @@
     if (control.hasAttribute('data-toast')) protoToast(control.getAttribute('data-toast'));
     if (control.hasAttribute('data-slot')) {
       control.closest('.frame').querySelectorAll('[data-slot-target]').forEach(function (node) {
-        node.textContent = control.getAttribute('data-slot') + node.getAttribute('data-slot-target');
+        node.textContent = control.getAttribute('data-slot').replace(', ', ' at ') + node.getAttribute('data-slot-target');
       });
     }
   });
@@ -2752,6 +2765,10 @@
 
     function form() { return document.getElementById('s21'); }
 
+    function namedBooking() {
+      return !form().querySelector('[data-before-phase]').classList.contains('is-later');
+    }
+
     function serviceFacts() {
       var box = form().querySelector('[data-service-input]');
       var name = box ? box.value.trim() : '';
@@ -2789,8 +2806,8 @@
     function drawChosenRange() {
       var box = form().querySelector('[data-chosen-range]');
       if (!box) return;
-      var facts = serviceFacts();
-      box.textContent = facts ? chosenStart + ' to ' + endOf(chosenStart, facts[0]) : chosenStart;
+      var minutes = namedBooking() ? Number(form().querySelector('#s21-duration').value) : (serviceFacts() || [0])[0];
+      box.textContent = minutes ? chosenStart + ' to ' + endOf(chosenStart, minutes) : chosenStart;
     }
 
     function freeList(kind) {
@@ -2908,7 +2925,7 @@
 
     function showBusyOrNot() {
       var screen = form();
-      var trouble = whoIsBusy();
+      var trouble = namedBooking() ? [] : whoIsBusy();
       var text = screen.querySelector('[data-busy-text]');
       if (trouble.length && text) {
         text.textContent = trouble.join(' and ') + (trouble.length > 1 ? ' are' : ' is')
@@ -2923,7 +2940,7 @@
     }
 
     function filterTheStarts() {
-      var facts = serviceFacts();
+      var facts = namedBooking() ? null : serviceFacts();
       var needed = facts ? facts[0] : 0;
       var screen = form();
       var usable = [];
@@ -2959,6 +2976,11 @@
 
     var screen = form();
     if (!screen) return;
+    screen.querySelector('.states [data-state="nofree"]').setAttribute('data-phase', '3');
+    screen.querySelector('#s21-duration').addEventListener('change', drawChosenRange);
+    document.querySelectorAll('[data-phase-filter]').forEach(function (button) {
+      button.addEventListener('click', function () { redrawTheForm(); showBusyOrNot(); });
+    });
     var setState = screen.setPrototypeState;
     screen.setPrototypeState = function (key) {
       if (setState) setState(key);
@@ -3120,20 +3142,45 @@
       return true;
     }
 
+    function boardRowAt(time) {
+      var clock = time.split(':');
+      return 3 + (Number(clock[0]) - 8) * 4 + Math.round(Number(clock[1]) / 15);
+    }
+
+    var request = { id: 'BK-2231', day: 'Mon 9 Nov', time: '10:15', label: 'Mon 9 Nov at 10:15', status: 'review' };
+    var requestSlot = document.querySelector('#s18 [data-request-bar]');
+    var requestBar = document.querySelector('#s2 [data-request-bar]');
+
+    function showBoardDay(day) {
+      document.querySelectorAll('#s18 [data-board-day]').forEach(function (label) { label.textContent = day; });
+      document.querySelectorAll('#s18 .cal-day .cal-slot:not([data-request-bar]), #s18 .cal-strip, #s18 .cal-break, #s18 .cal-off').forEach(function (item) {
+        item.style.display = (item.getAttribute('data-booking-day') || 'Mon 9 Nov') === day ? '' : 'none';
+      });
+      document.querySelectorAll('#s18 .monthcal button').forEach(function (button) {
+        button.classList.toggle('on', button.textContent === day.split(' ')[1]);
+        button.setAttribute('data-toast', 'The prototype draws one day, ' + day);
+      });
+      document.querySelectorAll('#s18 .tl-toolbar [data-toast]').forEach(function (button) {
+        button.setAttribute('data-toast', 'The prototype draws one day, ' + day + ', and one week, Mon 9 to Fri 13 Nov');
+      });
+      requestSlot.style.display = request.day === day && request.status !== 'declined' ? '' : 'none';
+    }
+
     function drawOnTheDayBoard(booking) {
       var board = document.querySelector('#s18 .cal-day');
-      if (!board || booking.day !== 'Mon 9') return false;
+      if (!board || !booking.day) return false;
       var column = BOARD[booking.subject] || BOARD[booking.room];
       if (!column) return false;
       var at = /(\d{1,2}):(\d{2})/.exec(booking.start || '');
       if (!at) return false;
       var minutes = booking.minutes || 15;
-      var first = 3 + (Number(at[1]) - 8) * 4 + Math.round(Number(at[2]) / 15);
+      var first = boardRowAt(at[0]);
       var last = first + Math.max(1, Math.round(minutes / 15));
       Array.prototype.slice.call(board.querySelectorAll('[data-just-made]')).forEach(function (old) { old.remove(); });
       var slot = document.createElement('a');
       slot.className = 'cal-slot c-blue' + (minutes < 30 ? ' is-short' : '');
       slot.setAttribute('data-just-made', '1');
+      slot.setAttribute('data-booking-day', booking.day + ' Nov');
       slot.setAttribute('draggable', 'false');
       slot.setAttribute('data-goto', 's5');
       slot.href = '#s5';
@@ -3145,6 +3192,13 @@
       slot.appendChild(stamp);
       slot.appendChild(document.createTextNode(booking.title));
       board.appendChild(slot);
+      var roomColumn = BOARD[booking.room];
+      if (roomColumn && roomColumn !== column) {
+        var roomSlot = slot.cloneNode(true);
+        roomSlot.style.gridColumn = String(roomColumn);
+        board.appendChild(roomSlot);
+      }
+      showBoardDay(booking.day + ' Nov');
       return true;
     }
 
@@ -3158,9 +3212,7 @@
         return;
       }
       if (booking.where === 'board') {
-        sayIt(booking.day === 'Mon 9'
-          ? 'Saved. The day board has no column for ' + (booking.subject || booking.room) + ', so this one cannot be shown on it.'
-          : 'Saved. The day board only draws Mon 9 Nov, so this one cannot be shown on it.');
+        sayIt('Saved. The day board has no column for ' + (booking.subject || booking.room) + ', so this one cannot be shown on it.');
         return;
       }
       sayIt(WEEK.indexOf(booking.day) === -1
@@ -3182,9 +3234,10 @@
       var screen = save.closest('.screen');
       if (!screen) return;
       if (screen.id === 's21') {
-        var vet = screen.querySelector('[data-who-input="vet"]');
-        var room = screen.querySelector('[data-who-input="room"]');
-        var service = screen.querySelector('[data-service-input]');
+        var named = !screen.querySelector('[data-before-phase]').classList.contains('is-later');
+        var vet = screen.querySelector(named ? '#s21-named-vet' : '[data-who-input="vet"]');
+        var room = screen.querySelector(named ? '#s21-named-room' : '[data-who-input="room"]');
+        var service = named ? null : screen.querySelector('[data-service-input]');
         var range = screen.querySelector('[data-chosen-range]');
         var text = range ? range.textContent : '';
         var first = String(service ? service.value : '').split(' + ')[0].trim();
@@ -3222,35 +3275,58 @@
       }, 80);
     });
 
+    function renderRequest() {
+      document.querySelectorAll('[data-request-field]').forEach(function (node) {
+        node.textContent = request[node.getAttribute('data-request-field')];
+      });
+      var awaiting = request.status === 'review';
+      var confirmed = request.status === 'confirmed';
+      var statusText = awaiting ? 'not confirmed yet' : request.status;
+      document.querySelector('[data-request-notice]').textContent = awaiting ? '24 h to confirm or decline' : statusText;
+      var drawer = document.getElementById('s25');
+      drawer.prototypeBaseState = request.status;
+      drawer.setPrototypeState(request.status);
+      var title = request.id + ', ' + request.label + ', Kowalski, Consultation, ' + statusText;
+      [requestSlot, requestBar].forEach(function (bar) {
+        bar.classList.toggle('awaiting', awaiting);
+        bar.title = title;
+      });
+      requestSlot.setAttribute('data-goto', confirmed ? 's5' : 's25');
+      requestSlot.href = confirmed ? '#s5' : '#s25';
+      var first = boardRowAt(request.time);
+      requestSlot.style.gridRow = first + '/' + (first + 1);
+      requestSlot.querySelector('b').textContent = request.time;
+      var dayIndex = WEEK.indexOf(dayKey(request.day));
+      requestBar.style.display = dayIndex === -1 || request.status === 'declined' ? 'none' : '';
+      if (dayIndex !== -1) requestBar.style.gridColumn = (dayIndex + 2) + '/' + (dayIndex + 3);
+      showBoardDay(request.day);
+    }
+
     document.addEventListener('click', function (event) {
-      if (!event.target.closest) return;
-      if (!event.target.closest('#s25')) return;
-      setTimeout(function () {
-        var drawer = document.getElementById('s25');
-        var state = stateOf(drawer);
-        var waitingSlot = document.querySelector('#s18 .cal-slot.awaiting');
-        var waitingBar = document.querySelector('#s2 .tl-bar.awaiting');
-        if (state === 'declined') {
-          if (waitingSlot) waitingSlot.style.display = 'none';
-          if (waitingBar) waitingBar.style.display = 'none';
-        } else if (state === 'confirmed') {
-          if (waitingSlot) {
-            waitingSlot.style.display = '';
-            waitingSlot.classList.remove('awaiting');
-            waitingSlot.setAttribute('data-goto', 's5');
-            waitingSlot.setAttribute('href', '#s5');
-            waitingSlot.title = '10:15 Kowalski, Consultation';
-          }
-          if (waitingBar) {
-            waitingBar.style.display = '';
-            waitingBar.classList.remove('awaiting');
-          }
-        } else {
-          if (waitingSlot) waitingSlot.style.display = '';
-          if (waitingBar) waitingBar.style.display = '';
+      if (document.body.classList.contains('proto-comment')) return;
+      var submit = event.target.closest('#s24 [data-needs-consent]');
+      if (submit && !submit.disabled) {
+        var selected = document.querySelector('#s24 [data-slot][aria-pressed="true"]');
+        var slot = selected.getAttribute('data-slot').split(', ');
+        request.day = slot[0];
+        request.time = slot[1];
+        request.label = request.day + ' at ' + request.time;
+        request.status = 'review';
+        renderRequest();
+        return;
+      }
+      var action = event.target.closest('#s25 [data-goto="s25"], #s25 [data-state]');
+      if (action) {
+        var state = action.getAttribute('data-goto-state') || action.getAttribute('data-state');
+        if (state === 'review' || state === 'confirmed' || state === 'declined') {
+          request.status = state;
+          renderRequest();
         }
-      }, 40);
+      }
+      if (event.target.closest('#s25 [data-goto="s18"]')) showBoardDay(request.day);
     });
+
+    renderRequest();
   })();
   (function () {
     var STOPS = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

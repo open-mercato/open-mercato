@@ -140,7 +140,7 @@ Screen 4 is now "Booking form" and covers both new and edit. Screen numbers are 
 | 17 | Confirm warnings | 2 | US-F4 |
 | 18 | Calendar view — Day (the clinic day board) and Week | 2 | US-F3, §11, §18 |
 | 20 | Catalog product — Booking section | 3 | US-G1, US-G4 |
-| 21 | Booking with several services and pools | 3 | US-G5, US-G2 |
+| 21 | Hourly booking with named subjects (phase 2), services and pools (phase 3) | 2, 3 | US-F1, US-F5, US-G5, US-G2 |
 | 22 | First free dates | 3 | US-G3 |
 | 23 | Booking pages | 4 | US-H1 |
 | 24 | Public booking page | 4 | US-H2, US-H4 |
@@ -256,3 +256,9 @@ Beyond `data-goto` and `data-goto-state`, a screen can use:
 | `data-hide-unavailable`, `data-only-conflicts` | Chips that hide unavailability blocks, or rows with no conflict. |
 | `data-count-changes` | The heading that counts the changes held in the draft. |
 | `data-unplaced`, `data-unplaced-count`, `data-days` | The unplaced list a job can be dragged out of. |
+
+## Changes after the PR review (2026-12-10)
+
+- Hourly booking (21) lets a Phase 2 reviewer pick named subjects, a start and a duration. Phase 3 adds service pricing and the pool pickers.
+- The public request (24) keeps its sample ID, BK-2231, and its chosen day and time through the bell (14), staff review (25) and the day board (18). Confirmation keeps the slot occupied. Decline frees it.
+- The bell shows three occupancy notifications in phases 1–3. Phase 4 adds the public request and its review note, bringing the badge count to four.
