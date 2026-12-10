@@ -281,6 +281,16 @@ if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
 }
 
+/**
+ * Marketing automation Phase 1a: the opt-in schema and module vocabulary.
+ *
+ * Registers 23 tables, metadata, ACL, events, notifications and translations.
+ * Campaign execution, public routes and token configuration arrive in later phases.
+ */
+if (parseBooleanWithDefault(process.env.OM_ENABLE_MARKETING_AUTOMATION, false)) {
+  enabledModules.push({ id: 'marketing_automation', from: '@open-mercato/marketing-automation' })
+}
+
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
 const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO, false)
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
@@ -318,4 +328,12 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
   enabledModules.push({ id: 'backups', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT, true)) {
+  enabledModules.push({ id: 'data_exit', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {
+  enabledModules.push({ id: 'encryption_keys', from: '@open-mercato/enterprise' })
 }
