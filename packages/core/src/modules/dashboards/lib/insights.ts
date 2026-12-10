@@ -416,7 +416,7 @@ export async function computeInsights(
     key,
     valueRequest: buildKpiRequest(key, range),
     seriesRequest: buildKpiSeriesRequest(key, range),
-  }))
+  })).filter(({ valueRequest }) => deps.analyticsRegistry.getRequiredFeatures(valueRequest.entityType) !== null)
   const access = await resolveEntityFeatureAccess(
     requests.map(({ valueRequest }) => valueRequest.entityType),
     (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),

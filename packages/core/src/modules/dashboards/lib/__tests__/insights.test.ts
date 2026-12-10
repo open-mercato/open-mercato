@@ -33,7 +33,9 @@ function response(value: number, previousValue: number | null): WidgetDataRespon
   }
 }
 
-function createRegistry(requiredFeatures: Record<string, string[] | null> = {}): Pick<AnalyticsRegistry, 'getRequiredFeatures'> {
+function createRegistry(
+  requiredFeatures: Record<string, string[]> = { 'sales:orders': [], 'customers:entities': [] },
+): Pick<AnalyticsRegistry, 'getRequiredFeatures'> {
   return {
     getRequiredFeatures: (entityType) => requiredFeatures[entityType] ?? null,
   }
@@ -86,6 +88,19 @@ function createMemoryCache(): CacheStrategy {
 }
 
 describe('computeInsights', () => {
+  test('queries only registered entities when sales is disabled', async () => {
+    const fetchWidgetData = jest.fn(async (_request: WidgetDataRequest) => response(5, 4))
+    const result = await computeInsights({
+      widgetDataService: { fetchWidgetData },
+      analyticsRegistry: createRegistry({ 'customers:entities': [] }),
+      checkFeatures: async () => true,
+      ...createProviderDeps(),
+    }, { tenantId: 'tenant-1' }, RANGE)
+
+    expect(result.metrics.map((metric) => metric.key)).toEqual(['new_customers'])
+    expect(fetchWidgetData.mock.calls.every(([request]) => request.entityType === 'customers:entities')).toBe(true)
+  })
+
   test('never reuses unrestricted cached metrics for an explicitly empty organization scope', async () => {
     const cache = createMemoryCache()
     const fetchAll = createFetch({
