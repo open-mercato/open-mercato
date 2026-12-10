@@ -304,6 +304,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     // pool once every slot is held by such a transaction).
     const encrypted = await this.service.encryptEntityPayload(entityId, target, tenantId, organizationId, {
       em: em as EntityManager | undefined,
+      requireEncryption: true,
     })
     const metaProps: Record<string, unknown> = resolvedMeta?.properties && typeof resolvedMeta.properties === 'object'
       ? resolvedMeta.properties

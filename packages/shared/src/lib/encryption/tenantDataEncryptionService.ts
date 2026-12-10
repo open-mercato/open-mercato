@@ -714,9 +714,9 @@ export class TenantDataEncryptionService {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
-    options?: { createMissingDek?: boolean; em?: EntityManager }
+    options?: { createMissingDek?: boolean; requireEncryption?: boolean; em?: EntityManager }
   ): Promise<Record<string, unknown>> {
-    if (!isTenantDataEncryptionEnabled()) {
+    if (options?.requireEncryption ? !isTenantDataEncryptionEnabled() : !this.isEnabled()) {
       debug('⚪️ encrypt.skip.disabled', { entityId, tenantId })
       return payload
     }
@@ -729,12 +729,19 @@ export class TenantDataEncryptionService {
       return payload
     }
     const keyId = resolveEncryptionKeyId(entityId, map?.keyScope, tenantId)
-    const dek = await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
+    const dek = this.isEnabled()
+      ? await this.resolveDekForEncrypt(keyId, { createIfMissing: options?.createMissingDek !== false })
+      : null
     if (!dek) {
-      if (options?.createMissingDek === false) return payload
+      if (!options?.requireEncryption) return payload
       const hasMappedValue = fields.some(({ field }) => {
         const key = findKey(payload, field)
-        return key !== null && payload[key] != null
+        if (key === null) return false
+        const value = payload[key]
+        const erasedObject = payload.deletedAt instanceof Date
+          && value !== null && typeof value === 'object'
+          && Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length === 0
+        return value != null && !erasedObject
       })
       if (hasMappedValue) {
         throw new CrudHttpError(503, { error: 'api.errors.serviceUnavailable', code: 'ENCRYPTION_UNAVAILABLE' })
