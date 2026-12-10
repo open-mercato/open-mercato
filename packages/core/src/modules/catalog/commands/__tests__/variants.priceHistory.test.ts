@@ -109,6 +109,19 @@ const VARIANT_RECORD = {
 }
 
 const findWithDecryption = jest.fn()
+const capturedEms = new WeakSet<object>()
+const captureTranslations = jest.fn(async (em: object) => {
+  capturedEms.add(em)
+  return []
+})
+const restoreTranslations = jest.fn().mockResolvedValue(undefined)
+
+jest.mock('@open-mercato/core/helpers/localization/deletedTranslations', () => ({
+  hasDeletedTranslationHooks: () => true,
+  wereDeletedTranslationsCaptured: (em: object) => capturedEms.has(em),
+  captureDeletedTranslations: (...args: unknown[]) => captureTranslations(...(args as [object])),
+  restoreDeletedTranslations: (...args: unknown[]) => restoreTranslations(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({ registerCommand }))
 
@@ -169,6 +182,7 @@ jest.mock('../shared', () => ({
   commandActorScope: () => ({ tenantId: TENANT_ID, organizationId: ORG_ID }),
   commandScopeWhere: () => ({}),
   ensureOrganizationScope: jest.fn(),
+  ensureSameScope: jest.fn(),
   ensureTenantScope: jest.fn(),
   emitCatalogQueryIndexEvent: jest.fn().mockResolvedValue(undefined),
   extractUndoPayload: jest.requireActual('@open-mercato/shared/lib/commands/undo').extractUndoPayload,
@@ -336,6 +350,48 @@ describe('catalog.variants.delete records omnibus price history', () => {
       .toBeGreaterThan(findWithDecryption.mock.invocationCallOrder[0])
     expect(beforeTransactionalWrite.mock.invocationCallOrder[0])
       .toBeLessThan(harness.em.nativeDelete.mock.invocationCallOrder[0])
+  })
+
+  it('captures and restores the scoped variant translation through the delete undo payload', async () => {
+    const source = buildHarness({ variantExists: true })
+    const target = buildHarness({ variantExists: false })
+    const owner = { entityType: 'catalog:catalog_product_variant', entityId: VARIANT_ID }
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const translation = { ...owner, id: 'translation-1', translations: { pl: { name: 'Wariant' } }, createdAt: '2026-01-01T00:00:00.000Z' }
+    captureTranslations.mockResolvedValueOnce([translation])
+    const snapshots = await deleteCommand.prepare({ id: VARIANT_ID }, { ...source.ctx, transactionalEm: source.em })
+    expect(captureTranslations).toHaveBeenCalledWith(source.em, scope, [owner])
+    const log = await deleteCommand.buildLog({ snapshots })
+    expect(log.snapshotBefore).not.toHaveProperty('translations')
+    await deleteCommand.undo({ logEntry: { commandPayload: log.payload }, ctx: target.ctx })
+    expect(restoreTranslations).toHaveBeenCalledWith(target.em, scope, [translation])
+    expect(restoreTranslations.mock.invocationCallOrder[0]).toBeGreaterThan(target.em.flush.mock.invocationCallOrder[0])
+    expect(restoreTranslations.mock.invocationCallOrder[0]).toBeLessThan(target.em.commit.mock.invocationCallOrder[0])
+  })
+
+  it('sets translationsHandled only when transactional translation capture actually ran', async () => {
+    const shared = jest.requireMock('../shared') as { emitCatalogQueryIndexEvent: jest.Mock }
+    const skipped = buildHarness({ variantExists: true })
+    await deleteCommand.execute({ id: VARIANT_ID }, {
+      ...skipped.ctx,
+      beforeTransactionalWrite: jest.fn(async () => undefined),
+    })
+    expect(shared.emitCatalogQueryIndexEvent).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ translationsHandled: false }),
+    )
+
+    const captured = buildHarness({ variantExists: true })
+    await deleteCommand.execute({ id: VARIANT_ID }, {
+      ...captured.ctx,
+      beforeTransactionalWrite: jest.fn((transactionalEm: unknown) =>
+        deleteCommand.prepare({ id: VARIANT_ID }, { ...captured.ctx, transactionalEm }),
+      ),
+    })
+    expect(shared.emitCatalogQueryIndexEvent).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ translationsHandled: true }),
+    )
   })
 
   it('does not delete or invalidate prices when no scoped prices were found', async () => {

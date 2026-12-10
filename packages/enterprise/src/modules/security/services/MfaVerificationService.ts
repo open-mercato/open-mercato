@@ -10,6 +10,7 @@ import type { MfaMethodRecord, MfaProviderRuntimeContext, MfaVerifyContext } fro
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 import { MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
+import { mfaVerificationLockKey } from '../lib/mfa-verification-lock'
 
 type AvailableMethod = {
   type: string
@@ -187,7 +188,7 @@ export class MfaVerificationService {
     const result = await this.em.transactional(async (transactionalEm) => {
       const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
         'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
-        [`security:mfa:${initialChallenge.tenantId}:${scope.userId}`],
+        [mfaVerificationLockKey(initialChallenge.tenantId, scope.userId)],
       )
       if (!lock?.locked) return { verified: false }
 
