@@ -2,10 +2,7 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
@@ -144,19 +141,24 @@ export async function POST(req: Request) {
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   const viewerId = String(auth.sub)
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: scope.tenantId ?? '',
-    organizationId: scope.organizationId,
-    userId: viewerId,
-    resourceKind: 'dashboards.viewShareVisibility',
-    resourceId: `${parsed.data.ownerUserId}:${parsed.data.presetId}`,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: viewerId },
+    input: {
+      resourceKind: 'dashboards.viewShareVisibility',
+      resourceId: `${parsed.data.ownerUserId}:${parsed.data.presetId}`,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) return guardResult.response
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardViewHideSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) {
+      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+    }
+    parsed.data = updated.data
   }
 
   const directRows = await findWithDecryption(em, DashboardViewShare, {
@@ -184,19 +186,7 @@ export async function POST(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: scope.tenantId ?? '',
-      organizationId: scope.organizationId,
-      userId: viewerId,
-      resourceKind: 'dashboards.viewShareVisibility',
-      resourceId: `${parsed.data.ownerUserId}:${parsed.data.presetId}`,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }

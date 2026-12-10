@@ -76,7 +76,7 @@ function withSortedKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withSortedKeys)
   if (typeof value !== 'object' || value === null) return value
   const source = value as Record<string, unknown>
-  return Object.fromEntries(Object.keys(source).sort().map((key) => [key, withSortedKeys(source[key])]))
+  return Object.fromEntries(Object.keys(source).sort((left, right) => left.localeCompare(right)).map((key) => [key, withSortedKeys(source[key])]))
 }
 
 /** Compares stored settings with a widget's defaults; the database returns object keys in its own order. */

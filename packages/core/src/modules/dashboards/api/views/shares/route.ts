@@ -4,10 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardViewShareUpdateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { normalizeLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
@@ -115,6 +112,26 @@ export async function PUT(req: Request) {
   const scope: ShareScope = { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }
   const ownerUserId = String(auth.sub)
 
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId, userId: ownerUserId },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: parsed.data.presetId,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
+  })
+  if (!guardResult.ok) return guardResult.response
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardViewShareUpdateSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) {
+      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+    }
+    parsed.data = updated.data
+  }
+
   if (!(await ownerHasPreset(em, ownerUserId, parsed.data.presetId, scope))) {
     return NextResponse.json({ error: 'View not found' }, { status: 404 })
   }
@@ -123,21 +140,6 @@ export async function PUT(req: Request) {
   const isDefault = canSetDefault ? parsed.data.isDefault : false
   const canShareEveryone = await rbac.userHasAllFeatures(ownerUserId, [SHARE_ORGANIZATION_FEATURE], rbacScope)
   const everyone = canShareEveryone ? parsed.data.everyone : false
-
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId: scope.tenantId ?? '',
-    organizationId: scope.organizationId,
-    userId: ownerUserId,
-    resourceKind: RESOURCE_KIND,
-    resourceId: parsed.data.presetId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
-  })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
-  }
 
   const existing = await loadOwnerShareRows(em, ownerUserId, parsed.data.presetId, scope)
   const plan = planViewShares(existing, {
@@ -186,19 +188,7 @@ export async function PUT(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId: scope.tenantId ?? '',
-      organizationId: scope.organizationId,
-      userId: ownerUserId,
-      resourceKind: RESOURCE_KIND,
-      resourceId: parsed.data.presetId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({
     ok: true,

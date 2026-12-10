@@ -4,10 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
@@ -31,28 +28,33 @@ export async function POST(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
   }
-  if (!getAllAnalyticsAttentionRules().some((rule) => rule.id === parsed.data.ruleId)) {
-    return NextResponse.json({ error: 'Unknown attention rule' }, { status: 404 })
-  }
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const userId = String(auth.sub)
   const organizationId = auth.orgId ?? null
 
-  const guardResult = await validateCrudMutationGuard(container, {
-    tenantId,
-    organizationId,
-    userId,
-    resourceKind: RESOURCE_KIND,
-    resourceId: parsed.data.ruleId,
-    operation: 'update',
-    requestMethod: req.method,
-    requestHeaders: req.headers,
-    mutationPayload: parsed.data,
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId, organizationId, userId },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: parsed.data.ruleId,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
   })
-  if (guardResult && !guardResult.ok) {
-    return NextResponse.json(guardResult.body, { status: guardResult.status })
+  if (!guardResult.ok) return guardResult.response
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardAttentionStateSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) {
+      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+    }
+    parsed.data = updated.data
+  }
+  if (!getAllAnalyticsAttentionRules().some((rule) => rule.id === parsed.data.ruleId)) {
+    return NextResponse.json({ error: 'Unknown attention rule' }, { status: 404 })
   }
 
   const existing = await findOneWithDecryption(
@@ -87,19 +89,7 @@ export async function POST(req: Request) {
   }
   await em.flush()
 
-  if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-    await runCrudMutationGuardAfterSuccess(container, {
-      tenantId,
-      organizationId,
-      userId,
-      resourceKind: RESOURCE_KIND,
-      resourceId: parsed.data.ruleId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      metadata: guardResult.metadata ?? null,
-    })
-  }
+  await guardResult.runAfterSuccess()
 
   return NextResponse.json({ ok: true })
 }
