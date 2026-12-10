@@ -1,13 +1,32 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   authorizeDatabaseUsagePrincipal,
+  authorizeDatabaseUsageRequest,
   buildDatabaseUsageAuthErrorResponse,
   DATABASE_USAGE_PRIVATE_NO_STORE_HEADERS,
 } from '../authorization'
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: jest.fn(),
+  getAuthFromCookies: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
+}))
+
+const mockedGetAuthFromRequest = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
+const mockedCreateRequestContainer = createRequestContainer as jest.MockedFunction<typeof createRequestContainer>
+const mockedReportTelemetryError = reportTelemetryError as jest.MockedFunction<typeof reportTelemetryError>
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -16,6 +35,8 @@ function createContainer(options: {
   isSuperAdminInDb: boolean
   hasRbacFeatures?: boolean
   grantedFeatures?: Record<string, string[]>
+  accessLogService?: { log: jest.Mock } | null
+  throwOnResolveAccessLog?: Error
 }): AppContainer {
   const fork = {
     findOne: jest.fn(async (entity: unknown) => {
@@ -45,9 +66,14 @@ function createContainer(options: {
     }),
   }
   return {
-    resolve: jest.fn((token: string) => {
+    resolve: jest.fn((token: string, resolveOptions?: { allowUnregistered?: boolean }) => {
       if (token === 'em') return em
       if (token === 'rbacService') return rbacService
+      if (token === 'accessLogService') {
+        if (options.throwOnResolveAccessLog) throw options.throwOnResolveAccessLog
+        if (options.accessLogService) return options.accessLogService
+        if (resolveOptions?.allowUnregistered) return undefined
+      }
       throw new Error(`Unexpected token: ${token}`)
     }),
   } as unknown as AppContainer
@@ -294,5 +320,212 @@ describe('authorizeDatabaseUsagePrincipal — API keys', () => {
       env,
     })
     expect(result).toEqual({ ok: false, status: 403, reason: 'forbidden' })
+  })
+})
+
+describe('authorizeDatabaseUsageRequest — accessLogService auditing', () => {
+  const KEY_ID = '33333333-3333-4333-8333-333333333333'
+  const fullGrant = ['database_usage.view', 'database_usage.refresh', 'database_usage.automation']
+  const boundKey: AuthContext = {
+    sub: `api_key:${KEY_ID}`,
+    tenantId: TENANT_ID,
+    orgId: null,
+    isApiKey: true,
+    keyId: KEY_ID,
+    userId: USER_ID,
+    roles: ['maintenance'],
+  }
+
+  const originalEnterpriseFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    process.env.OM_ENABLE_ENTERPRISE_MODULES = 'true'
+  })
+
+  afterAll(() => {
+    if (originalEnterpriseFlag === undefined) {
+      delete process.env.OM_ENABLE_ENTERPRISE_MODULES
+    } else {
+      process.env.OM_ENABLE_ENTERPRISE_MODULES = originalEnterpriseFlag
+    }
+  })
+
+  it('records metadata-only accessLogService entries for interactive superadmin overview, entity, and refresh requests', async () => {
+    const accessLogService = { log: jest.fn().mockResolvedValue(undefined) }
+    const container = createContainer({ isSuperAdminInDb: true, hasRbacFeatures: true, accessLogService })
+    mockedGetAuthFromRequest.mockResolvedValue(staffSuperAdmin)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const overviewResult = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/overview?metric=size&q=sensitive'),
+      ['database_usage.view'],
+    )
+    expect(overviewResult.ok).toBe(true)
+    expect(accessLogService.log).toHaveBeenLastCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      actorUserId: USER_ID,
+      resourceKind: 'database_usage.overview',
+      resourceId: 'installation',
+      accessType: 'read:list',
+      context: {
+        principalKind: 'interactive',
+        path: '/api/database_usage/overview',
+        method: 'GET',
+        apiKeyId: null,
+      },
+    })
+
+    const entityResult = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/entities/ent_aaaaaaaaaaaaaaaaaaaaaaaa'),
+      ['database_usage.view'],
+    )
+    expect(entityResult.ok).toBe(true)
+    expect(accessLogService.log).toHaveBeenLastCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      actorUserId: USER_ID,
+      resourceKind: 'database_usage.entity',
+      resourceId: 'ent_aaaaaaaaaaaaaaaaaaaaaaaa',
+      accessType: 'read:item',
+      context: {
+        principalKind: 'interactive',
+        path: '/api/database_usage/entities/ent_aaaaaaaaaaaaaaaaaaaaaaaa',
+        method: 'GET',
+        apiKeyId: null,
+      },
+    })
+
+    const refreshResult = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/refresh', { method: 'POST' }),
+      ['database_usage.refresh'],
+    )
+    expect(refreshResult.ok).toBe(true)
+    expect(accessLogService.log).toHaveBeenLastCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      actorUserId: USER_ID,
+      resourceKind: 'database_usage.refresh',
+      resourceId: 'installation',
+      accessType: 'refresh',
+      context: {
+        principalKind: 'interactive',
+        path: '/api/database_usage/refresh',
+        method: 'POST',
+        apiKeyId: null,
+      },
+    })
+  })
+
+  it('records an accessLogService entry with bound user UUID and apiKeyId for bound machine API keys', async () => {
+    const accessLogService = { log: jest.fn().mockResolvedValue(undefined) }
+    const container = createContainer({
+      isSuperAdminInDb: true,
+      grantedFeatures: { [`api_key:${KEY_ID}`]: fullGrant, [USER_ID]: fullGrant },
+      accessLogService,
+    })
+    mockedGetAuthFromRequest.mockResolvedValue(boundKey)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const result = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/overview'),
+      ['database_usage.view'],
+    )
+    expect(result.ok).toBe(true)
+    expect(accessLogService.log).toHaveBeenCalledTimes(1)
+    expect(accessLogService.log).toHaveBeenCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: null,
+      actorUserId: USER_ID,
+      resourceKind: 'database_usage.overview',
+      resourceId: 'installation',
+      accessType: 'read:list',
+      context: {
+        principalKind: 'api_key',
+        path: '/api/database_usage/overview',
+        method: 'GET',
+        apiKeyId: KEY_ID,
+      },
+    })
+  })
+
+  it('does not write an access log when authorization is denied', async () => {
+    const accessLogService = { log: jest.fn().mockResolvedValue(undefined) }
+    const container = createContainer({ isSuperAdminInDb: false, hasRbacFeatures: true, accessLogService })
+    mockedGetAuthFromRequest.mockResolvedValue(staffSuperAdmin)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const result = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/overview'),
+      ['database_usage.view'],
+    )
+    expect(result).toEqual({ ok: false, status: 403, reason: 'forbidden' })
+    expect(accessLogService.log).not.toHaveBeenCalled()
+  })
+
+  it('degrades cleanly without failing authorization when accessLogService is absent from DI', async () => {
+    const container = createContainer({ isSuperAdminInDb: true, hasRbacFeatures: true, accessLogService: null })
+    mockedGetAuthFromRequest.mockResolvedValue(staffSuperAdmin)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const result = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/overview'),
+      ['database_usage.view'],
+    )
+    expect(result.ok).toBe(true)
+    expect(mockedReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'database_usage.access_log_unavailable' }),
+    )
+  })
+
+  it('degrades cleanly and reports telemetry when accessLogService.log fails', async () => {
+    const writeError = new Error('audit db unavailable')
+    const accessLogService = { log: jest.fn().mockRejectedValue(writeError) }
+    const container = createContainer({ isSuperAdminInDb: true, hasRbacFeatures: true, accessLogService })
+    mockedGetAuthFromRequest.mockResolvedValue(staffSuperAdmin)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const result = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/overview'),
+      ['database_usage.view'],
+    )
+    expect(result.ok).toBe(true)
+    expect(mockedReportTelemetryError).toHaveBeenCalledWith(writeError, {
+      module: 'database_usage',
+      code: 'database_usage.access_log_failed',
+      attributes: {
+        path: '/api/database_usage/overview',
+        principalKind: 'interactive',
+        resourceKind: 'database_usage.overview',
+      },
+    })
+  })
+
+  it('degrades cleanly and reports telemetry when resolving accessLogService throws', async () => {
+    const resolveError = new Error('broken accessLogService factory')
+    const container = createContainer({
+      isSuperAdminInDb: true,
+      hasRbacFeatures: true,
+      throwOnResolveAccessLog: resolveError,
+    })
+    mockedGetAuthFromRequest.mockResolvedValue(staffSuperAdmin)
+    mockedCreateRequestContainer.mockResolvedValue(container)
+
+    const result = await authorizeDatabaseUsageRequest(
+      new Request('http://localhost/api/database_usage/refresh', { method: 'POST' }),
+      ['database_usage.refresh'],
+    )
+    expect(result.ok).toBe(true)
+    expect(mockedReportTelemetryError).toHaveBeenCalledWith(resolveError, {
+      module: 'database_usage',
+      code: 'database_usage.access_log_resolve_failed',
+      attributes: {
+        path: '/api/database_usage/refresh',
+        principalKind: 'interactive',
+        resourceKind: 'database_usage.refresh',
+      },
+    })
   })
 })

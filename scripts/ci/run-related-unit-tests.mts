@@ -35,6 +35,29 @@ const FULL_TEST_TRIGGER_PATTERNS: readonly RegExp[] = [
   /^tsconfig[^/]*\.json$/,
 ]
 
+/**
+ * Packed/tarball smoke tests whose imports live inside child-process scripts rather than
+ * static module graphs, and whose dependency direction points opposite to the workspace
+ * that hosts the test (for example, `shared` depends on `search-token-provider-postgres`
+ * and `kms-driver-vault`, so changing `shared` or `kms-driver-vault` alone would otherwise
+ * skip a smoke test hosted in `search-token-provider-postgres`).
+ */
+const CROSS_WORKSPACE_PACKED_TESTS: readonly {
+  workspaceDir: string
+  testPath: string
+  triggerWorkspaces: readonly string[]
+}[] = [
+  {
+    workspaceDir: 'packages/search-token-provider-postgres',
+    testPath: 'src/__tests__/packed.smoke.test.ts',
+    triggerWorkspaces: [
+      'packages/search-token-provider-postgres',
+      'packages/kms-driver-vault',
+      'packages/shared',
+    ],
+  },
+]
+
 export type JestWorkspaceRun = {
   workspaceDir: string
   packageName: string
@@ -613,10 +636,26 @@ function planAllRelatedUnitTests({
         ? []
         : affectedDependencies.map((dependencyDir) => sourceRootFor(repoRoot, dependencyDir))
 
-    const guardTestPaths =
+    const guardTestSet = new Set(
       mode === 'full'
         ? []
-        : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths)
+        : findDiskScanningGuardTests(repoRoot, workspaceDir, wsChangedFiles, repoWideGuardPaths),
+    )
+    if (mode !== 'full') {
+      for (const trigger of CROSS_WORKSPACE_PACKED_TESTS) {
+        if (trigger.workspaceDir !== workspaceDir) continue
+        if (!trigger.triggerWorkspaces.some((ws) => changedWorkspaces.has(ws))) continue
+        const fullTestPath = path.join(repoRoot, workspaceDir, trigger.testPath)
+        if (files.includes(fullTestPath)) {
+          guardTestSet.delete(trigger.testPath)
+          continue
+        }
+        if (fs.existsSync(fullTestPath)) {
+          guardTestSet.add(trigger.testPath)
+        }
+      }
+    }
+    const guardTestPaths = [...guardTestSet].sort(compareStrings)
 
     const areaModulePaths: string[] = []
     for (const moduleId of normalizedAreaModules) {

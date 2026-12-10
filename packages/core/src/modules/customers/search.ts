@@ -907,8 +907,6 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         if (parent?.display_name) lines.push(`Customer: ${parent.display_name}`)
         lines.push(`Note: ${ctx.record.body ?? ''}`)
-        if (ctx.record.appearance_icon) lines.push(`Icon: ${ctx.record.appearance_icon}`)
-        if (ctx.record.appearance_color) lines.push(`Color: ${ctx.record.appearance_color}`)
 
         const presenter: SearchResultPresenter | undefined = parent?.display_name
           ? {

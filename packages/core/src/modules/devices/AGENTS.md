@@ -70,6 +70,9 @@ separate `api/admin/devices` tree holds the **cross-user** operations gated by `
   - `POST /api/devices/admin/devices` — register on behalf of any user (`userId` in body,
     `registerDeviceAdminSchema`). `actorUserId` (the admin) is recorded for the mutation guard/audit.
   - `GET` / `PUT` / `DELETE /api/devices/admin/devices/:id` — read/update/deactivate any device.
+  - Admin `POST`, `PUT` and `DELETE` call `assertDeviceAdminCanTargetUser` (`api/auth.ts`, wrapping auth's
+    `assertActorCanModifySuperAdminUserTarget`): a non-super-admin cannot register, change or deactivate a
+    super administrator's device (403 `devices.errors.superadmin_target_forbidden`). Your own devices are exempt.
 
 Shared write boilerplate (guard → command bus → undo header) lives in `api/deviceOps.ts`
 (`executeRegister`/`executeUpdate`/`executeDeactivate`); the list schema/fields/openapi item live in

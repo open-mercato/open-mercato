@@ -283,8 +283,6 @@ export const searchConfig: SearchModuleConfig = {
         const lines: string[] = []
         appendLine(lines, 'Name', record.name ?? record.display_name ?? ctx.customFields.name)
         appendLine(lines, 'Description', record.description ?? ctx.customFields.description)
-        appendLine(lines, 'Icon', record.appearance_icon ?? record.appearanceIcon)
-        appendLine(lines, 'Color', record.appearance_color ?? record.appearanceColor)
         return buildIndexSource(ctx, buildTeamRolePresenter(t, record, ctx.customFields), lines)
       },
       formatResult: async (ctx) => {
@@ -293,7 +291,8 @@ export const searchConfig: SearchModuleConfig = {
       },
       resolveUrl: async (ctx) => `/backend/staff/team-roles/${encodeURIComponent(String(ctx.record.id))}/edit`,
       fieldPolicy: {
-        searchable: ['name', 'description', 'appearance_icon', 'appearance_color'],
+        searchable: ['name', 'description'],
+        nonSearchableMetadataFields: ['appearance_icon', 'appearance_color'],
       },
     },
     {
