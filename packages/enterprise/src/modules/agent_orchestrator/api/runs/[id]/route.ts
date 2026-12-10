@@ -82,7 +82,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     manifest?.['om.principal']?.agentUserId,
     manifest?.['om.principal']?.onBehalfOfUserId,
   ]
-  const userNames = await loadUserDisplayNames(em, [
+  const userNames = await loadUserDisplayNames(em, { tenantId: run.tenantId, organizationId: run.organizationId }, [
     ...proposals.map((proposal) => proposal.dispositionBy),
     ...manifestUserIds,
   ])

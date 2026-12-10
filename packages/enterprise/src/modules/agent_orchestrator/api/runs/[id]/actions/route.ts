@@ -172,6 +172,7 @@ export async function GET(req: Request, ctx: RouteContext) {
   const excludedOnPage = result.items.length - keptIndexes.length
   const userNames = await loadUserDisplayNames(
     em,
+    { tenantId: run.tenantId, organizationId: run.organizationId },
     keptIndexes.flatMap((index) => [result.items[index].actorUserId, result.items[index].onBehalfOfUserId]),
   )
 

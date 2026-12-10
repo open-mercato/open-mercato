@@ -19,8 +19,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback: string) => fallback })),
 }))
 
-jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
-  loadAuditLogDisplayMaps: jest.fn(),
+jest.mock('../lib/identity/userDisplayNames', () => ({
+  ...jest.requireActual('../lib/identity/userDisplayNames'),
+  loadUserDisplayNames: jest.fn(async () => ({})),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -63,12 +64,8 @@ async function setup(options: { orgId?: string; registered?: boolean; proposals?
   const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
   const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
-  const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
-  ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValue({
-    users: { [AGENT_USER]: 'Agent principal' },
-    tenants: {},
-    organizations: {},
-  })
+  const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+  ;(loadUserDisplayNames as jest.Mock).mockResolvedValue({ [AGENT_USER]: 'Agent principal' })
   ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: HUMAN, tenantId: TENANT, orgId: options.orgId ?? ORG })
   ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => (
     where.organizationId === RUN.organizationId && where.tenantId === RUN.tenantId && where.id === RUN.id ? RUN : null
@@ -87,7 +84,7 @@ async function setup(options: { orgId?: string; registered?: boolean; proposals?
       return null
     },
   })
-  return { find, listByCorrelationKeys, loadAuditLogDisplayMaps: loadAuditLogDisplayMaps as jest.Mock }
+  return { find, listByCorrelationKeys, loadUserDisplayNames: loadUserDisplayNames as jest.Mock }
 }
 
 describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
@@ -143,19 +140,19 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
   })
 
   it('resolves actor display names once per request from the listed entries only', async () => {
-    const { loadAuditLogDisplayMaps } = await setup()
+    const { loadUserDisplayNames } = await setup()
 
     await GET(makeRequest(), { params })
 
-    expect(loadAuditLogDisplayMaps).toHaveBeenCalledTimes(1)
-    const [, ids] = loadAuditLogDisplayMaps.mock.calls[0]
-    expect([...ids.userIds].sort()).toEqual([AGENT_USER, HUMAN].sort())
-    expect([...ids.tenantIds]).toEqual([])
-    expect([...ids.organizationIds]).toEqual([])
+    expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
+    const [, scope, ids] = loadUserDisplayNames.mock.calls[0]
+    expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
+    expect([...ids]).toEqual([AGENT_USER, HUMAN])
   })
 
-  it('skips the name lookup when the page lists no user ids', async () => {
-    const { listByCorrelationKeys, loadAuditLogDisplayMaps } = await setup()
+  it('returns null names when the page lists no user ids', async () => {
+    const { listByCorrelationKeys, loadUserDisplayNames } = await setup()
+    loadUserDisplayNames.mockResolvedValueOnce({})
     listByCorrelationKeys.mockResolvedValueOnce({
       items: [{ ...ENTRY, actorUserId: null, onBehalfOfUserId: null }],
       total: 1,
@@ -164,7 +161,7 @@ describe('GET /api/agent_orchestrator/runs/:id/actions', () => {
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
 
-    expect(loadAuditLogDisplayMaps).not.toHaveBeenCalled()
+    expect([...loadUserDisplayNames.mock.calls[0][2]]).toEqual([null, null])
     expect(body.items[0]).toMatchObject({ actorUserName: null, onBehalfOfUserName: null })
   })
 

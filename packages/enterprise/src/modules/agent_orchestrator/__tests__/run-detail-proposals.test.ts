@@ -19,8 +19,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (_key: string, fallback: string) => fallback })),
 }))
 
-jest.mock('@open-mercato/core/modules/audit_logs/api/audit-logs/display', () => ({
-  loadAuditLogDisplayMaps: jest.fn(async () => ({ users: {}, tenants: {}, organizations: {} })),
+jest.mock('../lib/identity/userDisplayNames', () => ({
+  ...jest.requireActual('../lib/identity/userDisplayNames'),
+  loadUserDisplayNames: jest.fn(async () => ({})),
 }))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
@@ -124,12 +125,8 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
   })
 
   it('adds the server-resolved disposition user name next to dispositionBy', async () => {
-    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValueOnce({
-      users: { [REVIEWER]: 'Case reviewer' },
-      tenants: {},
-      organizations: {},
-    })
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({ [REVIEWER]: 'Case reviewer' })
     await setup([
       { ...PROPOSAL, disposition: 'approved', dispositionBy: REVIEWER },
       { ...PROPOSAL, id: '99999999-9999-4999-8999-999999999999', disposition: 'auto_approved', dispositionBy: 'rule:threshold' },
@@ -142,21 +139,18 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
       ['rule:threshold', null],
       [UNNAMED, null],
     ])
-    expect(loadAuditLogDisplayMaps).toHaveBeenCalledTimes(1)
-    const [, ids] = (loadAuditLogDisplayMaps as jest.Mock).mock.calls[0]
-    expect([...ids.userIds].sort()).toEqual([REVIEWER, UNNAMED].sort())
+    expect(loadUserDisplayNames).toHaveBeenCalledTimes(1)
+    const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
+    expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
+    expect([...ids]).toEqual([REVIEWER, 'rule:threshold', UNNAMED, undefined, undefined, undefined, undefined])
     const detail = mapRunDetail(body)
     expect(detail!.proposals[0].dispositionByName).toBe('Case reviewer')
     expect(detail!.proposals[1].dispositionByName).toBeNull()
   })
 
   it('resolves the run.manifest invoker and principal user names', async () => {
-    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
-    ;(loadAuditLogDisplayMaps as jest.Mock).mockResolvedValueOnce({
-      users: { [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' },
-      tenants: {},
-      organizations: {},
-    })
+    const { loadUserDisplayNames } = await import('../lib/identity/userDisplayNames')
+    ;(loadUserDisplayNames as jest.Mock).mockResolvedValueOnce({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
     await setup([], [{
       id: 'span-1',
       name: 'run.manifest',
@@ -170,17 +164,16 @@ describe('GET /api/agent_orchestrator/runs/:id — proposals (reasoning) in run 
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
     expect(body.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
-    const [, ids] = (loadAuditLogDisplayMaps as jest.Mock).mock.calls[0]
-    expect([...ids.userIds].sort()).toEqual([INVOKER, OWNER, UNNAMED].sort())
+    const [, scope, ids] = (loadUserDisplayNames as jest.Mock).mock.calls[0]
+    expect(scope).toEqual({ tenantId: TENANT, organizationId: ORG })
+    expect([...ids]).toEqual([INVOKER, OWNER, UNNAMED, INVOKER])
     expect(mapRunDetail(body)!.manifestUserNames).toEqual({ [INVOKER]: 'Ada Operator', [OWNER]: 'API key: ci' })
   })
 
-  it('skips the name lookup when the run references no user ids', async () => {
-    const { loadAuditLogDisplayMaps } = await import('@open-mercato/core/modules/audit_logs/api/audit-logs/display')
+  it('leaves names empty when the run references no named user', async () => {
     await setup([{ ...PROPOSAL, dispositionBy: 'rule:threshold' }])
     const res = await GET(makeRequest(), { params })
     const body = await res.json()
-    expect(loadAuditLogDisplayMaps).not.toHaveBeenCalled()
     expect(body.proposals[0].dispositionByName).toBeNull()
     expect(body.manifestUserNames).toEqual({})
   })
