@@ -1,9 +1,3 @@
-/**
- * @deprecated The legacy New Relic host agent preload (`-r newrelic`, enabled by
- * `NEW_RELIC_LICENSE_KEY`) is deprecated; earliest-removal=0.12.0. Export to New Relic
- * over OTLP with `TELEMETRY_BACKEND=newrelic` (`@open-mercato/telemetry`), or install
- * the `newrelic` package yourself and add `-r newrelic` to `NODE_OPTIONS`.
- */
 export const LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING =
   '[deprecated] NEW_RELIC_LICENSE_KEY preloads the legacy New Relic agent (-r newrelic). ' +
   'This bridge and the bundled newrelic dependency are scheduled for removal in 0.12.0. ' +
@@ -14,6 +8,25 @@ let legacyNewRelicWarningShown = false
 
 export function resetLegacyNewRelicWarningForTests(): void {
   legacyNewRelicWarningShown = false
+}
+
+/**
+ * @deprecated The legacy New Relic host agent preload (`-r newrelic`, enabled by
+ * `NEW_RELIC_LICENSE_KEY`) is deprecated; earliest-removal=0.12.0. Export to New Relic
+ * over OTLP with `TELEMETRY_BACKEND=newrelic` (`@open-mercato/telemetry`), or install
+ * the `newrelic` package yourself and add `-r newrelic` to `NODE_OPTIONS`.
+ */
+export function applyLegacyNewRelicAgentPreload(
+  normalizedNodeOptions: string,
+  warn: (message: string) => void,
+): string {
+  if (!legacyNewRelicWarningShown) {
+    legacyNewRelicWarningShown = true
+    warn(LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING)
+  }
+  return normalizedNodeOptions.length > 0
+    ? `${normalizedNodeOptions} -r newrelic`
+    : '-r newrelic'
 }
 
 export function buildServerProcessEnvironment(
@@ -29,13 +42,7 @@ export function buildServerProcessEnvironment(
     .trim()
 
   if (runtimeEnv.NEW_RELIC_LICENSE_KEY?.trim()) {
-    if (!legacyNewRelicWarningShown) {
-      legacyNewRelicWarningShown = true
-      warn(LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING)
-    }
-    runtimeEnv.NODE_OPTIONS = normalizedNodeOptions.length > 0
-      ? `${normalizedNodeOptions} -r newrelic`
-      : '-r newrelic'
+    runtimeEnv.NODE_OPTIONS = applyLegacyNewRelicAgentPreload(normalizedNodeOptions, warn)
     return runtimeEnv
   }
 

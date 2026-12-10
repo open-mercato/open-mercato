@@ -1,5 +1,6 @@
 import {
   LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING,
+  applyLegacyNewRelicAgentPreload,
   buildServerProcessEnvironment,
   resetLegacyNewRelicWarningForTests,
 } from '../server-process-environment'
@@ -48,6 +49,13 @@ describe('buildServerProcessEnvironment', () => {
     buildServerProcessEnvironment({ NEW_RELIC_LICENSE_KEY: 'test-license-key' }, warn)
     const second = buildServerProcessEnvironment({ NEW_RELIC_LICENSE_KEY: 'test-license-key' }, warn)
     expect(second.NODE_OPTIONS).toBe('-r newrelic')
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('appends the legacy preload through the deprecated bridge helper', () => {
+    const warn = jest.fn()
+    expect(applyLegacyNewRelicAgentPreload('', warn)).toBe('-r newrelic')
+    expect(applyLegacyNewRelicAgentPreload('--max-old-space-size=3072', warn)).toBe('--max-old-space-size=3072 -r newrelic')
     expect(warn).toHaveBeenCalledTimes(1)
   })
 

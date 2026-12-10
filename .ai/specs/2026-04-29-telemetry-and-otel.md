@@ -377,6 +377,8 @@ The legacy `newrelic.js` agent and the new facade are not mutually exclusive:
 
 Long-term, retiring the legacy `newrelic.js` host agent in favor of the OTLP provider (which ships to NR via OTLP) is a follow-up spec, not part of this work.
 
+**Deprecated (#12102, 2026-12-10):** the `NEW_RELIC_LICENSE_KEY` → `-r newrelic` preload, the bundled `newrelic` dependency and the repository `newrelic.js` are deprecated with `earliest-removal=0.12.0`. The bridge keeps working throughout 0.11.x and prints a one-time CLI warning. Migration lives in `UPGRADE_NOTES.md`. The removal PR must reference a spec with a Migration & Backward Compatibility section (`BACKWARD_COMPATIBILITY.md` step 5).
+
 ### S8 — Error reporting and issue #60 integration
 
 `reportError` ships in **Phase 1** as the vendor-neutral conduit — it needs no vendor SDK:
@@ -652,6 +654,7 @@ Touched areas (cross-package wiring, for reviewer awareness):
 
 ## Changelog
 
+- **2026-12-10 (#12102, legacy New Relic agent deprecation)** — Deprecated the `NEW_RELIC_LICENSE_KEY` agent preload, the bundled `newrelic` dependency and `newrelic.js` (`earliest-removal=0.12.0`); the bridge stays functional through 0.11.x with a one-time CLI warning. See S7 and `UPGRADE_NOTES.md`.
 - **2026-11-18 (#9805, credential URLs)** — Remove embedded authority credentials and redact every URL query value and token-shaped path segment of 32+ characters (preserving UUIDs), including URL-bearing span names, Next.js mirrored `next.span_name` attributes, and raw Next.js/OpenTelemetry spans. Wrap default and injected server processors and the browser batch processor before export; preserve processor lifecycle and source spans. Regression coverage includes raw API exports, browser processor wiring, absolute/scheme-relative authority credentials, encoded paths, reset tokens, OAuth codes, and search values. No startup, configuration, dependency, or provider-interface changes.
 
 - **2026-08-31 (access-log overload metrics)** — Added independently bounded
