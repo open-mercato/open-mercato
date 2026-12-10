@@ -1,6 +1,6 @@
 import { instantToWallTime, isValidTimezone, parseWallTime, resolveBrowserTimezone, wallTimeOffsets, wallTimeToInstant } from '@open-mercato/shared/lib/time/wall-time'
 
-/** @deprecated Use `isValidTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
+/** @deprecated earliest-removal=0.12.0 Use `isValidTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
 export const isCalendarTimezone = isValidTimezone
 
 /**
@@ -14,13 +14,13 @@ export function canonicalCalendarTimezone(value: unknown): string | null {
   return isCalendarTimezone(resolved) ? resolved : value
 }
 
-/** @deprecated Use `resolveBrowserTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
+/** @deprecated earliest-removal=0.12.0 Use `resolveBrowserTimezone` from `@open-mercato/shared/lib/time/wall-time`. */
 export const defaultCalendarTimezone = resolveBrowserTimezone
 
-/** @deprecated Use `instantToWallTime` from `@open-mercato/shared/lib/time/wall-time`. */
+/** @deprecated earliest-removal=0.12.0 Use `instantToWallTime` from `@open-mercato/shared/lib/time/wall-time`. */
 export const calendarInstantToWallTime = instantToWallTime
 
-/** @deprecated Use `wallTimeToInstant` from `@open-mercato/shared/lib/time/wall-time`. */
+/** @deprecated earliest-removal=0.12.0 Use `wallTimeToInstant` from `@open-mercato/shared/lib/time/wall-time`. */
 export const calendarWallTimeToInstant = wallTimeToInstant
 
 export function calendarRecurrenceWallTimeToInstant(date: string, time: string, timezone: string): Date | null {

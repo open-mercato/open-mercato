@@ -30,7 +30,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    t: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (key: string, fallback?: string) => key === 'messages.errors.accessDenied' ? 'Translated channel denial' : fallback ?? key,
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   })),
 }))
@@ -710,6 +710,8 @@ describe('messages /api/messages/[id] PATCH', () => {
       storedChannelId?: string | null
       validation?: { ok: true; supportsAttachments?: boolean } | { ok: false; status: number; error: string }
       storedAttachmentIds?: string[]
+      emailGranted?: boolean
+      threadAccess?: boolean
     }) {
       const draftMessage = {
         id: messageId,
@@ -736,6 +738,8 @@ describe('messages /api/messages/[id] PATCH', () => {
           if (name === 'em') return em
           if (name === 'commandBus') return commandBus
           if (name === 'communicationChannelsValidateSenderChannel') return validateSenderChannel
+          if (name === 'rbacService') return { userHasAllFeatures: async () => options.emailGranted ?? true }
+          if (name === 'communicationChannelsResolveChannelThreadAccess' && options.threadAccess === false) return async () => ({ canAccess: false })
           return null
         },
       }
@@ -807,6 +811,18 @@ describe('messages /api/messages/[id] PATCH', () => {
 
       expect(response.status).toBe(200)
       expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.update_draft', expect.anything())
+    })
+
+    it.each([
+      { emailGranted: false, threadAccess: true },
+      { emailGranted: true, threadAccess: false },
+    ])('refuses a mailbox send without both grants ($emailGranted, $threadAccess)', async ({ emailGranted, threadAccess }) => {
+      const { commandBus } = setup({ emailGranted, threadAccess })
+
+      const response = await sendDraft({ senderChannelId: channelId })
+
+      expect(response.status).toBe(403)
+      expect(commandBus.execute).not.toHaveBeenCalled()
     })
   })
 })

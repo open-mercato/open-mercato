@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -11,11 +12,13 @@ import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } 
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
-import { getMessageObjectType } from '../../lib/message-objects-registry'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
+import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
   buildValidationFieldErrors,
+  canPostToChannelThread,
+  canUseMessageEmailFeature,
   hasOrganizationAccess,
   refuseUnsupportedSchedule,
   resolveMessageContext,
@@ -30,54 +33,17 @@ import {
   okResponseSchema,
   updateDraftSchema as updateDraftOpenApiSchema,
 } from '../openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
 
-const logger = createLogger('messages').child({ component: 'api' })
+const draftErrorResponseSchema = errorResponseSchema.extend({
+  fieldErrors: z.record(z.string(), z.string()).optional(),
+})
 
 export const metadata = {
   GET: { requireAuth: true },
   PATCH: { requireAuth: true, requireFeatures: ['messages.compose'] },
   DELETE: { requireAuth: true, requireFeatures: ['messages.view'] },
-}
-
-type MessageObjectPreviewPayload = {
-  title: string
-  subtitle?: string
-  status?: string
-  statusColor?: string
-  metadata?: Record<string, string>
-} | null
-
-type RbacServiceLike = {
-  getGrantedFeatures?: (
-    userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
-  ) => Promise<string[]>
-}
-
-/**
- * Feature list for the enricher ACL gate, resolved from RBAC.
- *
- * Mirrors `customers/api/interactions/route.ts`. Returning `undefined` on
- * failure is deliberate — the runner then treats every feature-gated enricher
- * as denied, which is the safe direction.
- */
-async function resolveGrantedFeatures(
-  container: { resolve: (name: string) => unknown },
-  scope: { tenantId: string; organizationId: string | null; userId: string },
-): Promise<string[] | undefined> {
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
-    if (!rbac?.getGrantedFeatures) return undefined
-    return await rbac.getGrantedFeatures(scope.userId, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-  } catch {
-    return undefined
-  }
 }
 
 export async function GET(req: Request, { params }: { params: { id: string } }) {
@@ -148,21 +114,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
   const objects = await em.find(MessageObject, { messageId: params.id })
-  const objectPreviews = await Promise.all(
-    objects.map(async (item): Promise<MessageObjectPreviewPayload> => {
-      const objectType = getMessageObjectType(item.entityModule, item.entityType)
-      if (!objectType?.loadPreview) return null
-      try {
-        return await objectType.loadPreview(item.entityId, {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        })
-      } catch (error) {
-        logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
-        return null
-      }
-    }),
-  )
+  const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+    item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+  )))
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -353,8 +308,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      snapshot: item.entitySnapshot,
-      preview: objectPreviews[index] ?? null,
+      ...objectPreviews[index],
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -391,7 +345,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     userId: scope.userId,
     em,
     container: ctx.container,
-    userFeatures: await resolveGrantedFeatures(ctx.container, scope),
+    userFeatures: grantedFeatures,
   })
 
   if (enriched._meta.enrichedBy.length > 0 || enriched._meta.enricherErrors?.length) {
@@ -449,6 +403,20 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
   const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+    const { t } = await resolveTranslations()
+    const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
+    return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
+  }
+
+  if (
+    input.isDraft === false &&
+    senderChannelId &&
+    !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
+  ) {
+    const { t } = await resolveTranslations()
+    return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
+  }
   if (senderChannelId && (input.isDraft === false || input.scheduledAt instanceof Date)) {
     const senderCheck = await validateMessageSender(
       ctx.container,
@@ -699,19 +667,19 @@ export const openApi: OpenApiRouteDoc = {
       ],
     },
     PATCH: {
-      summary: 'Update draft message',
+      summary: 'Update or send a draft message',
       requestBody: { schema: updateDraftOpenApiSchema },
       responses: [
-        { status: 200, description: 'Draft updated', schema: okResponseSchema },
+        { status: 200, description: 'Draft updated or accepted for sending', schema: okResponseSchema },
       ],
       errors: [
-        { status: 403, description: 'Access denied', schema: errorResponseSchema },
-        { status: 404, description: 'Message not found', schema: errorResponseSchema },
-        { status: 400, description: 'Payload failed validation (e.g. scheduledAt in the past, too far ahead or not a whole minute)', schema: errorResponseSchema },
-        { status: 409, description: 'Only drafts and scheduled messages can be edited, or the draft was modified concurrently (optimistic lock conflict)', schema: errorResponseSchema },
-        { status: 422, description: 'scheduledAt given while scheduling is unavailable', schema: errorResponseSchema },
+        { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
+        { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
+        { status: 400, description: 'Payload failed validation (e.g. scheduledAt in the past, too far ahead or not a whole minute)', schema: draftErrorResponseSchema },
+        { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery, or scheduledAt given while scheduling is unavailable', schema: draftErrorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
-        { status: 503, description: 'External email budget enforcement is temporarily unavailable', schema: errorResponseSchema },
+        { status: 503, description: 'External email budget or mailbox delivery is temporarily unavailable', schema: draftErrorResponseSchema },
       ],
     },
     DELETE: {

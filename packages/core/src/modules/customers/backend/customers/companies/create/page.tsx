@@ -31,8 +31,8 @@ export default function CreateCompanyPage() {
   const { organizationId } = useOrganizationScopeDetail()
 
   const formSchema = React.useMemo(() => createCompanyFormSchema(), [])
-  const fields = React.useMemo(() => createCompanyFormFields(t), [t])
-  const groups = React.useMemo(() => createCompanyFormGroups(t), [t])
+  const fields = React.useMemo(() => createCompanyFormFields(t, { includeParentCompany: true }), [t])
+  const groups = React.useMemo(() => createCompanyFormGroups(t, { includeParentCompany: true }), [t])
   const requestedReturnTo = searchParams.get('returnTo')
   const returnTo = requestedReturnTo === null ? null : resolveReturnTo(requestedReturnTo) ?? LIST_HREF
 
@@ -99,6 +99,10 @@ export default function CreateCompanyPage() {
                 }
                 const name = normalize(entry.name)
                 if (name !== undefined) body.name = name
+                const recipientName = normalize(entry.recipientName)
+                if (recipientName !== undefined) body.recipientName = recipientName
+                const phone = normalize(entry.phone)
+                if (phone !== undefined) body.phone = phone
                 const companyName = normalize(entry.companyName)
                 if (companyName !== undefined) body.companyName = companyName
                 const purpose = normalize(entry.purpose)

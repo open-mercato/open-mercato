@@ -15,6 +15,8 @@ const mockRbac = {
   loadAcl: jest.fn(),
 }
 
+const mockModuleConfigService = { getValue: jest.fn() }
+
 // Swappable enterprise command-guard service so a test can assert the async seam
 // (`enforceCommandOptimisticLockWithGuards`) resolves and awaits it from the
 // request container. Null (the default) exercises the OSS-only floor path.
@@ -25,6 +27,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
       if (key === 'rbacService') return mockRbac
+      if (key === 'moduleConfigService') return mockModuleConfigService
       if (key === 'commandOptimisticLockGuardService') return mockCommandGuardService
       return null
     },
@@ -138,13 +141,13 @@ describe('POST /api/entities/entities — optimistic locking', () => {
   const entityId = 'example:calendar_entity'
   const currentUpdatedAt = new Date('2026-06-16T08:00:00.000Z')
 
-  function buildRequest(expectedHeader?: string): Request {
+  function buildRequest(expectedHeader?: string, payload: Record<string, unknown> = {}): Request {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (expectedHeader) headers[OPTIMISTIC_LOCK_HEADER_NAME] = expectedHeader
     return new Request('http://x/api/entities/entities', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ entityId, label: 'Updated label', description: 'Version B' }),
+      body: JSON.stringify({ entityId, label: 'Updated label', description: 'Version B', ...payload }),
     })
   }
 
@@ -152,6 +155,7 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     jest.clearAllMocks()
     delete process.env.OM_OPTIMISTIC_LOCK
     mockCommandGuardService = null
+    mockModuleConfigService.getValue.mockResolvedValue(true)
     mockEm.findOne.mockResolvedValue({
       id: 'ent-1',
       entityId,
@@ -164,9 +168,37 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     })
   })
 
+  it.each([true, false])('preserves an existing restriction of %s when metadata omits the field', async (accessRestricted) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await POST(buildRequest())).status).toBe(200)
+    expect(entity.accessRestricted).toBe(accessRestricted)
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it.each([
+    [{}, true],
+    [{ accessRestricted: false }, false],
+    [{ accessRestricted: true }, true],
+  ] as const)('preserves tenant defaults and explicit restrictions on create %#', async (payload, expected) => {
+    mockEm.findOne.mockResolvedValue(null)
+    mockEm.create.mockImplementation((_entity, values: Record<string, unknown>) => ({ id: 'ent-new', ...values }))
+
+    expect((await POST(buildRequest(undefined, payload))).status).toBe(200)
+    expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ accessRestricted: expected }))
+    if (!('accessRestricted' in payload)) {
+      expect(mockModuleConfigService.getValue).toHaveBeenCalledWith('entities', 'newEntitiesRestrictedByDefault', {
+        defaultValue: false,
+        scope: { tenantId: 'tenant-1' },
+      })
+    }
+  })
+
   it.each([
     [{ label: 'Guarded' }, true],
     [{ accessRestricted: false }, false],
+    [{ accessRestricted: true }, true],
   ] as const)('preserves omitted and explicit restrictions in transformed input %#', async (modifiedPayload, expected) => {
     const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted: true }
     mockEm.findOne.mockResolvedValue(entity)

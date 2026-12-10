@@ -40,7 +40,7 @@ export async function runLegacyCommandCleanup(rest: string[]): Promise<void> {
     const key = parsed.data.apply
       ? 'notifications.upgrade.legacyCommands.applied'
       : 'notifications.upgrade.legacyCommands.preview'
-    console.log(translate(key).replace('{count}', String(notifications.length)))
+    process.stdout.write(`${translate(key).replace('{count}', String(notifications.length))}\n`)
   } finally {
     await container.dispose()
   }

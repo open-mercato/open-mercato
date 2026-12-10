@@ -4,7 +4,11 @@ import { z } from 'zod'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { buildOptimisticLockConflictBody, enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  buildOptimisticLockConflictBody,
+  enforceCommandOptimisticLock,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   isMessageComposerUploadRecordId,
@@ -812,7 +816,8 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       : null
     const delivery = isSending || isScheduling ? draftDelivery(input, message, draftAddressing) : undefined
     if (
-      delivery?.visibility === 'public' &&
+      delivery &&
+      (delivery.visibility === 'public' || senderChannelId) &&
       (
         !(await canUseMessageEmailFeature(ctx, scope)) ||
         !(await canPostToChannelThread(ctx, scope, delivery.threadId))
@@ -895,13 +900,16 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       message = lockedMessage
       assertDraftOwner(message, input.userId)
 
-      if (ctx.request) {
-        enforceCommandOptimisticLock({
-          resourceKind: MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND,
-          resourceId: message.id,
-          current: message.updatedAt,
-          request: ctx.request,
-        })
+      const optimisticLock = {
+        resourceKind: MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND,
+        resourceId: message.id,
+        current: message.updatedAt,
+        request: ctx.request,
+      }
+      if (isSending && senderChannelId) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, optimisticLock)
+      } else if (ctx.request) {
+        enforceCommandOptimisticLock(optimisticLock)
       }
 
       const lockedDelivery = delivery ? draftDelivery(input, message, draftAddressing) : undefined
@@ -1059,6 +1067,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         : parsed.scheduledAt
           ? 'Schedule draft message'
           : parsed.scheduledAt === null ? 'Cancel scheduled message' : 'Update draft message',
+      ...(parsed.isDraft === false && parsed.senderChannelId ? { replayable: false } : {}),
       resourceKind: 'messages.message',
       resourceId: parsed.messageId,
       tenantId: parsed.tenantId,

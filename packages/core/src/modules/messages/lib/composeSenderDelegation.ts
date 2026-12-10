@@ -1,3 +1,4 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isMessageComposerUploadRecordId, type MailboxComposePayload } from '@open-mercato/shared/modules/messages/compose-payload'
 import { renderMarkdownEmailBody } from './markdownEmailBody'
@@ -45,6 +46,12 @@ type SendAsUserResult =
 
 type SendAsUserActor = { userId: string; tenantId: string; organizationId: string | null; auth?: unknown }
 
+type DraftDelivery = {
+  em: EntityManager
+  messageId: string
+  threadId: string
+}
+
 type SendAsUserService = (
   container: ContainerLike,
   actor: SendAsUserActor,
@@ -60,6 +67,7 @@ type SendAsUserService = (
         composerPayload?: MailboxComposePayload
       }
     | { userChannelId: string; messageId: string; expectedReleaseAttempts?: number },
+  options?: { draft?: DraftDelivery },
 ) => Promise<SendAsUserResult>
 
 type ValidateSenderChannelService = (
@@ -235,6 +243,7 @@ export async function delegateComposeToSender(
   container: ContainerLike,
   actor: ComposeSenderActor,
   input: ComposeSenderRequest,
+  draft?: DraftDelivery,
 ): Promise<ComposeSenderResult> {
   const senderChannelId = input.senderChannelId as string
   const refusal = await refuseSenderRequest(input)
@@ -242,6 +251,16 @@ export async function delegateComposeToSender(
   const toAddresses = input.externalEmails ?? (input.externalEmail ? [input.externalEmail] : [])
   const hasAttachments = hasSenderAttachments(input)
   const uploadRecordId = input.attachmentRecordId
+  if (draft && (hasAttachments || input.objects?.length)) {
+    const { t } = await resolveTranslations()
+    return senderFailure(
+      422,
+      t(
+        'messages.errors.senderPayloadUnsupported',
+        'Sending from your own mailbox does not support attachments or linked records yet.',
+      ),
+    )
+  }
   if (hasAttachments && (!uploadRecordId || !isMessageComposerUploadRecordId(uploadRecordId))) {
     const { t } = await resolveTranslations()
     return senderFailure(
@@ -253,32 +272,27 @@ export async function delegateComposeToSender(
   const sendAsUser = tryResolveSendAsUserService(container)
   if (!sendAsUser) return senderUnavailable()
 
-  const result = await sendAsUser(
-    container,
-    {
-      userId: actor.userId,
-      tenantId: actor.tenantId,
-      organizationId: actor.organizationId,
-      auth: actor.auth,
-    },
-    {
-      userChannelId: senderChannelId,
-      to: toAddresses,
-      sendSeparately: input.sendSeparately,
-      subject: input.subject ?? '',
-      body: await buildSenderBody(input.body ?? '', input.bodyFormat),
-      parentMessageId: input.parentMessageId,
-      ...(hasAttachments || input.objects?.length
-        ? {
-            composerPayload: {
-              messageType: input.type,
-              objects: input.objects,
-              uploads: uploadRecordId ? { recordId: uploadRecordId, attachmentIds: input.attachmentIds } : undefined,
-            },
-          }
-        : {}),
-    },
-  )
+  const sendInput = {
+    userChannelId: senderChannelId,
+    to: toAddresses,
+    sendSeparately: input.sendSeparately,
+    subject: input.subject ?? '',
+    body: await buildSenderBody(input.body ?? '', input.bodyFormat),
+    parentMessageId: input.parentMessageId,
+    ...(hasAttachments || input.objects?.length
+      ? {
+          composerPayload: {
+            messageType: input.type,
+            objects: input.objects,
+            uploads: uploadRecordId ? { recordId: uploadRecordId, attachmentIds: input.attachmentIds } : undefined,
+          },
+        }
+      : {}),
+  }
+  const actorInput = { userId: actor.userId, tenantId: actor.tenantId, organizationId: actor.organizationId, auth: actor.auth }
+  const result = draft
+    ? await sendAsUser(container, actorInput, sendInput, { draft })
+    : await sendAsUser(container, actorInput, sendInput)
 
   if (result.ok) {
     return {
@@ -288,6 +302,8 @@ export async function delegateComposeToSender(
       ...(result.deliveryEnqueueStatus ? { deliveryEnqueueStatus: result.deliveryEnqueueStatus } : {}),
     }
   }
+
+  if (draft && result.status === 503) return senderUnavailable()
 
   return {
     ...senderFailure(result.status, result.error, Object.values(result.fieldErrors ?? {})[0]),

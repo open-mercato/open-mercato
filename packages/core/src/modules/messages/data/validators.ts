@@ -353,7 +353,6 @@ export const updateDraftSchema = z.object({
   actionData: messageActionDataSchema.optional(),
   sendViaEmail: z.boolean().optional(),
   isDraft: z.literal(false).optional(),
-  /** Stored on the draft; sending or releasing it goes through this mailbox (falls back to the stored one when omitted). */
   senderChannelId: z.string().uuid().optional(),
   /** A date (re)schedules the draft; `null` turns a scheduled message back into a plain draft. */
   scheduledAt: scheduledAtSchema.nullable().optional(),

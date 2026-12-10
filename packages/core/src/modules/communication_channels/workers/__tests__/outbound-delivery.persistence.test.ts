@@ -99,6 +99,9 @@ function makeDelivery({
     let externalMessage: Record<string, unknown> | undefined
     const em = {
       link,
+      begin: jest.fn(),
+      commit: jest.fn(),
+      rollback: jest.fn(),
       create: jest.fn((entity: unknown, row: Record<string, unknown>) => {
         expect(entity).toBe(ExternalMessage)
         return row
@@ -236,6 +239,25 @@ it('settles claimed participants from the receipt when resuming persistence with
   expect(delivery.link().deliveryStatus).toBe('sent')
   expect(delivery.link().channelMetadata).toEqual(expect.objectContaining({ to: ['to@example.com'], cc: ['cc@example.com'] }))
   expect(delivery.link().channelMetadata).not.toHaveProperty('bcc')
+})
+
+it('retries persistence after a committed draft send without sending again', async () => {
+  const delivery = makeDelivery({ writeErrors: ['57P01'] })
+  await delivery.run({ messageId, scope, draftLinkId: channelLinkId })
+
+  expect(enqueueMock).toHaveBeenCalledTimes(1)
+  const [retry] = enqueueMock.mock.calls[0]
+  expect(retry).toEqual({
+    scope,
+    attempt: 2,
+    acceptedDelivery: expect.objectContaining({ messageId, channelLinkId, channelId }),
+  })
+
+  await delivery.run(retry)
+
+  expect(delivery.sendMessage).toHaveBeenCalledTimes(1)
+  expect(delivery.link().deliveryStatus).toBe('sent')
+  expect(enqueueMock).toHaveBeenCalledTimes(1)
 })
 
 it('recovers accepted delivery when optional identifiers cannot be included in the receipt', async () => {

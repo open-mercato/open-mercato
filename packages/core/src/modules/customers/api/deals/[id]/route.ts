@@ -38,6 +38,8 @@ import {
 } from '@open-mercato/shared/lib/crud/cache'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../../../lib/dealStageTransitionTable'
+import { recordReadScope } from '@open-mercato/shared/lib/auth/readScope'
+import { listActionLogsWithReadScope } from '@open-mercato/core/modules/audit_logs/lib/readScopeBridge'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.deals.view'] },
@@ -183,9 +185,7 @@ async function loadAuditStageTransitionsFallback({
   const stageOrderById = new Map(pipelineStages.map((stage) => [stage.id, stage.order]))
   const stageLabelById = new Map(pipelineStages.map((stage) => [stage.id, stage.label]))
   const transitionsByStageId = new Map<string, StageTransitionPayload>()
-  const logsResult = await actionLogs.list({
-    tenantId: deal.tenantId,
-    organizationId: deal.organizationId,
+  const logsResult = await listActionLogsWithReadScope(actionLogs, recordReadScope({ tenantId: deal.tenantId, organizationId: deal.organizationId }), {
     resourceKind: 'customers.deal',
     resourceId: deal.id,
     limit: 200,
@@ -332,7 +332,7 @@ function buildDealDetailCacheKey(params: {
   includeKey: string
 }): string {
   return [
-    'customers:deal:detail',
+    'customers:deal:detail:v2',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -780,6 +780,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       source: deal.source ?? null,
+      dealType: deal.dealType ?? null,
       closureOutcome: deal.closureOutcome ?? null,
       lossReasonId: deal.lossReasonId ?? null,
       lossNotes: deal.lossNotes ?? null,
@@ -876,6 +877,7 @@ const dealDetailResponseSchema = z.object({
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
     source: z.string().nullable().optional(),
+    dealType: z.string().nullable().optional(),
     closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
     lossReasonId: z.string().uuid().nullable().optional(),
     lossNotes: z.string().nullable().optional(),

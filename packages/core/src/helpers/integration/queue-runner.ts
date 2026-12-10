@@ -19,6 +19,8 @@ function getBootstrapData(appRoot: string): Promise<BootstrapData> {
   const resolvedAppRoot = path.resolve(appRoot)
   const cached = bootstrapCache.get(resolvedAppRoot)
   if (cached) return cached
+  // Generated registries load dist files that import `next/<subpath>` without an extension.
+  installNextSubpathResolveHook()
   const promise = bootstrapFromAppRoot(resolvedAppRoot)
   bootstrapCache.set(resolvedAppRoot, promise)
   return promise
