@@ -1,3 +1,4 @@
+import { notifyDekInvalidated } from './dekInvalidation'
 import type { KmsService, TenantDek } from './kms'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
 import { isEncryptionDebugEnabled, isTenantDataEncryptionEnabled } from './toggles'
@@ -268,6 +269,12 @@ export function readSelectedKmsDriverId(env: KmsDriverEnv = process.env): string
   const raw = env[KMS_DRIVER_ENV]
   if (raw === undefined) return null
   const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new KmsDriverError(
+      'invalid_selection',
+      `[internal] ${KMS_DRIVER_ENV} is set but empty. Remove it or name a registered driver id such as open-mercato/vault.`,
+    )
+  }
   if (!isValidKmsDriverId(trimmed)) {
     throw new KmsDriverError(
       'invalid_selection',
@@ -293,6 +300,7 @@ export function readKmsDriverManifest(manifest: KmsDriverManifest): unknown[] {
 class SelectedKmsDriverService implements KmsService {
   private closed = false
   readonly getTenantReadDeks?: KmsService['getTenantReadDeks']
+  readonly readKeyListingIsComplete = true
 
   constructor(
     private readonly driverId: string,
@@ -363,6 +371,7 @@ class SelectedKmsDriverService implements KmsService {
 
   invalidateDek(tenantId: string): void {
     this.inner.invalidateDek?.(tenantId)
+    notifyDekInvalidated(tenantId)
   }
 }
 

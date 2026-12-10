@@ -1,0 +1,4 @@
+{
+  "channel_expo.credentials.accessToken.helpText": "Only required when Expo enhanced push security is enabled for the project. Expo dashboard -> Account -> Access Tokens. Stored encrypted at rest.",
+  "channel_expo.credentials.accessToken.label": "Expo Access Token (optional)"
+}

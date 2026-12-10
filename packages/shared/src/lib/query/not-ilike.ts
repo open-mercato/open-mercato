@@ -1,5 +1,6 @@
 import { sql, type RawBuilder } from 'kysely'
-import { tokenizeText } from '../search/tokenize'
+import { tokenizeQueryForField } from '../search/tokenize'
+import { isLongTextSearchField, resolveEntitySearchFieldPolicy } from '../search/fieldPolicy'
 import type { SearchConfig } from '../search/config'
 import { fieldNameCandidates } from './encrypted-sort'
 import type { NormalizedFilter } from './join-utils'
@@ -18,6 +19,7 @@ type NegatedTextContext = {
   searchConfig: SearchConfig
   encryptedFields: readonly string[] | null
   mixedValues?: boolean
+  isLongTextField?: boolean
 }
 
 type PreparedNegatedText = {
@@ -32,6 +34,15 @@ function isPlaintext(context: NegatedTextContext): boolean {
     && !context.encryptedFields.some((field) => fieldNameCandidates(field).some((candidate) => candidates.includes(candidate)))
 }
 
+function isLongTextNegatedField(context: NegatedTextContext): boolean {
+  if (context.isLongTextField) return true
+  const policy = resolveEntitySearchFieldPolicy(context.entity, context.searchConfig)
+  if (context.field.startsWith('cf:')) {
+    return isLongTextSearchField(policy, context.field)
+  }
+  return fieldNameCandidates(context.field).some((candidate) => isLongTextSearchField(policy, candidate))
+}
+
 export async function prepareNotIlikeFilters(
   filters: NormalizedFilter[],
   resolveContext: (field: string) => Promise<NegatedTextContext>,
@@ -42,7 +53,8 @@ export async function prepareNotIlikeFilters(
     const resolvedContext = await resolveContext(filter.field)
     const context = { ...resolvedContext, mixedValues: resolvedContext.mixedValues || filter.field.startsWith('cf:') }
     if (!context.mixedValues && !isPlaintext(context) && (
-      !context.searchEnabled || !tokenizeText(filter.value, context.searchConfig).hashes.length
+      !context.searchEnabled
+      || !tokenizeQueryForField(filter.value, context.searchConfig, { isLongText: isLongTextNegatedField(context) }).hashes.length
     )) {
       throw new TypeError('[internal] QueryEngine: encrypted text negation requires an indexable search term and search tokens')
     }
@@ -57,13 +69,19 @@ function isPrepared(value: unknown): value is PreparedNegatedText {
 
 function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, context: NegatedTextContext): RawBuilder<boolean> {
   if (!context.searchEnabled) return sql<boolean>`false`
-  const { hashes } = tokenizeText(pattern, context.searchConfig)
+  const { hashes } = tokenizeQueryForField(pattern, context.searchConfig, { isLongText: isLongTextNegatedField(context) })
   if (!hashes.length) return sql<boolean>`false`
+  const tenantPredicate = context.tenantId === null
+    ? sql<boolean>`tenant_id is null`
+    : sql<boolean>`tenant_id = ${context.tenantId}`
+  const orgMatchPredicate = context.organizationIdColumn
+    ? sql<boolean>`organization_id is not distinct from ${sql.ref(context.organizationIdColumn)}`
+    : sql<boolean>`organization_id is null`
   const scope = sql<boolean>`entity_type = ${context.entity}
     and entity_id = ${sql.ref(context.recordIdColumn)}::text
     and field = ${context.field}
-    and tenant_id is not distinct from ${context.tenantId}
-    and organization_id is not distinct from ${context.organizationIdColumn ? sql.ref(context.organizationIdColumn) : sql`null`}`
+    and ${tenantPredicate}
+    and ${orgMatchPredicate}`
   const organizationScope = context.organizationScope
   const organization = !organizationScope
     ? sql<boolean>`true`
@@ -72,14 +90,43 @@ function buildTokenExclusion(expression: RawBuilder<unknown>, pattern: string, c
         ? sql<boolean>`(organization_id in (${sql.join(organizationScope.ids)}) or organization_id is null)`
         : sql<boolean>`organization_id in (${sql.join(organizationScope.ids)})`
       : organizationScope.includeNull ? sql<boolean>`organization_id is null` : sql<boolean>`false`
+  const isSingleOrg = context.organizationIdColumn === null
+    || (
+      !!organizationScope
+      && (
+        (organizationScope.ids.length === 1 && !organizationScope.includeNull)
+        || (organizationScope.ids.length === 0 && organizationScope.includeNull)
+      )
+    )
+  const uncorrelatedScope = context.organizationIdColumn === null
+    ? sql<boolean>`entity_type = ${context.entity}
+      and field = ${context.field}
+      and ${tenantPredicate}
+      and organization_id is null
+      and entity_id is not null`
+    : sql<boolean>`entity_type = ${context.entity}
+      and field = ${context.field}
+      and ${tenantPredicate}
+      and entity_id is not null`
+  const exclusionPredicate = isSingleOrg
+    ? sql<boolean>`not (${sql.ref(context.recordIdColumn)}::text in (
+        select entity_id from search_tokens
+        where ${uncorrelatedScope} and ${organization}
+          and token_hash in (${sql.join(hashes)})
+        group by entity_id
+        having count(distinct token_hash) >= ${hashes.length}
+      ))`
+    : sql<boolean>`not ((${sql.ref(context.recordIdColumn)}::text || '|' || coalesce(${sql.ref(context.organizationIdColumn!)}::text, '')) in (
+        select entity_id || '|' || coalesce(organization_id::text, '') from search_tokens
+        where ${uncorrelatedScope} and ${organization}
+          and token_hash in (${sql.join(hashes)})
+        group by entity_id, organization_id
+        having count(distinct token_hash) >= ${hashes.length}
+      ))`
   return sql<boolean>`${expression} is not null
+    and ${sql.ref(context.recordIdColumn)} is not null
     and exists (select 1 from search_tokens where ${scope} and ${organization})
-    and not exists (
-      select 1 from search_tokens where ${scope} and ${organization}
-        and token_hash in (${sql.join(hashes)})
-      group by entity_id, field
-      having count(distinct token_hash) >= ${hashes.length}
-    )`
+    and ${exclusionPredicate}`
 }
 
 export function buildNotIlikePredicate(column: string | RawBuilder<unknown>, value: unknown): RawBuilder<boolean> {

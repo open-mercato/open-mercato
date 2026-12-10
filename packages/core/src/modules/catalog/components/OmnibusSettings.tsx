@@ -25,7 +25,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   OmnibusConfig,
   OmnibusMinimizationAxis,
@@ -239,7 +239,7 @@ export function OmnibusSettings() {
       })
       .catch((err) => {
         logger.warn('catalog.omnibus.settings.backfillChannelNames failed', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'catalog', code: 'catalog.omnibus_channel_names_load_failed' })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.omnibus_channel_names_load_failed' })
       })
     return () => {
       cancelled = true
@@ -278,7 +278,7 @@ export function OmnibusSettings() {
       })
       .catch((err) => {
         logger.error('catalog.omnibus.settings.load failed', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'catalog', code: 'catalog.omnibus_settings_load_failed' })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.omnibus_settings_load_failed' })
         if (!cancelled) setLoadError(loadErrorMessage)
       })
       .finally(() => {
@@ -423,7 +423,7 @@ export function OmnibusSettings() {
         return
       }
       logger.error('catalog.omnibus.settings.save failed', { err })
-      getTelemetryRuntime()?.reportError(err, { module: 'catalog', code: 'catalog.omnibus_settings_save_failed' })
+      reportTelemetryError(err, { module: 'catalog', code: 'catalog.omnibus_settings_save_failed' })
       setFormError(err instanceof Error && !err.message.startsWith('[internal]') ? err.message : saveErrorMessage)
     } finally {
       setSaving(false)

@@ -53,6 +53,22 @@
       "types": "./src/lib/auth/principal-service.ts",
       "default": "./dist/lib/auth/principal-service.js"
     },
+    "./lib/auth/readScope": {
+      "types": "./src/lib/auth/readScope.ts",
+      "default": "./dist/lib/auth/readScope.js"
+    },
+    "./lib/auth/superAdmin": {
+      "types": "./src/lib/auth/superAdmin.ts",
+      "default": "./dist/lib/auth/superAdmin.js"
+    },
+    "./lib/auth/readScopeUnsafe": {
+      "types": "./src/lib/auth/readScopeUnsafe.ts",
+      "default": "./dist/lib/auth/readScopeUnsafe.js"
+    },
+    "./lib/testing/readScope": {
+      "types": "./src/lib/testing/readScope.ts",
+      "default": "./dist/lib/testing/readScope.js"
+    },
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
@@ -81,9 +97,21 @@
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
     },
+    "./lib/search/fieldPolicy": {
+      "types": "./src/lib/search/fieldPolicy.ts",
+      "default": "./dist/lib/search/fieldPolicy.js"
+    },
+    "./lib/search/tokenKey": {
+      "types": "./src/lib/search/tokenKey.ts",
+      "default": "./dist/lib/search/tokenKey.js"
+    },
     "./lib/search/tokenLookup": {
       "types": "./src/lib/search/tokenLookup.ts",
       "default": "./dist/lib/search/tokenLookup.js"
+    },
+    "./modules/search": {
+      "types": "./src/modules/search.ts",
+      "default": "./dist/modules/search.js"
     },
     "./modules/generators": {
       "types": "./src/modules/generators/index.ts",
