@@ -86,6 +86,7 @@ import { TimePicker } from './inputs/TimePicker'
 import { DatePicker } from './inputs/DatePicker'
 import { mapCrudServerErrorToFormErrors, parseServerMessage } from './utils/serverErrors'
 import { withScopedApiRequestHeaders } from './utils/apiCall'
+import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
 import {
   useCrudFormSectionMutation, type CrudFormBoundMutation, type RunCrudFormSectionMutation,
 } from './utils/crudFormSectionMutation'
@@ -330,6 +331,7 @@ export type CrudFormSubmitResult = {
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
+  mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
   submitter?: {
     id?: string
     name?: string
@@ -363,6 +365,8 @@ export type CrudFormProps<
   onSubmit?: (values: TValues, context?: CrudFormSubmitContext<TSectionPayload>) => Promise<void | CrudFormSubmitResult> | void | CrudFormSubmitResult
   onSubmitSuccess?: (values: TValues, result: void | CrudFormSubmitResult) => Promise<void> | void
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
+  /** Pass request-local write clients to ordinary submit and delete callbacks. */
+  requestLocalMutations?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -814,6 +818,7 @@ function CrudFormImpl<
   onSubmit,
   onSubmitSuccess,
   onDelete,
+  requestLocalMutations = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -1607,6 +1612,8 @@ function CrudFormImpl<
         const mutation = sectionMutationClient.parent('delete', injectionRequestHeaders)
         if (!mutation) throw new Error('[internal] CrudForm delete mutation is unavailable')
         await onDelete({ mutation })
+      } else if (requestLocalMutations) {
+        await onDelete({ mutation: bindCrudFormMutation(injectionRequestHeaders ?? {}, resolvedOptimisticLockUpdatedAt) })
       } else {
         const mergedDeleteHeaders = { ...injectionRequestHeaders, ...buildOptimisticLockHeader(resolvedOptimisticLockUpdatedAt) }
         if (Object.keys(mergedDeleteHeaders).length > 0) {
@@ -1676,6 +1683,8 @@ function CrudFormImpl<
     formId,
     injectionContext,
     onDelete,
+    requestLocalMutations,
+    resolvedOptimisticLockUpdatedAt,
     resolvedInjectionSpotId,
     navigateWithGuard,
     t,
@@ -3429,6 +3438,11 @@ function CrudFormImpl<
         ? await onSubmit?.(coreSubmitValues, {
             ...submitContext, sectionPayload,
             mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
+          })
+        : requestLocalMutations
+        ? await onSubmit?.(coreSubmitValues, {
+            ...submitContext,
+            ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
           })
         : Object.keys(mergedSubmitHeaders).length > 0
         ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
