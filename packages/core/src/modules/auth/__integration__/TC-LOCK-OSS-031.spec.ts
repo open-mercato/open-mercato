@@ -1,11 +1,12 @@
-import { test, expect, type APIRequestContext } from '@playwright/test'
+import { test, expect, type APIRequestContext, type Dialog } from '@playwright/test'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import {
   bumpRecordViaApi,
-  putWithLock,
   expectConflictBody,
   expectConflictBanner,
+  readUpdatedAt,
 } from '@open-mercato/core/modules/core/__integration__/helpers/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/modules/core/__integration__/helpers/ui'
 
@@ -21,16 +22,12 @@ import { fillControlledInput } from '@open-mercato/core/modules/core/__integrati
  *  - AUTH-05 (browser): the same form's delete path replays the loaded
  *    `updated_at` on DELETE `/api/auth/roles`. A stale delete must surface the
  *    conflict bar instead of silently removing a concurrently-changed role.
- *  - AUTH-02 (API-level fallback): the role-ACL save (PUT `/api/auth/roles/acl`)
- *    guards writes with `enforceCommandOptimisticLock`. The ACL is edited inline
- *    in the role form's Access section (no dedicated `data-crud-field-id` edit
- *    page for the ACL row), so the clobber contract is proven at the API level:
- *    capture the ACL's `updatedAt`, advance it out-of-band via a header-less ACL
- *    PUT, then replay the now-stale write → 409 `optimistic_lock_conflict`.
+ *  - AUTH-02 (browser): the same form sends the ACL's version for its inline
+ *    ACL write. An out-of-band ACL update conflicts until the form reloads.
  *
  * Pattern (per `optimisticLockUi.ts`): capture the record's `updated_at`,
  * advance it out-of-band via a header-less write, then replay the now-stale
- * write to trigger the 409 → conflict bar (or 409 body for the API fallback).
+ * write to trigger a 409 and the conflict bar.
  *
  * The seeded `admin` is a tenant admin (not super admin); roles it creates live
  * in its own tenant and carry `auth.roles.manage` / `auth.acl.manage`, so all
@@ -156,7 +153,7 @@ test.describe('TC-LOCK-OSS-031: auth role edit + delete + ACL clobber optimistic
     }
   })
 
-  test('AUTH-02 stale role-ACL clobber is refused with a 409 conflict (API fallback)', async ({
+  test('AUTH-02 role and ACL saves use distinct versions before and after reloading', async ({
     page,
   }) => {
     const token = await getAuthToken(page.request, 'admin')
@@ -164,6 +161,10 @@ test.describe('TC-LOCK-OSS-031: auth role edit + delete + ACL clobber optimistic
     let roleId: string | null = null
     try {
       roleId = await createRoleFixture(page.request, token, `QA Lock 031 acl ${stamp}`)
+      const roleVersion = await bumpRecordViaApi(page.request, token, ROLES_API, {
+        id: roleId,
+        name: `QA Lock 031 acl parent ${stamp}`,
+      })
 
       // First grant creates the RoleAcl row but leaves updated_at unset (the
       // command only conflicts once a prior version exists). A second header-less
@@ -171,9 +172,30 @@ test.describe('TC-LOCK-OSS-031: auth role edit + delete + ACL clobber optimistic
       await setRoleAclFeatures(page.request, token, roleId, ['auth.roles.list'])
       await setRoleAclFeatures(page.request, token, roleId, ['auth.roles.list', 'auth.users.list'])
       const staleUpdatedAt = await readRoleAclUpdatedAt(page.request, token, roleId)
-      expect(typeof staleUpdatedAt, 'role ACL should expose updatedAt after a second grant').toBe(
-        'string',
-      )
+      expect(roleVersion).toBeTruthy()
+      expect(staleUpdatedAt).toBeTruthy()
+      expect(staleUpdatedAt).not.toBe(roleVersion)
+
+      await login(page, 'admin')
+      const editPath = `/backend/roles/${roleId}/edit`
+      const nameInput = page.locator('[data-crud-field-id="name"] input').first()
+      const openForm = async () => {
+        await page.goto(editPath)
+        await expect(nameInput).toBeVisible()
+        await expect(page.getByRole('checkbox', { name: 'Super Admin (all features)', exact: true })).toBeVisible()
+      }
+      const submit = async (name: string) => {
+        await fillControlledInput(nameInput, name)
+        const parent = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === ROLES_API && response.request().method() === 'PUT',
+        )
+        const child = page.waitForResponse((response) =>
+          new URL(response.url()).pathname === ROLE_ACL_API && response.request().method() === 'PUT',
+        )
+        await nameInput.press('Control+Enter')
+        return Promise.all([parent, child])
+      }
+      await openForm()
 
       // Advance the ACL's updated_at out-of-band via a header-less grant → the
       // captured token is now stale.
@@ -182,16 +204,34 @@ test.describe('TC-LOCK-OSS-031: auth role edit + delete + ACL clobber optimistic
         'auth.users.list',
         'auth.acl.manage',
       ])
+      const freshAclVersion = await readRoleAclUpdatedAt(page.request, token, roleId)
+      expect(freshAclVersion).toBeTruthy()
+      expect(freshAclVersion).not.toBe(staleUpdatedAt)
 
-      // Replay the now-stale ACL write with the original version → 409.
-      const conflict = await putWithLock(
-        page.request,
-        token,
-        ROLE_ACL_API,
-        { roleId, features: ['auth.roles.list'] },
-        staleUpdatedAt as string,
-      )
-      await expectConflictBody(conflict)
+      const [parent, staleAcl] = await submit(`QA Lock 031 acl stale ${stamp}`)
+      expect(parent.status()).toBe(200)
+      expect(parent.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(roleVersion)
+      expect(staleAcl.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(staleUpdatedAt)
+      expect(await expectConflictBody(staleAcl)).toMatchObject({
+        currentUpdatedAt: freshAclVersion,
+        expectedUpdatedAt: staleUpdatedAt,
+      })
+      await expectConflictBanner(page)
+
+      const freshRoleVersion = await readUpdatedAt(page.request, token, ROLES_API, roleId)
+      const acceptReload = (dialog: Dialog) => dialog.accept()
+      page.on('dialog', acceptReload)
+      try {
+        await openForm()
+      } finally {
+        page.off('dialog', acceptReload)
+      }
+      const [freshRole, freshAcl] = await submit(`QA Lock 031 acl fresh ${stamp}`)
+      expect(freshRole.status()).toBe(200)
+      expect(freshRole.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshRoleVersion)
+      expect(freshAcl.status()).toBe(200)
+      expect(freshAcl.request().headers()[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshAclVersion)
+      await expect(page).toHaveURL((url) => url.pathname === '/backend/roles')
     } finally {
       await deleteRoleIfExists(page.request, token, roleId)
     }
