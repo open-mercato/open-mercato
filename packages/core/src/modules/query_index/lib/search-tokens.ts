@@ -41,6 +41,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
+import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { AGGREGATE_SEARCH_FIELD } from './document'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
@@ -446,6 +447,7 @@ function shouldIndexField(
   if (lower.endsWith('_at')) return false
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return false
   if (isSearchFieldBlocklisted(field, entityType, config)) return false
+  if (isAddressValuesIndexField(entityType, field)) return false
   if (isIndexDocEnrichedKey(entityType, field)) return false
   if (fieldContext?.parentCopiedFields?.has(lower)) return false
   const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
