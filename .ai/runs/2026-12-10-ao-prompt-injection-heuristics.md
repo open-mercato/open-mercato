@@ -40,6 +40,8 @@ Eliminate false-positive blocks on ordinary business emails mentioning financial
 
 ## Progress
 
+PR: #12215
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Prompt-injection detector heuristics
@@ -53,4 +55,5 @@ Eliminate false-positive blocks on ordinary business emails mentioning financial
 ### Phase 3: Verification and PR delivery
 
 - [x] 3.1 Run full configured validation gate — verified locally (all 9 gate commands passed: build:packages 82/82, generate 1/1, i18n checks 3/3, typecheck 82/82, yarn test 81/81 under en_US.UTF-8, build:app 1/1)
-- [ ] 3.2 Finalize PR, run om-auto-review-pr, and promote draft to ready
+- [x] Post-review fix: exclude Unicode combining marks (`\p{M}`) from symbolDensity and add NFD test — cd00332229
+- [x] 3.2 Finalize PR, run om-auto-review-pr, and promote draft to ready — PR #12215 reviewed, labeled, and promoted to ready
