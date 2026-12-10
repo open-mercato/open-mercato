@@ -8,7 +8,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 const scope = { tenantId: '11111111-1111-4111-8111-111111111111', organizationId: '22222222-2222-4222-8222-222222222222' }
 const row = {
-  id: 'p1', messageId: 'm1', role: 'to', email: 'a@example.com', name: null, deliveryStatus: 'sent',
+  id: 'p1', messageId: 'm1', role: 'to', email: 'a@example.com', name: null, deliveryStatus: 'sent', emailHash: 'stored-hash',
   sentAt: new Date('2026-01-01T00:00:00Z'), createdAt: new Date('2026-01-01T00:00:00Z'),
 }
 
@@ -29,5 +29,13 @@ describe('messages privacy handler', () => {
     const where = findWithDecryption.mock.calls[0][2]
     expect(where).toMatchObject({ tenantId: scope.tenantId, organizationId: scope.organizationId })
     expect(where.emailHash.$in).toContain(hashForLookup('a@example.com'))
+    expect(JSON.stringify(result)).not.toMatch(/hash/i)
+  })
+
+  it('omits the organization filter when the scope has no organization', async () => {
+    findWithDecryption.mockResolvedValue([])
+    const handler = createMessagesPrivacyHandler({} as never)
+    await handler.countSubject!({ scope: { tenantId: scope.tenantId, organizationId: null }, lookup: { emails: ['a@example.com'] } })
+    expect(findWithDecryption.mock.calls[0][2]).not.toHaveProperty('organizationId')
   })
 })
