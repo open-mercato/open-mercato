@@ -1,4 +1,3 @@
-import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, sql } from 'kysely'
@@ -492,21 +491,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const organizationId = ctx.organizationId
       if (organizationId && roleRecipientUserIds.length > 0) {
         if (container) {
-          const rbac = container.resolve('rbacService') as Pick<RbacService, 'loadAcl'>
-          recipientUserIds = []
-          for (let offset = 0; offset < roleRecipientUserIds.length; offset += 10) {
-            const candidates = roleRecipientUserIds.slice(offset, offset + 10)
-            const results = await Promise.all(candidates.map(async (userId) => {
-              const acl = await rbac.loadAcl(userId, { tenantId: ctx.tenantId, organizationId })
-              const allowed = isOrganizationAccessAllowed({
-                isSuperAdmin: acl.isSuperAdmin,
-                allowedOrganizationIds: acl.organizations?.includes('__all__') ? null : acl.organizations,
-                targetOrganizationId: organizationId,
-              })
-              return allowed ? userId : null
-            }))
-            recipientUserIds.push(...results.filter((userId): userId is string => userId !== null))
-          }
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationAccess'>
+          recipientUserIds = await rbac.filterUsersByOrganizationAccess(roleRecipientUserIds, {
+            tenantId: ctx.tenantId, organizationId,
+          })
         } else {
           recipientUserIds = await getScopedNotificationRecipientUserIds(db, ctx.tenantId, organizationId, roleRecipientUserIds)
         }
