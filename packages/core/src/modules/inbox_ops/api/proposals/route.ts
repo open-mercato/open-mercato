@@ -19,7 +19,7 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.view'] },
 }
 
-export async function GET(req: Request) {
+export async function GET(req: Request): Promise<NextResponse> {
   try {
     const url = new URL(req.url)
     const query = proposalListQuerySchema.parse({
