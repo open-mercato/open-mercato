@@ -1,3 +1,4 @@
+import { WebResearchError } from '@open-mercato/web-research'
 import { createStubHttpClient, createTestContext, describeAdapterContract } from '@open-mercato/web-research/testing'
 import { createFirecrawlAdapter, firecrawlAdapterModule } from '../adapter'
 
@@ -18,6 +19,48 @@ const SEARCH_BODY = JSON.stringify({
 })
 
 describe('firecrawl adapter', () => {
+  it('retains search, scrape and health checks for v1-only custom endpoints', async () => {
+    const baseUrl = 'https://firecrawl.example.com'
+    const http = createStubHttpClient((url) => {
+      if (url.startsWith(`${baseUrl}/v2/`)) {
+        throw new WebResearchError('bad_response', 'Not found', { status: 404 })
+      }
+      return {
+        body: JSON.stringify({
+          success: true,
+          data: url.endsWith('/scrape')
+            ? { markdown: 'Legacy page' }
+            : [{ url: 'https://example.com/legacy', title: 'Legacy result' }],
+        }),
+      }
+    })
+    const adapter = createFirecrawlAdapter({ apiKey: 'k', baseUrl })
+    const context = createTestContext({ http })
+
+    await expect(adapter.search({ query: 'legacy', limit: 1 }, context)).resolves.toMatchObject({
+      status: 'ok',
+      results: [{ title: 'Legacy result' }],
+    })
+    await expect(adapter.fetch?.({ url: 'https://example.com/legacy' }, context)).resolves.toMatchObject({
+      status: 'ok',
+      page: { text: 'Legacy page' },
+    })
+    await expect(adapter.healthCheck?.(context)).resolves.toMatchObject({ ok: true })
+    expect(http.calls).toHaveLength(6)
+  })
+
+  it('does not retry the hosted API on v2 endpoint errors', async () => {
+    const http = createStubHttpClient(() => {
+      throw new WebResearchError('bad_response', 'Not found', { status: 404 })
+    })
+    const adapter = createFirecrawlAdapter({ apiKey: 'k' })
+
+    await expect(adapter.search({ query: 'hosted', limit: 1 }, createTestContext({ http }))).resolves.toMatchObject({
+      status: 'error',
+    })
+    expect(http.calls).toHaveLength(1)
+  })
+
   it('is unavailable without an API key and never calls out', async () => {
     const http = createStubHttpClient(() => ({ body: SEARCH_BODY }))
     const adapter = createFirecrawlAdapter({})
