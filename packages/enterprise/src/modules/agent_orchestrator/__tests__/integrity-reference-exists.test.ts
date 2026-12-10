@@ -1,4 +1,5 @@
-import { createContainer, asValue, type AwilixContainer } from 'awilix'
+import { createContainer, asValue, InjectionMode, type AwilixContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type {
   AgentReferenceResolver,
@@ -6,6 +7,16 @@ import type {
   ReferenceResolution,
   ReferenceResolverScope,
 } from '@open-mercato/shared/lib/ai/referenceResolver'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import * as encryptionFind from '@open-mercato/shared/lib/encryption/find'
+import { CustomerDeal, CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
+import { register as registerCustomersDi } from '@open-mercato/core/modules/customers/di'
+import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
+import { register as registerSalesDi } from '@open-mercato/core/modules/sales/di'
+import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
+import { register as registerCatalogDi } from '@open-mercato/core/modules/catalog/di'
+import { BusinessRule } from '@open-mercato/core/modules/business_rules/data/entities'
+import { register as registerBusinessRulesDi } from '@open-mercato/core/modules/business_rules/di'
 import { referenceExistsRuleSchema, type ReferenceExistsRule } from '../data/validators'
 import { GuardrailService } from '../lib/guardrails/guardrailService'
 import { runOutputPipeline } from '../lib/guardrails/integrity/pipeline'
@@ -463,5 +474,173 @@ describe('reference_exists in the output pipeline', () => {
       dropped: 1,
       shadow: true,
     })
+  })
+})
+
+describe('reference_exists consumer wiring with core built-in DI resolvers', () => {
+  const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+  const ORG_ID = '22222222-2222-4222-8222-222222222222'
+  const OTHER_ORG_ID = '33333333-3333-4333-8333-333333333333'
+  const COMPANY_ID = 'aaaa0000-0000-4000-8000-0000000000a1'
+  const PERSON_ID = 'bbbb0000-0000-4000-8000-0000000000b1'
+  const DEAL_ID = 'cccc0000-0000-4000-8000-0000000000c1'
+  const ORDER_ID = 'dddd0000-0000-4000-8000-0000000000d1'
+  const QUOTE_ID = 'eeee0000-0000-4000-8000-0000000000e1'
+  const PRODUCT_ID = 'ffff0000-0000-4000-8000-0000000000f1'
+  const VARIANT_ID = 'ffff0000-0000-4000-8000-0000000000f2'
+  const RULE_UUID = '99990000-0000-4000-8000-0000000000a1'
+  const UPDATED_AT = new Date('2026-12-08T12:00:00.000Z')
+  const ALLOWED_USER = '77770000-0000-4000-8000-0000000000a1'
+  const DENIED_USER = '77770000-0000-4000-8000-0000000000a2'
+
+  type Row = Record<string, unknown>
+
+  function matchesValue(actual: unknown, expected: unknown): boolean {
+    if (typeof expected === 'object' && expected !== null && '$in' in expected) {
+      return (expected as { $in: unknown[] }).$in.includes(actual)
+    }
+    return (actual ?? null) === (expected ?? null)
+  }
+
+  function matchesWhere(row: Row, where: Row): boolean {
+    return Object.entries(where).every(([key, value]) =>
+      key === '$or'
+        ? (value as Row[]).some((branch) => matchesWhere(row, branch))
+        : matchesValue(row[key], value),
+    )
+  }
+
+  let findSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    const tables = new Map<unknown, Row[]>([
+      [CustomerEntity, [
+        { id: COMPANY_ID, kind: 'company', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT },
+        { id: PERSON_ID, kind: 'person', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT },
+      ]],
+      [CustomerDeal, [{ id: DEAL_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+      [SalesOrder, [{ id: ORDER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+      [SalesQuote, [{ id: QUOTE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+      [CatalogProduct, [{ id: PRODUCT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+      [CatalogProductVariant, [{ id: VARIANT_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+      [BusinessRule, [{ id: RULE_UUID, ruleId: 'CREDIT_LIMIT', version: 3, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null, updatedAt: UPDATED_AT }]],
+    ])
+    findSpy = jest.spyOn(encryptionFind, 'findWithDecryption').mockImplementation(
+      (async (_em: unknown, entity: unknown, where: unknown) =>
+        (tables.get(entity) ?? []).filter((row) => matchesWhere(row, where as Row))) as never,
+    )
+  })
+
+  afterEach(() => {
+    findSpy.mockRestore()
+  })
+
+  function buildCoreContainer(opts: { includeSales?: boolean } = {}) {
+    const rbacService = {
+      userHasAllFeatures: jest.fn(async (subject: string, _required: string[], scope: { organizationId: string | null }) =>
+        subject === ALLOWED_USER && scope.organizationId === ORG_ID),
+    }
+    const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    container.register({ em: asValue({} as EntityManager), rbacService: asValue(rbacService) })
+    registerCustomersDi(container as unknown as AppContainer)
+    if (opts.includeSales !== false) registerSalesDi(container as unknown as AppContainer)
+    registerCatalogDi(container as unknown as AppContainer)
+    registerBusinessRulesDi(container)
+    return container.createScope()
+  }
+
+  it.each([
+    ['customers.company', `${COMPANY_ID}@${UPDATED_AT.toISOString()}`],
+    ['customers.person', `${PERSON_ID}@${UPDATED_AT.toISOString()}`],
+    ['customers.deal', `${DEAL_ID}@${UPDATED_AT.toISOString()}`],
+    ['sales.order', `${ORDER_ID}@${UPDATED_AT.toISOString()}`],
+    ['sales.quote', `${QUOTE_ID}@${UPDATED_AT.toISOString()}`],
+    ['catalog.product', `${PRODUCT_ID}@${UPDATED_AT.toISOString()}`],
+    ['catalog.variant', `${VARIANT_ID}@${UPDATED_AT.toISOString()}`],
+    ['business_rules.rule', 'CREDIT_LIMIT@3'],
+    ['business_rules.rule', `${RULE_UUID}@3`],
+  ])('passes evaluateReferenceExists for %s when principal is authorized in scope', async (resolver, ref) => {
+    const scopeContainer = buildCoreContainer()
+    const outcome = await evaluateReferenceExists(
+      {
+        output: findings([ref]),
+        input: {},
+        toolCalls: [],
+        guardrailSetVersion: 'i1-core',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID, principal: { userId: ALLOWED_USER } },
+        container: scopeContainer,
+      },
+      buildRule({ resolver }),
+    )
+    expect(outcome.check.result).toBe('pass')
+    expect(outcome.blocked).toBe(false)
+    expect(outcome.changed).toBe(false)
+  })
+
+  it('drops references on unauthorized principal, wrong organization, and version mismatch', async () => {
+    const scopeContainer = buildCoreContainer()
+    const denied = await evaluateReferenceExists(
+      {
+        output: findings([COMPANY_ID]),
+        input: {},
+        toolCalls: [],
+        guardrailSetVersion: 'i1-core',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID, principal: { userId: DENIED_USER } },
+        container: scopeContainer,
+      },
+      buildRule({ resolver: 'customers.company' }),
+    )
+    expect(denied.output).toEqual(findings([]))
+    expect(denied.check.evidence).toMatchObject({
+      violations: [{ itemPath: 'findings[0].ruleId', reason: 'not_found' }],
+      dropped: 1,
+    })
+
+    const wrongOrg = await evaluateReferenceExists(
+      {
+        output: findings([ORDER_ID]),
+        input: {},
+        toolCalls: [],
+        guardrailSetVersion: 'i1-core',
+        scope: { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID, principal: { userId: ALLOWED_USER } },
+        container: scopeContainer,
+      },
+      buildRule({ resolver: 'sales.order' }),
+    )
+    expect(wrongOrg.output).toEqual(findings([]))
+
+    const wrongVersion = await evaluateReferenceExists(
+      {
+        output: findings(['CREDIT_LIMIT@999']),
+        input: {},
+        toolCalls: [],
+        guardrailSetVersion: 'i1-core',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID, principal: { userId: ALLOWED_USER } },
+        container: scopeContainer,
+      },
+      buildRule({ resolver: 'business_rules.rule' }),
+    )
+    expect(wrongVersion.check.evidence).toMatchObject({
+      violations: [{ itemPath: 'findings[0].ruleId', reason: 'version_mismatch' }],
+      dropped: 1,
+    })
+  })
+
+  it('blocks with resolver_missing when an optional module (sales) is not registered', async () => {
+    const scopeContainer = buildCoreContainer({ includeSales: false })
+    const outcome = await evaluateReferenceExists(
+      {
+        output: findings([ORDER_ID]),
+        input: {},
+        toolCalls: [],
+        guardrailSetVersion: 'i1-core',
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID, principal: { userId: ALLOWED_USER } },
+        container: scopeContainer,
+      },
+      buildRule({ resolver: 'sales.order' }),
+    )
+    expect(outcome.blocked).toBe(true)
+    expect(outcome.check.result).toBe('block')
+    expect(outcome.check.evidence).toMatchObject({ detail: 'resolver_missing' })
   })
 })
