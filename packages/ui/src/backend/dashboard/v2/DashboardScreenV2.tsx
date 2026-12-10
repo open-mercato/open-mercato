@@ -5,7 +5,7 @@ import { Plus, Sparkles, Wand2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
@@ -255,7 +255,7 @@ export function DashboardScreenV2() {
         setWizard({ widgetId: meta.id, itemId: null, initialSettings: initial })
       } catch (err) {
         logger.warn('Failed to open dashboard widget setup', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'dashboards', code: 'dashboards.widget_setup_failed' })
+        reportTelemetryError(err, { module: 'dashboards', code: 'dashboards.widget_setup_failed' })
         setError(t('dashboard.v2.widgetLoadFailed'))
       }
       return
@@ -435,7 +435,7 @@ export function DashboardScreenV2() {
                   setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings })
                 } catch (err) {
                   logger.warn('Failed to open dashboard widget settings', { err })
-                  getTelemetryRuntime()?.reportError(err, { module: 'dashboards', code: 'dashboards.widget_settings_failed' })
+                  reportTelemetryError(err, { module: 'dashboards', code: 'dashboards.widget_settings_failed' })
                   setError(t('dashboard.v2.widgetLoadFailed'))
                 }
               } : undefined} />
