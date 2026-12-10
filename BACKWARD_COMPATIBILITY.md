@@ -34,7 +34,7 @@ All conditions below MUST hold; otherwise use the ordinary protocol. Only a core
 
 ### 1. Auto-Discovery File Conventions (FROZEN)
 
-Existing auto-discovery filenames, exports and roles MUST NOT change. New convention files may be added.
+Existing auto-discovery filenames, expected exports and roles are immutable. New convention files may be added.
 
 |Convention File|Required Export|Contract|
 |---|---|---|
@@ -360,7 +360,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 
 ## Change Records
 
-These records remain part of this contract: their surfaces, classifications and commitments stay binding. Full text is in [UPGRADE_NOTES.md](UPGRADE_NOTES.md#compatibility-change-records). If you are reading this guide in a standalone app, see the [upstream compatibility change records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). For a new record, add it there, add an index line here, and state every lasting rule in its category above. Emergency Security Exception entries still go at the end of this document.
+Indexed records remain binding. Add the [full record](UPGRADE_NOTES.md#compatibility-change-records), index it here and state lasting rules in the category above. Standalone apps can use the [upstream records](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#compatibility-change-records). Append emergency security exceptions at the end.
 
 - [Per-User Integration Credentials (2026-05-26)](UPGRADE_NOTES.md#per-user-integration-credentials-2026-05-26)
 - [Spec C — Provider Push Delivery (2026-05-27)](UPGRADE_NOTES.md#spec-c--provider-push-delivery-2026-05-27)
@@ -628,17 +628,17 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
 
+## #10338 (2026-11-25)
+
+STABLE beyond #10543: check actorless org targets; non-string targets return 400, Sales rejects foreign-tenant targets, CRM masks denials with localized 404s. A bridge permits unauthorized writes. [@kmrosiek waived steps 1–3](https://github.com/open-mercato/open-mercato/pull/10585#pullrequestreview-6206695416). [Migration][up].
+
 ## Workflow milestone browser event (2026-12-07, #11886)
 
-FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
-
-Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.
+FROZEN event payload (§5). Browser stream for `workflows.instance.milestone_reached` omits `data` (may carry private workflow output; bridge would continue disclosing it). Server subscribers retain full events. Clients read details via authorized workflow API; update custom listeners before deploy. No DB/config changes. [Upgrade notes][up] · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
 
 ## Search reindex conflict progress (2026-12-07, #11886)
 
-STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
-
-Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.
+STABLE API (§7). `POST /api/search/reindex` `409` omits `lock` when the job is outside caller's org scope (bridge would disclose foreign progress; authorized jobs keep shape). Clients must treat `lock` as optional; deploy updated consumers first. Rollback restoring foreign progress is not a bridge. No DB/config changes. [Upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) · [Spec](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named Emergency Security Exception ack pending.
 
 ## 2026-11-15 — #9159
 
