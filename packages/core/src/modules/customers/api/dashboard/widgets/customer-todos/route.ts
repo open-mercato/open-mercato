@@ -15,6 +15,8 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
+import { CustomerInteraction } from '../../../../data/entities'
+import { filterReadableCanonicalTodoRows, filterRowsForRecordReadOrmScope } from '../../../../lib/recordAccess'
 
 const logger = createLogger('customers')
 
@@ -75,6 +77,7 @@ export async function GET(req: Request) {
     const flags = await resolveCustomerInteractionFeatureFlags(container, tenantId)
     const mergedWindow = Math.min(limit * 4, 50)
     const isUnrestricted = isUnrestrictedOrganizationScope === true
+    const interactionAccessScope = await recordAccess.ormScope(E.customers.customer_interaction, em, CustomerInteraction)
     const rows = flags.unified
       ? (await listCanonicalTodoRows(
           em,
@@ -82,7 +85,7 @@ export async function GET(req: Request) {
           auth,
           organizationIds?.[0] ?? null,
           organizationIds ?? null,
-          { pagination: { page: 1, pageSize: limit }, isUnrestricted },
+          { pagination: { page: 1, pageSize: limit }, isUnrestricted, accessScope: interactionAccessScope },
         )).items
       : await Promise.all([
           listLegacyTodoRows(
@@ -112,9 +115,18 @@ export async function GET(req: Request) {
           ]),
         )
 
+    const interactionReadableRows = flags.unified
+      ? await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          E.customers.customer_interaction,
+          rows,
+          (row: CustomerTodoRow) => row.todoId,
+        )
+      : await filterReadableCanonicalTodoRows(recordAccess, rows)
     const readableRows = await recordAccess.filterRows(
       E.customers.customer_entity,
-      rows,
+      interactionReadableRows,
       (row: CustomerTodoRow) => row.customer?.id ?? null,
     )
     const items = readableRows.slice(0, limit).map((row: CustomerTodoRow) => {

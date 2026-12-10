@@ -20,7 +20,7 @@ import { TERMINAL_INTERACTION_STATUS_LIST } from '../lib/interactionStatus'
 import { resolveCustomerInteractionFeatureFlags } from '../lib/interactionFeatureFlags'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
 import { E } from '#generated/entities.ids.generated'
-import { canReadCustomerParents, filterRowsByCustomerParents, loadDealForScope, resolveEm } from './_shared'
+import { canReadCustomerParents, filterRowsByCustomerParents, loadDealForScope, projectRowsByEntity, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { listActivitiesForScope, loadActivityForScope, type ActivityRecord } from './activity-read-model'
 import {
@@ -166,6 +166,14 @@ function activitySnapshot(activity: ActivityRecord | null) {
   } : null
 }
 
+function isInteractionActivity(row: ActivityRecord): boolean {
+  return row.entityType === 'customers.customer_interaction'
+}
+
+function activityRecordEntityId(row: ActivityRecord): string {
+  return isInteractionActivity(row) ? E.customers.customer_interaction : E.customers.customer_activity
+}
+
 function commentEntityIdOf(row: CustomerComment): string | null {
   const ent = (row as any).entity
   if (!ent) return null
@@ -204,9 +212,15 @@ const listActivitiesTool: CustomersAiToolDefinition = {
     if (!(await canReadCustomerParents(access, parentRefs))) return { items: [], total: 0, limit, offset }
     const listed = await listActivitiesForScope(em, ctx, scope, { ...input, limit, offset })
     const total = listed.total
-    const rows = await filterRowsByCustomerParents(access, listed.items, (row) => ({ entityId: row.entityId, dealId: row.dealId }))
-    return {
-      items: rows.map((row) => ({
+    const readableRows = await filterRowsByCustomerParents(access, listed.items, (row) => ({ entityId: row.entityId, dealId: row.dealId }))
+    const readableInteractionIds = new Set(await access.filterIds(
+      E.customers.customer_interaction,
+      readableRows.filter(isInteractionActivity).map((row) => row.id),
+    ))
+    const rows = readableRows.filter((row) => !isInteractionActivity(row) || readableInteractionIds.has(row.id))
+    const items = await projectRowsByEntity(
+      access,
+      rows.map((row) => ({
         id: row.id,
         activityType: row.activityType,
         subject: row.subject ?? null,
@@ -219,6 +233,10 @@ const listActivitiesTool: CustomersAiToolDefinition = {
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
       })),
+      (_item, index) => activityRecordEntityId(rows[index]),
+    )
+    return {
+      items,
       total,
       limit,
       offset,
@@ -309,8 +327,8 @@ const listTasksTool: CustomersAiToolDefinition = {
       legacyRows.filter((row) => isInAiToolScope(row, scope)),
       (row) => ({ entityId: linkedEntityIdOf(row, 'entity') }),
     )
-    const items = [
-      ...filteredInteractions.map((row) => ({
+    const [projectedInteractions, projectedLegacy] = await Promise.all([
+      access.projectRows(E.customers.customer_interaction, filteredInteractions.map((row) => ({
         kind: 'interaction' as const,
         id: row.id,
         title: row.title ?? null,
@@ -324,8 +342,8 @@ const listTasksTool: CustomersAiToolDefinition = {
         organizationId: row.organizationId ?? null,
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
-      })),
-      ...filteredLegacy.map((row) => ({
+      }))),
+      access.projectRows(E.customers.customer_todo_link, filteredLegacy.map((row) => ({
         kind: 'todo_link' as const,
         id: row.id,
         todoId: row.todoId,
@@ -334,8 +352,9 @@ const listTasksTool: CustomersAiToolDefinition = {
         organizationId: row.organizationId ?? null,
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
-      })),
-    ]
+      }))),
+    ])
+    const items = [...projectedInteractions, ...projectedLegacy]
     return {
       items,
       total: items.length,
@@ -386,8 +405,7 @@ const listDealCommentsTool: CustomersAiToolDefinition = {
       em.count(CustomerComment, where),
     ])
     const filtered = rows.filter((row) => isInAiToolScope(row, scope))
-    return {
-      items: filtered.map((row) => ({
+    const items = await access.projectRows(E.customers.customer_comment, filtered.map((row) => ({
         id: row.id,
         body: row.body ?? null,
         entityId: commentEntityIdOf(row),
@@ -397,7 +415,9 @@ const listDealCommentsTool: CustomersAiToolDefinition = {
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
         updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
-      })),
+      })))
+    return {
+      items,
       total,
       limit,
       offset,
@@ -818,8 +838,7 @@ const listRecordCommentsTool: CustomersAiToolDefinition = {
       em.count(CustomerComment, where),
     ])
     const filtered = rows.filter((row) => isInAiToolScope(row, scope))
-    return {
-      items: filtered.map((row) => ({
+    const items = await access.projectRows(E.customers.customer_comment, filtered.map((row) => ({
         id: row.id,
         body: row.body ?? null,
         entityId: commentEntityIdOf(row),
@@ -829,7 +848,9 @@ const listRecordCommentsTool: CustomersAiToolDefinition = {
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
         updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
-      })),
+      })))
+    return {
+      items,
       total,
       limit,
       offset,

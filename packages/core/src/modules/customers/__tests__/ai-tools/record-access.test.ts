@@ -101,6 +101,65 @@ describe('customers AI tools — record access', () => {
     expect(result.items).toEqual([])
   })
 
+  it('customers.analyze_deals projects valueAmount before ranking so masked values cannot order results', async () => {
+    const { ctx, fixture } = makeGovernedCtx({ fieldLevels: { [DEAL_ENTITY]: { valueAmount: 'masked' } } })
+    const deals = [
+      { id: 'deal-small', title: 'Small', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'deal-large', title: 'Large', status: 'open', valueAmount: '1000', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+    ]
+    findWithDecryptionMock.mockResolvedValueOnce(deals).mockResolvedValueOnce([])
+    const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
+
+    const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as never)) as { deals: Array<{ id: string; value: number | null }> }
+
+    expect(result.deals.map((deal) => deal.id)).toEqual(['deal-small', 'deal-large'])
+    expect(result.deals.map((deal) => deal.value)).toEqual([null, null])
+    expect(fixture.projectCalls.some((call) => call.entityId === DEAL_ENTITY)).toBe(true)
+  })
+
+  it('customers.analyze_deals ranks by value when the field is readable', async () => {
+    const { ctx } = makeGovernedCtx({ fieldLevels: { [DEAL_ENTITY]: { title: 'editable' } } })
+    findWithDecryptionMock
+      .mockResolvedValueOnce([
+        { id: 'deal-small', title: 'Small', status: 'open', valueAmount: '10', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+        { id: 'deal-large', title: 'Large', status: 'open', valueAmount: '1000', valueCurrency: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' },
+      ])
+      .mockResolvedValueOnce([])
+    const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
+
+    const result = (await tool.handler({ daysOfActivityWindow: 30 }, ctx as never)) as { deals: Array<{ id: string; value: number | null }> }
+
+    expect(result.deals.map((deal) => [deal.id, deal.value])).toEqual([['deal-large', 1000], ['deal-small', 10]])
+  })
+
+  it('customers.list_addresses projects address fields through the field hook', async () => {
+    const { ctx } = makeGovernedCtx({ fieldLevels: { 'customers:customer_address': { city: 'hidden', postalCode: 'masked' } } })
+    findWithDecryptionMock.mockResolvedValueOnce([
+      { id: 'addr-1', tenantId: 'tenant-1', organizationId: 'org-1', addressLine1: '1 First Street', city: 'Paris', postalCode: '75001', isPrimary: true, createdAt: new Date('2024-01-01') },
+    ])
+    const tool = findTool(addressesTagsAiTools, 'customers.list_addresses')
+
+    const result = (await tool.handler({ entityType: 'person', entityId: ENTITY_ID }, ctx as never)) as { items: Array<Record<string, unknown>> }
+
+    expect(result.items[0]).not.toHaveProperty('city')
+    expect(result.items[0].postalCode).toBe('••••')
+    expect(result.items[0].addressLine1).toBe('1 First Street')
+  })
+
+  it('customers.list_tasks drops interaction rows the customer_interaction decision denies', async () => {
+    const { ctx } = makeGovernedCtx({ decisions: { 'customers:customer_interaction': { kind: 'deny', reason: 'not-shared' } } })
+    findWithDecryptionMock
+      .mockResolvedValueOnce([
+        { id: 'task-1', title: 'Call back', status: 'planned', tenantId: 'tenant-1', organizationId: 'org-1', createdAt: new Date('2026-01-01') },
+      ])
+      .mockResolvedValueOnce([])
+    const tool = findTool(activitiesTasksAiTools, 'customers.list_tasks')
+
+    const result = (await tool.handler({}, ctx as never)) as { items: unknown[] }
+
+    expect(result.items).toEqual([])
+  })
+
   it('leaves reads unchanged without a provider', async () => {
     const ctx = makeCtx()
     findWithDecryptionMock.mockResolvedValueOnce([

@@ -9,6 +9,7 @@ import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/ai
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CustomerAddress, CustomerTag } from '../data/entities'
 import { canReadCustomerParents, resolveEm } from './_shared'
+import { E } from '#generated/entities.ids.generated'
 import type { CustomersAiToolDefinition } from './types'
 
 const listAddressesInput = z.object({
@@ -51,10 +52,7 @@ const listAddressesTool: CustomersAiToolDefinition = {
       em.count(CustomerAddress, where),
     ])
     const filtered = rows.filter((row) => isInAiToolScope(row, scope))
-    return {
-      entityType: input.entityType,
-      entityId: input.entityId,
-      items: filtered.map((row) => ({
+    const items = await access.projectRows(E.customers.customer_address, filtered.map((row) => ({
         id: row.id,
         name: row.name ?? null,
         purpose: row.purpose ?? null,
@@ -73,7 +71,11 @@ const listAddressesTool: CustomersAiToolDefinition = {
         organizationId: row.organizationId ?? null,
         tenantId: row.tenantId ?? null,
         createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
-      })),
+      })))
+    return {
+      entityType: input.entityType,
+      entityId: input.entityId,
+      items,
       total,
       limit,
       offset,

@@ -36,3 +36,8 @@
 - Integration: TC-CRM-RAF-001 2/2, TC-CRM-001..009 9/9 (ephemeral, flag on). Full suite left to CI.
 - Out-of-scope required flag on enterprise tenant_boundaries generator plugin reverted (10.1-review-fix).
 - Checkpoint 2 folded into the final gate (only one step remained after the 5-step mark).
+
+## 2026-12-10T15:04:50Z — review fix: customers record-access limitations
+- Deals aggregate now calls `fieldHook.validateQuery` (group `pipeline_stage_id`/`value_currency`, aggregate `value_amount`) and returns 403 `ACCESS_FIELD_QUERY_DENIED` when the caller cannot aggregate the amount; the kanban lane headers then fall back to no aggregate.
+- Interaction row decision: activities (unified), todos/interactions-tasks (unified) and the customer-todos widget push `ormScope(customer_interaction)` into the WHERE before LIMIT; the new-deals widget does the same for `customer_deal`. Merged (legacy + canonical) paths filter canonical rows in memory before pagination and keep the unfiltered bridge-id set so hidden interactions never resurface as their legacy copies.
+- Known limitations (short pages; `total` subtracts only hidden rows on the current page, never leaks): parent-record (person/company/deal) filtering on activities, todos, interactions/tasks and their search path; the `rows` (exists-term) fallback of every ormScope above; company hierarchy children (`total` counts unreadable children); company/person detail previews.

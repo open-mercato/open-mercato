@@ -32,7 +32,8 @@
 | 12 | 12.3-review-fix | UI record access fixes: parse non-restricted fields when only restricted ones fail, dot-path restricted issues, masked number display, access-hidden columns out of perspectives, same-origin provider headers, layout-effect header registration, destructive row actions guarded | inline | done | 59b34b708e |
 | 12 | 12.4-review-fix | Dashboards skip cache and deny unmapped sources under active access, price history pages readable products only, effective organization never widens, shared AI tool subject and batched stats ids, stricter coverage pattern | inline | done | 98e41c1927 |
 | 12 | 12.5-review-fix | Shared access core fails closed: malformed hooks throw, job payloads drop forged subjects, effective organization falls back to the selected one, field access requires a subject for governed entities (basic and hybrid engines) | inline | done | f645e0d216 |
-| 12 | 12.6-review-fix | Search presenters never fall back to unprojected stored payloads, vector index honors excluded fields, parallel access planning; ledger per-tenant fork, single RoleAcl query, wildcard-aware held check, telemetry on grant failure; required generator plugin detection scoped to plugin literals | inline | done | this commit |
+| 12 | 12.6-review-fix | Search presenters never fall back to unprojected stored payloads, vector index honors excluded fields, parallel access planning; ledger per-tenant fork, single RoleAcl query, wildcard-aware held check, telemetry on grant failure; required generator plugin detection scoped to plugin literals | inline | done | 97999785e5 |
+| 12 | 12.7-review-fix | Customers: deal aggregate rejects masked value sums, AI tools project governed fields, interaction row decision on activities/todos/tasks/widgets, hierarchy parent not replaced by an ancestor, remaining post-limit filtering recorded in NOTIFY | inline | done | this commit |
 
 ## Goal
 

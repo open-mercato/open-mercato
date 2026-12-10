@@ -29,6 +29,7 @@ import { createCustomersCrudOpenApi, createPagedListResponseSchema, defaultOkRes
 import {
   mapInteractionRecordToActivitySummary,
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+  CUSTOMER_INTERACTION_ENTITY_ID,
 } from '../../lib/interactionCompatibility'
 import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
@@ -39,8 +40,8 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
-import { filterRowsByCustomerParents } from '../../lib/recordAccess'
+import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 const logger = createLogger('customers')
@@ -334,7 +335,7 @@ async function listCanonicalActivities(
   tenantId: string,
   organizationIds: string[] | null,
   query: z.infer<typeof listSchema>,
-  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean },
+  options?: { includeDeleted?: boolean; source?: string | string[] | null; paginate?: boolean; accessScope?: RecordReadOrmScope },
   isUnrestricted?: boolean,
 ): Promise<CanonicalActivityListResult> {
   if (organizationIds && organizationIds.length === 0 && !isUnrestricted) {
@@ -366,6 +367,13 @@ async function listCanonicalActivities(
   if (query.activityType) where.interactionType = query.activityType
   if (options?.source) {
     where.source = Array.isArray(options.source) ? { $in: options.source } : options.source
+  }
+  if (options?.accessScope && !applyRecordReadOrmScope(where, options.accessScope)) {
+    return {
+      items: [],
+      total: 0,
+      bridgeIds: new Set(),
+    }
   }
 
   // Per-user email privacy: exclude other users' private email interactions from
@@ -519,9 +527,12 @@ export async function GET(request: Request): Promise<Response> {
     }
 
     const sortDir = query.sortDir ?? 'desc'
+    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const interactionAccessScope = await recordAccess.ormScope(CUSTOMER_INTERACTION_ENTITY_ID, em, CustomerInteraction)
 
     const result = flags.unified
-      ? await listCanonicalActivities(
+      ? await (async () => {
+        const canonical = await listCanonicalActivities(
           em,
           container,
           auth,
@@ -529,9 +540,18 @@ export async function GET(request: Request): Promise<Response> {
           auth.tenantId,
           organizationIds,
           query,
-          undefined,
+          { accessScope: interactionAccessScope },
           isUnrestricted,
         )
+        const items = await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          interactionAccessScope,
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
+        return { items, total: canonical.total - (canonical.items.length - items.length) }
+      })()
       : await (async () => {
         const windowSize = Math.min(
           MERGED_ACTIVITY_FETCH_CAP,
@@ -564,10 +584,15 @@ export async function GET(request: Request): Promise<Response> {
             isUnrestricted,
           ),
         ])
+        const readableCanonicalItems = await recordAccess.filterRows(
+          CUSTOMER_INTERACTION_ENTITY_ID,
+          canonical.items,
+          (item) => item.id,
+        )
         const merged = sortActivityItems(
           [
             ...legacy.items.filter((item) => !canonical.bridgeIds.has(item.id)),
-            ...canonical.items,
+            ...readableCanonicalItems,
           ],
           query.sortField,
           sortDir,
@@ -579,7 +604,6 @@ export async function GET(request: Request): Promise<Response> {
         }
       })()
 
-    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
     const readableItems = await filterRowsByCustomerParents(
       recordAccess,
       result.items,

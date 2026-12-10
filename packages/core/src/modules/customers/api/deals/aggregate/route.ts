@@ -31,7 +31,8 @@ import { DEAL_TYPE_FILTER_MAX_VALUES, DEAL_TYPE_MAX_LENGTH, parseDealTypeFilterV
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../utils'
 import { E } from '#generated/entities.ids.generated'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { compileRowAccessPredicatePositional, resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
 
 const logger = createLogger('customers')
 const DEALS_AGGREGATE_CACHE_RESOURCE = 'customers.deal'
@@ -154,6 +155,7 @@ const aggregateResponseSchema = z.object({
 
 const aggregateErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -171,9 +173,29 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid query parameters', schema: aggregateErrorSchema },
         { status: 401, description: 'Unauthorized', schema: aggregateErrorSchema },
+        { status: 403, description: 'Aggregated deal fields are not readable for the caller', schema: aggregateErrorSchema },
       ],
     },
   },
+}
+
+async function canAggregateDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+  const fieldHook = recordAccess.access.fieldHook
+  if (!recordAccess.isActive || !fieldHook) return true
+  if (!recordAccess.subject) return false
+  try {
+    await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
+      filter: [],
+      sort: [],
+      group: ['pipeline_stage_id', 'value_currency'],
+      aggregate: ['value_amount'],
+      search: [],
+    })
+    return true
+  } catch (err) {
+    if (isAccessFieldQueryDeniedError(err)) return false
+    throw err
+  }
 }
 
 function readArrayParam(searchParams: URLSearchParams, key: string): string[] | null {
@@ -243,6 +265,13 @@ export async function GET(req: Request) {
   }
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
+  if (!(await canAggregateDealFields(recordAccess))) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { status: 403 },
+    )
+  }
   const accessPredicate = await recordAccess.rowPredicate(E.customers.customer_deal, 'customer_deals')
   const aggregateCache = accessPredicate === null && isDealsAggregateCacheEligible(params) && isCrudCacheEnabled()
     ? resolveCrudCache(container)

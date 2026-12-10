@@ -87,6 +87,9 @@ export async function GET(request: Request, context: { params?: { id?: string };
     const [companyRef, ...hydratedAncestors] = await hydrateCompanyRefs(tx, [company.id, ...ancestorIds], companyScope)
     if (companyRef?.id !== company.id) return NextResponse.json({ error: notFoundMessage }, { status: 404 })
     const ancestors = await recordAccess.filterRows(E.customers.customer_entity, hydratedAncestors, (ref) => ref.id)
+    const directParentId = hydratedAncestors.at(-1)?.id ?? null
+    const readableParent = ancestors.at(-1)
+    const parent = readableParent && readableParent.id === directParentId ? readableParent : null
     const children = await recordAccess.filterRows(
       E.customers.customer_entity,
       await hydrateCompanyRefs(tx, ids, companyScope),
@@ -94,7 +97,7 @@ export async function GET(request: Request, context: { params?: { id?: string };
     )
     return NextResponse.json({
       company: companyRef,
-      parent: ancestors.at(-1) ?? null,
+      parent,
       ancestors,
       children,
       ...query.data,

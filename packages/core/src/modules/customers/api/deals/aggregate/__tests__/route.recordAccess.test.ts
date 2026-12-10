@@ -96,6 +96,31 @@ describe('customers deals aggregate route — record access', () => {
     expect(sql).toContain('(false)')
   })
 
+  it('rejects the aggregate with 403 when value_amount is masked for the caller', async () => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_deal': { value_amount: 'masked' } },
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/aggregate'))
+    const body = await response.json()
+
+    expect(response.status).toBe(403)
+    expect(body.code).toBe('ACCESS_FIELD_QUERY_DENIED')
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(mockFixture.validateCalls[0]?.use.aggregate).toEqual(['value_amount'])
+  })
+
+  it('aggregates normally when the field hook allows value_amount', async () => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_deal': { title: 'masked' } },
+    })
+
+    const { status } = await callAggregate()
+
+    expect(status).toBe(200)
+    expect(mockFixture.validateCalls).toHaveLength(1)
+  })
+
   it('leaves the SQL unchanged without a provider', async () => {
     const { sql, values } = await callAggregate()
 

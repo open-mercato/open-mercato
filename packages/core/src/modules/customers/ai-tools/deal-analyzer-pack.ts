@@ -22,7 +22,7 @@ import {
   CustomerDealPersonLink,
   CustomerEntity,
 } from '../data/entities'
-import { resolveEm } from './_shared'
+import { readProjectedNumber, readProjectedString, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { E } from '#generated/entities.ids.generated'
 import { registerCitations, toDealCitation } from './_citations'
@@ -231,11 +231,16 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
         ),
         (person) => person.id,
       )
+      const projectedPersons = await access.projectRows(
+        E.customers.customer_entity,
+        persons
+          .filter((person) => isInAiToolScope(person, scope))
+          .map((person): Record<string, unknown> => ({ id: person.id, displayName: person.displayName })),
+      )
       const nameByPersonId = new Map<string, string>()
-      for (const person of persons) {
-        if (!isInAiToolScope(person, scope)) continue
+      for (const person of projectedPersons) {
         const name = person.displayName
-        if (typeof name === 'string' && name.length) {
+        if (typeof person.id === 'string' && typeof name === 'string' && name.length) {
           nameByPersonId.set(person.id, name)
         }
       }
@@ -245,22 +250,35 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition<AnalyzeDealsInput, A
       }
     }
 
+    const projectedDeals = await access.projectRows(
+      E.customers.customer_deal,
+      deals.map((deal): Record<string, unknown> => ({
+        id: deal.id,
+        title: deal.title,
+        valueAmount: deal.valueAmount ?? null,
+        valueCurrency: deal.valueCurrency ?? null,
+        pipelineStage: deal.pipelineStage ?? null,
+        status: deal.status ?? null,
+      })),
+    )
+
     const now = Date.now()
-    const analyzed: DealAnalysisItem[] = deals.map((deal) => {
-      const lastActivity = lastActivityByDeal.get(deal.id)
+    const analyzed: DealAnalysisItem[] = projectedDeals.map((deal) => {
+      const dealId = String(deal.id)
+      const lastActivity = lastActivityByDeal.get(dealId)
       const daysSinceLastActivity = lastActivity
         ? msTodays(now - lastActivity.getTime())
         : input.daysOfActivityWindow // Treat as fully stalled when no activity
-      const value = deal.valueAmount ? parseFloat(String(deal.valueAmount)) : null
+      const stage = readProjectedString(deal.pipelineStage) ?? readProjectedString(deal.status)
       return {
-        id: deal.id,
-        title: deal.title,
-        value: Number.isFinite(value) ? value : null,
-        valueCurrency: deal.valueCurrency ?? null,
-        stage: deal.pipelineStage ?? deal.status ?? null,
-        status: deal.status ?? 'open',
+        id: dealId,
+        title: readProjectedString(deal.title) ?? '',
+        value: readProjectedNumber(deal.valueAmount),
+        valueCurrency: readProjectedString(deal.valueCurrency),
+        stage,
+        status: readProjectedString(deal.status) ?? 'open',
         daysSinceLastActivity,
-        primaryContact: primaryContactByDeal.get(deal.id) ?? null,
+        primaryContact: primaryContactByDeal.get(dealId) ?? null,
         healthScore: Math.round(computeHealthScore(daysSinceLastActivity)),
       }
     })

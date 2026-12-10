@@ -1,5 +1,6 @@
-import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { RecordReadGuard, RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
+import { CUSTOMER_INTERACTION_TASK_SOURCE } from './interactionCompatibility'
 
 export type CustomerParentRefs = { entityId?: string | null; dealId?: string | null }
 
@@ -31,4 +32,41 @@ export async function filterRowsByCustomerParents<T>(
     if (ref.dealId && !dealSet.has(ref.dealId)) return false
     return true
   })
+}
+
+export function applyRecordReadOrmScope(where: Record<string, unknown>, scope: RecordReadOrmScope): boolean {
+  if (scope.kind === 'deny') return false
+  if (scope.kind === 'filter') {
+    const existing = Array.isArray(where.$and) ? where.$and : []
+    where.$and = [...existing, scope.filter]
+  }
+  return true
+}
+
+export async function filterRowsForRecordReadOrmScope<T>(
+  access: RecordReadGuard,
+  scope: RecordReadOrmScope,
+  entityId: string,
+  rows: T[],
+  getId: (row: T) => unknown,
+): Promise<T[]> {
+  if (scope.kind === 'deny') return []
+  if (scope.kind !== 'rows') return rows
+  return access.filterRows(entityId, rows, getId)
+}
+
+type CanonicalTodoRowRef = { todoId: string; todoSource: string }
+
+function isCanonicalTodoRow(row: CanonicalTodoRowRef): boolean {
+  return row.todoSource === CUSTOMER_INTERACTION_TASK_SOURCE
+}
+
+export async function filterReadableCanonicalTodoRows<T extends CanonicalTodoRowRef>(
+  access: RecordReadGuard,
+  rows: T[],
+): Promise<T[]> {
+  if (!access.isActive || rows.length === 0) return rows
+  const canonicalIds = Array.from(new Set(rows.filter(isCanonicalTodoRow).map((row) => row.todoId)))
+  const readable = new Set(await access.filterIds(E.customers.customer_interaction, canonicalIds))
+  return rows.filter((row) => !isCanonicalTodoRow(row) || readable.has(row.todoId))
 }

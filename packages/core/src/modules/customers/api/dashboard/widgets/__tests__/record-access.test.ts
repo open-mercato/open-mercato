@@ -65,6 +65,22 @@ describe('customers dashboard widgets — record access', () => {
     expect(body.items[0]).not.toHaveProperty('ownerUserId')
   })
 
+  it('customer-todos applies the customer_interaction decision before listing', async () => {
+    mockFixture = createRecordAccessFixture({ decisions: { 'customers:customer_interaction': { kind: 'deny', reason: 'not-shared' } } })
+    jest.resetModules()
+    jest.doMock('../../../../lib/interactionFeatureFlags', () => ({
+      resolveCustomerInteractionFeatureFlags: async () => ({ unified: true, legacyAdapters: true }),
+    }))
+    const { GET } = await import('../customer-todos/route')
+
+    const response = await GET(new Request('http://localhost/api?limit=5'))
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).items).toEqual([])
+    expect(mockFind).not.toHaveBeenCalled()
+    jest.dontMock('../../../../lib/interactionFeatureFlags')
+  })
+
   it('next-interactions hides denied customers', async () => {
     mockFixture = createRecordAccessFixture({ decisions: { 'customers:customer_entity': { kind: 'deny', reason: 'not-shared' } } })
     mockFind.mockResolvedValueOnce([{ id: 'person-1', displayName: 'Ada', kind: 'person', organizationId: 'org', nextInteractionAt: createdAt }])

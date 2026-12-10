@@ -13,6 +13,7 @@ import type { FilterQuery } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
+import { applyRecordReadOrmScope, filterRowsForRecordReadOrmScope } from '../../../../lib/recordAccess'
 
 const logger = createLogger('customers')
 
@@ -68,14 +69,19 @@ export async function GET(req: Request) {
       where.organizationId = organizationIds.length === 1 ? organizationIds[0] : { $in: Array.from(new Set(organizationIds)) }
     }
 
-    const deals = await recordAccess.filterRows(
-      E.customers.customer_deal,
-      await runWithSealedReadsKept(() => findWithDecryption(em, CustomerDeal, where, {
-        limit,
-        orderBy: { createdAt: 'desc' as const },
-      }, { tenantId })),
-      (deal) => deal.id,
-    )
+    const dealAccessScope = await recordAccess.ormScope(E.customers.customer_deal, em, CustomerDeal)
+    const deals = applyRecordReadOrmScope(where as Record<string, unknown>, dealAccessScope)
+      ? await filterRowsForRecordReadOrmScope(
+          recordAccess,
+          dealAccessScope,
+          E.customers.customer_deal,
+          await runWithSealedReadsKept(() => findWithDecryption(em, CustomerDeal, where, {
+            limit,
+            orderBy: { createdAt: 'desc' as const },
+          }, { tenantId })),
+          (deal) => deal.id,
+        )
+      : []
 
     const presentation = createDashboardReadPresentation()
     const items = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
