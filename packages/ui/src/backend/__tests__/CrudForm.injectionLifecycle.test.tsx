@@ -1,11 +1,12 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { z } from 'zod'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import type { InjectionFieldWidget, InjectionWidgetModule, ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 import type { ModuleInjectionWidgetEntry } from '@open-mercato/shared/modules/registry'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudForm, type CrudFormProps } from '../CrudForm'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
@@ -149,7 +150,11 @@ it('keeps overlapping submit and delete requests isolated, including a retried c
   }
 })
 
-it('holds a scoped record form until its save guard has loaded', async () => {
+it.each([
+  { transition: 'unchanged draft', guardCalls: 1 },
+  { transition: 'different organization', guardCalls: 0 },
+  { transition: 'later input', guardCalls: 0 },
+])('preserves the draft and checks a pending save for the $transition', async ({ transition, guardCalls }) => {
   const ready = Promise.withResolvers<void>()
   const onBeforeSave = jest.fn(async () => false)
   const onSubmit = jest.fn()
@@ -169,15 +174,24 @@ it('holds a scoped record form until its save guard has loaded', async () => {
   const { container } = renderForm({ resourceKind: 'test.person', resourceId: 'record-1', onSubmit })
   const form = container.querySelector('form')!
   try {
-    expect(form).toHaveAttribute('inert')
+    const name = screen.getByDisplayValue('Original')
+    expect(name.closest('[inert]')).toBeNull()
+    expect(form).toHaveAttribute('aria-busy', 'true')
+    fireEvent.change(name, { target: { value: 'Draft' } })
     await act(async () => { fireEvent.submit(form) })
+    await act(async () => { fireEvent.submit(form) })
+    expect(onBeforeSave).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
+    if (transition === 'later input') fireEvent.change(name, { target: { value: 'Later edit' } })
+    if (transition === 'different organization') {
+      act(() => emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'next-org' }))
+    }
   } finally {
     ready.resolve()
   }
-  await waitFor(() => expect(form).not.toHaveAttribute('inert'))
-  await act(async () => { fireEvent.submit(form) })
-  await waitFor(() => expect(onBeforeSave).toHaveBeenCalledTimes(1))
+  await waitFor(() => expect(form).not.toHaveAttribute('aria-busy'))
+  expect(screen.getByDisplayValue(transition === 'later input' ? 'Later edit' : 'Draft')).toBeInTheDocument()
+  await waitFor(() => expect(onBeforeSave).toHaveBeenCalledTimes(guardCalls))
   expect(onSubmit).not.toHaveBeenCalled()
 })
 
