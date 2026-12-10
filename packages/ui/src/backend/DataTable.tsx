@@ -2269,7 +2269,9 @@ function DataTableImpl<T extends RowData>({
     for (const [key, value] of Object.entries(columnVisibility)) {
       if (typeof value === 'boolean') visibility[key] = value
     }
+    const accessHiddenColumnIdSet = new Set(accessHiddenColumnIds)
     for (const column of table.getAllLeafColumns()) {
+      if (accessHiddenColumnIdSet.has(column.id)) continue
       visibility[column.id] = column.getIsVisible()
     }
     // When the host page wires an advanced-filter tree, persist that as the
@@ -2299,7 +2301,7 @@ function DataTableImpl<T extends RowData>({
       searchValue,
     }
     return sanitizePerspectiveSettings(candidate) ?? {}
-  }, [table, columnOrder, columnVisibility, columnSizing, sorting, filterValues, searchValue, advancedFilter])
+  }, [table, columnOrder, columnVisibility, accessHiddenColumnIds, columnSizing, sorting, filterValues, searchValue, advancedFilter])
 
   const applyPerspectiveSettings = React.useCallback((
     settings: PerspectiveSettings,
@@ -2955,6 +2957,7 @@ function DataTableImpl<T extends RowData>({
   const handleColumnChooserToggle = React.useCallback((key: string) => {
     const column = table.getColumn(key)
     if (!column) return
+    if (accessHiddenColumnIds.includes(key)) return
     const nextVisible = !column.getIsVisible()
     if (nextVisible) {
       setColumnOrder((prev) => (prev.includes(key) ? prev : [...prev, key]))
@@ -2966,7 +2969,7 @@ function DataTableImpl<T extends RowData>({
       return next
     })
     column.toggleVisibility(nextVisible)
-  }, [table])
+  }, [table, accessHiddenColumnIds])
 
   const handleColumnChooserReorder = React.useCallback((newOrder: string[]) => {
     setColumnOrder(newOrder)
@@ -3454,7 +3457,7 @@ function DataTableImpl<T extends RowData>({
 
   const visibleColumnKeys = React.useMemo(
     () => table.getAllLeafColumns().filter((c) => c.getIsVisible()).map((c) => c.id),
-    [table, columnVisibility, columns],
+    [table, effectiveColumnVisibility, columns],
   )
 
   const trackedBulkProgressJobIdsRef = React.useRef(new Set<string>())

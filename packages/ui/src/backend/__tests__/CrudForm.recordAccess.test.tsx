@@ -103,6 +103,41 @@ describe('CrudForm record access rendering', () => {
     expect(submitted).not.toHaveProperty('email')
   })
 
+  it('still parses the other fields when only a masked field fails the schema', async () => {
+    const onSubmit = jest.fn()
+    const { container } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        fields={[
+          { id: 'name', label: 'Name', type: 'text' },
+          { id: 'stageId', label: 'Stage', type: 'text' },
+          { id: 'amount', label: 'Amount', type: 'decimal' },
+        ]}
+        schema={z.object({
+          name: z.string().transform((value) => value.trim()),
+          stageId: z.preprocess((value) => (value === '' ? undefined : value), z.string().optional()),
+          amount: z.preprocess((value) => Number(value), z.number()),
+        })}
+        initialValues={{
+          name: '  Ada  ',
+          stageId: '',
+          amount: '••••',
+          _access: { canEdit: true, fields: { amount: 'masked' } },
+        }}
+        onSubmit={onSubmit}
+      />,
+      { dict },
+    )
+    const amount = container.querySelector('[data-crud-field-id="amount"] input') as HTMLInputElement
+    expect(amount).toHaveValue('••••')
+    expect(amount).toBeDisabled()
+
+    await submit(container)
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).toEqual({ name: 'Ada' })
+  })
+
   it('removes hidden fields and drops a group left empty', () => {
     const groups: CrudFormGroup[] = [
       { id: 'identity', title: 'Identity', fields: ['name', 'email'] },

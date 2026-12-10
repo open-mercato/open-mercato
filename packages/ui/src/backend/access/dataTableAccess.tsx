@@ -48,7 +48,8 @@ export function rowDeniesEdit(row: unknown): boolean {
 export function disableGuardedRowActionItems(items: RowActionItem[]): RowActionItem[] {
   let changed = false
   const next = items.map((item) => {
-    if (!item.id || !RECORD_ACCESS_GUARDED_ROW_ACTION_IDS.has(item.id) || item.disabled) return item
+    const guarded = item.destructive === true || (typeof item.id === 'string' && RECORD_ACCESS_GUARDED_ROW_ACTION_IDS.has(item.id))
+    if (!guarded || item.disabled) return item
     changed = true
     return { ...item, disabled: true }
   })

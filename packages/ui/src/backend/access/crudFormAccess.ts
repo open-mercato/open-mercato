@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { FieldAccessLevel, RecordAccessMeta } from '@open-mercato/shared/lib/access/types'
 import type { CrudField, CrudFormGroup } from '../CrudForm'
 import { resolveFieldAccessLevel, stripRecordAccessMeta } from './useRecordAccess'
@@ -76,4 +77,33 @@ export function omitRecordAccessRestrictedValues<TValues extends Record<string, 
   const next: Record<string, unknown> = { ...stripped }
   for (const fieldId of restricted) delete next[fieldId]
   return next as TValues
+}
+
+export function isRestrictedIssuePath(
+  path: ReadonlyArray<PropertyKey>,
+  restrictedFieldIds: ReadonlySet<string>,
+): boolean {
+  const segments: string[] = []
+  for (const segment of path) {
+    if (typeof segment !== 'string' && typeof segment !== 'number') break
+    segments.push(String(segment))
+    if (restrictedFieldIds.has(segments.join('.'))) return true
+  }
+  return false
+}
+
+export function parseOmittingRestrictedFields<TValues>(
+  schema: z.ZodType<TValues>,
+  input: Record<string, unknown>,
+  restrictedFieldIds: ReadonlySet<string>,
+): ReturnType<z.ZodType<TValues>['safeParse']> {
+  const stripped: Record<string, unknown> = { ...input }
+  for (const fieldId of restrictedFieldIds) delete stripped[fieldId]
+  if (schema instanceof z.ZodObject) {
+    const omittedKeys = Object.fromEntries(
+      [...restrictedFieldIds].filter((fieldId) => fieldId in schema.shape).map((fieldId) => [fieldId, true]),
+    ) as Parameters<typeof schema.omit>[0]
+    return (schema.omit(omittedKeys) as unknown as z.ZodType<TValues>).safeParse(stripped)
+  }
+  return schema.safeParse(stripped)
 }

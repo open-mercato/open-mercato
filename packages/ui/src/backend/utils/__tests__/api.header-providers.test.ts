@@ -55,4 +55,14 @@ describe('registerApiRequestHeaderProvider', () => {
       unregisterNull()
     }
   })
+
+  test('provider headers are not sent to other origins', async () => {
+    const unregister = registerApiRequestHeaderProvider('test:cross-origin', () => ({ 'x-test-provided': 'one' }))
+    try {
+      await apiFetch('https://third-party.example.com/api/test')
+      expect(sentHeaders().get('x-test-provided')).toBeNull()
+    } finally {
+      unregister()
+    }
+  })
 })

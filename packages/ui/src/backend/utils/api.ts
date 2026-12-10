@@ -280,7 +280,7 @@ export async function apiFetch(
   }
   const scoped = composeRequestHeaders(
     options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders(),
-    resolveProvidedHeaders({ input, init }),
+    isSameOriginRequest(input) ? resolveProvidedHeaders({ input, init }) : {},
   )
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }

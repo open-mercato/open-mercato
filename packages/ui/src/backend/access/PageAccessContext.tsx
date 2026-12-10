@@ -11,6 +11,8 @@ export type PageAccessContextValue = {
 
 export const PAGE_ACCESS_HEADER_PROVIDER_ID = 'page-access:effective-organization'
 
+const useIsomorphicLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect
+
 const PageAccessContext = React.createContext<PageAccessContextValue | null>(null)
 
 export function PageAccessProvider({
@@ -21,7 +23,7 @@ export function PageAccessProvider({
   children?: React.ReactNode
 }) {
   const effectiveOrganizationId = value?.effectiveOrganizationId ?? null
-  React.useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!effectiveOrganizationId) return undefined
     return registerApiRequestHeaderProvider(PAGE_ACCESS_HEADER_PROVIDER_ID, () => ({
       [EFFECTIVE_ORGANIZATION_HEADER]: effectiveOrganizationId,

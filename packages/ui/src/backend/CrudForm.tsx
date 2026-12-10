@@ -150,6 +150,8 @@ import {
   collectRestrictedFieldIds,
   isLockedFieldAccessLevel,
   omitRecordAccessRestrictedValues,
+  isRestrictedIssuePath,
+  parseOmittingRestrictedFields,
 } from './access/crudFormAccess'
 import { FieldAccessLockIcon } from './access/FieldAccessLockIcon'
 import { RECORD_ACCESS_META_KEY, type FieldAccessLevel } from '@open-mercato/shared/lib/access/types'
@@ -3335,11 +3337,17 @@ function CrudFormImpl<
 
     let parsedValues: TValues
     if (schema && !acceptedSectionPolicy) {
-      const res = schema.safeParse(collapseDotPathFields(coreValues, dotPathBaseFieldIds))
+      const schemaInput = collapseDotPathFields(coreValues, dotPathBaseFieldIds)
+      const fullResult = schema.safeParse(schemaInput)
       const restrictedFieldIds = recordAccess ? collectRestrictedFieldIds(recordAccess) : null
-      const failsOnlyOnRestrictedFields = !res.success && Boolean(restrictedFieldIds?.size)
-        && res.error.issues.every((issue) => restrictedFieldIds!.has(String(issue.path[0] ?? '')))
-      if (!res.success && !failsOnlyOnRestrictedFields) {
+      const failsOnlyOnRestrictedFields = !fullResult.success && Boolean(restrictedFieldIds?.size)
+        && fullResult.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      const res = failsOnlyOnRestrictedFields
+        ? parseOmittingRestrictedFields(schema, schemaInput, restrictedFieldIds!)
+        : fullResult
+      const relaxedFailsOnlyOnRestrictedFields = failsOnlyOnRestrictedFields && !res.success
+        && res.error.issues.every((issue) => isRestrictedIssuePath(issue.path, restrictedFieldIds!))
+      if (!res.success && !relaxedFailsOnlyOnRestrictedFields) {
         const fieldErrors: Record<string, string> = {}
         res.error.issues.forEach((issue) => {
           const path = serializeIssuePath(issue.path)
@@ -4959,6 +4967,8 @@ type FieldControlProps = {
 
 const ignoreEmbeddedFieldEvent = () => {}
 
+const ignoreMaskedFieldChange = () => {}
+
 export function EmbeddedCrudField({
   field,
   values,
@@ -5397,7 +5407,17 @@ const FieldControl = React.memo(function FieldControlImpl({
           describedBy={descriptionId}
         />
       )}
-      {(field.type === 'number' || field.type === 'decimal') && (
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel === 'masked' && (
+        <TextInput
+          id={controlId}
+          value={value == null ? '' : String(value)}
+          onChange={ignoreMaskedFieldChange}
+          disabled
+          readOnly
+          bubbleModifiedEnter={embeddedField}
+        />
+      )}
+      {(field.type === 'number' || field.type === 'decimal') && accessLevel !== 'masked' && (
         <NumberInput
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
