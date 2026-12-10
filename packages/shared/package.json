@@ -105,6 +105,10 @@
       "types": "./src/lib/host-pinning.ts",
       "default": "./dist/lib/host-pinning.js"
     },
+    "./lib/hostname": {
+      "types": "./src/lib/hostname.ts",
+      "default": "./dist/lib/hostname.js"
+    },
     "./lib/logger": {
       "types": "./src/lib/logger/index.ts",
       "default": "./dist/lib/logger/index.js"
