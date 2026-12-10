@@ -1,0 +1,10 @@
+{
+  "channel_ses.credentials.configurationSetName.helpText": "Opcjonalna nazwa zestawu konfiguracji SES.",
+  "channel_ses.credentials.configurationSetName.label": "Zestaw konfiguracji",
+  "channel_ses.credentials.fromAddress.helpText": "Adres nadawcy lub domena zweryfikowana w SES.",
+  "channel_ses.credentials.fromAddress.label": "Adres nadawcy",
+  "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_ses.credentials.region.helpText": "Region SES używany dla połączenia tej dzierżawy.",
+  "channel_ses.credentials.region.label": "Region AWS",
+  "channel_ses.credentials.region.placeholder": "eu-west-2"
+}

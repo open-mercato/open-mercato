@@ -11,6 +11,11 @@ const mockReadApiResultOrThrow = jest.fn()
 const mockApiCallOrThrow = jest.fn()
 const mockFlash = jest.fn()
 let mockScopeVersion = 1
+let mockPerspectivesEnabled: boolean | null = true
+
+jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
+  useModuleEnabled: () => mockPerspectivesEnabled,
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useLocale: () => 'en',
@@ -106,6 +111,17 @@ describe('TimelineSavedViews', () => {
     mockApiCallOrThrow.mockReset()
     mockFlash.mockClear()
     mockScopeVersion = 1
+    mockPerspectivesEnabled = true
+  })
+
+  it.each([false, null])('does not render or call perspectives APIs when enablement is %s', (enabled) => {
+    mockPerspectivesEnabled = enabled
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = renderViews(client)
+
+    expect(container.childElementCount).toBe(0)
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+    expect(mockApiCallOrThrow).not.toHaveBeenCalled()
   })
 
   it('drops the previous organization views as soon as the scope switches', async () => {

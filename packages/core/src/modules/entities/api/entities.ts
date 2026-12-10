@@ -196,7 +196,14 @@ export async function POST(req: Request) {
     input = transformed.data
   }
 
-  ent = await persistCustomEntityMetadata(em, container, where, ent, input, input.accessRestricted !== undefined)
+  ent = await persistCustomEntityMetadata(
+    em,
+    container,
+    where,
+    ent,
+    { ...input, accessRestricted: input.accessRestricted ?? false },
+    input.accessRestricted !== undefined,
+  )
   await em.flush()
   await guard.runAfterSuccess()
   await invalidateCustomEntityNavigation(container, auth.tenantId)
