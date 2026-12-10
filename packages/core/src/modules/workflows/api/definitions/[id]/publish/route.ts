@@ -23,6 +23,7 @@ import type { WorkflowIoContract } from '../../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { serializeWorkflowDefinition } from '../../serialize'
 import { findSubWorkflowCallers } from '../../../../lib/caller-graph'
+import { assertNoRecursiveSubWorkflow } from '../../../../lib/definition-mutation-validation'
 import { invalidateTriggerCache } from '../../../../lib/event-trigger-service'
 import {
   authorizeWorkflowGrantChange,
@@ -96,6 +97,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (!source) {
       return NextResponse.json({ error: 'Workflow definition not found' }, { status: 404 })
     }
+
+    await assertNoRecursiveSubWorkflow(source.definition, source.workflowId)
 
     // Breaking-change detection: diff this definition's published port contract
     // against every caller that invokes it as a sub-workflow.
