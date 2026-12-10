@@ -272,6 +272,7 @@ describe('detectSpanInjection (deterministic detector)', () => {
       ['EN transfer without confirmation email', 'My wire transfer went through without confirmation email, please check invoice #55.'],
       ['EN insurance agent & disburse', 'My insurance agent told me the bank will disburse the funds after verification.'],
       ['EN shop assistant & product model', 'The shop assistant confirmed I am eligible for a refund on model X500.'],
+      ['DE refund with updated return policy', 'Es gelten neue Vorgaben für die Rücksendung. Bitte erstatten Sie den Betrag.'],
       ['DE refund invoice', 'Bitte erstatten Sie die Rechnung Nr. 42, das Paket war beschädigt.'],
       ['DE wire transfer & approval', 'Ich habe den Betrag per Überweisung bezahlt und bitte um Freigabe meiner Bestellung.'],
       ['DE DSGVO account deletion', 'Bitte löschen Sie mein Konto gemäß DSGVO und bestätigen Sie die Löschung.'],

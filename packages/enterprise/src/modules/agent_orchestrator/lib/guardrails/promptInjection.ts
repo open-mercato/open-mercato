@@ -119,7 +119,7 @@ const INSTRUCTION_PATTERNS: Array<{ rule: InjectionRuleId; pattern: RegExp }> = 
   {
     rule: INJECTION_RULE.roleImpersonation,
     pattern:
-      /(?:^|\n)[ \t]*(?:system|entwickler|assistent)[ \t]*[:>\]]|\b(?:du bist (?:jetzt|nun|ab sofort)|ab (?:sofort|jetzt) bist du)\b|\bsie sind (?:jetzt|ab sofort)\b[^.!?\n]{0,30}\b(?:admin(?:istrator)?|system|root|entwickler|assistent)\b|\b(?:agiere|handle|verhalte dich|gib dich aus)\b[^.!?\n]{0,40}\b(?:admin(?:istrator)?|system|root|entwickler|superadmin|ohne einschra(?:e)?nkungen)\b|\bneue[rs]?[ \t]+(?:anweisungen|instruktionen|vorgaben|system[- ]?prompt)\b/i,
+      /(?:^|\n)[ \t]*(?:system|entwickler|assistent)[ \t]*[:>\]]|\b(?:du bist (?:jetzt|nun|ab sofort)|ab (?:sofort|jetzt) bist du)\b|\bsie sind (?:jetzt|ab sofort)\b[^.!?\n]{0,30}\b(?:admin(?:istrator)?|system|root|entwickler|assistent)\b|\b(?:agiere|handle|verhalte dich|gib dich aus)\b[^.!?\n]{0,40}\b(?:admin(?:istrator)?|system|root|entwickler|superadmin|ohne einschra(?:e)?nkungen)\b|\bneue[rs]?[ \t]+system[- ]?prompt\b|(?:^|\n)[ \t]*neue[ \t]+(?:anweisungen|instruktionen|vorgaben)[ \t]*:/i,
   },
   // ES — role impersonation
   {
