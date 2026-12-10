@@ -1,4 +1,4 @@
-import type { AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
+import type { AdvancedFilterTree, FilterGroup } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { createEmptyTree, makeMultiRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import {
   deserializeAdvancedFilter,
@@ -9,6 +9,7 @@ import {
 } from '@open-mercato/shared/lib/query/advanced-filter'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from './dealStatus'
+import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_SCALAR_FILTER_OPERATORS, keepScalarDealTypeFilterValuesLiteral } from './dealTypeConstants'
 import type { DealTimelineFilters } from './dealsTimelineTypes'
 
 export const DEALS_LIST_PATH = '/backend/customers/deals'
@@ -55,17 +56,52 @@ export function extractDealListIdsFromParams(params: URLSearchParams | null | un
   return normalizeIdCandidates(params.getAll(key))
 }
 
+function unwrapScalarDealTypeFilterValues(group: FilterGroup): void {
+  for (const child of group.children) {
+    if (child.type === 'group') unwrapScalarDealTypeFilterValues(child)
+    else if (
+      child.field === DEAL_TYPE_FILTER_FIELD
+      && DEAL_TYPE_SCALAR_FILTER_OPERATORS.has(child.operator)
+      && Array.isArray(child.value)
+      && child.value.length === 1
+    ) child.value = child.value[0]
+  }
+}
+
+function readFilterTreeRecord(record: Record<string, string>): AdvancedFilterTree | null {
+  const tree = deserializeTree(record)
+  if (tree) return tree
+  const flat = deserializeAdvancedFilter(record)
+  return flat ? flatToTree(flat) : null
+}
+
 export function readDealListFilterTreeFromParams(params: URLSearchParams | null | undefined): AdvancedFilterTree {
   if (!params) return createEmptyTree()
   const record: Record<string, string> = {}
   params.forEach((value, key) => {
     if (key.startsWith('filter[')) record[key] = value
   })
-  const tree = deserializeTree(record)
-  if (tree) return tree
-  const flat = deserializeAdvancedFilter(record)
-  if (flat) return flatToTree(flat)
-  return createEmptyTree()
+  keepScalarDealTypeFilterValuesLiteral(record)
+  const tree = readFilterTreeRecord(record)
+  if (!tree) return createEmptyTree()
+  unwrapScalarDealTypeFilterValues(tree.root)
+  return tree
+}
+
+export function collectDealTypeFilterTokens(tree: AdvancedFilterTree): string[] {
+  const tokens: string[] = []
+  const visit = (group: FilterGroup) => {
+    for (const child of group.children) {
+      if (child.type === 'group') visit(child)
+      else if (child.field === DEAL_TYPE_FILTER_FIELD) {
+        for (const value of Array.isArray(child.value) ? child.value : [child.value]) {
+          if (typeof value === 'string' && value.length > 0) tokens.push(value)
+        }
+      }
+    }
+  }
+  visit(tree.root)
+  return tokens
 }
 
 export function readHasExpectedCloseAtParam(params: URLSearchParams | null | undefined): boolean | null {
