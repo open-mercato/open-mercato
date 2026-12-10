@@ -21,7 +21,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useSalesChannelsEnabled } from '../../../components/useSalesChannelsEnabled'
 import { SalesChannelsDisabledNotice } from '../../../components/SalesChannelsDisabledNotice'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -153,7 +153,7 @@ export default function SalesChannelsPage() {
     } catch (err) {
       if (signal.aborted) return
       logger.error('sales.channels.list', { err })
-      getTelemetryRuntime()?.reportError(err, { module: 'sales', code: 'sales.channels_list_failed' })
+      reportTelemetryError(err, { module: 'sales', code: 'sales.channels_list_failed' })
       const message = t('sales.channels.table.errors.load', 'Failed to load channels.')
       setLoadError(message)
       flash(message, 'error')
