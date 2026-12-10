@@ -131,7 +131,7 @@ async function isInventoryAutomationEnabled(ctx: EventContext, tenantId: string)
   }
 }
 
-async function loadOrderViaQueryEngine(
+export async function loadOrderViaQueryEngine(
   ctx: EventContext,
   orderId: string,
   scope: Scope,

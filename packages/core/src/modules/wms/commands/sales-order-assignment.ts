@@ -3,14 +3,18 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { withRequiredFeatures } from './featureGuard'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, conflict } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, conflict, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput } from '../data/validators'
 import { z } from 'zod'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+import {
+  isSalesOrderCancelled,
+  loadOrderViaQueryEngine,
+  reserveInventoryForConfirmedOrder,
+} from '../lib/salesOrderInventoryAutomation'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 
@@ -57,6 +61,15 @@ function ensureAssignmentScope(ctx: CommandRuntimeContext, scope: ReturnType<typ
   if (!ctx.auth) return
   if (scope.tenantId) ensureTenantScope(ctx, scope.tenantId)
   if (scope.organizationId) ensureOrganizationScope(ctx, scope.organizationId)
+}
+
+function resolveAssignmentFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null },
+  ctx: CommandRuntimeContext,
+) {
+  const scope = resolveScope(ctx, input)
+  ensureAssignmentScope(ctx, scope)
+  return scope
 }
 
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
@@ -135,6 +148,15 @@ const assignWarehouseHandler: CommandHandler<
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
+
+    const order = await loadOrderViaQueryEngine(ctx.container, input.salesOrderId, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    if (!order) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('wms.errors.salesOrder.notFound', 'Sales order not found.'))
+    }
 
     const existing = await loadAssignment(em, input.salesOrderId, scope)
 
@@ -337,8 +359,8 @@ const unassignWarehouseHandler: CommandHandler<
   },
 }
 
-registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(assignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
+registerCommand(withRequiredFeatures(unassignWarehouseHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
 
 export const reRunReservationInputSchema = z.object({
   salesOrderId: z.string().uuid(),
@@ -385,4 +407,4 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
   },
 }
 
-registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']]))
+registerCommand(withRequiredFeatures(reRunReservationHandler, [['wms.manage_reservations']], resolveAssignmentFeatureScope))
