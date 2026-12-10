@@ -58,6 +58,10 @@ export class VectorSearchStrategy implements SearchStrategy {
     return this.vectorDriver.supportsIndexDocFilter === true
   }
 
+  get supportsAccessTerms(): boolean {
+    return this.vectorDriver.supportsAccessTerms === true
+  }
+
   private readonly defaultLimit: number
   private readonly encryptionService: TenantDataEncryptionService | null
   private ready = false
@@ -96,6 +100,7 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
@@ -109,10 +114,12 @@ export class VectorSearchStrategy implements SearchStrategy {
       organizationIds?: string[] | null
       entityIds?: EntityId[]
       indexDocFilter?: SearchOptions['indexDocFilter']
+      accessRestrictions?: SearchOptions['accessRestrictions']
     } = {
       tenantId: options.tenantId,
       entityIds: options.entityTypes as EntityId[],
       ...(options.indexDocFilter ? { indexDocFilter: options.indexDocFilter } : {}),
+      ...(options.accessRestrictions?.length ? { accessRestrictions: options.accessRestrictions } : {}),
     }
 
     if (organizationIds) {

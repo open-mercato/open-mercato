@@ -73,6 +73,26 @@ function withoutExcludedRecordCustomFields(
   return removed ? filtered : record
 }
 
+function isAccessExcludedKey(key: string, excluded: ReadonlySet<string>): boolean {
+  if (excluded.has(key)) return true
+  if (!key.startsWith('cf:') && !key.startsWith('cf_')) return false
+  const bare = key.slice(3)
+  return excluded.has(bare) || excluded.has(`cf:${bare}`) || excluded.has(`cf_${bare}`)
+}
+
+function withoutAccessExcludedFields(
+  values: Record<string, unknown>,
+  excluded: ReadonlySet<string>,
+  customFieldKeys: boolean,
+): Record<string, unknown> {
+  const filtered: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(values)) {
+    if (isAccessExcludedKey(customFieldKeys ? `cf:${key}` : key, excluded)) continue
+    filtered[key] = value
+  }
+  return filtered
+}
+
 /**
  * Build callbacks may enrich the record they receive (for example with a hydrated parent);
  * those changes reach the indexed fields as they did before the record was filtered.
@@ -239,6 +259,13 @@ export type SearchIndexerOptions = {
    * `IndexableRecord.fields` keeps them for hash-only tokens.
    */
   encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver
+  /**
+   * Fields the record access hook keeps out of every index for an entity and tenant
+   * (`AccessScopeQueryHook.excludedIndexFields`). They are removed from the record and custom
+   * fields before any build callback runs, so they reach neither `fields` nor searchable text.
+   * Changing the list requires a reindex of the entity type through the existing reindex job.
+   */
+  resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 }
 
 /**
@@ -252,6 +279,7 @@ export class SearchIndexer {
   private readonly fulltextQueue?: Queue<FulltextIndexJobPayload>
   private readonly vectorQueue?: Queue<VectorIndexJobPayload>
   private readonly encryptedCustomFieldKeysResolver?: EncryptedCustomFieldKeysResolver
+  private readonly resolveExcludedIndexFields?: (entityId: EntityId, tenantId: string) => Promise<string[]>
 
   constructor(
     private readonly searchService: SearchService,
@@ -264,6 +292,7 @@ export class SearchIndexer {
     this.fulltextQueue = options?.fulltextQueue
     this.vectorQueue = options?.vectorQueue
     this.encryptedCustomFieldKeysResolver = options?.encryptedCustomFieldKeysResolver
+    this.resolveExcludedIndexFields = options?.resolveExcludedIndexFields
     if (!this.encryptedCustomFieldKeysResolver) {
       searchWarn('SearchIndexer', 'No encrypted custom-field resolver; excluding every custom field from build contexts')
       reportSearchError(
@@ -413,13 +442,14 @@ export class SearchIndexer {
   }
 
   private async buildIndexableRecord(
-    params: IndexRecordParams,
+    requested: IndexRecordParams,
     exclusions: CustomFieldExclusionLookup = this.createCustomFieldExclusionLookup(),
   ): Promise<IndexableRecord | 'unconfigured' | 'excluded'> {
-    const config = this.entityConfigMap.get(params.entityId)
+    const config = this.entityConfigMap.get(requested.entityId)
     if (!config || config.enabled === false) {
       return 'unconfigured'
     }
+    const params = await this.withoutAccessExcludedIndexFields(requested)
 
     const exclusion = await exclusions(params.entityId, params.tenantId)
     const buildContext: SearchBuildContext = {
@@ -519,6 +549,19 @@ export class SearchIndexer {
       text,
       checksumSource,
       ...(vectorSourceExcluded ? { [VECTOR_SOURCE_EXCLUDED]: true } : {}),
+    }
+  }
+
+  private async withoutAccessExcludedIndexFields(params: IndexRecordParams): Promise<IndexRecordParams> {
+    if (!this.resolveExcludedIndexFields) return params
+    const excluded = new Set(await this.resolveExcludedIndexFields(params.entityId, params.tenantId))
+    if (excluded.size === 0) return params
+    return {
+      ...params,
+      record: withoutAccessExcludedFields(params.record, excluded, false),
+      ...(params.customFields
+        ? { customFields: withoutAccessExcludedFields(params.customFields, excluded, true) }
+        : {}),
     }
   }
 
@@ -1376,6 +1419,9 @@ export class SearchIndexer {
     const exclusion = await exclusions(entityId, tenantId)
     const plaintextExcludedCustomFields = toPlaintextExcludedCustomFields(exclusion)
     const buildQueryEngine = this.createBuildQueryEngine(exclusions)
+    const accessExcluded = new Set(
+      this.resolveExcludedIndexFields ? await this.resolveExcludedIndexFields(entityId, tenantId) : [],
+    )
 
     if (items.length > 0) {
       searchDebug('SearchIndexer', 'Sample item structure', {
@@ -1385,7 +1431,8 @@ export class SearchIndexer {
       })
     }
 
-    for (const item of items) {
+    for (const sourceItem of items) {
+      const item = accessExcluded.size > 0 ? withoutAccessExcludedFields(sourceItem, accessExcluded, false) : sourceItem
       const recordId = String(item.id ?? '')
       if (!recordId) {
         searchDebugWarn('SearchIndexer', 'Skipping item without id', { entityId, itemKeys: Object.keys(item) })

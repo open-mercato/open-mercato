@@ -148,6 +148,14 @@ describe('catalog.search_products', () => {
       tenantId: 'tenant-1',
       organizationIds: ['org-1'],
       entityTypes: ['catalog:catalog_product'],
+      accessSubject: {
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        apiKeyId: null,
+        requiredFeatures: [],
+        effectiveOrganizationId: 'org-1',
+      },
     }))
     expect(result.source).toBe('search_service')
     const items = result.items as Array<Record<string, unknown>>

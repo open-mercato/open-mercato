@@ -75,6 +75,7 @@ export function createPostgresRankedService(
       keyDeps,
       buildEligibilityPredicate,
       buildIndexDocPredicate,
+      buildAccessPredicate,
     } = input
 
     if (organizationIds && organizationIds.length === 0) return []
@@ -181,6 +182,9 @@ export function createPostgresRankedService(
           if (buildIndexDocPredicate) {
             legacyOuterPredicates.push(buildIndexDocPredicate(combinedProjection))
           }
+          if (buildAccessPredicate) {
+            legacyOuterPredicates.push(buildAccessPredicate(combinedProjection))
+          }
           const legacyOffsetClause = offset !== undefined ? sql` offset ${offset}` : sql``
           const legacyUnionResult = await sql<{
             entity_type: string
@@ -267,6 +271,10 @@ export function createPostgresRankedService(
 
         if (buildIndexDocPredicate) {
           queryBuilder = queryBuilder.where(buildIndexDocPredicate(directProjection))
+        }
+
+        if (buildAccessPredicate) {
+          queryBuilder = queryBuilder.where(buildAccessPredicate(directProjection))
         }
 
         return await queryBuilder.execute() as Array<{
@@ -441,6 +449,9 @@ export function createPostgresRankedService(
       }
       if (buildIndexDocPredicate) {
         outerPredicates.push(buildIndexDocPredicate(compactProjection))
+      }
+      if (buildAccessPredicate) {
+        outerPredicates.push(buildAccessPredicate(compactProjection))
       }
 
       const offsetClause = offset !== undefined ? sql` offset ${offset}` : sql``

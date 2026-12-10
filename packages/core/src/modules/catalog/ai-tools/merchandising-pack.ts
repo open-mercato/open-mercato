@@ -58,6 +58,8 @@ import {
 } from './_shared'
 import { emitCatalogCitations, toCategoryCitation, toProductCitation } from './_citations'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('catalog')
 
@@ -67,6 +69,7 @@ type SearchServiceLike = {
     organizationIds?: string[]
     limit?: number
     entityTypes?: string[]
+    accessSubject?: AccessSubject
   }) => Promise<Array<{
     entityId: string
     recordId: string
@@ -78,6 +81,28 @@ type SearchServiceLike = {
 }
 
 const CATALOG_PRODUCT_ENTITY = 'catalog:catalog_product'
+
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+
+function buildToolAccessSubject(ctx: CatalogToolContext): AccessSubject | undefined {
+  if (!ctx.userId || !ctx.tenantId) return undefined
+  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
+    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
+    : null
+  const apiKeyId = ctx.principalApiKeyId || subjectApiKeyId
+  const apiKeyUserId = ctx.principalApiKeyId ? ctx.apiKeyUserId ?? null : null
+  const subject = buildAccessSubject({
+    auth: {
+      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
+      tenantId: ctx.tenantId,
+      orgId: ctx.organizationId ?? null,
+      ...(apiKeyId
+        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+        : { userId: ctx.userId }),
+    },
+  })
+  return subject ?? undefined
+}
 
 function resolveSearchService(ctx: CatalogToolContext): SearchServiceLike | null {
   try {
@@ -330,6 +355,7 @@ const searchProductsTool: CatalogAiToolDefinition = {
           organizationIds: scope.organizationIds,
           limit,
           entityTypes: [CATALOG_PRODUCT_ENTITY],
+          accessSubject: buildToolAccessSubject(ctx),
         })
         const hitIds = hits
           .filter((hit) => hit.entityId === CATALOG_PRODUCT_ENTITY)

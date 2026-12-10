@@ -21,6 +21,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIndexDocFilterExists } from '../lib/index-doc-filter'
+import { buildSearchAccessPredicate } from '../lib/access-restrictions'
 
 const logger = createLogger('search').child({ component: 'token-strategy' })
 
@@ -116,6 +117,7 @@ export class TokenSearchStrategy implements SearchStrategy {
   readonly name = 'Token Search'
   readonly priority = 10 // Lowest priority, always available as fallback
   readonly supportsIndexDocFilter = true
+  readonly supportsAccessTerms = true
 
   private readonly minMatchRatio: number
   private readonly defaultLimit: number
@@ -269,6 +271,16 @@ export class TokenSearchStrategy implements SearchStrategy {
                 tenantIdRef: projection.tenantIdRef,
                 tenantGlobalEntityTypes: globalEntityTypes,
               }),
+          }
+        : {}),
+      ...(options.accessRestrictions?.length
+        ? {
+            buildAccessPredicate: (projection) =>
+              buildSearchAccessPredicate(options.accessRestrictions, {
+                entityTypeRef: projection.entityTypeRef,
+                recordIdRef: projection.recordIdRef,
+                recordIdIsUuid: projection.recordIdIsUuid,
+              }) ?? sql<boolean>`true`,
           }
         : {}),
     })
