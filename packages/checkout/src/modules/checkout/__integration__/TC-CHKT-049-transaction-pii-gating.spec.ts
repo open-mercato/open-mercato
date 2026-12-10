@@ -9,11 +9,12 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   createCustomerData,
   createFixedTemplateInput,
   createLinkFixture,
-  deleteCheckoutEntityIfExists,
   listCheckoutTransactions,
   submitPayLink,
 } from './helpers/fixtures'
@@ -36,11 +37,13 @@ test.describe('TC-CHKT-049: Checkout transaction PII gating across search and re
     let linkId: string | null = null
     let roleId: string | null = null
     let userId: string | null = null
+    let fixtureScope: ReturnType<typeof getTokenContext> | null = null
 
     try {
       superadminToken = await getAuthToken(request, 'superadmin')
       adminToken = await getAuthToken(request, 'admin')
-      const { organizationId } = getTokenContext(adminToken)
+      fixtureScope = getTokenContext(adminToken)
+      const { organizationId } = fixtureScope
 
       const suffix = randomUUID().slice(0, 8)
       const uniqueFirstName = `Jan${suffix}`
@@ -194,9 +197,70 @@ test.describe('TC-CHKT-049: Checkout transaction PII gating across search and re
         items: [{ value: transactionId, label: transactionId }],
       })
     } finally {
-      await deleteCheckoutEntityIfExists(request, adminToken, 'links', linkId)
-      await deleteUserIfExists(request, superadminToken, userId)
-      await deleteRoleIfExists(request, superadminToken, roleId)
+      try {
+        if (linkId && fixtureScope) {
+          const { tenantId, organizationId } = fixtureScope
+          try {
+            await drainIntegrationQueue('events')
+          } finally {
+            await withClient(async (client) => {
+              const { rows: transactions } = await client.query<{ id: string }>(
+                'SELECT id FROM checkout_transactions WHERE link_id = $1 AND tenant_id = $2 AND organization_id = $3',
+                [linkId, tenantId, organizationId],
+              )
+              const transactionIds = transactions.map((transaction) => transaction.id)
+              const { rows: gateways } = await client.query<{ id: string }>(
+                'SELECT id FROM gateway_transactions WHERE payment_id = ANY($1::uuid[]) AND tenant_id = $2 AND organization_id = $3',
+                [transactionIds, tenantId, organizationId],
+              )
+              const gatewayIds = gateways.map((gateway) => gateway.id)
+              const gatewayScope = [gatewayIds, tenantId, organizationId]
+              await client.query(
+                'DELETE FROM gateway_session_initializations WHERE gateway_transaction_id = ANY($1::uuid[]) AND tenant_id = $2 AND organization_id = $3',
+                gatewayScope,
+              )
+              await client.query(
+                'DELETE FROM gateway_payment_operations WHERE transaction_id = ANY($1::uuid[]) AND tenant_id = $2 AND organization_id = $3',
+                gatewayScope,
+              )
+              await client.query(
+                'DELETE FROM gateway_transactions WHERE id = ANY($1::uuid[]) AND tenant_id = $2 AND organization_id = $3',
+                gatewayScope,
+              )
+              const indexScope = [[linkId, ...transactionIds], tenantId, organizationId]
+              await client.query(
+                'DELETE FROM entity_indexes WHERE entity_type IN ($4, $5) AND entity_id = ANY($1::text[]) AND tenant_id = $2 AND organization_id = $3',
+                [...indexScope, 'checkout:checkout_link', 'checkout:checkout_transaction'],
+              )
+              for (const tableName of ['search_tokens', 'search_tokens_v2', 'search_tokens_legacy'] as const) {
+                const { rows: [table] } = await client.query<{ name: string | null }>(
+                  'SELECT to_regclass($1)::text AS name',
+                  [tableName],
+                )
+                if (!table?.name) continue
+                await client.query(
+                  `DELETE FROM ${tableName} WHERE entity_id::text = ANY($1::text[]) AND tenant_id = $2 AND organization_id = $3`,
+                  indexScope,
+                )
+              }
+              await client.query(
+                'DELETE FROM checkout_transactions WHERE id = ANY($1::uuid[]) AND link_id = $4 AND tenant_id = $2 AND organization_id = $3',
+                [transactionIds, tenantId, organizationId, linkId],
+              )
+              await client.query(
+                'DELETE FROM checkout_links WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+                [linkId, tenantId, organizationId],
+              )
+            })
+          }
+        }
+      } finally {
+        try {
+          await deleteUserIfExists(request, superadminToken, userId)
+        } finally {
+          await deleteRoleIfExists(request, superadminToken, roleId)
+        }
+      }
     }
   })
 })
