@@ -44,7 +44,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { AdapterRow, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
+<<<<<<< HEAD
 import { buildWebSearchSettingsPatch } from './settingsPatch'
+=======
+import { buildSettingsPatch, reconcileSavedAdapterSecrets } from './settingsPatch'
+>>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
@@ -96,8 +100,7 @@ type AdapterOptions = Record<string, Record<string, unknown>>
 /**
  * A unit of dirty-tracking. `'all'` is the single Save the page now presents;
  * the narrower ids remain because dirtiness is still reported per card (an
- * adapter row shows whether IT differs), even though every commit writes the
- * whole document.
+ * adapter row shows whether IT differs).
  */
 type SectionId = 'all' | 'adapters' | 'tuning' | `adapter:${string}`
 
@@ -440,6 +443,7 @@ export default function WebSearchSettingsPage() {
               )
               return
             }
+<<<<<<< HEAD
             setSource('tenant')
             // Moves only for what was actually written, so every other card keeps
             // showing its own unsaved changes.
@@ -447,6 +451,42 @@ export default function WebSearchSettingsPage() {
             flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
             await load()
           },
+=======
+            const serverMessage = typeof call.result?.error === 'string' ? call.result.error.trim() : ''
+            flash(
+              serverMessage || t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'),
+              'error',
+            )
+            return
+          }
+          setSource('tenant')
+          setUpdatedAt(call.result?.updatedAt ?? null)
+          const refreshed = isSettings(call.result) && Array.isArray(call.result.installed) ? call.result.installed : []
+          const submittedOptions = (patch.adapterOptions ?? {}) as AdapterOptions
+          const savedOptions = Object.fromEntries(refreshed
+            .filter((adapter) => Object.hasOwn(submittedOptions, adapter.id))
+            .map((adapter) => [adapter.id, adapter.options]))
+          if (refreshed.length) {
+            setInstalled(refreshed)
+            setAdapterOptions((current) => reconcileSavedAdapterSecrets(current, submittedOptions, refreshed))
+          }
+          // Moves only for what was actually written, so every other card keeps
+          // showing its own unsaved changes.
+          setBaseline((current) => ({
+            ...current,
+            ...nextBaseline,
+            ...(Object.keys(savedOptions).length ? {
+              adapterOptions: { ...((nextBaseline.adapterOptions ?? current.adapterOptions ?? {}) as AdapterOptions), ...savedOptions },
+            } : {}),
+          }))
+          flash(t('agent_orchestrator.settings.webSearch.saved', 'Saved.'), 'success')
+        },
+      }).catch((error: unknown) => {
+        flash(t('agent_orchestrator.settings.webSearch.saveError', 'Could not save web search settings.'), 'error')
+        reportTelemetryError(error, {
+          module: 'agent_orchestrator',
+          code: 'agent_orchestrator.web_search_settings_save_failed',
+>>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
         })
       } finally {
         setSavingSection(null)
@@ -531,9 +571,12 @@ export default function WebSearchSettingsPage() {
     [sectionPatch, baseline, adapterOptions, policy],
   )
 
+<<<<<<< HEAD
   /**
    * Everything the screen owns, in the shape the PUT accepts.
    */
+=======
+>>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
   const wholePatch = React.useCallback((): Record<string, unknown> => {
     if (!policy) return {}
     return {
@@ -568,9 +611,15 @@ export default function WebSearchSettingsPage() {
   }, [policy, isDirty])
 
   const saveAll = React.useCallback(() => {
+<<<<<<< HEAD
     const current = wholePatch()
     const patch = buildWebSearchSettingsPatch(current, baseline)
     void saveSection('all', patch, current)
+=======
+    const values = wholePatch()
+    const patch = buildSettingsPatch(values, baseline)
+    void saveSection('all', patch, values)
+>>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
   }, [wholePatch, baseline, saveSection])
 
 
