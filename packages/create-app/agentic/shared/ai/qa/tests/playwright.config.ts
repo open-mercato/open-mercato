@@ -28,9 +28,9 @@ export default defineConfig({
   testIgnore: [
     ...STATIC_TEST_IGNORES,
   ],
-  timeout: 20_000,
+  timeout: isGitHubActions ? 45_000 : 20_000,
   expect: {
-    timeout: 20_000,
+    timeout: 15_000,
   },
   retries: 1,
   workers: 1,
