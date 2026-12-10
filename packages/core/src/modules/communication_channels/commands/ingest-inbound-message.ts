@@ -18,9 +18,11 @@ import {
 } from '../data/entities'
 import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
+import { classifyOutboundError } from '../lib/error-classification'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
-import { isUniqueViolation } from '../lib/pg-errors'
+import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('communication_channels').child({ component: 'ingest-inbound-message' })
 
@@ -37,15 +39,70 @@ const ingestInputSchema = z.object({
 
 export type IngestInboundMessageInput = z.infer<typeof ingestInputSchema>
 
+/**
+ * Outcome of `communication_channels.message.ingest_inbound`. `status` is the
+ * discriminator; every other field is optional.
+ *
+ * `status: 'duplicate'` normally means this channel already holds the message
+ * (a poll re-reading a page, a poll racing a push or a history import, a
+ * webhook redelivery, or the user's own sent message coming back). A
+ * `duplicate` adds no hub link and emits no event. On a final-flush
+ * `duplicate` the platform message was already composed (idempotent on the
+ * inbound key). A unique violation that no stored row explains, including a
+ * thread mapping held by another organization, is also returned as
+ * `duplicate` and reported as
+ * `communication_channels.ingest_unexplained_unique_violation`.
+ */
 export type IngestInboundMessageResult = {
   status: 'created' | 'duplicate'
+  /**
+   * Platform `messages` row id. On `duplicate` (since #11164): the message of
+   * the stored hub link, or of the matched outbound link for a sent copy.
+   * Absent on a `duplicate` when the stored rows belong to another
+   * organization, when the stored message has no link, or when no stored row
+   * explains the violation.
+   */
   messageId?: string
+  /**
+   * Kept as before for compatibility, so its meaning depends on the branch:
+   * the `ExternalConversation` row id on `created` and on a pre-check
+   * `duplicate`; on a final-flush `duplicate`, the row id of this attempt's
+   * conversation, which can differ from the stored message's; the provider
+   * conversation id from the input on a sent-copy `duplicate`. On
+   * `duplicate`, read `conversationId` for the stored message's row id.
+   */
   externalConversationId?: string
+  /**
+   * Kept as before for compatibility, so its meaning depends on the branch:
+   * the `ExternalMessage` row id on `created` and on a pre-check `duplicate`;
+   * the provider message id from the input on a sent-copy `duplicate` and on
+   * a final-flush `duplicate`.
+   */
   externalMessageId?: string
+  /** `MessageChannelLink` row id. On `duplicate` (since #11164): the stored link, or the matched outbound link for a sent copy; absent in the same cases as `messageId`. */
   channelLinkId?: string
+  /** `ChannelThreadMapping` row id. Only on `created`; absent on `duplicate`. */
   threadMappingId?: string
+  /** CRM person matched to the sender. Only on `created`; absent on `duplicate`. */
   contactPersonId?: string | null
+  /**
+   * Only on `duplicate` (since #11164): the `ExternalConversation` row id of
+   * the stored message, with the same name and meaning as in the
+   * `communication_channels.message.received` payload. Absent when no stored
+   * row in this organization matched. On `created`, read
+   * `externalConversationId`, which holds the same row id there.
+   */
+  conversationId?: string
+  /**
+   * Only on `duplicate`: the direction of the stored hub row. `'outbound'` for
+   * the user's own sent copy, `'inbound'` for a re-delivered inbound message.
+   * Absent when no stored row in this organization matched.
+   */
+  existingDirection?: 'inbound' | 'outbound'
 }
+
+const THREAD_MAPPING_CONVERSATION_UNIQUE = 'channel_thread_mappings_ext_conv_uq'
+const EXTERNAL_CONVERSATION_UNIQUE = 'external_conversations_channel_external_uq'
 
 export const COMMUNICATION_CHANNELS_INGEST_INBOUND_COMMAND_ID = 'communication_channels.message.ingest_inbound'
 
@@ -95,11 +152,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       dscope,
     )
     if (existingExternal) {
-      return {
-        status: 'duplicate',
+      return describeStoredDuplicate(em, input, existingExternal, {
         externalConversationId: existingExternal.conversationId,
         externalMessageId: existingExternal.id,
-      }
+      })
     }
 
     // (1b) Spec B § Sent-folder dedup.
@@ -123,8 +179,10 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       // We use a positional-placeholder raw query for the JSONB
       // `channel_metadata->>messageId` comparison.
       try {
-        const sentFolderHit = await em.getConnection().execute<Array<{ id: string }>>(
-          `SELECT link.id FROM message_channel_links AS link
+        const sentFolderHit = await em.getConnection().execute<
+          Array<{ id: string; message_id: string; external_conversation_id: string }>
+        >(
+          `SELECT link.id, link.message_id, link.external_conversation_id FROM message_channel_links AS link
              INNER JOIN external_conversations AS conv
                ON conv.id = link.external_conversation_id
             WHERE link.tenant_id = ?
@@ -147,10 +205,17 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
           ],
         )
         if (Array.isArray(sentFolderHit) && sentFolderHit.length > 0) {
+          const outboundLink = sentFolderHit[0]
           return {
             status: 'duplicate',
             externalConversationId: input.message.externalConversationId,
             externalMessageId: input.message.externalMessageId,
+            ...(outboundLink.message_id ? { messageId: outboundLink.message_id } : {}),
+            ...(outboundLink.id ? { channelLinkId: outboundLink.id } : {}),
+            ...(outboundLink.external_conversation_id
+              ? { conversationId: outboundLink.external_conversation_id }
+              : {}),
+            existingDirection: 'outbound',
           }
         }
       } catch (dedupErr) {
@@ -246,7 +311,14 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
     // We'll fill `messageThreadId` after composing the platform Message (since the
     // first inbound message becomes the thread root in the messages module).
-    await em.flush()
+    try {
+      await em.flush()
+    } catch (conversationFlushErr) {
+      if (getUniqueViolationConstraint(conversationFlushErr) === EXTERNAL_CONVERSATION_UNIQUE) {
+        throw transientIngestError('another job created this conversation first', conversationFlushErr)
+      }
+      throw conversationFlushErr
+    }
 
     // (3b) Spec B — layered thread match.
     //
@@ -467,6 +539,7 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     // (3 continued) Create or update ChannelThreadMapping now that we have a threadId.
+    const mappingCreated = !mapping
     if (!mapping) {
       mapping = em.create(ChannelThreadMapping, {
         externalConversationId: conversation.id,
@@ -482,78 +555,113 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     }
 
     // (6) Create ExternalMessage + MessageChannelLink (hub-side records).
-    //
-    // The PrimaryKey for both uses `defaultRaw: 'gen_random_uuid()'` — a
-    // Postgres-side default that doesn't populate the entity's `id` field
-    // until after the INSERT returns. If we let MikroORM generate both, then
-    // `em.create(MessageChannelLink, { externalMessageId: externalMessage.id })`
-    // reads `undefined` for `externalMessage.id` (it hasn't been flushed yet)
-    // and writes NULL to `message_channel_links.external_message_id`,
-    // breaking the FK and causing downstream joins to silently return 0 rows.
-    //
-    // Pre-generating both UUIDs client-side fixes the cross-row reference
-    // problem and keeps the single-transaction flush semantics intact.
-    const externalMessageRowId = randomUUID()
-    const channelLinkRowId = randomUUID()
-    const externalMessage = em.create(ExternalMessage, {
-      id: externalMessageRowId,
-      channelId: input.channelId,
+    const hubRecordInput: HubRecordInput = {
+      input,
       conversationId: conversation.id,
-      externalMessageId: m.externalMessageId,
-      direction: 'inbound',
-      senderIdentifier: m.senderIdentifier,
-      senderDisplayName: m.senderDisplayName ?? null,
-      providerTimestamp: m.providerTimestamp ?? null,
-      tenantId: input.scope.tenantId,
-      organizationId: input.scope.organizationId ?? null,
-    })
-    em.persist(externalMessage)
-
-    // Spec B: annotate the link with which thread-matcher strategy resolved
-    // this message (or `'new-thread'` when matcher returned null and we
-    // opened a fresh thread). Surfaced to observability + future UI ("this
-    // thread match is low-confidence — confirm or move").
-    const matcherAnnotatedMetadata: Record<string, unknown> = {
-      ...((m.channelMetadata as Record<string, unknown> | undefined) ?? {}),
-      threadMatchStrategy: threadMatch?.matchedBy ?? 'new-thread',
-      threadMatchConfidence: threadMatch?.confidence ?? 'low',
-    }
-
-    const channelLink = em.create(MessageChannelLink, {
-      id: channelLinkRowId,
       messageId: message.id,
-      externalConversationId: conversation.id,
-      externalMessageId: externalMessageRowId,
-      providerKey: input.providerKey,
-      channelType: input.channelType,
-      direction: 'inbound',
-      deliveryStatus: 'received',
-      channelPayload: m.channelPayload,
-      channelContentType: m.channelContentType,
-      channelMetadata: matcherAnnotatedMetadata,
-      tenantId: input.scope.tenantId,
-      organizationId: input.scope.organizationId ?? null,
-    })
-    em.persist(channelLink)
+      threadMatch,
+    }
+    let { externalMessage, channelLink } = persistHubRecords(em, hubRecordInput)
 
     try {
       await em.flush()
     } catch (flushErr) {
-      // Concurrency guard: the pre-check at (1) is not atomic with this insert,
-      // so a poll re-fetch racing a push notification (or two push deliveries)
-      // can both pass the check and reach here. The `(channel_id,
-      // external_message_id)` unique index rejects the loser with a 23505. Treat
-      // that as a duplicate — returning here (instead of throwing) prevents the
-      // message from being dead-lettered and retried forever. The winning job
-      // already recorded the message + link.
-      if (isUniqueViolation(flushErr)) {
-        return {
-          status: 'duplicate',
-          externalConversationId: conversation.id,
-          externalMessageId: m.externalMessageId,
-        }
+      // Concurrency guard: the pre-check at (1) is not atomic with this insert.
+      // A poll re-fetch racing a push notification (or two push deliveries) can
+      // both pass the check and reach here; the `(channel_id,
+      // external_message_id)` unique index rejects the loser with a 23505.
+      if (!isUniqueViolation(flushErr)) throw flushErr
+      // Postgres raises the violation only after the winning transaction has
+      // committed, so its rows are visible here. This `em` still holds the
+      // rejected entities, hence a fresh fork.
+      const recoveryEm = (ctx.container.resolve('em') as EntityManager).fork()
+      const legacyIds = {
+        externalConversationId: conversation.id,
+        externalMessageId: m.externalMessageId,
       }
-      throw flushErr
+      // The unique index has no organization column, so the re-read is keyed
+      // by the index plus the tenant: an organization-scoped read could miss
+      // the very row the index conflicts with.
+      const storedExternal = await findOneWithDecryption(
+        recoveryEm,
+        ExternalMessage,
+        {
+          channelId: input.channelId,
+          externalMessageId: m.externalMessageId,
+          tenantId: input.scope.tenantId,
+        },
+        { fields: ['id', 'organizationId', 'conversationId', 'direction'] },
+        dscope,
+      )
+      if (storedExternal) {
+        // A real duplicate: the winning job already recorded the message and
+        // its link. Returning (instead of throwing) keeps the job from being
+        // dead-lettered and retried forever.
+        if ((storedExternal.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+          reportUnexplainedUniqueViolation(flushErr, input, getUniqueViolationConstraint(flushErr))
+          return { status: 'duplicate', ...legacyIds }
+        }
+        return describeStoredDuplicate(recoveryEm, input, storedExternal, legacyIds)
+      }
+      const violatedConstraint = getUniqueViolationConstraint(flushErr)
+      if (!mappingCreated || violatedConstraint !== THREAD_MAPPING_CONVERSATION_UNIQUE) {
+        // Not explained by either race. Kept as `duplicate` so the poll page is
+        // not pinned (transient ingest failures have no attempt cap there),
+        // and reported so the violation is visible.
+        reportUnexplainedUniqueViolation(flushErr, input, violatedConstraint)
+        return { status: 'duplicate', ...legacyIds }
+      }
+      // Thread-mapping race (#11164): another message of this new conversation
+      // stored its mapping between our mapping lookup and this flush. Retry
+      // once against the winner's mapping. Compose is idempotent on the
+      // inbound key, so `message` is the row to link. Known limit: it was
+      // composed before the mapping existed, so it stays in the platform
+      // thread it was composed into (its own, unless the thread matcher found
+      // one); `messages` has no re-thread command. A reply from that split
+      // thread finds no mapping for it and is refused by outbound routing.
+      // A transient throw below also loses `conversation.created` when this
+      // attempt created the conversation, as any failure after its flush does.
+      // Read by the violated index's own key, so a mapping that clashes but
+      // sits in another organization is seen and not retried forever.
+      const winningMapping = await findOneWithDecryption(
+        recoveryEm,
+        ChannelThreadMapping,
+        {
+          externalConversationId: conversation.id,
+          tenantId: input.scope.tenantId,
+        },
+        { fields: ['id', 'organizationId'] },
+        dscope,
+      )
+      if (!winningMapping) {
+        // The index rejected our mapping, yet the winner's row is gone (or not
+        // visible yet). Nothing is stored for this message, so a `duplicate`
+        // would let the worker drop it; the next attempt finds the current
+        // mapping state and links the message.
+        throw transientIngestError('the winning thread mapping was not found', flushErr)
+      }
+      if ((winningMapping.organizationId ?? null) !== (input.scope.organizationId ?? null)) {
+        // A permanent clash: the mapping that holds this conversation belongs
+        // to another organization, so a retry would fail the same way.
+        reportUnexplainedUniqueViolation(flushErr, input, violatedConstraint)
+        return { status: 'duplicate', ...legacyIds }
+      }
+      const retried = persistHubRecords(recoveryEm, hubRecordInput)
+      try {
+        await recoveryEm.flush()
+      } catch (retryErr) {
+        if (isUniqueViolation(retryErr) || classifyOutboundError(retryErr).transient) {
+          throw transientIngestError('retry after the thread mapping race failed', retryErr)
+        }
+        throw retryErr
+      }
+      logger.info('linked an inbound message after losing the thread mapping race', {
+        channelId: input.channelId,
+        conversationId: conversation.id,
+      })
+      mapping = winningMapping
+      externalMessage = retried.externalMessage
+      channelLink = retried.channelLink
     }
 
     // (7) Emit events — order matters for downstream subscribers.
@@ -622,6 +730,144 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
       contactPersonId: matchedPersonId,
     }
   },
+}
+
+type HubRecordInput = {
+  input: IngestInboundMessageInput
+  conversationId: string
+  messageId: string
+  threadMatch: ThreadMatch | null
+}
+
+/**
+ * Create and persist the hub-side `ExternalMessage` + `MessageChannelLink`.
+ *
+ * The PrimaryKey for both uses `defaultRaw: 'gen_random_uuid()'` — a
+ * Postgres-side default that doesn't populate the entity's `id` field until
+ * after the INSERT returns. If we let MikroORM generate both, then
+ * `em.create(MessageChannelLink, { externalMessageId: externalMessage.id })`
+ * reads `undefined` for `externalMessage.id` (it hasn't been flushed yet) and
+ * writes NULL to `message_channel_links.external_message_id`, breaking the FK
+ * and causing downstream joins to silently return 0 rows. Pre-generating both
+ * UUIDs client-side fixes the cross-row reference problem and keeps the
+ * single-transaction flush semantics intact.
+ */
+function persistHubRecords(
+  em: EntityManager,
+  { input, conversationId, messageId, threadMatch }: HubRecordInput,
+): { externalMessage: ExternalMessage; channelLink: MessageChannelLink } {
+  const inbound = input.message
+  const externalMessageRowId = randomUUID()
+  const externalMessage = em.create(ExternalMessage, {
+    id: externalMessageRowId,
+    channelId: input.channelId,
+    conversationId,
+    externalMessageId: inbound.externalMessageId,
+    direction: 'inbound',
+    senderIdentifier: inbound.senderIdentifier,
+    senderDisplayName: inbound.senderDisplayName ?? null,
+    providerTimestamp: inbound.providerTimestamp ?? null,
+    tenantId: input.scope.tenantId,
+    organizationId: input.scope.organizationId ?? null,
+  })
+  em.persist(externalMessage)
+
+  // Spec B: annotate the link with which thread-matcher strategy resolved
+  // this message (or `'new-thread'` when matcher returned null and we
+  // opened a fresh thread). Surfaced to observability + future UI ("this
+  // thread match is low-confidence — confirm or move").
+  const matcherAnnotatedMetadata: Record<string, unknown> = {
+    ...((inbound.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+    threadMatchStrategy: threadMatch?.matchedBy ?? 'new-thread',
+    threadMatchConfidence: threadMatch?.confidence ?? 'low',
+  }
+
+  const channelLink = em.create(MessageChannelLink, {
+    id: randomUUID(),
+    messageId,
+    externalConversationId: conversationId,
+    externalMessageId: externalMessageRowId,
+    providerKey: input.providerKey,
+    channelType: input.channelType,
+    direction: 'inbound',
+    deliveryStatus: 'received',
+    channelPayload: inbound.channelPayload,
+    channelContentType: inbound.channelContentType,
+    channelMetadata: matcherAnnotatedMetadata,
+    tenantId: input.scope.tenantId,
+    organizationId: input.scope.organizationId ?? null,
+  })
+  em.persist(channelLink)
+  return { externalMessage, channelLink }
+}
+
+/**
+ * Build the `duplicate` result for a stored `ExternalMessage` in the input's
+ * organization: the ids of its hub link and conversation, plus the direction
+ * of the stored row. Read-only.
+ */
+async function describeStoredDuplicate(
+  em: EntityManager,
+  input: IngestInboundMessageInput,
+  stored: ExternalMessage,
+  legacyIds: { externalConversationId: string; externalMessageId: string },
+): Promise<IngestInboundMessageResult> {
+  const organizationId = input.scope.organizationId ?? null
+  const link = await findOneWithDecryption(
+    em,
+    MessageChannelLink,
+    {
+      externalMessageId: stored.id,
+      tenantId: input.scope.tenantId,
+      organizationId,
+    },
+    { fields: ['id', 'messageId'] },
+    { tenantId: input.scope.tenantId, organizationId },
+  )
+  return {
+    status: 'duplicate',
+    ...legacyIds,
+    ...(link ? { messageId: link.messageId, channelLinkId: link.id } : {}),
+    conversationId: stored.conversationId,
+    existingDirection: stored.direction,
+  }
+}
+
+/**
+ * An ingest failure the caller should retry. `classifyOutboundError` honours
+ * the explicit `transient` flag, so the poll worker re-reads the page on its
+ * next tick, the queue retries push and webhook jobs, and a history import
+ * fails its job.
+ */
+function transientIngestError(reason: string, cause: unknown): Error {
+  return Object.assign(new Error(`[internal] Inbound ingest must be retried: ${reason}`), {
+    transient: true,
+    cause,
+  })
+}
+
+function reportUnexplainedUniqueViolation(
+  err: unknown,
+  input: IngestInboundMessageInput,
+  constraint: string | null,
+): void {
+  logger.warn('unexplained unique violation on the final ingest flush; treating it as a duplicate', {
+    channelId: input.channelId,
+    constraint,
+  })
+  try {
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.ingest_unexplained_unique_violation',
+      attributes: {
+        tenantId: input.scope.tenantId,
+        channelId: input.channelId,
+        constraint: constraint ?? 'unknown',
+      },
+    })
+  } catch {
+    // Telemetry reporting must never change the ingest outcome.
+  }
 }
 
 
