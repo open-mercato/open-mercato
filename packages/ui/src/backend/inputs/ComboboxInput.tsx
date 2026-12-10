@@ -283,6 +283,12 @@ export function ComboboxInput({
       const trimmed = nextValue.trim()
       onChange(trimmed)
       const option = optionMap.get(trimmed)
+      if (option && option.label !== option.value) {
+        setResolvedOptions((previous) => {
+          const retained = previous.filter((entry) => entry.value !== option.value)
+          return [...retained, option]
+        })
+      }
       setInput(option?.label ?? trimmed)
       setShowSuggestions(false)
       setSelectedIndex(-1)
