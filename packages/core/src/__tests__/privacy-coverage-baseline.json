@@ -179,7 +179,6 @@
   "messages:message_access_tokens",
   "messages:message_confirmations",
   "messages:message_external_email_windows",
-  "messages:message_external_participants",
   "messages:message_external_recipient_days",
   "messages:message_objects",
   "messages:message_recipients",
