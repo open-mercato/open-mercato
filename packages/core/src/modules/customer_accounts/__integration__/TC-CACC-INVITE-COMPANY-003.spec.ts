@@ -14,7 +14,8 @@ test('a view-only staff actor has no invite action and direct denial preserves a
   const accountsBefore = await accountSnapshot(fixture)
   await signInStaff(page, fixture, 2)
   await page.goto(`/backend/customers/people-v2/${fixture.personId}`)
-  await page.getByRole('tab', { name: 'Portal account', exact: true }).click()
+  await page.getByRole('main').getByRole('button', { name: 'More', exact: true }).first().click()
+  await page.getByRole('menuitem', { name: 'Portal account', exact: true }).click()
   await expect(page.getByText('Invitation pending', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Invite to Portal|Send Invitation|Resend invitation|Cancel invitation/ })).toHaveCount(0)
   for (let attempt = 0; attempt < 2; attempt += 1) {

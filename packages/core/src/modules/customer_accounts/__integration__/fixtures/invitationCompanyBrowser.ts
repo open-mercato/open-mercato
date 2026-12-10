@@ -27,7 +27,8 @@ export async function signInStaff(page: Page, fixture: InvitationCompanyFixture,
 export async function inviteThroughPersonCard(page: Page, fixture: InvitationCompanyFixture) {
   await signInStaff(page, fixture)
   await page.goto(`/backend/customers/people-v2/${fixture.personId}`)
-  await page.getByRole('tab', { name: 'Portal account', exact: true }).click()
+  await page.getByRole('main').getByRole('button', { name: 'More', exact: true }).first().click()
+  await page.getByRole('menuitem', { name: 'Portal account', exact: true }).click()
   await page.getByRole('button', { name: 'Invite to Portal', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Email', exact: true })).toHaveValue(fixture.email)
   await page.getByRole('button', { name: fixture.role.name, exact: true }).click()

@@ -34,7 +34,7 @@ test('a valid company invitation retains all scope and roles through workers, an
 })
 
 test('a pending signup is replaced by the invited account while company, person, organization and role remain linked', async ({ page, request, invitationCompany: fixture }) => {
-  const signup = await request.post('/api/customer_accounts/signup', { data: { email: fixture.email, displayName: 'Pending signup', tenantId: fixture.tenantId, organizationId: fixture.organizationId } })
+  const signup = await request.post('/api/customer_accounts/signup', { data: { email: fixture.email, password: fixture.password, displayName: 'Pending signup', tenantId: fixture.tenantId, organizationId: fixture.organizationId } })
   expect(signup.status()).toBe(202)
   const registered = await accountSnapshot(fixture)
   expect(registered.users).toHaveLength(1)
