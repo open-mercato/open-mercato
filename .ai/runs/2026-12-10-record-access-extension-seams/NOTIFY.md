@@ -46,3 +46,7 @@
 - Merged latest main (7 conflicts) and fixed review findings in commits 89d1337af0..553c2659b3 (PLAN rows 12.1–12.9).
 - Known limitations kept (fail closed, never leak): catalog price history without `productId` under a restricted product decision scans at most 50 distinct products and returns empty beyond that; with any query hook registered, analytics sources without a resolvable record entity return no data (declare `recordEntityId`).
 - Follow-ups: data_sync / sync_excel / akeneo callers do not pass `accessSubject` to `startDataSyncRun` (exports read as the run owner); `PageAccessProvider` is not mounted by the backend layout; integration test does not save the masked form or assert the list masked cell; factory decides twice per list request (engine bypasses facade cache).
+
+## 2026-12-10T16:18:18Z — run complete
+- Review approved on head ada6b7ee96; PR body set to Status: complete; summary comment posted; PR marked ready; lock released.
+- PR: https://github.com/open-mercato/open-mercato/pull/12151
