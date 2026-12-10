@@ -2068,6 +2068,7 @@
   "customers.errors.deal_not_found": "Deal nicht gefunden",
   "customers.errors.deal_people_load_failed": "Verknüpfte Personen konnten nicht geladen werden",
   "customers.errors.deal_required": "Deal-ID ist erforderlich",
+  "customers.errors.dictionary_guard_target_changed": "Der Zieleintrag hat sich während der Prüfung erneut geändert. Der Eintrag wurde nicht gespeichert.",
   "customers.errors.entity_not_found": "Entität nicht gefunden",
   "customers.errors.failed_to_assign_label": "Label konnte nicht zugewiesen werden",
   "customers.errors.failed_to_assign_role": "Rolle konnte nicht zugewiesen werden",

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { CommandExecuteResult } from '@open-mercato/shared/lib/commands/types'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -18,10 +19,10 @@ import {
   resolveDictionaryEntrySortMode,
   sortDictionaryEntries,
 } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
+import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { loadRoleTypeUsageMap, resolveRoleTypeUsageKey } from '../../../lib/roleTypeUsage'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -231,29 +232,42 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
     }
     const { mappedKind } = mapDictionaryKind(ctx.params?.kind)
     let body = postSchema.parse(await readJsonSafe(req, {}))
-    const guardUserId = resolveDictionaryActorId(context.auth)
-    const guardResult = await runRouteMutationGuards({
-      container: context.container,
-      req,
-      auth: {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-      },
-      input: {
-        resourceKind: 'customers.dictionary_entry',
-        resourceId: '',
-        operation: 'create',
-        mutationPayload: body,
-      },
-      legacyOperation: 'create',
-    })
-    if (!guardResult.ok) {
-      return guardResult.response
+    const scope = { tenantId: context.tenantId, organizationId: context.organizationId }
+    const resolveTarget = async (payload: typeof body) => {
+      const existing = await findOneWithDecryption(
+        context.em,
+        CustomerDictionaryEntry,
+        { ...scope, kind: mappedKind, normalizedValue: normalizeDictionaryValue(payload.value) },
+        { fields: ['id'] },
+        scope,
+      )
+      return {
+        operation: existing && !payload.createOnly ? 'update' : 'create',
+        resourceId: existing?.id ?? null,
+      } as const
     }
-    if (guardResult.modifiedPayload) {
-      body = postSchema.parse(guardResult.modifiedPayload)
+    const validate = (target: Awaited<ReturnType<typeof resolveTarget>>, payload: typeof body) =>
+      runRouteMutationGuards({
+        container: context.container,
+        req,
+        auth: { ...scope, userId: resolveDictionaryActorId(context.auth) },
+        input: { resourceKind: 'customers.dictionary_entry', ...target, mutationPayload: payload },
+        legacyOperation: target.operation,
+      })
+
+    let target = await resolveTarget(body)
+    let guard = await validate(target, body)
+    for (let pass = 1; guard.ok && guard.modifiedPayload; pass++) {
+      body = postSchema.parse(guard.modifiedPayload)
+      const rewrittenTarget = await resolveTarget(body)
+      if (rewrittenTarget.operation === target.operation && rewrittenTarget.resourceId === target.resourceId) break
+      if (pass === 2) {
+        throw new CrudHttpError(409, { error: context.translate('customers.errors.dictionary_guard_target_changed') })
+      }
+      target = rewrittenTarget
+      guard = await validate(target, body)
     }
+    if (!guard.ok) return guard.response
     const commandBus = (context.container.resolve('commandBus') as CommandBus)
     const { result, logEntry } =
       (await commandBus.execute('customers.dictionaryEntries.create', {
@@ -281,7 +295,7 @@ export async function POST(req: Request, ctx: { params?: { kind?: string } }) {
       organizationIds: [entry.organizationId],
     })
 
-    await guardResult.runAfterSuccess(entry.id)
+    await guard.runAfterSuccess(entry.id)
 
     const response = NextResponse.json(
       {

@@ -2068,6 +2068,7 @@
   "customers.errors.deal_not_found": "거래를 찾을 수 없습니다",
   "customers.errors.deal_people_load_failed": "연결된 연락처를 불러오지 못했습니다",
   "customers.errors.deal_required": "거래 ID가 필요합니다",
+  "customers.errors.dictionary_guard_target_changed": "검증 중에 대상 사전 항목이 다시 변경되어 저장되지 않았습니다.",
   "customers.errors.entity_not_found": "항목을 찾을 수 없습니다",
   "customers.errors.failed_to_assign_label": "라벨을 할당하지 못했습니다",
   "customers.errors.failed_to_assign_role": "역할을 할당하지 못했습니다",

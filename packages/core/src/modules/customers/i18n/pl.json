@@ -2068,6 +2068,7 @@
   "customers.errors.deal_not_found": "Nie znaleziono szansy",
   "customers.errors.deal_people_load_failed": "Nie udało się załadować powiązanych osób",
   "customers.errors.deal_required": "Wymagany identyfikator szansy",
+  "customers.errors.dictionary_guard_target_changed": "Docelowy wpis słownika ponownie zmienił się podczas weryfikacji. Wpis nie został zapisany.",
   "customers.errors.entity_not_found": "Nie znaleziono encji",
   "customers.errors.failed_to_assign_label": "Nie udało się przypisać etykiety",
   "customers.errors.failed_to_assign_role": "Nie udało się przypisać roli",

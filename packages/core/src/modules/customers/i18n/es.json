@@ -2068,6 +2068,7 @@
   "customers.errors.deal_not_found": "Oportunidad no encontrada",
   "customers.errors.deal_people_load_failed": "No se pudieron cargar las personas vinculadas",
   "customers.errors.deal_required": "Se requiere el ID de la oportunidad",
+  "customers.errors.dictionary_guard_target_changed": "La entrada de destino del diccionario volvió a cambiar durante la validación. No se guardó la entrada.",
   "customers.errors.entity_not_found": "Entidad no encontrada",
   "customers.errors.failed_to_assign_label": "No se pudo asignar la etiqueta",
   "customers.errors.failed_to_assign_role": "No se pudo asignar el rol",

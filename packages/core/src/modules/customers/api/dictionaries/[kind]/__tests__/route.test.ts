@@ -63,7 +63,12 @@ jest.mock('../../../../commands/settings', () => ({
   loadCustomerSettings: jest.fn(async () => null),
 }))
 
-import { GET, metadata } from '../route'
+jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
+  runRouteMutationGuards: jest.fn(),
+}))
+
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { GET, POST, metadata } from '../route'
 import { CUSTOMER_DICTIONARY_READ_FEATURES, mapDictionaryKind, resolveDictionaryRouteContext } from '../../context'
 import { CUSTOMER_DICTIONARY_ORGANIZATION_REQUIRED_CODE } from '../../../../lib/dictionaries'
 
@@ -492,5 +497,147 @@ describe('base customer dictionary labels for management screens', () => {
     )
     expect(response.status).toBe(400)
     expect(em.find).not.toHaveBeenCalled()
+  })
+})
+
+describe('customer dictionary POST mutation guards', () => {
+  const active = { id: 'active-id', value: 'active', organizationId }
+  const archived = { id: 'archived-id', value: 'archived', organizationId }
+  const guards = jest.mocked(runRouteMutationGuards)
+  const execute = jest.fn()
+  const afterSuccess = jest.fn()
+  const reload = jest.fn()
+  const container = { resolve: (key: string) => key === 'commandBus' ? { execute } : defaultContainer.resolve(key) }
+
+  function post(payload: Record<string, unknown>) {
+    const request = new Request('http://localhost/api/customers/dictionaries/statuses', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    })
+    jest.mocked(resolveDictionaryRouteContext).mockResolvedValueOnce({
+      auth: defaultAuth, tenantId, organizationId, container,
+      translate: (key: string, fallback?: string) => fallback ?? key,
+      em: { ...em, fork: () => em },
+      ctx: { auth: defaultAuth, request, container, selectedOrganizationId: organizationId },
+    } as never)
+    return POST(request, { params: { kind: 'statuses' } })
+  }
+
+  function guardDenial() {
+    const errorBody = { error: 'Dictionary entry is locked', code: 'record_locked' }
+    return { ok: false as const, errorStatus: 423, errorBody, response: Response.json(errorBody, { status: 423 }) }
+  }
+
+  function rewriteOnNextPass(changes: Record<string, unknown>, runAfterSuccess = afterSuccess) {
+    guards.mockImplementationOnce(async ({ input }) => ({
+      ok: true, modifiedPayload: { ...input.mutationPayload, ...changes }, runAfterSuccess,
+    }))
+  }
+
+  beforeEach(() => {
+    execute.mockReset()
+    reload.mockReset()
+    afterSuccess.mockReset()
+    guards.mockReset().mockResolvedValue({ ok: true, runAfterSuccess: afterSuccess })
+    em.findOne.mockReset().mockImplementation(async (_entity: unknown, where: string | { id?: string; normalizedValue?: string }) => {
+      if (typeof where === 'string') return reload(where)
+      if (where.id) return reload(where.id)
+      return [active, archived].find((entry) => entry.value === where.normalizedValue) ?? null
+    })
+  })
+
+  it.each([
+    { value: ' New ', createOnly: false, normalizedValue: 'new', operation: 'create', resourceId: null },
+    { value: ' ACTIVE ', createOnly: false, normalizedValue: 'active', operation: 'update', resourceId: active.id },
+    { value: ' Active ', createOnly: true, normalizedValue: 'active', operation: 'create', resourceId: active.id },
+  ])('guards "$value" with createOnly=$createOnly as $operation before dispatch', async ({
+    value, createOnly, normalizedValue, operation, resourceId,
+  }) => {
+    const blocked = guardDenial()
+    guards.mockResolvedValueOnce(blocked)
+
+    const response = await post({ value, createOnly })
+
+    expect(em.findOne.mock.calls[0]?.[1]).toEqual({ tenantId, organizationId, kind: 'status', normalizedValue })
+    expect(guards).toHaveBeenCalledTimes(1)
+    expect(guards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ userId, tenantId, organizationId }),
+      legacyOperation: operation,
+      input: expect.objectContaining({
+        resourceKind: 'customers.dictionary_entry', resourceId, operation,
+        mutationPayload: expect.objectContaining({ value: value.trim() }),
+      }),
+    }))
+    expect(response).toBe(blocked.response)
+    expect(execute).not.toHaveBeenCalled()
+    expect(reload).not.toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { value: 'Archived', operation: 'update', resourceId: archived.id, savedId: archived.id, mode: 'updated', status: 200 },
+    { value: 'New', operation: 'create', resourceId: null, savedId: 'new-id', mode: 'created', status: 201 },
+  ])('validates the rewritten $operation target and runs its callback after reload', async ({
+    value, operation, resourceId, savedId, mode, status,
+  }) => {
+    const order: string[] = []
+    const finalAfterSuccess = jest.fn(async () => { order.push('afterSuccess') })
+    rewriteOnNextPass({ value })
+    rewriteOnNextPass({ label: ' Final label ' }, finalAfterSuccess)
+    execute.mockImplementation(async () => {
+      await Promise.resolve()
+      order.push('command resolved')
+      return { result: { entryId: savedId, mode } }
+    })
+    reload.mockImplementation(async () => {
+      await Promise.resolve()
+      order.push('entry reloaded')
+      return { id: savedId, value, label: 'Final label', organizationId }
+    })
+
+    const response = await post({ value: 'Active', label: 'Original label', icon: 'circle' })
+
+    expect(guards).toHaveBeenCalledTimes(2)
+    expect(guards.mock.calls[0][0].input).toMatchObject({ resourceId: active.id, operation: 'update' })
+    expect(guards.mock.calls[1][0].input).toMatchObject({
+      resourceId, operation, mutationPayload: { value, label: 'Original label', icon: 'circle' },
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute).toHaveBeenCalledWith('customers.dictionaryEntries.create', expect.objectContaining({
+      input: expect.objectContaining({ tenantId, organizationId, kind: 'status', value, label: 'Final label', icon: 'circle' }),
+    }))
+    expect(response.status).toBe(status)
+    expect(reload).toHaveBeenCalledWith(savedId)
+    await expect(response.json()).resolves.toMatchObject({ id: savedId, value, label: 'Final label' })
+    expect(afterSuccess).not.toHaveBeenCalled()
+    expect(finalAfterSuccess).toHaveBeenCalledWith(savedId)
+    expect(order).toEqual(['command resolved', 'entry reloaded', 'afterSuccess'])
+  })
+
+  it('honors a denial when a rewrite changes only the operation on the same entry', async () => {
+    const blocked = guardDenial()
+    rewriteOnNextPass({ createOnly: true })
+    guards.mockResolvedValueOnce(blocked)
+
+    const response = await post({ value: active.value })
+
+    expect(guards.mock.calls.map(([{ input }]) => [input.operation, input.resourceId])).toEqual([
+      ['update', active.id], ['create', active.id],
+    ])
+    expect(response).toBe(blocked.response)
+    expect(execute).not.toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns a conflict if the second guard selects another entry', async () => {
+    rewriteOnNextPass({ value: archived.value })
+    rewriteOnNextPass({ value: active.value })
+
+    const response = await post({ value: active.value })
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toEqual({ error: 'customers.errors.dictionary_guard_target_changed' })
+    expect(guards).toHaveBeenCalledTimes(2)
+    expect(execute).not.toHaveBeenCalled()
+    expect(afterSuccess).not.toHaveBeenCalled()
   })
 })
