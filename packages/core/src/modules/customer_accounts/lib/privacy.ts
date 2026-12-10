@@ -1,0 +1,319 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  getLookupValuesByKind,
+  type PrivacyCountResult,
+  type PrivacyExportResult,
+  type PrivacyFindSubjectsOptions,
+  type PrivacyHandler,
+  type PrivacyLookup,
+  type PrivacyRequest,
+  type PrivacyScope,
+  type PrivacySubject,
+} from '@open-mercato/shared/modules/privacy'
+import {
+  CustomerUser,
+  CustomerUserAcl,
+  CustomerUserEmailVerification,
+  CustomerUserInvitation,
+  CustomerUserPasswordReset,
+  CustomerUserRole,
+  CustomerUserSession,
+} from '../data/entities'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SCAN_BATCH_SIZE = 500
+const DEFAULT_SCAN_BUDGET_MS = 30_000
+
+function toIso(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  return value instanceof Date ? value.toISOString() : String(value)
+}
+
+function scopeWhere(scope: PrivacyScope): Record<string, unknown> {
+  if (!scope.organizationId) {
+    return { tenantId: scope.tenantId }
+  }
+  return {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }
+}
+
+export function createCustomerAccountsPrivacyHandler(em: EntityManager): PrivacyHandler {
+  const findScopedPortalUser = async (scope: PrivacyScope, userId: string): Promise<CustomerUser | null> => {
+    if (!UUID_RE.test(userId)) return null
+    return findOneWithDecryption(
+      em,
+      CustomerUser,
+      { id: userId, ...scopeWhere(scope) },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+  }
+
+  return {
+    async findSubjects(
+      scope: PrivacyScope,
+      lookup: PrivacyLookup,
+      opts?: PrivacyFindSubjectsOptions,
+    ): Promise<PrivacySubject[]> {
+      if (!scope.tenantId) return []
+      const portalUserIds = getLookupValuesByKind(lookup, 'portal_user_id').filter((id) => UUID_RE.test(id))
+      const emails = getLookupValuesByKind(lookup, 'email')
+      if (portalUserIds.length === 0 && emails.length === 0) return []
+
+      const found = new Map<string, PrivacySubject>()
+      const baseScope = scopeWhere(scope)
+      const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+      const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
+
+      if (portalUserIds.length > 0) {
+        const direct = await findWithDecryption(
+          em,
+          CustomerUser,
+          { id: { $in: portalUserIds }, ...baseScope },
+          undefined,
+          decryptScope,
+        )
+        for (const user of direct) {
+          found.set(user.id, { kind: 'customer_accounts:user', id: user.id })
+        }
+      }
+
+      if (emails.length > 0) {
+        const emailSet = new Set(emails)
+        const hashes = Array.from(new Set(emails.flatMap((email) => lookupHashCandidates(email))))
+        const matches = await findWithDecryption(
+          em,
+          CustomerUser,
+          {
+            ...baseScope,
+            $or: [
+              { email: { $in: emails } },
+              ...(hashes.length > 0 ? [{ emailHash: { $in: hashes } }] : []),
+            ],
+          },
+          undefined,
+          decryptScope,
+        )
+        for (const user of matches) {
+          if (looksLikeEncryptedPayload(user.email)) {
+            opts?.markScanIncomplete?.()
+            continue
+          }
+          const decryptedEmail = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
+          if (emailSet.has(decryptedEmail)) {
+            found.set(user.id, { kind: 'customer_accounts:user', id: user.id })
+          }
+        }
+
+        let lastId: string | null = null
+        for (;;) {
+          if (Date.now() >= deadline) {
+            opts?.markScanIncomplete?.()
+            break
+          }
+          const batch: CustomerUser[] = await findWithDecryption(
+            em,
+            CustomerUser,
+            {
+              ...baseScope,
+              email: { $ne: null },
+              emailHash: null,
+              ...(lastId ? { id: { $gt: lastId } } : {}),
+            },
+            { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+            decryptScope,
+          )
+          if (batch.length === 0) break
+          for (const user of batch) {
+            lastId = user.id
+            if (looksLikeEncryptedPayload(user.email)) {
+              opts?.markScanIncomplete?.()
+              continue
+            }
+            const decryptedEmail = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
+            if (decryptedEmail && emailSet.has(decryptedEmail)) {
+              found.set(user.id, { kind: 'customer_accounts:user', id: user.id })
+            }
+          }
+          if (batch.length < SCAN_BATCH_SIZE) break
+        }
+      }
+
+      return Array.from(found.values())
+    },
+
+    async countSubject(request: PrivacyRequest): Promise<PrivacyCountResult> {
+      if (!request.subject || request.subject.kind !== 'customer_accounts:user') {
+        return { sections: [], files: 0 }
+      }
+      const user = await findScopedPortalUser(request.scope, request.subject.id)
+      if (!user) return { sections: [], files: 0 }
+
+      const base = scopeWhere(request.scope)
+      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+
+      const [sessions, roles, acls, verifications, resets, invitations] = await Promise.all([
+        em.count(CustomerUserSession, { user: user.id }),
+        em.count(CustomerUserRole, { user: user.id }),
+        em.count(CustomerUserAcl, { user: user.id, tenantId: request.scope.tenantId }),
+        em.count(CustomerUserEmailVerification, { user: user.id }),
+        em.count(CustomerUserPasswordReset, { user: user.id }),
+        emailHashes.length > 0
+          ? em.count(CustomerUserInvitation, { ...base, emailHash: { $in: emailHashes } })
+          : Promise.resolve(0),
+      ])
+
+      const sections = [
+        { key: 'portal_user', records: 1 },
+        ...(sessions > 0 ? [{ key: 'sessions', records: sessions }] : []),
+        ...(roles > 0 ? [{ key: 'roles', records: roles }] : []),
+        ...(acls > 0 ? [{ key: 'acls', records: acls }] : []),
+        ...(verifications > 0 ? [{ key: 'email_verifications', records: verifications }] : []),
+        ...(resets > 0 ? [{ key: 'password_resets', records: resets }] : []),
+        ...(invitations > 0 ? [{ key: 'invitations', records: invitations }] : []),
+      ]
+      return { sections, files: 0 }
+    },
+
+    async exportSubject(request: PrivacyRequest): Promise<PrivacyExportResult> {
+      if (!request.subject || request.subject.kind !== 'customer_accounts:user') {
+        return { sections: [] }
+      }
+      const user = await findScopedPortalUser(request.scope, request.subject.id)
+      if (!user) return { sections: [] }
+
+      const base = scopeWhere(request.scope)
+      const decryptScope = { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId }
+      const emailHashes = typeof user.email === 'string' ? lookupHashCandidates(user.email) : []
+
+      const [sessions, roles, acls, verifications, resets, invitations] = await Promise.all([
+        findWithDecryption(em, CustomerUserSession, { user: user.id }, undefined, decryptScope),
+        findWithDecryption(em, CustomerUserRole, { user: user.id }, { populate: ['role'] }, decryptScope),
+        findWithDecryption(em, CustomerUserAcl, { user: user.id, tenantId: request.scope.tenantId }, undefined, decryptScope),
+        findWithDecryption(em, CustomerUserEmailVerification, { user: user.id }, undefined, decryptScope),
+        findWithDecryption(em, CustomerUserPasswordReset, { user: user.id }, undefined, decryptScope),
+        emailHashes.length > 0
+          ? findWithDecryption(em, CustomerUserInvitation, { ...base, emailHash: { $in: emailHashes } }, undefined, decryptScope)
+          : Promise.resolve([]),
+      ])
+
+      const sections: PrivacyExportResult['sections'] = [
+        {
+          key: 'portal_user',
+          records: [
+            {
+              id: user.id,
+              tenantId: user.tenantId,
+              organizationId: user.organizationId,
+              email: user.email,
+              displayName: user.displayName ?? null,
+              emailVerifiedAt: toIso(user.emailVerifiedAt),
+              failedLoginAttempts: user.failedLoginAttempts,
+              lockedUntil: toIso(user.lockedUntil),
+              lastLoginAt: toIso(user.lastLoginAt),
+              sessionsRevokedAt: toIso(user.sessionsRevokedAt),
+              personEntityId: user.personEntityId ?? null,
+              customerEntityId: user.customerEntityId ?? null,
+              isActive: user.isActive,
+              createdAt: toIso(user.createdAt),
+              updatedAt: toIso(user.updatedAt),
+              deletedAt: toIso(user.deletedAt),
+            },
+          ],
+        },
+      ]
+
+      if (sessions.length > 0) {
+        sections.push({
+          key: 'sessions',
+          records: sessions.map((session) => ({
+            id: session.id,
+            ipAddress: session.ipAddress ?? null,
+            userAgent: session.userAgent ?? null,
+            expiresAt: toIso(session.expiresAt),
+            lastUsedAt: toIso(session.lastUsedAt),
+            createdAt: toIso(session.createdAt),
+            deletedAt: toIso(session.deletedAt),
+          })),
+        })
+      }
+
+      if (roles.length > 0) {
+        sections.push({
+          key: 'roles',
+          records: roles.map((entry) => ({
+            id: entry.id,
+            roleId: typeof entry.role === 'string' ? entry.role : entry.role?.id ?? null,
+            roleName: typeof entry.role === 'object' && entry.role ? entry.role.name ?? null : null,
+            createdAt: toIso(entry.createdAt),
+            deletedAt: toIso(entry.deletedAt),
+          })),
+        })
+      }
+
+      if (acls.length > 0) {
+        sections.push({
+          key: 'acls',
+          records: acls.map((entry) => ({
+            id: entry.id,
+            features: entry.featuresJson ?? [],
+            isPortalAdmin: entry.isPortalAdmin,
+            createdAt: toIso(entry.createdAt),
+            updatedAt: toIso(entry.updatedAt),
+            deletedAt: toIso(entry.deletedAt),
+          })),
+        })
+      }
+
+      if (verifications.length > 0) {
+        sections.push({
+          key: 'email_verifications',
+          records: verifications.map((entry) => ({
+            id: entry.id,
+            purpose: entry.purpose,
+            expiresAt: toIso(entry.expiresAt),
+            usedAt: toIso(entry.usedAt),
+            createdAt: toIso(entry.createdAt),
+          })),
+        })
+      }
+
+      if (resets.length > 0) {
+        sections.push({
+          key: 'password_resets',
+          records: resets.map((entry) => ({
+            id: entry.id,
+            expiresAt: toIso(entry.expiresAt),
+            usedAt: toIso(entry.usedAt),
+            createdAt: toIso(entry.createdAt),
+          })),
+        })
+      }
+
+      if (invitations.length > 0) {
+        sections.push({
+          key: 'invitations',
+          records: invitations.map((inv) => ({
+            id: inv.id,
+            email: inv.email,
+            displayName: inv.displayName ?? null,
+            expiresAt: toIso(inv.expiresAt),
+            acceptedAt: toIso(inv.acceptedAt),
+            cancelledAt: toIso(inv.cancelledAt),
+            createdAt: toIso(inv.createdAt),
+          })),
+        })
+      }
+
+      const related: PrivacySubject[] = user.personEntityId
+        ? [{ kind: 'customers:person', id: user.personEntityId }]
+        : []
+
+      return { sections, related: related.length > 0 ? related : undefined }
+    },
+  }
+}

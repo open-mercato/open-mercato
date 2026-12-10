@@ -1,3 +1,4 @@
+import { resolveQueueSelection } from '@open-mercato/queue/driver-runtime'
 import path from 'node:path'
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -609,6 +610,10 @@ export async function dbGreenfield(resolver: PackageResolver, options: Greenfiel
   if (!options.yes) {
     console.error('This command will DELETE all data. Use --yes to confirm.')
     process.exit(1)
+  }
+
+  if (resolveQueueSelection().mode === 'npm') {
+    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
   }
 
   console.log('Cleaning up migrations and snapshots for greenfield setup...')
