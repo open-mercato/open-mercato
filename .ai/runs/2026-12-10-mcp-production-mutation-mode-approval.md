@@ -54,6 +54,6 @@ Default `OM_MCP_MUTATION_MODE` to `approval` in production (`NODE_ENV=production
 
 ### Phase 3: Docs, upgrade guidance, and verification
 
-- [ ] 3.1 Update MCP docs, spec, upgrade notes, and backward compatibility entry
+- [x] 3.1 Update MCP docs, spec, upgrade notes, and backward compatibility entry — 2fb02df310
 - [ ] 3.2 Run full validation gate and targeted manifest/budget tests
 - [ ] 3.3 Finalize PR, run om-auto-review-pr, and promote draft to ready
