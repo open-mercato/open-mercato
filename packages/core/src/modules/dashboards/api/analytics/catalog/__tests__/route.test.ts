@@ -40,6 +40,17 @@ const analyticsConfig: AnalyticsModuleConfig = {
 }
 
 describe('dashboards analytics catalog route', () => {
+  test('a legacy grant exposes only the entity that declares it', async () => {
+    const [orders, events] = analyticsConfig.entities
+    const registry = createAnalyticsRegistry([{
+      entities: [{ ...orders, legacyRequiredFeatures: [['demo.view']] }, events],
+    }])
+    const response = await buildAnalyticsCatalogResponse(registry, async (features) =>
+      features.every((feature) => feature === 'demo.view'))
+
+    expect(response.entities.map((entity) => entity.entityType)).toEqual(['demo:orders'])
+  })
+
   test('derives field metadata and filters entities by required features', async () => {
     const registry = createAnalyticsRegistry([analyticsConfig])
     const checkFeatures = jest.fn(async (features: string[]) => !features.includes('secret.events.view'))
