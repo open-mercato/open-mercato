@@ -20,9 +20,17 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { DealOwnerSelect } from '@open-mercato/core/modules/customers/components/detail/DealOwnerSelect'
 
 type Order = { id: string; orderNumber: string; customerId?: string | null }
-type Assignment = { taskId: string; orderId: string; owner: string | null; dueDate: string | null }
+type Assignment = { taskId: string; orderId: string; owner: string | null; dueDate: string | null; allDay?: boolean }
 type AssignmentPage = { canCreate: boolean; orderIds: string[]; assignments: Assignment[] }
 const pageSize = 25
+
+function formatDueDate(item: Assignment, locale: string): string {
+  if (!item.dueDate) return ''
+  if (item.allDay && /^\d{4}-\d{2}-\d{2}$/.test(item.dueDate)) {
+    return new Date(`${item.dueDate}T00:00:00.000Z`).toLocaleDateString(locale, { timeZone: 'UTC' })
+  }
+  return new Date(item.dueDate).toLocaleDateString(locale)
+}
 
 export function OrderWatchTasks({ orders }: { orders: Order[] }) {
   const organizationId = useCurrentOrganization()?.id ?? ''
@@ -126,7 +134,7 @@ function OrderAssignments({ orders }: { orders: Order[] }) {
                 <Tag key={item.taskId} variant="info">
                   <ClipboardCheck className="size-3" aria-hidden="true" />
                   <span>{item.owner ?? t('dashboards.watchTasks.open')}</span>
-                  {item.dueDate && <time dateTime={item.dueDate}>{new Date(item.dueDate).toLocaleDateString(locale)}</time>}
+                  {item.dueDate && <time dateTime={item.dueDate}>{formatDueDate(item, locale)}</time>}
                 </Tag>
               ))}
             </li>

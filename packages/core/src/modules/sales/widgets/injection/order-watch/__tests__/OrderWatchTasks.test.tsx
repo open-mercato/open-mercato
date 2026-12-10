@@ -44,3 +44,26 @@ it('preserves existing ownership, keeps unrelated customers apart and requires c
     orderIds: ['one', 'two'], ownerUserId: 'user-1', dueDate: '2027-01-15',
   }), expect.anything()))
 })
+
+describe('due dates of all-day follow-ups', () => {
+  const originalTimezone = process.env.TZ
+
+  afterEach(() => {
+    process.env.TZ = originalTimezone
+  })
+
+  it('shows the calendar day the task is due on to a viewer in another timezone', async () => {
+    process.env.TZ = 'America/New_York'
+    expect(new Date('2027-01-15T00:00:00.000Z').getDate()).toBe(14)
+    const orders = [{ id: 'one', orderNumber: 'SO-1', customerId: 'A' }]
+    mockApi.mockResolvedValue({ ok: true, result: { canCreate: false, orderIds: ['one'], assignments: [
+      { orderId: 'one', taskId: 'task', owner: 'Alex', dueDate: '2027-01-15', allDay: true },
+    ] } })
+
+    render(<OrderWatchTasks orders={orders} />)
+
+    const due = await screen.findByText('1/15/2027')
+    expect(due.tagName).toBe('TIME')
+    expect(due).toHaveAttribute('dateTime', '2027-01-15')
+  })
+})

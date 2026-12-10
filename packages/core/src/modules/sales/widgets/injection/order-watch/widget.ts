@@ -6,7 +6,7 @@ const widget: InjectionWidgetModule<BriefWatchContext> = {
     id: 'sales.injection.order-watch',
     title: 'Order watch',
     features: ['sales.orders.view'],
-    requiredModules: ['dashboards'],
+    requiredModules: ['dashboards', 'perspectives'],
   },
   Widget: OrderWatchWidget,
 }

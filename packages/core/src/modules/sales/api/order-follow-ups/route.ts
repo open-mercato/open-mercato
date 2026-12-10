@@ -14,6 +14,7 @@ import { calendarTimezoneSchema } from '@open-mercato/core/modules/customers/dat
 import { CustomerInteraction } from '@open-mercato/core/modules/customers/data/entities'
 import { resolveCustomersRequestContext } from '@open-mercato/core/modules/customers/lib/interactionRequestContext'
 import { TERMINAL_INTERACTION_STATUS_LIST } from '@open-mercato/core/modules/customers/lib/interactionStatus'
+import { serializeFollowUpDueDate } from '../../lib/followUpDueDate'
 
 const orderIdsSchema = z.array(z.string().uuid()).min(1).max(100).refine(ids => new Set(ids).size === ids.length)
 const listSchema = z.object({ orderIds: z.string().transform(value => value.split(',')).pipe(orderIdsSchema) })
@@ -25,7 +26,7 @@ const createSchema = z.object({
   timezone: calendarTimezoneSchema,
   title: z.string().trim().min(1).max(500),
 })
-const assignmentSchema = z.object({ orderId: z.string().uuid(), taskId: z.string().uuid(), owner: z.string().nullable(), dueDate: z.string().nullable() })
+const assignmentSchema = z.object({ orderId: z.string().uuid(), taskId: z.string().uuid(), owner: z.string().nullable(), dueDate: z.string().nullable(), allDay: z.boolean() })
 const source = 'dashboards.order-watch'
 const readFeatures = ['customers.interactions.view', 'sales.orders.view']
 
@@ -72,7 +73,7 @@ export async function GET(req: Request) {
       const parent = typeof task.entity === 'string' ? task.entity : task.entity.id
       return link.type === 'sales:order' && visible.get(link.id) === parent ? [{
         orderId: link.id, taskId: task.id, owner: task.ownerUserId ? names.get(task.ownerUserId) ?? null : null,
-        dueDate: task.scheduledAt?.toISOString() ?? null,
+        ...serializeFollowUpDueDate(task),
       }] : []
     }))
     const rbac = container.resolve<RbacService>('rbacService')
