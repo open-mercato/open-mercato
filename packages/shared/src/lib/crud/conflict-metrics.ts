@@ -39,7 +39,8 @@ export function recordCrudConflict(
   path: CrudConflictPath = 'crud',
 ): boolean {
   const labels: TelemetryMetricLabels = { kind, path }
-  const normalizedResourceKind = typeof resourceKind === 'string' ? resourceKind.trim() : ''
+  const rawResourceKind = typeof resourceKind === 'string' ? resourceKind.trim() : ''
+  const normalizedResourceKind = rawResourceKind && rawResourceKind !== 'resource' ? rawResourceKind : ''
   if (normalizedResourceKind) {
     labels['resource.kind'] = normalizedResourceKind
   }

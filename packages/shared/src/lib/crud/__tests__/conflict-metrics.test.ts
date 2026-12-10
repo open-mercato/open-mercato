@@ -69,12 +69,13 @@ describe('recordCrudConflict', () => {
     ])
   })
 
-  it('omits resource.kind when missing, null, or blank', () => {
+  it('omits resource.kind when missing, null, blank, or the generic resource fallback', () => {
     const { points } = installTelemetryRecorder()
 
     recordCrudConflict('unique_violation', undefined, 'crud')
     recordCrudConflict('foreign_key_violation', null, 'crud')
     recordCrudConflict('optimistic_lock', '   ', 'command')
+    recordCrudConflict('optimistic_lock', 'resource', 'crud')
 
     expect(points).toEqual([
       {
@@ -97,6 +98,13 @@ describe('recordCrudConflict', () => {
         value: 1,
         unit: '{conflict}',
         labels: { kind: 'optimistic_lock', path: 'command' },
+      },
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: { kind: 'optimistic_lock', path: 'crud' },
       },
     ])
   })
@@ -125,6 +133,20 @@ describe('recordCrudConflict', () => {
         resourceKind: 'customers.deal',
       },
     })
+  })
+
+  it('swallows nested reportError failures when both recordMetric and reportError throw', () => {
+    installTelemetryRecorder({
+      recordMetric: () => {
+        throw new Error('metric sink down')
+      },
+      reportError: () => {
+        throw new Error('error reporter down')
+      },
+    })
+
+    expect(() => recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).not.toThrow()
+    expect(recordCrudConflict('optimistic_lock', 'sales.order', 'crud')).toBe(false)
   })
 })
 
@@ -175,6 +197,26 @@ describe('runMutationGuards conflict counting', () => {
         labels: { kind: 'record_lock', path: 'crud', 'resource.kind': 'sales.order' },
       },
     ])
+  })
+
+  it('still returns the 409 guard rejection cleanly when the telemetry metric sink throws', async () => {
+    installTelemetryRecorder({
+      recordMetric: () => {
+        throw new Error('metric sink failed')
+      },
+    })
+
+    const guard: MutationGuard = {
+      id: 'test.optimistic_lock',
+      targetEntity: '*',
+      operations: ['update'],
+      validate: async () => ({ ok: false, status: 409, body: { error: 'record_modified', code: OPTIMISTIC_LOCK_CONFLICT_CODE } }),
+    }
+
+    const res = await runMutationGuards([guard], baseGuardInput, { userFeatures: [] })
+    expect(res.ok).toBe(false)
+    expect(res.errorStatus).toBe(409)
+    expect(res.errorBody).toEqual({ error: 'record_modified', code: OPTIMISTIC_LOCK_CONFLICT_CODE })
   })
 })
 

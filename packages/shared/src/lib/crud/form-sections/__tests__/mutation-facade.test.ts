@@ -2,7 +2,12 @@ import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
 import { CommandBus, registerCommand, unregisterCommand } from '../../../commands'
 import { registerCommandInterceptors } from '../../../commands/command-interceptor-store'
-import { registerTelemetryErrorReporter } from '../../../telemetry/runtime'
+import {
+  registerTelemetryErrorReporter,
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../../telemetry/runtime'
 import type { CrudFormSectionMutationSurfaceFact } from '../../../../modules/form-section-facts'
 import { defineCrudFormSectionSink, type CrudFormSectionHostProvider, type CrudFormSectionServerModule, type CrudFormSectionSink } from '../../../../modules/form-sections'
 import { loadCustomFieldDefinitionIndex } from '../../custom-fields'
@@ -467,18 +472,43 @@ describe('CrudForm section guarded mutation', () => {
     expect(setup.execute).not.toHaveBeenCalled()
   })
 
-  it('preserves the known legacy optimistic-lock conflict response', async () => {
-    const setup = fixture()
-    const lockConflict = {
-      error: 'record_modified', code: 'optimistic_lock_conflict',
-      currentUpdatedAt: '2026-11-21T00:00:00.000Z', expectedUpdatedAt: expectedDate,
+  it('preserves the known legacy optimistic-lock conflict response and emits one om.crud.conflict counter', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+    try {
+      const setup = fixture()
+      const lockConflict = {
+        error: 'record_modified', code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-11-21T00:00:00.000Z', expectedUpdatedAt: expectedDate,
+      }
+      setup.container.register('crudMutationGuardService', asValue({
+        validateMutation: async () => ({ ok: false, status: 409, body: lockConflict }),
+        afterMutationSuccess: jest.fn(),
+      }))
+      await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
+      expect(setup.execute).not.toHaveBeenCalled()
+      expect(points).toEqual([
+        {
+          kind: 'counter',
+          name: 'om.crud.conflict',
+          value: 1,
+          unit: '{conflict}',
+          labels: { kind: 'optimistic_lock', path: 'crud', 'resource.kind': 'example.offer' },
+        },
+      ])
+    } finally {
+      resetTelemetryRuntime()
     }
-    setup.container.register('crudMutationGuardService', asValue({
-      validateMutation: async () => ({ ok: false, status: 409, body: lockConflict }),
-      afterMutationSuccess: jest.fn(),
-    }))
-    await expect(runCrudFormSectionMutation(setup.options)).rejects.toMatchObject({ status: 409, body: lockConflict })
-    expect(setup.execute).not.toHaveBeenCalled()
   })
 
   it('rejects guard-modified inactive leaves before starting a write', async () => {
