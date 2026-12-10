@@ -22,10 +22,10 @@ jest.mock('next/navigation', () => {
   const params = new URLSearchParams()
   return { useRouter: () => router, usePathname: () => '/backend/customers/companies', useSearchParams: () => params }
 })
-jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({ useCustomFieldDefs: () => ({ data: [] }) }))
+jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({ useCustomFieldDefinitionsPayload: () => ({ data: undefined }) }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/DataTable'),
-  DataTable: ({ data, columns }: {
+  DataTableWithFieldDefinitions: ({ data, columns }: {
     data: { id: string }[]
     columns: { accessorKey: string; cell: (context: { row: { original: { id: string } } }) => React.ReactNode }[]
   }) => data.map((record) => (
