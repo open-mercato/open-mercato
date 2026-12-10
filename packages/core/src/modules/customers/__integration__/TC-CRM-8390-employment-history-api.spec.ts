@@ -44,9 +44,19 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
   let roleId: string | null = null
   let viewerId: string | null = null
   try {
-    companyId = await createCompanyFixture(request, token, `Employment company ${stamp}`)
-    fallbackId = await createCompanyFixture(request, token, `Employment fallback ${stamp}`)
-    personId = await createPersonFixture(request, token, { firstName: 'Employment', lastName: 'History', displayName, companyEntityId: companyId })
+    ;[companyId, fallbackId, roleId] = await Promise.all([
+      createCompanyFixture(request, token, `Employment company ${stamp}`),
+      createCompanyFixture(request, token, `Employment fallback ${stamp}`),
+      createRoleFixture(request, token, { name: `Employment viewer ${stamp}`, tenantId }),
+    ])
+    const viewerEmail = `employment-viewer-${stamp}@example.com`
+    const viewerPassword = `Test!${randomUUID()}`
+    ;[personId] = await Promise.all([
+      createPersonFixture(request, token, { firstName: 'Employment', lastName: 'History', displayName, companyEntityId: companyId }),
+      setRoleAclFeatures(request, token, {
+        roleId, organizations: [organizationId], features: ['customers.companies.view', 'customers.people.view'],
+      }),
+    ])
 
     const personPath = `/api/customers/people/${personId}`
     const linksPath = `${personPath}/companies`
@@ -54,7 +64,11 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
     const activePath = `${companyPath}/people`
     const historyPath = `${activePath}?employmentStatus=ended&sort=recent&page=1&pageSize=1`
     const endPath = `${linksPath}/${companyId}/end`
-    const linkFallback = await apiRequest(request, 'POST', linksPath, { token, data: { companyId: fallbackId } })
+    const [linkFallback, createdViewerId] = await Promise.all([
+      apiRequest(request, 'POST', linksPath, { token, data: { companyId: fallbackId } }),
+      createUserFixture(request, token, { email: viewerEmail, password: viewerPassword, organizationId, roles: [roleId] }),
+    ])
+    viewerId = createdViewerId
     expect(linkFallback.ok()).toBeTruthy()
     const [active, history, companyBeforeEnd, invalidDate, absentAssociation] = await Promise.all([
       readCompanyPeople(request, token, activePath),
@@ -72,13 +86,6 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
     const assignment = active?.items[0]
     if (!assignment?.linkId || !assignment.updatedAt) throw new Error('The active link and its update version are required')
 
-    const viewerEmail = `employment-viewer-${stamp}@example.com`
-    const viewerPassword = `Test!${randomUUID()}`
-    roleId = await createRoleFixture(request, token, { name: `Employment viewer ${stamp}`, tenantId })
-    await setRoleAclFeatures(request, token, {
-      roleId, organizations: [organizationId], features: ['customers.companies.view', 'customers.people.view'],
-    })
-    viewerId = await createUserFixture(request, token, { email: viewerEmail, password: viewerPassword, organizationId, roles: [roleId] })
     await withCredentialIsolatedRequest(async (viewerRequest) => {
       const viewerToken = await getAuthToken(viewerRequest, viewerEmail, viewerPassword)
       const forbidden = await apiRequest(viewerRequest, 'POST', endPath, { token: viewerToken, data: { endedOn } })
@@ -115,8 +122,12 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
     expect(await readCompanyPeople(request, token, historyPath)).toEqual(historyAfterEnd)
 
     await undoOk(request, token, operation.undoToken, 'ending employment')
-    expect(await readCompanyPeople(request, token, activePath)).toMatchObject({ items: [{ id: personId, linkId: assignment.linkId }], total: 1 })
-    expect(await readCompanyPeople(request, token, historyPath)).toMatchObject({ items: [], total: 0 })
+    const [activeAfterUndo, historyAfterUndo] = await Promise.all([
+      readCompanyPeople(request, token, activePath),
+      readCompanyPeople(request, token, historyPath),
+    ])
+    expect(activeAfterUndo).toMatchObject({ items: [{ id: personId, linkId: assignment.linkId }], total: 1 })
+    expect(historyAfterUndo).toMatchObject({ items: [], total: 0 })
     await redoOk(request, token, operation.logId, 'ending employment')
     expect(await readCompanyPeople(request, token, historyPath)).toEqual(historyAfterEnd)
 
@@ -130,10 +141,14 @@ test('TC-CRM-8390 API: records a departure and relinks the same person–company
     expect(activeAfterRejoin).toMatchObject({ items: [{ id: personId, linkId: assignment.linkId }], total: 1 })
     expect(historyAfterRejoin).toMatchObject({ items: [], total: 0 })
   } finally {
-    await deleteUserIfExists(request, token, viewerId)
-    await deleteRoleIfExists(request, token, roleId)
-    await deleteEntityIfExists(request, token, '/api/customers/people', personId)
-    await deleteEntityIfExists(request, token, '/api/customers/companies', fallbackId)
-    await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)
+    await Promise.all([
+      deleteUserIfExists(request, token, viewerId).catch(() => {}),
+      deleteEntityIfExists(request, token, '/api/customers/people', personId).catch(() => {}),
+    ])
+    await Promise.all([
+      deleteRoleIfExists(request, token, roleId).catch(() => {}),
+      deleteEntityIfExists(request, token, '/api/customers/companies', fallbackId).catch(() => {}),
+      deleteEntityIfExists(request, token, '/api/customers/companies', companyId).catch(() => {}),
+    ])
   }
 })

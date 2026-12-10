@@ -12,7 +12,6 @@ import {
 import {
   expectOperation,
   skipIfUndoTestsDisabled,
-  undoByToken,
   type Operation,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 import { createTestCustomer, type TestCustomerFixture } from './fixtures'
@@ -41,8 +40,17 @@ import { createTestCustomer, type TestCustomerFixture } from './fixtures'
 
 type StoppedTimer = { entryId: string; segmentId: string; stop: Operation }
 
-async function waitForLockWaiters(observer: IntegrationDbClient, blockerPid: number, count: number): Promise<void> {
+async function waitForLockWaiters(
+  observer: IntegrationDbClient,
+  blockerPid: number,
+  count: number,
+  getEarlySettlement?: () => string | null,
+): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
+    const settled = getEarlySettlement?.()
+    if (settled) {
+      throw new Error(`[internal] An undo contender settled before queuing behind the lock: ${settled}`)
+    }
     const result = await observer.query<{ pid: number; blockers: number[] }>(
       `select pid, pg_blocking_pids(pid) as blockers from pg_stat_activity where wait_event_type = 'Lock'`,
     )
@@ -117,13 +125,17 @@ test.describe('TC-STAFF-050: concurrent stop undos cannot reopen two timers for 
     try {
       token = await getAuthToken(request, 'admin')
       const authToken = token
-      customer = await createTestCustomer(request, token)
-      staffMemberId = await getSelfStaffMemberId(request, token)
-      await stopRunningTimers(request, token, staffMemberId)
-      projectId = await createTimeProjectFixture(request, token, {
-        customerId: customer.id,
-        name: `QA TC-STAFF-050 ${Date.now()}`,
-      })
+      ;[customer, staffMemberId] = await Promise.all([
+        createTestCustomer(request, token),
+        getSelfStaffMemberId(request, token),
+      ])
+      ;[projectId] = await Promise.all([
+        createTimeProjectFixture(request, token, {
+          customerId: customer.id,
+          name: `QA TC-STAFF-050 ${Date.now()}`,
+        }),
+        stopRunningTimers(request, token, staffMemberId),
+      ])
       await assignEmployeeToProjectFixture(request, token, projectId, staffMemberId)
 
       const first = await startAndStop(request, token, staffMemberId, projectId)
@@ -135,7 +147,9 @@ test.describe('TC-STAFF-050: concurrent stop undos cannot reopen two timers for 
       const statuses = await withClient(async (blocker) => withClient(async (observer) => {
         const blockerPid = Number((await blocker.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid)
         const pending: Array<Promise<number>> = []
+        let earlySettlement: string | null = null
         await blocker.query('begin')
+        await blocker.query(`set local lock_timeout = '10s'`)
         try {
           const locked = await blocker.query(
             'select id from staff_time_entry_segments where id = any($1::uuid[]) for update',
@@ -145,11 +159,23 @@ test.describe('TC-STAFF-050: concurrent stop undos cannot reopen two timers for 
           for (const timer of [first, second]) {
             pending.push(
               withCredentialIsolatedRequest((isolated) =>
-                undoByToken(isolated, authToken, timer.stop.undoToken).then((response) => response.status()),
-              ),
+                apiRequest(isolated, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+                  token: authToken,
+                  data: { undoToken: timer.stop.undoToken },
+                  retryTransport: false,
+                  timeout: 10_000,
+                }).then((response) => {
+                  const code = response.status()
+                  earlySettlement ??= `HTTP ${code}`
+                  return code
+                }),
+              ).catch((err) => {
+                earlySettlement ??= err instanceof Error ? err.message : String(err)
+                throw err
+              }),
             )
           }
-          await waitForLockWaiters(observer, blockerPid, 2)
+          await waitForLockWaiters(observer, blockerPid, 2, () => earlySettlement)
           await blocker.query('commit')
           return await Promise.all(pending)
         } catch (error) {
@@ -166,16 +192,16 @@ test.describe('TC-STAFF-050: concurrent stop undos cannot reopen two timers for 
         'exactly one of the two timers is running again',
       ).toHaveLength(1)
     } finally {
-      if (token && staffMemberId) await stopRunningTimers(request, token, staffMemberId)
+      if (token && staffMemberId) await stopRunningTimers(request, token, staffMemberId).catch(() => {})
       if (token) {
-        for (const entryId of entryIds) {
-          await apiRequest(request, 'DELETE', `/api/staff/timesheets/time-entries?id=${encodeURIComponent(entryId)}`, {
-            token,
-          }).catch(() => {})
-        }
-        await deleteStaffEntityIfExists(request, token, '/api/staff/timesheets/time-projects', projectId)
+        await Promise.all(entryIds.map((entryId) =>
+          apiRequest(request, 'DELETE', `/api/staff/timesheets/time-entries?id=${encodeURIComponent(entryId)}`, {
+            token: token!,
+          }).catch(() => {}),
+        ))
+        await deleteStaffEntityIfExists(request, token, '/api/staff/timesheets/time-projects', projectId).catch(() => {})
       }
-      await customer?.cleanup()
+      await customer?.cleanup().catch(() => {})
     }
   })
 })
