@@ -40,7 +40,7 @@ PR: #12088
 
 ### Phase 2: Verification and review
 
-- [ ] 2.1 Run the configured local gate and focused regression checks.
+- [x] 2.1 Run the configured local gate and focused regression checks. — 14b67ce33b2c4c194f2ea05aa8c008648940b08f
 - [ ] 2.2 Verify the branch through independent review and record the results on the draft PR.
 
 - [x] Post-review fix — validate manifest definitions and exercise the generated policy through an API-backed MCP tool — 4ac2bd0cf9
