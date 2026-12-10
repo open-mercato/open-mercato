@@ -13,6 +13,7 @@ import type { FullTextSearchStrategy } from '../strategies/fulltext.strategy'
 import { VECTOR_SOURCE_EXCLUDED } from '../strategies/vector.strategy'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { searchIndexAccessSubject } from '../lib/search-access'
 import type { Queue } from '@open-mercato/queue'
 import type { FulltextIndexJobPayload } from '../queue/fulltext-indexing'
 import type { VectorIndexJobPayload, VectorBatchRecord } from '../queue/vector-indexing'
@@ -355,7 +356,11 @@ export class SearchIndexer {
     const queryEngine = this.queryEngine
     const wrapped: QueryEngine = {
       query: async (entity, opts) => {
-        const result = await queryEngine.query(entity, { ...opts, skipAutoReindex: true })
+        const result = await queryEngine.query(entity, {
+          ...opts,
+          skipAutoReindex: true,
+          accessSubject: opts?.accessSubject ?? searchIndexAccessSubject(opts?.tenantId),
+        })
         const sourceEntityIds = [entity, ...(opts?.customFieldSources ?? []).map((source) => source.entityId)]
         const tenantId = opts?.tenantId ?? null
         const exclusion = mergeCustomFieldExclusions(
@@ -600,6 +605,7 @@ export class SearchIndexer {
         includeCustomFields: true,
         page: { page: 1, pageSize: 1 },
         skipAutoReindex: true,
+        accessSubject: searchIndexAccessSubject(params.tenantId),
       })
 
       const record = result.items[0] as Record<string, unknown> | undefined
@@ -679,6 +685,7 @@ export class SearchIndexer {
             includeCustomFields: true,
             page: { page: 1, pageSize: 1 },
             skipAutoReindex: true,
+            accessSubject: searchIndexAccessSubject(tenantId),
           })
 
           const record = result.items[0] as Record<string, unknown> | undefined
@@ -796,6 +803,7 @@ export class SearchIndexer {
           sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
+          accessSubject: searchIndexAccessSubject(params.tenantId),
         })
 
         const items = queryResult.items as Record<string, unknown>[]
@@ -1014,6 +1022,7 @@ export class SearchIndexer {
             sort: [{ field: 'id', dir: SortDir.Asc }],
             page: { page, pageSize },
             skipAutoReindex: true,
+            accessSubject: searchIndexAccessSubject(params.tenantId),
           })
 
           if (!queryResult.items.length) {
@@ -1253,6 +1262,7 @@ export class SearchIndexer {
           sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,
+          accessSubject: searchIndexAccessSubject(params.tenantId),
         })
 
         if (!queryResult.items.length) break

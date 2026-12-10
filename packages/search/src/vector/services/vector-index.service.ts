@@ -1,5 +1,6 @@
 import { isEntityIndexStrategyAllowed } from '../../lib/entity-strategy-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { searchIndexAccessSubject } from '../../lib/search-access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -385,7 +386,11 @@ export class VectorIndexService {
     const queryEngine = this.opts.queryEngine
     return {
       query: async (entity, opts) => {
-        const result = await queryEngine.query(entity, { ...opts, skipAutoReindex: true })
+        const result = await queryEngine.query(entity, {
+          ...opts,
+          skipAutoReindex: true,
+          accessSubject: opts?.accessSubject ?? searchIndexAccessSubject(opts?.tenantId),
+        })
         const sourceEntityIds = [entity, ...(opts?.customFieldSources ?? []).map((source) => source.entityId)]
         const tenantId = opts?.tenantId ?? null
         const exclusion = mergeCustomFieldExclusions(
@@ -408,6 +413,7 @@ export class VectorIndexService {
       includeCustomFields: true,
       fields: this.getEnrichmentFields(entityId),
       skipAutoReindex: true,
+      accessSubject: searchIndexAccessSubject(tenantId),
     })
     const byId = new Map<string, Record<string, any>>()
     for (const item of result.items) {
@@ -1039,6 +1045,7 @@ export class VectorIndexService {
         includeCustomFields: true,
         fields: this.getEnrichmentFields(args.entityId),
         skipAutoReindex: true,
+        accessSubject: searchIndexAccessSubject(args.tenantId),
       })
       if (!result.items.length) break
       for (const raw of result.items) {

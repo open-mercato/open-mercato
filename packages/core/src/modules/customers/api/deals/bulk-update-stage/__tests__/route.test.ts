@@ -96,6 +96,14 @@ describe('customers deals bulk-update-stage route', () => {
       ids: [dealId],
       pipelineStageId: stageId,
       scope: { organizationId, tenantId, userId },
+      accessSubject: {
+        kind: 'principal',
+        userId,
+        tenantId,
+        apiKeyId: null,
+        requiredFeatures: ['customers.deals.manage'],
+        effectiveOrganizationId: organizationId,
+      },
     })
     expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalled()
   })

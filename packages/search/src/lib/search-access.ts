@@ -1,4 +1,4 @@
-import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
+import { buildAccessSubject, systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import type { AccessScopeQueryHook, AccessSubject } from '@open-mercato/shared/lib/access/types'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -120,4 +120,8 @@ export function isResultReadableUnderAccess(
   if (plan.deniedEntityTypes.has(result.entityId)) return false
   if (strategy.supportsAccessTerms === true) return true
   return !plan.restrictedEntityTypes.has(result.entityId)
+}
+
+export function searchIndexAccessSubject(tenantId: string | null | undefined): AccessSubject {
+  return systemAccessSubject(tenantId ?? null, 'search-reindex')
 }

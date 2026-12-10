@@ -1,5 +1,6 @@
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
+import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
@@ -43,6 +44,7 @@ async function resolveShortfallSku(
     const result = await queryEngine.query(E.catalog.catalog_product_variant, {
       tenantId,
       organizationId: organizationId ?? undefined,
+      accessSubject: systemAccessSubject(tenantId, 'wms-reservation-shortfall-notification'),
       filters: { id: { $eq: catalogVariantId } },
       fields: ['id', 'sku', 'name'],
       page: { page: 1, pageSize: 1 },

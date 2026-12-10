@@ -26,4 +26,12 @@ export interface GeneratorPlugin {
    * bootstrap-time side effects without bootstrap.ts knowing about them.
    */
   bootstrapRegistration?: GeneratorPluginBootstrapRegistration
+  /**
+   * Marks the plugin as load-bearing: when its `generators.ts` fails to load, or the
+   * plugin definition is invalid, `yarn generate` fails with the error instead of
+   * skipping the plugin with a warning. Write the literal `required: true` in the
+   * plugin object so the marker is visible to static analysis even when the file
+   * cannot be imported.
+   */
+  required?: boolean
 }

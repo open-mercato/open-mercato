@@ -743,7 +743,7 @@ export async function ensureCustomRoleAcls(
   }
 }
 
-async function ensureRoleAclFor(
+export async function ensureRoleAclFor(
   em: EntityManager,
   role: Role,
   tenantId: string,
