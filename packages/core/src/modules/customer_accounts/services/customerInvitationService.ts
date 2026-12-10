@@ -11,11 +11,7 @@ import { generateSecureToken, hashToken } from '@open-mercato/core/modules/custo
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
-<<<<<<< HEAD
-=======
 import { isOwnedCompanyEntity } from '../lib/customerEntityOwnership'
-import { pendingSignup } from '../lib/pendingSignup'
->>>>>>> ad2cc654a1 (fix(customer_accounts): revalidate invitation company scope (#2252) (#11883))
 
 const BCRYPT_COST = 10
 const INVITATION_TTL_MS = 72 * 60 * 60 * 1000 // 72 hours
