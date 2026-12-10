@@ -7,6 +7,7 @@ import {
 } from './mutation-guard-registry'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
 import { createLogger } from '../logger'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 const logger = createLogger('shared').child({ component: 'crud' })
 
@@ -182,6 +183,15 @@ export async function runRouteMutationGuards(params: {
             metadata,
           })
         } catch (error) {
+          try {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'shared',
+              code: 'shared.route_mutation_guard_after_success_failed',
+              attributes: { guardId: guard.id },
+            })
+          } catch (telemetryError) {
+            logger.error('Mutation guard error reporting failed', { guardId: guard.id, err: telemetryError })
+          }
           logger.error('Mutation guard afterSuccess failed', { guardId: guard.id, err: error })
         }
       }

@@ -26,6 +26,7 @@ import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { formatInitSummary } from './lib/init-summary'
+import { shouldEnableLoginDemoAccounts, writeLoginDemoAccountsEnv } from './lib/login-demo-env'
 import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
 import { createInitTranslator } from './lib/init-i18n'
 import {
@@ -72,6 +73,7 @@ import {
 import { parseModuleInstallArgs } from './lib/module-install-args'
 import type { ModuleCommandResult } from './lib/module-install'
 import { resolveNextBuildIdCandidate } from './lib/next-build-id'
+import type { ServerStartDiscovery, ServerStartServices } from './lib/server-start-discovery'
 import { acquireServerStartLock } from './lib/server-start-lock'
 import {
   assertSingleInstanceStrategies,
@@ -795,6 +797,17 @@ function lookupModuleCommand(
   }
 }
 
+export function getServerStartDiscovery(): ServerStartDiscovery {
+  const modules = getCliModules()
+  if (isDatabaseRuntimeEnabled() || modules.some((module) => module.id === 'server')) return 'full'
+  return {
+    workers: getRegisteredCliWorkers(modules).map(({ id, moduleId, queue, concurrency }) => ({
+      id, moduleId, queue, concurrency,
+    })),
+    schedulerStartStatus: lookupModuleCommand(modules, 'scheduler', 'start').status,
+  }
+}
+
 function describeMissingModuleCommand(result: Exclude<ModuleCommandLookupResult, { status: 'ok' }>): string {
   switch (result.status) {
     case 'missing-module':
@@ -996,6 +1009,8 @@ async function createGenerateWatchRuntime(quiet = false) {
     { getWebResearchAdapterWatchInputs },
     { getCacheProviderManifestPaths },
     { getKmsDriverManifestPaths },
+    { getBackupStorageProviderManifestPaths },
+    { getSearchTokenProviderManifestPaths },
   ] = await Promise.all([
     import('./lib/resolver'),
     import('./lib/generate-watch-structure'),
@@ -1006,6 +1021,8 @@ async function createGenerateWatchRuntime(quiet = false) {
     import('./lib/generators/web-research-adapters'),
     import('./lib/generators/cache-providers'),
     import('./lib/generators/kms-drivers'),
+    import('./lib/generators/backup-storage-providers'),
+    import('./lib/generators/search-token-providers'),
   ])
 
   let latestSnapshot: GenerateWatchSnapshot | undefined
@@ -1053,6 +1070,8 @@ async function createGenerateWatchRuntime(quiet = false) {
       cacheProviderInputs: getCacheProviderManifestPaths(resolver.getAppDir()),
       kmsDriverInputs: getKmsDriverManifestPaths(resolver.getAppDir()),
       queueProviderInputs: getQueueProviderManifestPaths(resolver.getAppDir()),
+      backupStorageProviderInputs: getBackupStorageProviderManifestPaths(resolver.getAppDir()),
+      searchTokenProviderInputs: getSearchTokenProviderManifestPaths(resolver.getAppDir()),
       shallowDirectories: adapterInputs.directoryPaths,
       appSourceDir: path.join(resolver.getAppDir(), 'src'),
       outputDir: resolver.getOutputDir(),
@@ -1154,7 +1173,7 @@ export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: 
   }
 }
 
-export async function run(argv = process.argv) {
+export async function run(argv = process.argv, serverStartServices?: ServerStartServices) {
   const [, , ...parts] = argv
   const [first, second, ...remaining] = parts
   const quietGeneration = first === 'generate' && (parts.includes('--quiet') || parts.includes('-q'))
@@ -1416,7 +1435,7 @@ export async function run(argv = process.argv) {
       // Step 1: Run generators directly (no process spawn)
       console.log('🔧 Preparing modules (registry, entities, DI)...')
       const { createResolver } = await import('./lib/resolver')
-      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders } = await import('./lib/generators')
+      const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateQueueProviders, generateBackupStorageProviders, generateSearchTokenProviders } = await import('./lib/generators')
       const resolver = createResolver()
       await generateEntityIds({ resolver, quiet: true })
       await generateModuleRegistries({ resolver, quiet: true })
@@ -1427,6 +1446,8 @@ export async function run(argv = process.argv) {
       await generateCacheProviders({ resolver, quiet: true })
       await generateKmsDrivers({ resolver, quiet: true })
       await generateQueueProviders({ resolver, quiet: true })
+      await generateBackupStorageProviders({ resolver, quiet: true })
+      await generateSearchTokenProviders({ resolver, quiet: true })
       await generateOpenApi({ resolver, quiet: true })
       console.log('✅ Modules prepared\n')
 
@@ -1673,6 +1694,17 @@ export async function run(argv = process.argv) {
       }
 
       await session.complete()
+
+      if (shouldEnableLoginDemoAccounts({ env: process.env, skipDemoUsers })) {
+        try {
+          const envPath = path.join(resolver.getAppDir(), '.env')
+          if (writeLoginDemoAccountsEnv(envPath, { tenantId, organizationId: orgId })) {
+            console.log('🔐 Demo accounts enabled on the login page for this tenant (.env)\n')
+          }
+        } catch (error: unknown) {
+          console.warn('⚠️  Could not enable demo accounts on the login page:', error instanceof Error ? error.message : String(error))
+        }
+      }
 
       const adminPasswordOverride = derivedSecrets.adminPassword
       const employeePasswordOverride = derivedSecrets.employeePassword
@@ -2245,7 +2277,20 @@ export async function run(argv = process.argv) {
         run: async () => {
           try {
             const queues = [...new Set(getRegisteredCliWorkers().map((worker) => worker.queue))]
-            console.log(JSON.stringify(await describeQueueRouting(queues), null, 2))
+            const routing = await describeQueueRouting(queues)
+            console.log(JSON.stringify(routing, null, 2))
+            if (routing.selection.mode === 'npm') {
+              const externalQueues = routing.routes
+                .filter((route) => route.transport === routing.selection.packageName)
+                .map((route) => route.queueName)
+              if (externalQueues.length > 0) {
+                console.error(
+                  `Verify producers for external queues (${externalQueues.join(', ')}) before cutover. ` +
+                  'Publish with createRoutedQueueProducer. A createModuleQueue producer will reject enqueue; ' +
+                  'remove its route from QUEUE_ROUTES if it still uses the baseline producer.',
+                )
+              }
+            }
           } finally {
             await closeQueueProviders()
           }
@@ -2895,7 +2940,8 @@ export async function run(argv = process.argv) {
           assertSingleInstanceStrategies(runtimeEnv, {
             snapshot: readInfraStrategySnapshot(runtimeEnv, { cacheProvider }),
           })
-          const schedulerCommand = lookupModuleCommand(getCliModules(), 'scheduler', 'start')
+          const schedulerStartStatus = serverStartServices?.schedulerStartStatus
+            ?? lookupModuleCommand(getCliModules(), 'scheduler', 'start').status
           const serverStartLock = acquireServerStartLock(appDir, {
             port: runtimeEnv.PORT ?? process.env.PORT ?? null,
           })
@@ -2976,7 +3022,7 @@ export async function run(argv = process.argv) {
 
             // Start workers if enabled
             if (autoSpawnWorkersMode !== 'off') {
-              const discoveredWorkers = getRegisteredCliWorkers()
+              const discoveredWorkers = serverStartServices?.workers ?? getRegisteredCliWorkers()
               const discoveredWorkerQueues = [...new Set(discoveredWorkers.map((worker) => worker.queue))]
               if (discoveredWorkerQueues.length === 0) {
                 console.error('[server] AUTO_SPAWN_WORKERS is enabled, but no queues were discovered from CLI modules. Run `yarn generate` and verify `.mercato/generated/modules.cli.generated.ts` contains worker entries. Continuing without auto-spawned workers.')
@@ -3008,8 +3054,8 @@ export async function run(argv = process.argv) {
             }
 
             if (autoSpawnSchedulerMode !== 'off' && queueStrategy === 'local') {
-              if (schedulerCommand.status !== 'ok') {
-                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand(schedulerCommand)}`)
+              if (schedulerStartStatus !== 'ok') {
+                console.log(`[server] Skipping scheduler auto-start — ${describeMissingModuleCommand({ status: schedulerStartStatus })}`)
               } else if (autoSpawnSchedulerMode === 'lazy') {
                 console.log('[server] Lazy scheduler auto-spawn enabled - scheduler will start when an enabled schedule exists.')
                 activeLazySchedulerSupervisor = startLazySchedulerSupervisor({

@@ -297,6 +297,24 @@ describe('chat route — session key creation', () => {
 })
 
 describe('chat route — post-`done` binding wiring', () => {
+  it('seals the fresh session key with the container tenantEncryptionService', async () => {
+    const tenantEncryptionService = { requireWriteDek: async () => null }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => (name === 'tenantEncryptionService' ? tenantEncryptionService : { identityCacheKey: 'em' }),
+    })
+    mockHandleOpenCodeMessageStreaming.mockImplementation(async (_req, onEvent) => {
+      await onEvent({ type: 'done', sessionId: 'ses_fresh' })
+    })
+
+    await drainSseResponse(await POST(buildRequest({ messages: [{ role: 'user', content: 'hello' }] })))
+
+    expect(mockCreateSessionApiKey).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sessionToken: 'sess_alice_token', tenantId: mockAuth.tenantId }),
+      { encryptionService: tenantEncryptionService },
+    )
+  })
+
   it('calls bindOpencodeSessionToApiKey on a freshly minted session', async () => {
     mockHandleOpenCodeMessageStreaming.mockImplementation(async (_req, onEvent) => {
       await onEvent({ type: 'done', sessionId: 'ses_fresh' })
