@@ -54,8 +54,8 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 
 ### Phase 2: Omitted `fixtures`/`mocks` warnings on import
 
-- [ ] 2.1 Return additive `omitted` and `warnings` from import command and route
-- [ ] 2.2 Surface import warnings in CLI, `EvalSetImportDialog.tsx`, and 5 locales
+- [x] 2.1 Return additive `omitted` and `warnings` from import command and route — 6f4c0cb424
+- [x] 2.2 Surface import warnings in CLI, `EvalSetImportDialog.tsx`, and 5 locales — f9a29a1adf
 
 ### Phase 3: `--fixture-match` flag & built-in enterprise rubrics
 
