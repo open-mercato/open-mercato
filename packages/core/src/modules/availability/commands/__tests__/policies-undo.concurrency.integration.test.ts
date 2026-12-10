@@ -4,7 +4,7 @@ import { EntityManager as CoreEntityManager, MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
-import { commandRegistry } from '@open-mercato/shared/lib/commands'
+import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
 import { AvailabilityPolicy } from '../../data/entities'
 import '../policies'
 
@@ -36,11 +36,7 @@ type CommandError = { status?: number; body?: { code?: string; error?: string } 
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: CommandError }
 
 type Handler = {
-  execute: (input: unknown, ctx: unknown) => Promise<unknown>
   undo: (args: { logEntry: unknown; ctx: unknown }) => Promise<void>
-  prepare?: (input: unknown, ctx: unknown) => Promise<Record<string, unknown>>
-  captureAfter?: (input: unknown, result: unknown, ctx: unknown) => Promise<unknown>
-  buildLog?: (args: { snapshots: Record<string, unknown>; result?: unknown; ctx?: unknown }) => Promise<{ payload: unknown } | null>
 }
 
 type Seed = { tenantId: string; organizationId: string; userId: string; policyId: string }
@@ -98,6 +94,10 @@ describeWithPostgres('availability policy undo against later policy writes on re
         resolve: (name: string) => {
           if (name === 'em') return root
           if (name === 'dataEngine') return dataEngine
+          if (name === 'actionLogService') return {
+            log: async (entry: unknown): Promise<unknown> => JSON.parse(JSON.stringify(entry)),
+          }
+          if (name === 'tenantEncryptionService') return undefined
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       } as unknown as AwilixContainer,
@@ -127,15 +127,11 @@ describeWithPostgres('availability policy undo against later policy writes on re
     return id
   }
 
-  async function runUpdate(seed: Seed, patch: Record<string, unknown>): Promise<unknown> {
-    const command = handler('availability.policies.update')
+  async function runUpdate(seed: Seed, patch: Record<string, unknown>) {
     const input = { id: seed.policyId, tenantId: seed.tenantId, organizationId: seed.organizationId, ...patch }
-    const ctx = policyCtx(seed)
-    const before = await command.prepare!(input, ctx)
-    const result = await command.execute(input, ctx)
-    const after = await command.captureAfter!(input, result, ctx)
-    const log = await command.buildLog!({ snapshots: { ...before, after }, result, ctx })
-    return { commandPayload: JSON.parse(JSON.stringify(log?.payload)) }
+    const { logEntry } = await new CommandBus().execute('availability.policies.update', { input, ctx: policyCtx(seed) })
+    if (!logEntry) throw new Error('[internal] policy update did not produce an action log')
+    return logEntry
   }
 
   async function readState(seed: Seed): Promise<PolicyState> {
@@ -146,20 +142,20 @@ describeWithPostgres('availability policy undo against later policy writes on re
     return { isActive: row.is_active, minOrderQuantity: row.min_order_quantity, productId: row.product_id }
   }
 
-  async function waitForLockWaiterOrSettled(pending: Promise<unknown>): Promise<void> {
+  async function waitForLockWaiterOrSettled(pending: Promise<unknown>): Promise<boolean> {
     let settled = false
     void pending.then(() => {
       settled = true
     })
     const deadline = Date.now() + WAITER_TIMEOUT_MS
     while (Date.now() < deadline) {
-      if (settled) return
+      if (settled) return false
       const rows = await rootEm().execute<Array<{ waiting: number }>>(
         `select count(*)::int as waiting
            from pg_stat_activity
           where datname = current_database() and wait_event_type = 'Lock' and query ilike '%availability_policies%'`,
       )
-      if (rows[0].waiting >= 1) return
+      if (rows[0].waiting >= 1) return true
       await new Promise((resolve) => setTimeout(resolve, WAITER_POLL_MS))
     }
     throw new Error(`[internal] the concurrent update neither finished nor waited on a lock within ${WAITER_TIMEOUT_MS}ms`)
@@ -246,7 +242,7 @@ describeWithPostgres('availability policy undo against later policy writes on re
     expect(await readState(seed)).toMatchObject({ isActive: false, minOrderQuantity: 5 })
   }, CASE_TIMEOUT_MS)
 
-  it('keeps a quantity change that lands while the undo is between its read and its write', async () => {
+  it('logs the locked before snapshot when an update waits for an undo', async () => {
     const seed = await seedPolicy()
     const logEntry = await runUpdate(seed, { minOrderQuantity: 5 })
     gate = createGate()
@@ -254,13 +250,26 @@ describeWithPostgres('availability policy undo against later policy writes on re
     const undoing = settle(handler('availability.policies.update').undo({ logEntry, ctx: policyCtx(seed) }))
     await gate.reached.promise
     const changing = settle(runUpdate(seed, { minOrderQuantity: 10 }))
-    await waitForLockWaiterOrSettled(changing)
-    gate.release.resolve()
+    let updateWaited: boolean
+    try {
+      updateWaited = await waitForLockWaiterOrSettled(changing)
+    } finally {
+      gate.release.resolve()
+    }
     const [undone, changed] = await Promise.all([undoing, changing])
 
+    expect(updateWaited).toBe(true)
     expect(undone.ok).toBe(true)
     expect(changed.ok).toBe(true)
+    if (!changed.ok) throw changed.error
+    expect(changed.value).toMatchObject({
+      snapshotBefore: { minOrderQuantity: null },
+      snapshotAfter: { minOrderQuantity: 10 },
+    })
     expect(await readState(seed)).toMatchObject({ isActive: true, minOrderQuantity: 10 })
+
+    await handler('availability.policies.update').undo({ logEntry: changed.value, ctx: policyCtx(seed) })
+    expect(await readState(seed)).toMatchObject({ isActive: true, minOrderQuantity: null })
   }, CASE_TIMEOUT_MS)
 
   it('refuses an undo that waited on a deactivation committed by another connection', async () => {

@@ -157,36 +157,53 @@ function parseSingleRow(expression: unknown): ConditionRow | null {
   return { id: nextRowId(), source: path, operator, value: right }
 }
 
+const numericComparisonOperators = { gt: '>', gte: '>=', lt: '<', lte: '<=' } as const
+
+export function isNumericComparison(operator: ConditionOperator): operator is keyof typeof numericComparisonOperators {
+  return Object.hasOwn(numericComparisonOperators, operator)
+}
+
+export function parseComparisonNumber(value: ConditionRow['value']): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?$/.test(text)) return undefined
+  const parsed = Number(text.replace(',', '.'))
+  if (!Number.isFinite(parsed)) return undefined
+  const significand = text.replace(/[eE].*$/, '')
+  if (parsed === 0 && /[1-9]/.test(significand)) return undefined
+  return parsed
+}
+
 /**
- * Compiles the builder model into a jsonlogic expression. Returns `null`
- * for an empty rule list — the caller deletes the keyword in that case.
+ * Compiles the builder model into a JSON Logic expression. An empty rule
+ * list returns `null` to clear the predicate. An invalid comparison returns
+ * `undefined` so the caller keeps the previously saved predicate.
  * If `raw` is set (unsupported persisted shape), the raw is preserved.
  */
-export function compilePredicate(model: ConditionBuilderModel): unknown | null {
+export function compilePredicate(model: ConditionBuilderModel): unknown {
   if (model.raw !== null && model.rows.length === 0) return model.raw
   if (model.rows.length === 0) return null
-  const compiledRows = model.rows.map(compileRow).filter((entry): entry is object => entry !== null)
+  const rows = model.rows.map(compileRow)
+  if (rows.includes(undefined)) return undefined
+  const compiledRows = rows.filter((entry): entry is object => entry != null)
   if (compiledRows.length === 0) return null
   if (compiledRows.length === 1) return compiledRows[0]
   return { [model.combine]: compiledRows }
 }
 
-function compileRow(row: ConditionRow): object | null {
+function compileRow(row: ConditionRow): object | null | undefined {
   if (!row.source) return null
   const source = { var: row.source }
+  if (isNumericComparison(row.operator)) {
+    const value = parseComparisonNumber(row.value)
+    return value === undefined ? undefined : { [numericComparisonOperators[row.operator]]: [source, value] }
+  }
   switch (row.operator) {
     case 'eq':
       return { '==': [source, row.value] }
     case 'neq':
       return { '!=': [source, row.value] }
-    case 'gt':
-      return { '>': [source, coerceNumber(row.value)] }
-    case 'gte':
-      return { '>=': [source, coerceNumber(row.value)] }
-    case 'lt':
-      return { '<': [source, coerceNumber(row.value)] }
-    case 'lte':
-      return { '<=': [source, coerceNumber(row.value)] }
     case 'contains':
       return { in: [String(row.value ?? ''), source] }
     case 'is_empty':
@@ -200,12 +217,6 @@ function compileRow(row: ConditionRow): object | null {
     case 'in':
       return { in: [source, row.value] }
   }
-}
-
-function coerceNumber(value: unknown): number {
-  if (typeof value === 'number') return value
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : 0
 }
 
 export function describeSource(source: string): { namespace: 'field' | 'hidden' | 'variable'; name: string } {

@@ -184,7 +184,7 @@ yarn install-skills
 yarn harness:release --runner codex --prepare-targets /absolute/empty-release-targets --acknowledge-writes
 ```
 
-The target directory must be absolute, new or empty, and outside the controller app. Select one blocking primary runner with `--runner codex` or `--runner claude`; it owns all 243 routing cases and every writable/review lane, with no per-case fallback. Optionally add the different authenticated runner through `--portability-runner` for the exact 49-case representative read-only lane. Omitting it is valid and recorded as not requested; once requested, its failures are blocking. Use a fresh, sanitized controller: automatic preparation fails before copying `.env`/`.env.*` local configuration (safe example/sample/template files remain allowed), credential files, or private-key files. The complete gate requires Linux with trusted system Bubblewrap (`bwrap`) and user namespaces because its Playwright API/browser lanes need a loopback namespace isolated from the host. Preflight rejects untrusted/no-op/pass-through executables and proves isolated loopback plus a capability-free payload before target preparation, provider invocation, or writes; native macOS and Windows therefore fail closed. The command also fails closed when a required runner, browser, or test runtime is unavailable. The 243-case catalog includes 93 framework-neutral business prompts and 49 writable implementation/regression cases (20.2%). The release command runs live routing, writable trusted oracles, per-target `generate`/`typecheck`/`lint`/`build`, any declared generated test, and isolated generated-code review for every writable result. Foundation and target validation—including `yarn build`—receive a minimal environment with network access denied, and persisted diagnostics redact sensitive environment values and URL userinfo. Test-authoring coverage executes a Jest unit test plus Linux/Bubblewrap loopback-only Playwright API and browser tests through fixed controller-owned commands against a read-only target; runtime reports must attest at least one passed test and zero skipped, todo, focused, flaky, or expected-failure tests. The suite then writes a schema-valid sanitized mode-`0600` report under `.ai/harness/results/` with the selected primary and optional portability runner policy.
+The target directory must be absolute, new or empty, and outside the controller app. Select one blocking primary runner with `--runner codex` or `--runner claude`; it owns all 256 routing cases and every writable/review lane, with no per-case fallback. Optionally add the different authenticated runner through `--portability-runner` for the exact 49-case representative read-only lane. Omitting it is valid and recorded as not requested; once requested, its failures are blocking. Use a fresh, sanitized controller: automatic preparation fails before copying `.env`/`.env.*` local configuration (safe example/sample/template files remain allowed), credential files, or private-key files. The complete gate requires Linux with trusted system Bubblewrap (`bwrap`) and user namespaces because its Playwright API/browser lanes need a loopback namespace isolated from the host. Preflight rejects untrusted/no-op/pass-through executables and proves isolated loopback plus a capability-free payload before target preparation, provider invocation, or writes; native macOS and Windows therefore fail closed. The command also fails closed when a required runner, browser, or test runtime is unavailable. The 256-case catalog includes 93 framework-neutral business prompts and 49 writable implementation/regression cases (19.2%). The release command runs live routing, writable trusted oracles, per-target `generate`/`typecheck`/`lint`/`build`, any declared generated test, and isolated generated-code review for every writable result. Foundation and target validation—including `yarn build`—receive a minimal environment with network access denied, and persisted diagnostics redact sensitive environment values and URL userinfo. Test-authoring coverage executes a Jest unit test plus Linux/Bubblewrap loopback-only Playwright API and browser tests through fixed controller-owned commands against a read-only target; runtime reports must attest at least one passed test and zero skipped, todo, focused, flaky, or expected-failure tests. The suite then writes a schema-valid sanitized mode-`0600` report under `.ai/harness/results/` with the selected primary and optional portability runner policy.
 
 Use the bundled `om-evolve-harness` skill to add a real case: reproduce failure first, select one smallest knowledge owner, run any generated unit/integration tests plus target checks, require code review, and finish with the full release suite. Open Mercato framework maintainers use the monorepo-only `$om-refresh-standalone-harness --from <ref> --to <ref>` workflow for every release range and retain its sanitized maintenance report.
 
@@ -260,6 +260,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn setup --no-infra
    ```
    `--no-infra` makes no Docker calls and keeps the URLs from your `.env`. It also works with `setup:classic`, `setup:reinstall` and `setup:reinstall:classic`.
+   `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copied `.env`: on a fresh, empty database `yarn setup` (or `yarn initialize`) generates a key into `.env`. Keep that key — data encrypted with it is unreadable without it.
 
 4. Local infrastructure on its own:
    ```bash
@@ -285,6 +286,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn initialize
    yarn dev
    ```
+   `yarn initialize` generates `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` into `.env` when the copied key is empty and the database is fresh. Keep that key: data encrypted with it is unreadable without it.
 
 7. Full Docker stack (the app runs in a container too):
    ```bash
@@ -298,6 +300,7 @@ The standalone dev splash also exposes a GitHub publishing panel after `yarn dev
    yarn install
    docker compose -f docker-compose.fullapp.yml up --build
    ```
+   The production-style stack never generates a key: set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` in `.env` first.
    Run `cp .env.example .env` and `yarn install` before either Docker command. Skipping those preparation steps can cause the stack to fail during startup.
 
 ## After Importing A Ready App

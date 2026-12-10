@@ -18,6 +18,8 @@ import {
   loadAgentPrincipalStates,
   summarizeAgentPrincipal,
 } from '../../../../../lib/identity/agentPrincipalSummary'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const IDENTITY_MANAGE_FEATURE = 'agent_orchestrator.identity.manage'
 const PRINCIPAL_NOT_DECLARED_CODE = 'agent_principal_not_declared'
@@ -88,6 +90,7 @@ export async function POST(req: Request, ctx: RouteContext) {
       principal: summarizeAgentPrincipal(entry, states.get(entry.id)),
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
     logger.error('agent principal sync failed', {
       agentId: entry.id,
       tenantId,

@@ -28,7 +28,7 @@ type EntitiesListResponse = { items?: Array<Record<string, unknown>> }
 type FieldsetGroup = { code: string; title?: string; hint?: string }
 type FieldsetDefinition = { code: string; label: string; icon?: string; description?: string; groups?: FieldsetGroup[] }
 type DefinitionsManageResponse = { items?: any[]; deletedKeys?: string[]; fieldsets?: FieldsetDefinition[]; settings?: { singleFieldsetPerRecord?: boolean }; version?: string | null }
-type DefinitionsBatchResponse = { ok?: boolean; version?: string | null }
+type DefinitionsBatchResponse = { ok?: boolean; version?: string | null; metadataVersion?: string }
 
 function readVersionToken(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
@@ -48,6 +48,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
   const [entitySource, setEntitySource] = useState<EntitySource>('custom')
   const [entityFormLoading, setEntityFormLoading] = useState(true)
   const [entityInitial, setEntityInitial] = useState<{ label?: string; description?: string; labelField?: string; defaultEditor?: string; showInSidebar?: boolean; accessRestricted?: boolean; updatedAt?: string }>({})
+  const [metadataVersion, setMetadataVersion] = useState<string | undefined>(undefined)
   const [defs, setDefs] = useState<Def[]>([])
   const [defsVersion, setDefsVersion] = useState<string | null>(null)
   const [orderDirty, setOrderDirty] = useState(false)
@@ -151,6 +152,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           const accessRestrictedValue = record?.accessRestricted === true
           const updatedAtValue =
             typeof record?.updatedAt === 'string' && record.updatedAt.length > 0 ? record.updatedAt : undefined
+          setMetadataVersion(updatedAtValue)
           setLabel(labelValue)
           if (record?.source === 'code' || record?.source === 'custom') setEntitySource(record.source)
           setEntityInitial({
@@ -285,12 +287,16 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
     if (!def) return
     if (def.key) {
       try {
-        const call = await apiCall<DefinitionsBatchResponse>('/api/entities/definitions', {
-          method: 'DELETE',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ entityId, key: def.key }),
-        })
+        const call = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(defsVersion),
+          () => apiCall<DefinitionsBatchResponse>('/api/entities/definitions', {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ entityId, key: def.key }),
+          }),
+        )
         if (!call.ok) {
+          if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
           await raiseCrudError(call.response, t('entities.customFields.errors.deleteFailed', 'Failed to delete field.'))
         }
         // Keep the optimistic-lock token in sync after an out-of-band delete so a
@@ -303,7 +309,6 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
       }
     }
     setDefs((arr) => arr.filter((_, i) => i !== idx))
-    setOrderDirty(true)
     if (def.key) {
       await invalidateCustomFieldDefs(queryClient, entityId)
     }
@@ -447,6 +452,12 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
             context={{ entityId, definition }}
           />
         )}
+        renderFieldExtras={(definition, onChange) => (
+          <InjectionSpot
+            spotId={extensionPoints.hosts.fieldDefinitionFields.spotId}
+            context={{ entityId, definition, onChange }}
+          />
+        )}
         onRestoreField={(key) => { void restoreField(key) }}
         onReorder={(from, to) => {
           setDefs((arr) => {
@@ -499,28 +510,17 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
       flash(t('entities.customFields.errors.validation', 'Please fix validation errors in field definitions.'), 'error')
       throw createCrudFormError(t('entities.customFields.errors.validation', 'Please fix validation errors in field definitions.'))
     }
-    // Code-declared system entities are not registered as custom entities — their
-    // metadata is owned by code and `POST /api/entities/entities` is fail-closed for
-    // ORM-backed system ids (#3115). Only their field definitions are user-editable, so
-    // skip the registration call and persist definitions below.
+    let entityMetadata: Record<string, unknown> | null = null
     if (shouldRegisterEntityMetadata(entitySource)) {
-      const entityPayload = buildEntityMetadataPayload(entitySource, vals)
-      if (!entityPayload) throw createCrudFormError(t('entities.userEntities.edit.errors.validationFailed', 'Validation failed'))
-      const callEntity = await apiCall('/api/entities/entities', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ entityId, ...entityPayload }),
-      })
-      if (!callEntity.ok) {
-        await raiseCrudError(callEntity.response, t('entities.userEntities.edit.errors.saveEntityFailed', 'Failed to save entity'))
-      }
-      try { window.dispatchEvent(new Event('om:refresh-sidebar')) } catch {}
+      entityMetadata = buildEntityMetadataPayload(entitySource, vals)
+      if (!entityMetadata) throw createCrudFormError(t('entities.userEntities.edit.errors.validationFailed', 'Validation failed'))
     }
     const defsPayload = buildDefinitionsBatchPayload({
       entityId,
       defs,
       fieldsets: buildFieldsetPayload(),
       singleFieldsetPerRecord,
+      preserveOrder: !orderDirty,
     })
     // Send the aggregate schema version so a concurrent edit is rejected with a 409
     // instead of silently overwriting the other tab (issue #3152). CrudForm's submit
@@ -530,17 +530,24 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
       () => apiCall<DefinitionsBatchResponse>('/api/entities/definitions.batch', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(defsPayload),
+        body: JSON.stringify({
+          ...defsPayload,
+          entityMetadata: entityMetadata ? { ...entityMetadata, expectedUpdatedAt: metadataVersion } : undefined,
+        }),
       }),
     )
     if (!callDefs.ok) {
       await raiseCrudError(callDefs.response, t('entities.customFields.errors.saveFailed', 'Failed to save field definitions.'))
     }
     setDefsVersion(readVersionToken(callDefs.result?.version))
+    setOrderDirty(false)
+    if (callDefs.result?.metadataVersion) {
+      setMetadataVersion(callDefs.result.metadataVersion)
+    }
     try { window.dispatchEvent(new Event('om:refresh-sidebar')) } catch {}
     await invalidateCustomFieldDefs(queryClient, entityId)
     flash(t('entities.customFields.flash.saved', 'Definitions saved'), 'success')
-  }, [buildFieldsetPayload, defs, defsVersion, entityId, entitySource, queryClient, singleFieldsetPerRecord, t, validateAll])
+  }, [buildFieldsetPayload, defs, defsVersion, entityId, metadataVersion, entitySource, orderDirty, queryClient, singleFieldsetPerRecord, t, validateAll])
 
   if (!entityId) {
     return (
@@ -636,9 +643,11 @@ export function buildDefinitionsBatchPayload(options: {
   defs: Array<Pick<Def, 'key' | 'kind' | 'configJson' | 'isActive'>>
   fieldsets: FieldsetDefinition[]
   singleFieldsetPerRecord: boolean
+  preserveOrder?: boolean
 }) {
   return {
     entityId: options.entityId,
+    ...(options.preserveOrder !== undefined && { preserveOrder: options.preserveOrder }),
     definitions: options.defs.filter((d) => !!d.key).map((d) => ({
       key: d.key,
       kind: d.kind,

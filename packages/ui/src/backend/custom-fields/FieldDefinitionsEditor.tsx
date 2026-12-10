@@ -75,6 +75,11 @@ export type FieldDefinitionsEditorProps = {
   onReorder?: (from: number, to: number) => void
   onTranslate?: (definition: FieldDefinition, index: number) => void
   renderFieldActions?: (definition: FieldDefinition, index: number) => React.ReactNode
+  renderFieldExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+    index: number,
+  ) => React.ReactNode
   listRef?: React.Ref<HTMLDivElement>
   listProps?: React.HTMLAttributes<HTMLDivElement>
   singleFieldsetPerRecord?: boolean
@@ -184,12 +189,15 @@ export function FieldDefinitionsEditor({
   onReorder,
   onTranslate,
   renderFieldActions,
+  renderFieldExtras,
   listRef,
   listProps,
   translate,
 }: FieldDefinitionsEditorProps) {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const dragIndex = React.useRef<number | null>(null)
+  const definitionRowKeys = React.useRef(new WeakMap<FieldDefinition, number>())
+  const nextDefinitionRowKey = React.useRef(0)
   const hasFieldsets = fieldsets.length > 0
   const contextT = useOptionalT()
   const t = React.useCallback<TranslateFn>(
@@ -467,13 +475,15 @@ export function FieldDefinitionsEditor({
         </div>
       )}
       {filteredDefinitions.map(({ definition, index }) => {
+        const rowKey = definitionRowKeys.current.get(definition) ?? nextDefinitionRowKey.current++
+        definitionRowKeys.current.set(definition, rowKey)
         const assignedFieldset = typeof definition.configJson?.fieldset === 'string' ? definition.configJson.fieldset : null
         const groupOptions = assignedFieldset
           ? fieldsets.find((fs) => fs.code === assignedFieldset)?.groups ?? []
           : availableGroups
         return (
         <div
-          key={definition.key || `def-${index}`}
+          key={rowKey}
           className="group"
           draggable
           onDragStart={() => { dragIndex.current = index }}
@@ -502,7 +512,10 @@ export function FieldDefinitionsEditor({
             definition={definition}
             error={errors?.[index]}
             kindOptions={resolvedKindOptions}
-            onChange={(next) => onDefinitionChange(index, next)}
+            onChange={(next) => {
+              definitionRowKeys.current.set(next, rowKey)
+              onDefinitionChange(index, next)
+            }}
             onRemove={() => onRemoveField(index)}
             allowFieldsetSelection={hasFieldsets}
             fieldsets={fieldsets}
@@ -512,6 +525,9 @@ export function FieldDefinitionsEditor({
             onRemoveGroup={removeGroup}
             onTranslate={onTranslate ? () => onTranslate(definition, index) : undefined}
             actions={renderFieldActions?.(definition, index)}
+            renderExtras={renderFieldExtras
+              ? (currentDefinition, onPatch) => renderFieldExtras(currentDefinition, onPatch, index)
+              : undefined}
             translate={t}
           />
         </div>
@@ -564,6 +580,10 @@ type FieldDefinitionCardProps = {
   onRemoveGroup?: (fieldsetCode: string, groupCode: string) => void
   onTranslate?: () => void
   actions?: React.ReactNode
+  renderExtras?: (
+    definition: FieldDefinition,
+    onChange: (patch: Partial<FieldDefinition>) => void,
+  ) => React.ReactNode
   translate?: TranslateFn
 }
 
@@ -581,6 +601,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
   onRemoveGroup,
   onTranslate,
   actions,
+  renderExtras,
   translate,
 }: FieldDefinitionCardProps) {
   const [local, setLocal] = React.useState<FieldDefinition>(definition)
@@ -1357,6 +1378,7 @@ const FieldDefinitionCard = React.memo(function FieldDefinitionCard({
           contentClassName="gap-1 [&_label]:text-xs [&_label]:font-normal"
         />
       </div>
+      {renderExtras ? renderExtras(local, (patch) => apply(patch, true)) : null}
     </div>
     <Dialog
       open={optionDialogOpen}
