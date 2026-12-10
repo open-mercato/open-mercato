@@ -206,4 +206,28 @@ describe('Backend requireFeatures guard', () => {
       BackendCatchAll({ params: Promise.resolve({ slug: ['entities', 'records'] }) }),
     ).rejects.toThrow(/REDIRECT \/backend\/profile\/security\/mfa\?/)
   })
+
+  it('allows access when requireAnyFeatures matches at least one granted feature', async () => {
+    await setAuthMock({ sub: 'u1', tenantId: 't1', orgId: 'o1', roles: [] })
+    const { findRouteManifestMatch } = await import('@open-mercato/shared/modules/registry')
+    const mocked = findRouteManifestMatch as jest.MockedFunction<typeof findRouteManifestMatch>
+    mocked.mockReturnValueOnce({
+      route: {
+        requireAuth: true,
+        requireAnyFeatures: ['security.admin.manage', 'security.portal_mfa.manage'],
+        title: 'MFA Enforcement',
+        load: async () => () => React.createElement('div', { 'data-testid': 'enforcement-page' }, 'Enforcement'),
+        Component: () => React.createElement('div', null, 'Enforcement'),
+      },
+      params: {},
+    } as any)
+    mockRbac.userHasAllFeatures
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+
+    const el = await BackendCatchAll({ params: Promise.resolve({ slug: ['security', 'enforcement'] }) })
+    expect(el).toBeTruthy()
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('u1', ['security.admin.manage'], expect.anything())
+    expect(mockRbac.userHasAllFeatures).toHaveBeenCalledWith('u1', ['security.portal_mfa.manage'], expect.anything())
+  })
 })
