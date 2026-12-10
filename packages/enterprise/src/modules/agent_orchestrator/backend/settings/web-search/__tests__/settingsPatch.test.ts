@@ -1,5 +1,5 @@
-<<<<<<< HEAD
-import { buildWebSearchSettingsPatch } from '../settingsPatch'
+import type { InstalledAdapter } from '../AdapterRow'
+import { buildWebSearchSettingsPatch, buildSettingsPatch, reconcileSavedAdapterSecrets } from '../settingsPatch'
 
 describe('web-search settings partial saves', () => {
   it('preserves another operator’s unrelated policy update from a stale screen', () => {
@@ -32,9 +32,9 @@ describe('web-search settings partial saves', () => {
     const opened = { adapterOptions: { exa: { apiKey: '__om_secret_unchanged__' }, tavily: { apiKey: '__om_secret_unchanged__' } } }
     const current = { adapterOptions: { ...opened.adapterOptions, exa: { apiKey: 'replacement-fixture' } } }
     expect(buildWebSearchSettingsPatch(current, opened)).toEqual({ adapterOptions: { exa: { apiKey: 'replacement-fixture' } } })
-=======
-import type { InstalledAdapter } from '../AdapterRow'
-import { buildSettingsPatch, reconcileSavedAdapterSecrets } from '../settingsPatch'
+  })
+})
+
 
 const baseline = {
   concurrency: 2,
@@ -110,6 +110,5 @@ describe('saved credential state', () => {
     expect(reconcileSavedAdapterSecrets(submitted, submitted, [{ ...installed[0], options: {} }])).toEqual({
       exa: { baseUrl: 'https://original.example' },
     })
->>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
   })
 })

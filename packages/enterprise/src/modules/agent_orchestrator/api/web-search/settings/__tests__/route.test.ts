@@ -36,6 +36,7 @@ jest.mock('../../../../lib/webSearch/policy', () => ({
   resolveWebSearchSettings: (...args: unknown[]) => mockResolveSettings(...args),
 }))
 jest.mock('../../../../lib/webSearch/registry', () => ({
+  hostCapabilitiesFor: jest.fn(() => ({})),
   buildWebSearchAdapter: (
     entry: Parameters<typeof instantiateAdapter>[0],
     settings: { adapterOptions: Record<string, unknown> },

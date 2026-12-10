@@ -504,32 +504,17 @@ Notes: `tsconfig.json` sets `types: ["node"]` — this pure-lib package pulls no
 
 ## Changelog
 
-<<<<<<< HEAD
-=======
 - **2026-12-10** — #9438 review autofix: recorded `@kmrosiek`'s Emergency Security Exception waiver, preferred `'url'` over earlier chained Zod string formats in `describeOptionsSchema`, added inline fallback/OpenAPI wording for `reenterCredentials`, and added live API integration test `__integration__/TC-AGENT-WEBSEARCH-002.spec.ts`.
-- 2026-12-05 — #11736: web-search settings saves are optimistically locked. GET and PUT
-  return `updatedAt` (the tenant row's version, `null` while the tenant has none); PUT answers
-  `409 optimistic_lock_conflict` to a stale `x-om-ext-optimistic-lock-expected-updated-at`.
-  The page sends the epoch while `updatedAt` is `null`, so a competing first save conflicts
-  too (#11705 tracks a shared constant). Requests without the header keep last-write-wins.
-  GET and PUT drop the cached settings row before reading it, so an instance with a per-process
-  cache cannot accept a stale save or write old values back. On a conflict the page scrolls to
-  the top, where the conflict bar is.
->>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
 - 2026-11-25 — Fixed keyed-adapter credentials being stored in plaintext despite healthy
   tenant data encryption: `lib/webSearch/secretStorage.ts` resolved the unregistered DI name
   `tenantDataEncryptionService` instead of `tenantEncryptionService`. Save now provisions a missing
   tenant DEK; legacy plaintext keys are read as-is and re-sealed on the next settings save. Regression
-<<<<<<< HEAD
   tests run against the real `TenantDataEncryptionService`. The settings API preserves a
   retained encrypted key only after authenticating it with the tenant's current DEK.
   If the key cannot be opened, the save fails before writing the row. Replacing the
   credential remains possible, and settings readback continues to mask the secret.
-=======
-  tests run against the real `TenantDataEncryptionService`.
 - **2026-11-23** — #9438 QA follow-up: preserve untouched settings on stale saves, re-mask saved credentials before later retargeting, surface the re-entry refusal and localize provider readiness. Added page and handler regressions; protected approval remains pending.
 - **2026-11-13** — #9118: reject masked credential reuse when an adapter URL changes; preserve unchanged destinations and require fresh credentials on retarget. Added route regressions and wrapped string URL discovery. Human emergency compatibility waiver remains required.
->>>>>>> d49a84f254 (fix(web-search): prevent masked keys following changed URLs (#9118) (#9438))
 - 2026-11-01 — Corrected #7234 independently: suppress unattributed synthesized answers
   under domain policies at the agent and preview boundaries, with explicit diagnostics
   and handler-level regressions. Finding and prior proof of concept: @AHKSammich (#7323).
