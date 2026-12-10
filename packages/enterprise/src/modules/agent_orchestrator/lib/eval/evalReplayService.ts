@@ -236,6 +236,7 @@ function replayBinding(
   onMiss: 'error' | 'live',
   summaryFidelity: boolean,
   resolver: EvalMockResolver | null,
+  match: 'strict' | 'ordered' = 'strict',
 ): ToolBinding {
   const misses: ToolReplayMiss[] = []
   return {
@@ -245,7 +246,7 @@ function replayBinding(
     context: {
       mode: 'replay',
       fixtures,
-      match: 'strict',
+      match,
       onMiss,
       observeMiss: (miss) => {
         misses.push(miss)
@@ -297,8 +298,9 @@ async function prepareToolBinding(
     }
   }
   const loaded = await options.store.load(ref)
+  const match = options.match ?? 'strict'
   if (!loaded.ok && loaded.reason === 'not_configured') {
-    return resolver ? replayBinding([], options.onMiss, false, resolver) : { kind: 'live' }
+    return resolver ? replayBinding([], options.onMiss, false, resolver, match) : { kind: 'live' }
   }
   if (!loaded.ok && loaded.reason === 'invalid') return { kind: 'invalid', message: loaded.message }
   return replayBinding(
@@ -306,6 +308,7 @@ async function prepareToolBinding(
     options.onMiss,
     loaded.ok && loaded.fidelity === 'summary',
     resolver,
+    match,
   )
 }
 
