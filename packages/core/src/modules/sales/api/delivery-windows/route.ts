@@ -4,7 +4,7 @@ import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fi
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesDeliveryWindow } from '../../data/entities'
 import { deliveryWindowCreateSchema, deliveryWindowUpdateSchema } from '../../data/validators'
-import { buildAggregateSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
+import { buildFieldSearchFilter, parseScopedCommandInput, resolveCrudRecordId } from '../utils'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/sales_delivery_window'
 import {
@@ -58,7 +58,7 @@ const deliveryWindowListResponseSchema = createPagedListResponseSchema(deliveryW
 
 function buildFilters(query: z.infer<typeof listSchema>): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
-  const searchFilter = buildAggregateSearchFilter(query.search)
+  const searchFilter = buildFieldSearchFilter(query.search, [F.name, F.code, F.description])
   if (searchFilter) Object.assign(filters, searchFilter)
   const isActive = parseBooleanToken(query.isActive)
   if (isActive !== null) filters.is_active = isActive

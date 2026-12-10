@@ -46,8 +46,8 @@ describe('the generated graph is one the engine can run', () => {
     const built = graph()
     expect(built.steps.map((step) => step.stepType)).toEqual(['START', 'AUTOMATED', 'END'])
     expect(built.transitions).toEqual([
-      expect.objectContaining({ fromStepId: 'start', toStepId: SINGLE_AGENT_STEP_ID }),
-      expect.objectContaining({ fromStepId: SINGLE_AGENT_STEP_ID, toStepId: 'end' }),
+      expect.objectContaining({ fromStepId: 'start', toStepId: SINGLE_AGENT_STEP_ID, trigger: 'auto' }),
+      expect.objectContaining({ fromStepId: SINGLE_AGENT_STEP_ID, toStepId: 'end', trigger: 'auto' }),
     ])
   })
 
@@ -57,6 +57,7 @@ describe('the generated graph is one the engine can run', () => {
     expect(activity.activityType).toBe('INVOKE_AGENT')
     expect(activity.config).toMatchObject({
       agentId: 'deals.health_check',
+      inputFromWorkflowContext: true,
       onResult: { autoApproveThreshold: 0.8, autoApproveMargin: 0 },
     })
   })

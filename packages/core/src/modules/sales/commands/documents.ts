@@ -10,11 +10,13 @@ import {
   buildChanges,
   emitCrudSideEffects,
   emitCrudUndoSideEffects,
+  flushCrudSideEffects,
   requireId,
   type CrudEventsConfig,
 } from "@open-mercato/shared/lib/commands/helpers";
 import { LockMode } from "@mikro-orm/core";
 import type { EntityManager } from "@mikro-orm/postgresql";
+import { deferAfterTransactionCommit } from "@open-mercato/shared/lib/db/afterCommit";
 import type { EventBus } from "@open-mercato/events";
 import type { DataEngine } from "@open-mercato/shared/lib/data/engine";
 import { CrudHttpError, notFound } from "@open-mercato/shared/lib/crud/errors";
@@ -173,6 +175,18 @@ import {
   resolveUpsertCalculatedAmounts,
   type SalesPersistedLineSnapshot,
 } from "../lib/lineSnapshots";
+import { assertLineReferencesConsistent } from "../lib/lineReferences";
+import {
+  buildLineUomInput,
+  canConvertLineUnitPrices,
+  isCarriedOverLineUnit,
+  normalizeWithCarriedUnitFallback,
+} from "../lib/lineUomInput";
+import {
+  assertLineServicesExistInScope,
+  changedLineServiceReference,
+  type LineServiceReference,
+} from "../lib/serviceReferences";
 import {
   assertAmountsModeUnsupportedOnQuote,
   assertExternalHeaderComplete,
@@ -186,7 +200,7 @@ import {
 } from "../lib/externalAmounts";
 import { EXTERNAL_HEADER_FIELDS, isExternalAmountsMode } from "../lib/calculations";
 import { loadShippedQuantityByLine } from "../lib/shipments/snapshots";
-import { resolveDictionaryEntryValue, resolveCachedDictionaryEntryValue } from "../lib/dictionaries";
+import { requireSalesStatusValue, resolveDictionaryEntryValue, resolveSalesStatusValue } from "../lib/dictionaries";
 import { assertOrderCanBeCancelled, assertOrderCancellationSnapshot, isCancelledOrderStatus } from "../lib/orderCancellationGuard";
 import type { CacheStrategy } from "@open-mercato/cache";
 import { resolveStatusEntryIdByValue } from "../lib/statusHelpers";
@@ -339,6 +353,7 @@ type QuoteLineSnapshot = {
   status: string | null;
   productId: string | null;
   productVariantId: string | null;
+  serviceId: string | null;
   catalogSnapshot: Record<string, unknown> | null;
   name: string | null;
   description: string | null;
@@ -459,6 +474,7 @@ type OrderLineSnapshot = {
   status: string | null;
   productId: string | null;
   productVariantId: string | null;
+  serviceId: string | null;
   catalogSnapshot: Record<string, unknown> | null;
   name: string | null;
   description: string | null;
@@ -555,6 +571,7 @@ type InvoiceLineSnapshot = {
   orderLineId: string | null;
   lineNumber: number;
   kind: string;
+  serviceId?: string | null;
   name: string | null;
   sku: string | null;
   description: string | null;
@@ -604,6 +621,8 @@ type CreditMemoLineSnapshot = {
   id: string;
   orderLineId: string | null;
   lineNumber: number;
+  kind?: string;
+  serviceId?: string | null;
   name: string | null;
   sku: string | null;
   description: string | null;
@@ -1313,19 +1332,11 @@ async function applyDocumentUpdate({
     }
   }
   if (input.statusEntryId !== undefined) {
-    const statusValue = await resolveDictionaryEntryValue(
+    const statusValue = await resolveSalesStatusValue(
       em,
       input.statusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.statusEntryId && !statusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as any).statusEntryId = input.statusEntryId ?? null;
     (entity as any).status = statusValue;
   }
@@ -1340,19 +1351,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.paymentStatusEntryId !== undefined) {
-    const paymentStatusValue = await resolveDictionaryEntryValue(
+    const paymentStatusValue = await resolveSalesStatusValue(
       em,
       input.paymentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.paymentStatusEntryId && !paymentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     // Both columns, like the statusEntryId branch above and like order create:
     // moving the id without its derived text leaves a self-contradicting row.
     (entity as SalesOrder).paymentStatusEntryId =
@@ -1368,19 +1371,11 @@ async function applyDocumentUpdate({
     });
   }
   if (kind === "order" && input.fulfillmentStatusEntryId !== undefined) {
-    const fulfillmentStatusValue = await resolveDictionaryEntryValue(
+    const fulfillmentStatusValue = await resolveSalesStatusValue(
       em,
       input.fulfillmentStatusEntryId,
-      { tenantId },
+      { tenantId, organizationId },
     );
-    if (input.fulfillmentStatusEntryId && !fulfillmentStatusValue) {
-      throw new CrudHttpError(400, {
-        error: translate(
-          "sales.documents.detail.statusInvalid",
-          "Selected status could not be found.",
-        ),
-      });
-    }
     (entity as SalesOrder).fulfillmentStatusEntryId =
       input.fulfillmentStatusEntryId ?? null;
     (entity as SalesOrder).fulfillmentStatus = fulfillmentStatusValue;
@@ -1810,6 +1805,7 @@ async function loadQuoteSnapshot(
       status: line.status ?? null,
       productId: line.productId ?? null,
       productVariantId: line.productVariantId ?? null,
+      serviceId: line.serviceId ?? null,
       catalogSnapshot: line.catalogSnapshot
         ? cloneJson(line.catalogSnapshot)
         : null,
@@ -2114,6 +2110,7 @@ async function loadOrderSnapshot(
       status: line.status ?? null,
       productId: line.productId ?? null,
       productVariantId: line.productVariantId ?? null,
+      serviceId: line.serviceId ?? null,
       catalogSnapshot: line.catalogSnapshot
         ? cloneJson(line.catalogSnapshot)
         : null,
@@ -2229,6 +2226,7 @@ async function loadInvoiceSnapshot(
       orderLineId: line.orderLineId ?? null,
       lineNumber: line.lineNumber,
       kind: line.kind ?? "product",
+      serviceId: line.serviceId ?? null,
       name: line.name ?? null,
       sku: line.sku ?? null,
       description: line.description ?? null,
@@ -2297,6 +2295,8 @@ async function loadCreditMemoSnapshot(
       id: line.id,
       orderLineId: line.orderLineId ?? null,
       lineNumber: line.lineNumber,
+      kind: line.kind ?? "product",
+      serviceId: line.serviceId ?? null,
       name: line.name ?? null,
       sku: line.sku ?? null,
       description: line.description ?? null,
@@ -3211,6 +3211,7 @@ function createLineSnapshotFromInput(
     kind: line.kind ?? "product",
     productId: line.productId ?? null,
     productVariantId: line.productVariantId ?? null,
+    serviceId: line.serviceId ?? null,
     name: line.name ?? null,
     description: line.description ?? null,
     comment: line.comment ?? null,
@@ -3336,6 +3337,7 @@ function convertLineCalculationToEntityInput(
     statusEntryId: sourceLine.statusEntryId ?? null,
     productId: sourceLine.productId ?? null,
     productVariantId: sourceLine.productVariantId ?? null,
+    serviceId: sourceLine.serviceId ?? null,
     catalogSnapshot: sourceLine.catalogSnapshot
       ? cloneJson(sourceLine.catalogSnapshot)
       : null,
@@ -3432,15 +3434,14 @@ async function applyOrderLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3450,6 +3451,10 @@ async function applyOrderLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesOrderLine, {
@@ -3506,15 +3511,14 @@ async function applyQuoteLineResults(params: {
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
   for (let index = 0; index < calculation.lines.length; index += 1) {
     const lineResult = calculation.lines[index];
     const sourceLine = sourceLines[index];
-    const statusEntryId = (sourceLine as any).statusEntryId ?? null;
-    const statusValue = await resolveStatus(statusEntryId ?? null);
+    const statusEntryId = sourceLine.statusEntryId ?? null;
     const payload = convertLineCalculationToEntityInput(
       lineResult,
       sourceLine,
@@ -3524,6 +3528,10 @@ async function applyQuoteLineResults(params: {
     const existing = sourceLine.id
       ? (existingMap.get(sourceLine.id) ?? null)
       : null;
+    const resolvedStatus = await resolveStatus(statusEntryId);
+    const statusValue = existing && (existing.statusEntryId ?? null) === statusEntryId
+      ? resolvedStatus ?? existing.status ?? null
+      : await requireSalesStatusValue(statusEntryId, resolvedStatus);
     const lineEntity =
       existing ??
       em.create(SalesQuoteLine, {
@@ -3590,7 +3598,7 @@ async function replaceQuoteLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: quote.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: quote.tenantId, organizationId: quote.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -3718,7 +3726,7 @@ async function replaceOrderLines(
   const resolveStatus = async (entryId?: string | null) => {
     if (!entryId) return null;
     if (statusCache.has(entryId)) return statusCache.get(entryId) ?? null;
-    const value = await resolveDictionaryEntryValue(em, entryId, { tenantId: order.tenantId });
+    const value = await resolveSalesStatusValue(em, entryId, { tenantId: order.tenantId, organizationId: order.organizationId });
     statusCache.set(entryId, value);
     return value;
   };
@@ -4524,6 +4532,7 @@ async function restoreQuoteGraph(
       status: line.status ?? null,
       productId: line.productId ?? null,
       productVariantId: line.productVariantId ?? null,
+      serviceId: line.serviceId ?? null,
       catalogSnapshot: line.catalogSnapshot
         ? cloneJson(line.catalogSnapshot)
         : null,
@@ -4694,49 +4703,87 @@ async function throwDocumentUndoStale(kind: "order" | "quote"): Promise<never> {
   });
 }
 
-function canonicalizeForComparison(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value
-      .map(canonicalizeForComparison)
-      .map((entry) => ({ entry, key: JSON.stringify(entry) }))
-      .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
-      .map(({ entry }) => entry);
-  }
+type ComparableRecord = Record<string, unknown>;
+
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+function withSortedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withSortedKeys);
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.keys(value)
-        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-        .map((key) => [key, canonicalizeForComparison((value as Record<string, unknown>)[key])]),
+        .sort(compareStrings)
+        .map((key) => [key, withSortedKeys((value as ComparableRecord)[key])]),
     );
   }
   return value;
 }
 
-function toComparableRecords(
-  entries: ReadonlyArray<{ id: string }> | null | undefined,
-): Map<string, unknown> {
-  const records = new Map<string, unknown>();
-  for (const entry of entries ?? []) {
-    records.set(entry.id, canonicalizeForComparison(JSON.parse(JSON.stringify(entry))));
+/**
+ * Sorts the entries of a collection that is read back without a stable order,
+ * so it compares in any order. Arrays inside each entry keep their order.
+ */
+function inAnyOrder(entries: unknown): unknown {
+  if (!Array.isArray(entries)) return entries;
+  return entries
+    .map((entry) => ({ entry, key: JSON.stringify(withSortedKeys(entry)) }))
+    .sort((left, right) => compareStrings(left.key, right.key))
+    .map(({ entry }) => entry);
+}
+
+/** `loadCustomFieldValues` reads multi-value custom fields without `orderBy`. */
+function customFieldsInAnyOrder(customFields: unknown): unknown {
+  if (!customFields || typeof customFields !== "object" || Array.isArray(customFields)) {
+    return customFields;
   }
-  return records;
+  return Object.fromEntries(
+    Object.entries(customFields).map(([key, value]) => [key, inAnyOrder(value)]),
+  );
 }
 
-function withoutAllocationIds(
-  payments: ReadonlyArray<PaymentSnapshot> | null | undefined,
-): Array<PaymentSnapshot> {
-  return (payments ?? []).map((payment) => ({
+function comparableShipment(shipment: ComparableRecord): ComparableRecord {
+  return {
+    ...shipment,
+    customFields: customFieldsInAnyOrder(shipment.customFields),
+    items: inAnyOrder(shipment.items),
+    itemsSnapshot: inAnyOrder(shipment.itemsSnapshot),
+  };
+}
+
+function comparablePayment(payment: ComparableRecord): ComparableRecord {
+  const allocations = Array.isArray(payment.allocations) ? payment.allocations : [];
+  return {
     ...payment,
-    allocations: (payment.allocations ?? []).map((allocation) =>
-      Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id")),
+    customFields: customFieldsInAnyOrder(payment.customFields),
+    allocations: inAnyOrder(
+      allocations.map((allocation: unknown) =>
+        allocation && typeof allocation === "object"
+          ? Object.fromEntries(Object.entries(allocation).filter(([key]) => key !== "id"))
+          : allocation,
+      ),
     ),
-  }));
+  };
 }
 
+/**
+ * True when both lists hold the same records, matched by id in any order.
+ * Arrays inside JSON values (`metadata`, `trackingNumbers`) keep their order, so
+ * an edit that only reorders one counts as a change. `comparable` relaxes the
+ * order of nested collections that are read back without a stable order.
+ */
 function sameRecords(
   current: ReadonlyArray<{ id: string }> | null | undefined,
   expected: ReadonlyArray<{ id: string }> | null | undefined,
+  comparable: (record: ComparableRecord) => ComparableRecord = (record) => record,
 ): boolean {
+  const toComparableRecords = (entries: ReadonlyArray<{ id: string }> | null | undefined) =>
+    new Map(
+      (entries ?? []).map((entry) => [
+        entry.id,
+        comparable(JSON.parse(JSON.stringify(entry)) as ComparableRecord),
+      ]),
+    );
   const currentRecords = toComparableRecords(current);
   const expectedRecords = toComparableRecords(expected);
   if (currentRecords.size !== expectedRecords.size) return false;
@@ -4798,8 +4845,8 @@ async function assertOrderGraphUndoCurrent(
   const unchanged =
     sameLineProgress(current.lines, expected.lines) &&
     sameIds(current.adjustments, expected.adjustments) &&
-    sameRecords(current.shipments, expected.shipments) &&
-    sameRecords(withoutAllocationIds(current.payments), withoutAllocationIds(expected.payments)) &&
+    sameRecords(current.shipments, expected.shipments, comparableShipment) &&
+    sameRecords(current.payments, expected.payments, comparablePayment) &&
     sameRecords(current.notes, expected.notes) &&
     sameRecords(current.addresses, expected.addresses) &&
     (sameRecords(current.tags, expected.tags) ||
@@ -5079,6 +5126,7 @@ async function restoreOrderGraph(
       status: line.status ?? null,
       productId: line.productId ?? null,
       productVariantId: line.productVariantId ?? null,
+      serviceId: line.serviceId ?? null,
       catalogSnapshot: line.catalogSnapshot
         ? cloneJson(line.catalogSnapshot)
         : null,
@@ -5272,10 +5320,18 @@ const createQuoteCommand = {
       deliveryWindow,
       paymentMethod,
     } = await resolveDocumentReferences(ctx.container, em, parsed);
-    const quoteStatus = await resolveDictionaryEntryValue(
+    const quoteStatus = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    );
+    await assertLineServicesExistInScope(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      (parsed.lines ?? []).map((line, index) => ({
+        serviceId: line.serviceId,
+        lineNumber: line.lineNumber ?? index + 1,
+      })),
     );
     const quoteId = randomUUID();
     const quote = em.create(SalesQuote, {
@@ -5454,6 +5510,9 @@ const createQuoteCommand = {
       (line, index) =>
         createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
     );
+    for (const line of lineSnapshots) {
+      await assertLineReferencesConsistent(line, line.lineNumber ?? 1);
+    }
     const adjustmentDrafts: SalesAdjustmentDraft[] = adjustmentInputs
       ? adjustmentInputs.map((adj) => createAdjustmentDraftFromInput(adj))
       : [];
@@ -5675,41 +5734,52 @@ const deleteQuoteCommand: CommandHandler<
   async execute(input, ctx) {
     const id = requireId(input, "Quote id is required");
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const quote = await findOneWithDecryption(em, SalesQuote, { id });
-    if (!quote)
+    const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
+    if (!existingQuote)
       throw notFound("Sales quote not found");
-    ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
-    const [addresses, notes, tags, adjustments, lines] = await Promise.all([
-      findWithDecryption(
-        em,
-        SalesDocumentAddress,
-        {
-          documentId: quote.id,
-          documentKind: "quote",
-        },
-        undefined,
-        { tenantId: quote.tenantId, organizationId: quote.organizationId },
-      ),
-      findWithDecryption(
-        em,
-        SalesNote,
-        { contextType: "quote", contextId: quote.id },
-        undefined,
-        { tenantId: quote.tenantId, organizationId: quote.organizationId },
-      ),
-      em.find(SalesDocumentTagAssignment, {
-        documentId: quote.id,
-        documentKind: "quote",
-      }),
-      em.find(SalesQuoteAdjustment, { quote: quote.id }),
-      em.find(SalesQuoteLine, { quote: quote.id }),
-    ]);
+    ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+    const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
+    const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
     // Delete the quote and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted quote committed (#2336).
     await withAtomicFlush(
       em,
       [
         async () => {
+          const quote = await findOneWithDecryption(
+            em,
+            SalesQuote,
+            { id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+            scope,
+          );
+          if (!quote) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+          const [addresses, notes, tags, adjustments, lines] = await Promise.all([
+            findWithDecryption(
+              em,
+              SalesDocumentAddress,
+              { documentId: quote.id, documentKind: "quote" },
+              undefined,
+              scope,
+            ),
+            findWithDecryption(
+              em,
+              SalesNote,
+              { contextType: "quote", contextId: quote.id },
+              undefined,
+              scope,
+            ),
+            em.find(SalesDocumentTagAssignment, {
+              documentId: quote.id,
+              documentKind: "quote",
+            }),
+            em.find(SalesQuoteAdjustment, { quote: quote.id }),
+            em.find(SalesQuoteLine, { quote: quote.id }),
+          ]);
           await em.nativeDelete(SalesDocumentAddress, {
             documentId: quote.id,
             documentKind: "quote",
@@ -5725,31 +5795,22 @@ const deleteQuoteCommand: CommandHandler<
           await em.nativeDelete(SalesQuoteAdjustment, { quote: quote.id });
           await em.nativeDelete(SalesQuoteLine, { quote: quote.id });
           em.remove(quote);
+          deletedEntities.push(
+            [quote, E.sales.sales_quote],
+            [lines, E.sales.sales_quote_line],
+            [adjustments, E.sales.sales_quote_adjustment],
+            [addresses, E.sales.sales_document_address],
+            [notes, E.sales.sales_note],
+            [tags, E.sales.sales_document_tag_assignment],
+          );
         },
       ],
       { transaction: true },
     );
     const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
-    await Promise.all([
-      queueDeletionSideEffects(dataEngine, quote, E.sales.sales_quote),
-      queueDeletionSideEffects(dataEngine, lines, E.sales.sales_quote_line),
-      queueDeletionSideEffects(
-        dataEngine,
-        adjustments,
-        E.sales.sales_quote_adjustment,
-      ),
-      queueDeletionSideEffects(
-        dataEngine,
-        addresses,
-        E.sales.sales_document_address,
-      ),
-      queueDeletionSideEffects(dataEngine, notes, E.sales.sales_note),
-      queueDeletionSideEffects(
-        dataEngine,
-        tags,
-        E.sales.sales_document_tag_assignment,
-      ),
-    ]);
+    await Promise.all(
+      deletedEntities.map(([entities, entityType]) => queueDeletionSideEffects(dataEngine, entities, entityType)),
+    );
     return { quoteId: id };
   },
   buildLog: async ({ snapshots }) => {
@@ -6397,8 +6458,9 @@ const updateOrderCommand = {
           previousStatus = normalizeStatusValue(order.status);
           if (parsed.statusEntryId && !isCancelledOrderStatus(previousStatus)) {
             const requestedStatus = normalizeStatusValue(
-              await resolveDictionaryEntryValue(em, parsed.statusEntryId, {
+              await resolveSalesStatusValue(em, parsed.statusEntryId, {
                 tenantId: order.tenantId,
+                organizationId: order.organizationId,
               }),
             );
             if (isCancelledOrderStatus(requestedStatus)) {
@@ -6666,9 +6728,9 @@ const createOrderCommand = {
       | CacheStrategy
       | undefined;
     const [status, fulfillmentStatus, paymentStatus] = await Promise.all([
-      resolveCachedDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
-      resolveCachedDictionaryEntryValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.fulfillmentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
+      resolveSalesStatusValue(em, parsed.paymentStatusEntryId ?? null, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, dictionaryCache),
     ]);
     const {
       customerSnapshot: resolvedCustomerSnapshot,
@@ -6678,6 +6740,14 @@ const createOrderCommand = {
       deliveryWindow,
       paymentMethod,
     } = await resolveDocumentReferences(ctx.container, em, parsed);
+    await assertLineServicesExistInScope(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      (parsed.lines ?? []).map((line, index) => ({
+        serviceId: line.serviceId,
+        lineNumber: line.lineNumber ?? index + 1,
+      })),
+    );
 
     const orderId = randomUUID()
     const order = em.create(SalesOrder, {
@@ -6896,6 +6966,9 @@ const createOrderCommand = {
       (line, index) =>
         createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
     );
+    for (const line of lineSnapshots) {
+      await assertLineReferencesConsistent(line, line.lineNumber ?? 1);
+    }
     const adjustmentDrafts: SalesAdjustmentDraft[] = adjustmentInputs
       ? adjustmentInputs.map((adj) => createAdjustmentDraftFromInput(adj))
       : [];
@@ -7303,6 +7376,26 @@ const quoteConvertToOrderSchema = z.object({
   orderNumber: z.string().trim().max(191).optional(),
 });
 
+async function queueConvertedOrderIndex(
+  ctx: CommandRuntimeContext,
+  action: "created" | "deleted",
+  order: SalesOrder,
+): Promise<DataEngine> {
+  const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
+  await emitCrudSideEffects({
+    dataEngine,
+    action,
+    entity: order,
+    identifiers: {
+      id: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+    },
+    indexer: { entityType: E.sales.sales_order },
+  });
+  return dataEngine;
+}
+
 const convertQuoteToOrderCommand: CommandHandler<
   { body?: Record<string, unknown>; query?: Record<string, unknown> },
   { orderId: string }
@@ -7516,6 +7609,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           status: (line as any).status ?? null,
           productId: line.productId ?? null,
           productVariantId: line.productVariantId ?? null,
+          serviceId: line.serviceId ?? null,
           catalogSnapshot: line.catalogSnapshot
             ? cloneJson(line.catalogSnapshot)
             : null,
@@ -7672,16 +7766,21 @@ const convertQuoteToOrderCommand: CommandHandler<
       em.remove(quote);
       await em.flush();
 
-      return { orderId: order.id };
+      return order;
     };
     if (callerEm) {
-      // Already inside the caller's transaction — run directly so the whole flow
-      // stays a single transaction (no nested savepoint).
-      return runConversion(callerEm);
+      const order = await runConversion(callerEm);
+      await deferAfterTransactionCommit(callerEm, async () => {
+        const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
+        await flushCrudSideEffects(dataEngine, ctx.bulkImport);
+      });
+      return { orderId: order.id };
     }
-    return typeof transactionalEm.transactional === "function"
-      ? transactionalEm.transactional((trx) => runConversion(trx))
-      : runConversion(rootEm);
+    const order = typeof transactionalEm.transactional === "function"
+      ? await transactionalEm.transactional(runConversion)
+      : await runConversion(rootEm);
+    await queueConvertedOrderIndex(ctx, "created", order);
+    return { orderId: order.id };
   },
   captureAfter: async (_input, result, ctx) => {
     // Prefer the caller's transactional EM so the just-created (still
@@ -7725,6 +7824,7 @@ const convertQuoteToOrderCommand: CommandHandler<
       quoteSnapshot.quote.organizationId,
       quoteSnapshot.quote.tenantId,
     );
+    let removedOrder: SalesOrder | undefined;
     const revertConversion = async (em: EntityManager, orderExists: boolean) => {
       if (orderSnapshot) {
         const orderId = orderSnapshot.order.id;
@@ -7754,6 +7854,7 @@ const convertQuoteToOrderCommand: CommandHandler<
           await em.nativeDelete(SalesOrderAdjustment, { order: orderId });
           await em.nativeDelete(SalesOrderLine, { order: orderId });
           em.remove(existingOrder);
+          removedOrder = existingOrder;
         }
         await em.nativeDelete(CustomFieldValue, {
           entityId: E.sales.sales_order,
@@ -7784,6 +7885,7 @@ const convertQuoteToOrderCommand: CommandHandler<
         },
         revertConversion,
       );
+      if (removedOrder) await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -7883,6 +7985,13 @@ const SHIPPED_LINE_DERIVED_TOTAL_FIELDS = [
   "totalGrossAmount",
 ] as const;
 
+const SHIPPED_LINE_REFERENCE_FIELDS = [
+  "kind",
+  "productId",
+  "productVariantId",
+  "serviceId",
+] as const;
+
 type ShippedLineLockedAmountField = (typeof SHIPPED_LINE_LOCKED_AMOUNT_FIELDS)[number];
 
 type ShippedLineComparable = Pick<
@@ -7893,6 +8002,7 @@ type ShippedLineComparable = Pick<
   | `${ShippedLineLockedAmountField}Exact`
   | (typeof SHIPPED_LINE_LOCKED_RATE_FIELDS)[number]
   | (typeof SHIPPED_LINE_DERIVED_TOTAL_FIELDS)[number]
+  | (typeof SHIPPED_LINE_REFERENCE_FIELDS)[number]
   | `${(typeof SHIPPED_LINE_DERIVED_TOTAL_FIELDS)[number]}Exact`
 >;
 
@@ -7976,8 +8086,9 @@ const hasUnitChange = (
   next: string | null | undefined,
   previous: string | null | undefined,
 ): boolean => {
-  if (next === undefined || next === null) return false;
+  if (next === undefined) return false;
   const normalizedPrevious = (previous ?? "").trim().toLowerCase();
+  if (next === null) return normalizedPrevious.length > 0;
   if (!normalizedPrevious) return false;
   return next.trim().toLowerCase() !== normalizedPrevious;
 };
@@ -8060,6 +8171,18 @@ function hasShippedLinePricingChange(
   );
 }
 
+function hasShippedLineReferenceChange(
+  next: Partial<ShippedLineComparable>,
+  previous: ShippedLineComparable,
+  exact: boolean,
+): boolean {
+  return SHIPPED_LINE_REFERENCE_FIELDS.some((field) => {
+    const nextValue = next[field];
+    if (nextValue === undefined && !exact) return false;
+    return (nextValue ?? null) !== (previous[field] ?? null);
+  });
+}
+
 async function assertShippedOrderLineChangeAllowed(
   existingSnapshot: SalesLineSnapshot,
   nextSnapshot: Partial<ShippedLineComparable> | null,
@@ -8077,6 +8200,9 @@ async function assertShippedOrderLineChangeAllowed(
   const quantityInvalid =
     nextQuantity === undefined ||
     nextQuantity < shippedQuantity - SHIPPED_QUANTITY_TOLERANCE;
+  const referenceChanged =
+    nextSnapshot !== null &&
+    hasShippedLineReferenceChange(nextSnapshot, existingSnapshot, exact);
   const pricingChanged =
     nextSnapshot !== null &&
     hasShippedLinePricingChange(
@@ -8086,7 +8212,7 @@ async function assertShippedOrderLineChangeAllowed(
       exact,
       amountDecimalPlaces,
     );
-  if (!quantityInvalid && !pricingChanged) return;
+  if (!quantityInvalid && !referenceChanged && !pricingChanged) return;
 
   const { translate } = await resolveTranslations();
   if (quantityInvalid) {
@@ -8095,6 +8221,14 @@ async function assertShippedOrderLineChangeAllowed(
         "sales.documents.items.errorQuantityBelowShipped",
         "You cannot lower the quantity below the {{shipped}} already shipped.",
         { shipped: shippedQuantity },
+      ),
+    });
+  }
+  if (referenceChanged) {
+    throw new CrudHttpError(409, {
+      error: translate(
+        "sales.documents.items.errorReferenceShipped",
+        "You cannot change the item type or catalog reference of a line that has shipped items.",
       ),
     });
   }
@@ -8346,16 +8480,6 @@ async function buildUpsertedOrderLineSnapshot(
   const statusEntryId =
     parsed.statusEntryId ?? existingSnapshot?.statusEntryId ?? null;
   const lineId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-  const lineUomInput = {
-    productId: parsed.productId ?? existingSnapshot?.productId ?? null,
-    productVariantId:
-      parsed.productVariantId ?? existingSnapshot?.productVariantId ?? null,
-    quantity: parsed.quantity ?? existingSnapshot?.quantity ?? 0,
-    quantityUnit: parsed.quantityUnit ?? existingSnapshot?.quantityUnit ?? null,
-    normalizedQuantity: existingSnapshot?.normalizedQuantity ?? null,
-    normalizedUnit: existingSnapshot?.normalizedUnit ?? null,
-    uomSnapshot: existingSnapshot?.uomSnapshot ?? null,
-  };
   const lineUomPrices = () => {
     const netExactCandidates = [
       parsed.unitPriceNetExact,
@@ -8375,34 +8499,44 @@ async function buildUpsertedOrderLineSnapshot(
       ),
     };
   };
-  let normalizedUom = await normalizeLineUom({
-    em,
-    resolver: uomResolver,
-    organizationId: order.organizationId,
-    tenantId: order.tenantId,
-    amountDecimalPlaces: lineAmountDecimalPlaces,
-    line: { ...lineUomInput, ...lineUomPrices() },
-  });
-  const convertedPrices = convertLineUnitPricesOnUnitChange({
-    existingSnapshot,
-    nextQuantityUnit: normalizedUom.quantityUnit,
-    nextUomSnapshot: normalizedUom.uomSnapshot,
-    unitPriceNet,
-    unitPriceNetExact: exactFor(
-      unitPriceNet,
-      parsed.unitPriceNetExact,
-      existingSnapshot?.unitPriceNetExact,
-      unitPriceExactFromTax?.net,
-    ),
-    unitPriceGross,
-    unitPriceGrossExact: exactFor(
-      unitPriceGross,
-      parsed.unitPriceGrossExact,
-      existingSnapshot?.unitPriceGrossExact,
-      unitPriceExactFromTax?.gross,
-    ),
-    amountDecimalPlaces: lineAmountDecimalPlaces,
-  });
+  const normalizedFirstPass = await normalizeWithCarriedUnitFallback(
+    buildLineUomInput(parsed, existingSnapshot),
+    isCarriedOverLineUnit(parsed, existingSnapshot),
+    (candidate) =>
+      normalizeLineUom({
+        em,
+        resolver: uomResolver,
+        organizationId: order.organizationId,
+        tenantId: order.tenantId,
+        amountDecimalPlaces: lineAmountDecimalPlaces,
+        line: { ...candidate, ...lineUomPrices() },
+      }),
+  );
+  const lineUomInput = normalizedFirstPass.lineUomInput;
+  let normalizedUom = normalizedFirstPass.result;
+  const convertedPrices: ReturnType<typeof convertLineUnitPricesOnUnitChange> =
+    canConvertLineUnitPrices(parsed, lineUomInput, existingSnapshot)
+      ? convertLineUnitPricesOnUnitChange({
+          existingSnapshot,
+          nextQuantityUnit: normalizedUom.quantityUnit,
+          nextUomSnapshot: normalizedUom.uomSnapshot,
+          unitPriceNet,
+          unitPriceNetExact: exactFor(
+            unitPriceNet,
+            parsed.unitPriceNetExact,
+            existingSnapshot?.unitPriceNetExact,
+            unitPriceExactFromTax?.net,
+          ),
+          unitPriceGross,
+          unitPriceGrossExact: exactFor(
+            unitPriceGross,
+            parsed.unitPriceGrossExact,
+            existingSnapshot?.unitPriceGrossExact,
+            unitPriceExactFromTax?.gross,
+          ),
+          amountDecimalPlaces: lineAmountDecimalPlaces,
+        })
+      : { unitPriceNet, unitPriceGross, didConvert: false };
   if (convertedPrices.didConvert) {
     unitPriceNet = convertedPrices.unitPriceNet;
     unitPriceGross = convertedPrices.unitPriceGross;
@@ -8426,9 +8560,10 @@ async function buildUpsertedOrderLineSnapshot(
       existingSnapshot?.lineNumber ??
       fallbackLineNumber,
     kind: parsed.kind ?? existingSnapshot?.kind ?? "product",
-    productId: parsed.productId ?? existingSnapshot?.productId ?? null,
+    productId: parsed.productId !== undefined ? parsed.productId : (existingSnapshot?.productId ?? null),
     productVariantId:
-      parsed.productVariantId ?? existingSnapshot?.productVariantId ?? null,
+      parsed.productVariantId !== undefined ? parsed.productVariantId : (existingSnapshot?.productVariantId ?? null),
+    serviceId: parsed.serviceId !== undefined ? parsed.serviceId : (existingSnapshot?.serviceId ?? null),
     name: parsed.name ?? existingSnapshot?.name ?? null,
     description: parsed.description ?? existingSnapshot?.description ?? null,
     comment: parsed.comment ?? existingSnapshot?.comment ?? null,
@@ -8489,7 +8624,9 @@ async function buildUpsertedOrderLineSnapshot(
     amountsMode: order.totalsMode ?? "computed",
     statusEntryId,
     catalogSnapshot:
-      parsed.catalogSnapshot ?? existingSnapshot?.catalogSnapshot ?? null,
+      parsed.catalogSnapshot !== undefined
+        ? parsed.catalogSnapshot
+        : (existingSnapshot?.catalogSnapshot ?? null),
     promotionSnapshot:
       parsed.promotionSnapshot ?? existingSnapshot?.promotionSnapshot ?? null,
   };
@@ -8502,6 +8639,8 @@ async function buildUpsertedOrderLineSnapshot(
     updatedSnapshot,
     resolveUpsertCalculatedAmounts(parsed, updatedSnapshot, existingSnapshot, lineAmountDecimalPlaces),
   );
+
+  await assertLineReferencesConsistent(updatedSnapshot, updatedSnapshot.lineNumber ?? 1);
 
   if (isExternalAmountsMode(order.totalsMode ?? "computed")) {
     await assertExternalLineComplete(
@@ -8586,6 +8725,11 @@ const orderLineUpsertCommand: CommandHandler<
         existingSnapshot,
         lineSnapshots.length + 1,
       );
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: order.tenantId, organizationId: order.organizationId },
+        changedLineServiceReference(updatedSnapshot, existingSnapshot?.serviceId),
+      );
       const lineId = updatedSnapshot.id;
       const mergedLines = parsed.id
         ? lineSnapshots.map((line) =>
@@ -8598,6 +8742,19 @@ const orderLineUpsertCommand: CommandHandler<
         parsed.lineNumber ?? null,
         existingSnapshot?.lineNumber ?? null,
       );
+
+      const firstLineCurrency =
+        typeof updatedSnapshot.currencyCode === "string"
+          ? updatedSnapshot.currencyCode.trim().toUpperCase()
+          : null;
+      if (
+        !parsed.id &&
+        lineSnapshots.length === 0 &&
+        firstLineCurrency &&
+        firstLineCurrency !== order.currencyCode
+      ) {
+        order.currencyCode = firstLineCurrency;
+      }
 
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
@@ -8965,6 +9122,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
         (line) => !deleteIds.has(line.id),
       );
       const lineIds: string[] = [];
+      const serviceReferences: LineServiceReference[] = [];
       for (const entry of parsed.lines) {
         const existingSnapshot = entry.id
           ? (existingSnapshotsById.get(entry.id) ?? null)
@@ -8988,9 +9146,17 @@ const orderLineBulkUpsertCommand: CommandHandler<
           existingSnapshot,
           nextLines.length + 1,
         );
+        serviceReferences.push(
+          ...changedLineServiceReference(upserted, existingSnapshot?.serviceId),
+        );
         nextLines = placeOrderLine(nextLines, upserted, entry.lineNumber ?? null);
         lineIds.push(upserted.id);
       }
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: order.tenantId, organizationId: order.organizationId },
+        serviceReferences,
+      );
 
       if (!nextLines.length) {
         throw new CrudHttpError(409, {
@@ -9179,16 +9345,6 @@ const quoteLineUpsertCommand: CommandHandler<
       const statusEntryId =
         parsed.statusEntryId ?? (existingSnapshot as any)?.statusEntryId ?? null;
       const lineId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-      const lineUomInput = {
-        productId: parsed.productId ?? existingSnapshot?.productId ?? null,
-        productVariantId:
-          parsed.productVariantId ?? existingSnapshot?.productVariantId ?? null,
-        quantity: parsed.quantity ?? existingSnapshot?.quantity ?? 0,
-        quantityUnit: parsed.quantityUnit ?? existingSnapshot?.quantityUnit ?? null,
-        normalizedQuantity: existingSnapshot?.normalizedQuantity ?? null,
-        normalizedUnit: existingSnapshot?.normalizedUnit ?? null,
-        uomSnapshot: existingSnapshot?.uomSnapshot ?? null,
-      };
       const lineUomPrices = () => {
         const netExactCandidates = [
           parsed.unitPriceNetExact,
@@ -9209,34 +9365,44 @@ const quoteLineUpsertCommand: CommandHandler<
         };
       };
       const uomResolver = createUomResolver(ctx.container);
-      let normalizedUom = await normalizeLineUom({
-        em,
-        resolver: uomResolver,
-        organizationId: quote.organizationId,
-        tenantId: quote.tenantId,
-        amountDecimalPlaces: lineAmountDecimalPlaces,
-        line: { ...lineUomInput, ...lineUomPrices() },
-      });
-      const convertedPrices = convertLineUnitPricesOnUnitChange({
-        existingSnapshot,
-        nextQuantityUnit: normalizedUom.quantityUnit,
-        nextUomSnapshot: normalizedUom.uomSnapshot,
-        unitPriceNet,
-        unitPriceNetExact: exactFor(
-          unitPriceNet,
-          parsed.unitPriceNetExact,
-          existingSnapshot?.unitPriceNetExact,
-          unitPriceExactFromTax?.net,
-        ),
-        unitPriceGross,
-        unitPriceGrossExact: exactFor(
-          unitPriceGross,
-          parsed.unitPriceGrossExact,
-          existingSnapshot?.unitPriceGrossExact,
-          unitPriceExactFromTax?.gross,
-        ),
-        amountDecimalPlaces: lineAmountDecimalPlaces,
-      });
+      const normalizedFirstPass = await normalizeWithCarriedUnitFallback(
+        buildLineUomInput(parsed, existingSnapshot),
+        isCarriedOverLineUnit(parsed, existingSnapshot),
+        (candidate) =>
+          normalizeLineUom({
+            em,
+            resolver: uomResolver,
+            organizationId: quote.organizationId,
+            tenantId: quote.tenantId,
+            amountDecimalPlaces: lineAmountDecimalPlaces,
+            line: { ...candidate, ...lineUomPrices() },
+          }),
+      );
+      const lineUomInput = normalizedFirstPass.lineUomInput;
+      let normalizedUom = normalizedFirstPass.result;
+      const convertedPrices: ReturnType<typeof convertLineUnitPricesOnUnitChange> =
+        canConvertLineUnitPrices(parsed, lineUomInput, existingSnapshot)
+          ? convertLineUnitPricesOnUnitChange({
+              existingSnapshot,
+              nextQuantityUnit: normalizedUom.quantityUnit,
+              nextUomSnapshot: normalizedUom.uomSnapshot,
+              unitPriceNet,
+              unitPriceNetExact: exactFor(
+                unitPriceNet,
+                parsed.unitPriceNetExact,
+                existingSnapshot?.unitPriceNetExact,
+                unitPriceExactFromTax?.net,
+              ),
+              unitPriceGross,
+              unitPriceGrossExact: exactFor(
+                unitPriceGross,
+                parsed.unitPriceGrossExact,
+                existingSnapshot?.unitPriceGrossExact,
+                unitPriceExactFromTax?.gross,
+              ),
+              amountDecimalPlaces: lineAmountDecimalPlaces,
+            })
+          : { unitPriceNet, unitPriceGross, didConvert: false };
       if (convertedPrices.didConvert) {
         unitPriceNet = convertedPrices.unitPriceNet;
         unitPriceGross = convertedPrices.unitPriceGross;
@@ -9264,9 +9430,10 @@ const quoteLineUpsertCommand: CommandHandler<
           existingSnapshot?.lineNumber ??
           lineSnapshots.length + 1,
         kind: parsed.kind ?? existingSnapshot?.kind ?? "product",
-        productId: parsed.productId ?? existingSnapshot?.productId ?? null,
+        productId: parsed.productId !== undefined ? parsed.productId : (existingSnapshot?.productId ?? null),
         productVariantId:
-          parsed.productVariantId ?? existingSnapshot?.productVariantId ?? null,
+          parsed.productVariantId !== undefined ? parsed.productVariantId : (existingSnapshot?.productVariantId ?? null),
+        serviceId: parsed.serviceId !== undefined ? parsed.serviceId : (existingSnapshot?.serviceId ?? null),
         name: parsed.name ?? existingSnapshot?.name ?? null,
         description: parsed.description ?? existingSnapshot?.description ?? null,
         comment: parsed.comment ?? existingSnapshot?.comment ?? null,
@@ -9331,13 +9498,19 @@ const quoteLineUpsertCommand: CommandHandler<
       );
       (updatedSnapshot as any).statusEntryId = statusEntryId;
       (updatedSnapshot as any).catalogSnapshot =
-        parsed.catalogSnapshot ??
-        (existingSnapshot as any)?.catalogSnapshot ??
-        null;
+        parsed.catalogSnapshot !== undefined
+          ? parsed.catalogSnapshot
+          : ((existingSnapshot as any)?.catalogSnapshot ?? null);
       (updatedSnapshot as any).promotionSnapshot =
         parsed.promotionSnapshot ??
         (existingSnapshot as any)?.promotionSnapshot ??
         null;
+      await assertLineReferencesConsistent(updatedSnapshot, updatedSnapshot.lineNumber ?? 1);
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: quote.tenantId, organizationId: quote.organizationId },
+        changedLineServiceReference(updatedSnapshot, existingSnapshot?.serviceId),
+      );
 
       const mergedLines = parsed.id
         ? lineSnapshots.map((line) =>
@@ -9350,6 +9523,19 @@ const quoteLineUpsertCommand: CommandHandler<
         parsed.lineNumber ?? null,
         existingSnapshot?.lineNumber ?? null,
       );
+
+      const firstLineCurrency =
+        typeof updatedSnapshot.currencyCode === "string"
+          ? updatedSnapshot.currencyCode.trim().toUpperCase()
+          : null;
+      if (
+        !parsed.id &&
+        lineSnapshots.length === 0 &&
+        firstLineCurrency &&
+        firstLineCurrency !== quote.currencyCode
+      ) {
+        quote.currencyCode = firstLineCurrency;
+      }
 
       const sourceInputs = nextLines.map((line, index) => ({
         ...line,
@@ -10345,11 +10531,19 @@ const createInvoiceCommand: CommandHandler<
     if (!ensuredInvoiceNumber) {
       throw new CrudHttpError(400, { error: "Invoice number is required." });
     }
+    const inputLines = parsed.lines ?? [];
+    for (let i = 0; i < inputLines.length; i++) {
+      const line = inputLines[i];
+      await assertLineReferencesConsistent(
+        { kind: line.kind ?? "product", serviceId: line.serviceId ?? null },
+        line.lineNumber ?? i + 1,
+      );
+    }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -10373,6 +10567,15 @@ const createInvoiceCommand: CommandHandler<
         throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
       }
     }
+    await assertLineServicesExistInScope(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      inputLines.map((line, index) => ({
+        serviceId: line.serviceId,
+        lineNumber: line.lineNumber ?? index + 1,
+      })),
+      { includeDeleted: true },
+    );
 
     const invoiceId = randomUUID();
     const invoice = em.create(SalesInvoice, {
@@ -10425,6 +10628,7 @@ const createInvoiceCommand: CommandHandler<
                   tenantId: parsed.tenantId,
                   lineNumber: line.lineNumber ?? i + 1,
                   kind: line.kind ?? "product",
+                  serviceId: line.serviceId ?? null,
                   name: line.name ?? null,
                   sku: line.sku ?? null,
                   description: line.description ?? null,
@@ -10653,7 +10857,7 @@ const updateInvoiceCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId, organizationId: invoice.organizationId });
     }
 
     applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
@@ -10879,7 +11083,8 @@ const deleteInvoiceCommand: CommandHandler<
         organizationId: before.invoice.organizationId,
         tenantId: before.invoice.tenantId,
         lineNumber: line.lineNumber,
-        kind: line.kind,
+        kind: line.kind ?? "product",
+        serviceId: line.serviceId ?? null,
         name: line.name,
         sku: line.sku,
         description: line.description,
@@ -10936,11 +11141,19 @@ const createCreditMemoCommand: CommandHandler<
     if (!ensuredCreditMemoNumber) {
       throw new CrudHttpError(400, { error: "Credit memo number is required." });
     }
+    const inputLines = parsed.lines ?? [];
+    for (let i = 0; i < inputLines.length; i++) {
+      const line = inputLines[i];
+      await assertLineReferencesConsistent(
+        { kind: line.kind ?? "product", serviceId: line.serviceId ?? null },
+        line.lineNumber ?? i + 1,
+      );
+    }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveDictionaryEntryValue(
+    const status = await resolveSalesStatusValue(
       em,
       parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId },
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     );
 
     // Validate orderId belongs to same org/tenant
@@ -10977,6 +11190,15 @@ const createCreditMemoCommand: CommandHandler<
         throw new CrudHttpError(400, { error: "Referenced invoice not found in current scope." });
       }
     }
+    await assertLineServicesExistInScope(
+      em,
+      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+      inputLines.map((line, index) => ({
+        serviceId: line.serviceId,
+        lineNumber: line.lineNumber ?? index + 1,
+      })),
+      { includeDeleted: true },
+    );
 
     const creditMemoId = randomUUID();
     const creditMemo = em.create(SalesCreditMemo, {
@@ -11026,6 +11248,8 @@ const createCreditMemoCommand: CommandHandler<
                   organizationId: parsed.organizationId,
                   tenantId: parsed.tenantId,
                   lineNumber: line.lineNumber ?? i + 1,
+                  kind: line.kind ?? "product",
+                  serviceId: line.serviceId ?? null,
                   name: line.name ?? null,
                   sku: line.sku ?? null,
                   description: line.description ?? null,
@@ -11216,7 +11440,7 @@ const updateCreditMemoCommand: CommandHandler<
 
     let resolvedStatus: string | null | undefined;
     if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
+      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId, organizationId: creditMemo.organizationId });
     }
 
     applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
@@ -11430,6 +11654,8 @@ const deleteCreditMemoCommand: CommandHandler<
         organizationId: before.creditMemo.organizationId,
         tenantId: before.creditMemo.tenantId,
         lineNumber: line.lineNumber,
+        kind: line.kind ?? "product",
+        serviceId: line.serviceId ?? null,
         name: line.name,
         sku: line.sku,
         description: line.description,

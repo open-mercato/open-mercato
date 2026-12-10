@@ -137,10 +137,14 @@ async function startBrowserTelemetry(config: BrowserTelemetryConfig): Promise<Te
         // Navigation + resource timings: chunk download vs. parse vs. hydrate.
         new DocumentLoadInstrumentation(),
         // The client-side START of each API call — the number the server can never see.
+        // Leave `clearTimingResources` at OTel's `false` default: `performance.clearResourceTimings()`
+        // is page-global, so enabling it starves other perf consumers and can race with
+        // `DocumentLoadInstrumentation` before `window.load`. `FetchInstrumentation` streams
+        // entries via per-request `PerformanceObserver` independently of the browser's fixed-size
+        // resource-timing buffer, so leaving the global buffer untouched does not leak memory.
         new FetchInstrumentation({
           // Never instrument our own export, or each batch would generate the next one.
           ignoreUrls: [new RegExp(escapeRegExp(config.endpoint))],
-          clearTimingResources: true,
         }),
         // No `UserInteractionInstrumentation` here, deliberately. It works by patching
         // `addEventListener` when `enable()` runs, but React attaches a SINGLE delegated `click`

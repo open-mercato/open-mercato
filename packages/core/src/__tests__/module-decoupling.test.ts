@@ -125,6 +125,10 @@ import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/m
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
+import fs from 'node:fs'
+import path from 'node:path'
+import { getDataExitDeclarations } from '@open-mercato/shared/modules/data-exit'
+import { getPrivacyDeclarations } from '@open-mercato/shared/modules/privacy'
 
 // Build module list that mirrors enabled modules without catalog/sales/api_keys
 function buildReducedModules(): Module[] {
@@ -481,12 +485,16 @@ describe('Module Decoupling', () => {
       expect(moduleIds).not.toContain('notifications')
     })
 
-    it('detects the disabled optional modules from ORM metadata', async () => {
+    it('uses the enabled module registry even when ORM metadata contains disabled peers', async () => {
       const em = createMessagesEm([Message])
       await expect(isAttachmentsModuleAvailable(em as never)).resolves.toBe(false)
       await expect(isNotificationsModuleAvailable(em as never)).resolves.toBe(false)
 
       const fullEm = createMessagesEm([Message, Attachment, Notification])
+      await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(false)
+      await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(false)
+
+      registerModules([...messagesModules, { id: 'attachments' }, { id: 'notifications' }])
       await expect(isAttachmentsModuleAvailable(fullEm as never)).resolves.toBe(true)
       await expect(isNotificationsModuleAvailable(fullEm as never)).resolves.toBe(true)
     })
@@ -528,6 +536,7 @@ describe('Module Decoupling', () => {
     })
 
     it('message.sent subscriber creates the in-app notification when notifications is enabled', async () => {
+      registerModules([...messagesModules, { id: 'notifications' }])
       const em = createMessagesEm([Message, Attachment, Notification])
 
       await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
@@ -537,6 +546,97 @@ describe('Module Decoupling', () => {
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
+    })
+  })
+
+  describe('8. modules boot without data_exit', () => {
+    it('registers modules carrying data-exit declarations without executing them', () => {
+      const estimate = jest.fn(async () => ({ records: 0, exact: true }))
+      const exportRows = jest.fn(async function* () {})
+      const declaringModules: Module[] = [
+        ...reducedModules,
+        {
+          id: 'sales',
+          dataExit: {
+            strategies: [{ id: 'sales.documents', entities: ['sales:sales_order'], estimate, export: exportRows }],
+          },
+        },
+      ]
+
+      registerModules(declaringModules)
+
+      expect(tryGetModules()?.some((mod) => mod.id === 'data_exit')).toBe(false)
+      expect(getDataExitDeclarations(declaringModules).map((entry) => entry.moduleId)).toEqual(['sales'])
+      expect(estimate).not.toHaveBeenCalled()
+      expect(exportRows).not.toHaveBeenCalled()
+    })
+
+    it('no OSS core source imports the enterprise data_exit module', () => {
+      const coreSrc = path.resolve(__dirname, '..')
+      const offenders: string[] = []
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === '__tests__') continue
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (/\.(ts|tsx)$/.test(entry.name)) {
+            const source = fs.readFileSync(full, 'utf8')
+            if (/@open-mercato\/enterprise\/modules\/data_exit|modules\/data_exit\//.test(source)) offenders.push(full)
+          }
+        }
+      }
+      walk(coreSrc)
+      expect(offenders).toEqual([])
+    })
+  })
+
+  describe('9. modules boot with inert privacy declarations without data_exit', () => {
+    it('registers modules carrying privacy declarations when data_exit is absent', () => {
+      const declaringModules: Module[] = [
+        ...reducedModules,
+        {
+          id: 'customers',
+          privacy: {
+            dataClasses: [
+              {
+                id: 'customers.people',
+                subjectKinds: ['customers:person'],
+                tables: ['customer_entities'],
+                handler: 'customersPrivacyHandler',
+                eraseMode: 'delete',
+                identifierKinds: ['email', 'phone', 'person_id'],
+              },
+            ],
+          },
+        },
+      ]
+
+      registerModules(declaringModules)
+
+      expect(tryGetModules()?.some((mod) => mod.id === 'data_exit')).toBe(false)
+      const collected = getPrivacyDeclarations(declaringModules)
+      expect(collected.map((entry) => entry.moduleId)).toEqual(['customers'])
+      expect(collected[0].dataClasses[0].identifierKinds).toEqual(['email', 'phone', 'person_id'])
+    })
+
+    it('no OSS core source resolves data_exit DI keys', () => {
+      const coreSrc = path.resolve(__dirname, '..')
+      const offenders: string[] = []
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name === '__tests__') continue
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else if (/\.(ts|tsx)$/.test(entry.name)) {
+            const source = fs.readFileSync(full, 'utf8')
+            if (/(?:tryResolve|resolve)\s*\([^)]*['"]data[_-]?exit[^'"]*['"]/i.test(source)) {
+              offenders.push(full)
+            }
+          }
+        }
+      }
+      walk(coreSrc)
+      expect(offenders).toEqual([])
     })
   })
 })
