@@ -584,6 +584,14 @@ const sidebars: SidebarsConfig = {
         },
         {
           type: "category",
+          label: "Guided Tours",
+          items: [
+            "framework/guided-tours/index",
+            "framework/guided-tours/embedded",
+          ],
+        },
+        {
+          type: "category",
           label: "Operations",
           items: [
             "framework/operations/system-status",

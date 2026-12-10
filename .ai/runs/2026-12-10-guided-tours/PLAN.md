@@ -27,7 +27,7 @@
 | 2 | 2.6 | om-guided-tour v1 protocol schemas and contract test | group:B | done | see-git-log |
 | 2 | 2.7 | Embedded postMessage driver | group:B | done | see-git-log |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | done | see-git-log |
-| 2 | 2.9 | Embedded mode documentation | dispatch:cheap | todo | — |
+| 2 | 2.9 | Embedded mode documentation | dispatch:cheap | done | see-git-log |
 | 3 | 3.1 | GuidedTourState entity and migration | dispatch | todo | — |
 | 3 | 3.2 | Tour state command, events, tours/states API and privacy | dispatch:capable | todo | — |
 | 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | todo | — |
