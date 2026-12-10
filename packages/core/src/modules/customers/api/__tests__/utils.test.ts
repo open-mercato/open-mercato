@@ -13,7 +13,10 @@ import {
   resolveListSearchEntityIds,
 } from '../utils'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { ScopedContext } from '@open-mercato/shared/lib/api/scoped'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { clearSearchTokenKeyCache } from '@open-mercato/shared/lib/search/tokenKey'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { makeRuleTree, type AdvancedFilterTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -150,15 +153,22 @@ describe('customers api utils - withScopedPayload', () => {
     })
   })
 
-  it('prefers a payload organizationId within the actor scope', () => {
-    const ctx = {
-      auth: { tenantId: 'tenant-1', orgId: 'auth-org' },
+  it('prefers an authorized payload organizationId when provided', () => {
+    const ctx: ScopedContext = {
+      auth: { sub: 'actor-1', tenantId: 'tenant-1', orgId: 'auth-org' },
+      container: {} as ScopedContext['container'],
       selectedOrganizationId: 'selected-org',
-      organizationScope: { tenantId: 'tenant-1', allowedIds: ['selected-org', 'payload-org'] },
+      organizationIds: ['selected-org'],
+      organizationScope: {
+        tenantId: 'tenant-1',
+        selectedId: 'selected-org',
+        allowedIds: ['selected-org', 'payload-org'],
+        filterIds: ['selected-org'],
+      },
     }
     const scoped = withScopedPayload(
       { organizationId: 'payload-org' },
-      ctx as any,
+      ctx,
       translate
     )
     expect(scoped.organizationId).toBe('payload-org')
@@ -582,6 +592,153 @@ describe('customers api utils - resolveListSearchEntityIds', () => {
 
     await expect(resolve(ctx)).resolves.toEqual([])
     expect(lookups).toHaveLength(1)
+  })
+})
+
+describe('customers api utils - resolveListSearchEntityIds compact_v2 profile-only state (#11826)', () => {
+  const PERSON = 'customers:customer_entity'
+  const PROFILE = 'customers:customer_person_profile'
+  const TENANT_ID = '00000000-0000-4000-8000-0000000000aa'
+  const ORG_ID = '00000000-0000-4000-8000-0000000000bb'
+  const originalEnv = { ...process.env }
+
+  beforeEach(() => {
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+    setSearchTokenStorageModeForTests('compact_v2')
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = 'test-instance-key-v1'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'test-tenant-fallback-key'
+    delete process.env.OM_SEARCH_ENABLED
+    delete process.env.OM_SEARCH_MIN_LEN
+  })
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    setSearchTokenStorageModeForTests('legacy_v1')
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearSearchTokenKeyCache()
+  })
+
+  function createCompactCtx(options: {
+    entityTypeDictionary: Array<{ id: number; name: string }>
+    presentEntityTypeIds: number[]
+  }) {
+    const executedSql: Array<{ sql: string; parameters: readonly unknown[] }> = []
+    class RecordingDriver extends DummyDriver {
+      override async acquireConnection() {
+        const baseConnection = await super.acquireConnection()
+        return {
+          ...baseConnection,
+          async executeQuery<R>(compiled: CompiledQuery) {
+            executedSql.push({ sql: compiled.sql, parameters: compiled.parameters })
+            const sqlLower = compiled.sql.toLowerCase()
+            if (sqlLower.includes('set_config') || sqlLower.includes('current_setting')) {
+              return { rows: [{ previous: 'on' }] as R[] }
+            }
+            if (sqlLower.includes('custom_field_defs')) {
+              return { rows: [] as R[] }
+            }
+            if (sqlLower.includes('search_token_entity_types')) {
+              const requestedNames = compiled.parameters.filter((param): param is string => typeof param === 'string')
+              return {
+                rows: options.entityTypeDictionary.filter((entry) => requestedNames.includes(entry.name)) as R[],
+              }
+            }
+            if (sqlLower.includes('search_token_fields')) {
+              return {
+                rows: [
+                  { id: 101, name: 'display_name' },
+                  { id: 102, name: 'job_title' },
+                ] as R[],
+              }
+            }
+            if (sqlLower.includes('from "search_tokens"') && sqlLower.includes('limit $')) {
+              const entityTypeIdParam = compiled.parameters[0]
+              const hasRow = typeof entityTypeIdParam === 'number' && options.presentEntityTypeIds.includes(entityTypeIdParam)
+              return { rows: (hasRow ? [{ one: 1 }] : []) as R[] }
+            }
+            return { rows: [] as R[] }
+          },
+        }
+      }
+    }
+
+    const db = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new RecordingDriver(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+
+    const em = { getKysely: () => db }
+    const ctx = {
+      auth: { tenantId: TENANT_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+      container: { resolve: (key: string) => (key === 'em' ? em : undefined) },
+    } as unknown as CrudCtx
+    return { ctx, executedSql }
+  }
+
+  function runResolve(ctx: CrudCtx, query = 'unmatched') {
+    return resolveListSearchEntityIds({
+      ctx,
+      query,
+      listEntityType: PERSON,
+      sources: [
+        { entityType: PERSON, fields: ['display_name'] },
+        {
+          entityType: PROFILE,
+          fields: ['job_title'],
+          mapToEntityIds: { table: 'customer_people', targetColumn: 'entity_id' },
+        },
+      ],
+    })
+  }
+
+  it('keeps the text filter when only profile tokens exist and customers:customer_entity has no dictionary entry', async () => {
+    const { ctx } = createCompactCtx({
+      entityTypeDictionary: [{ id: 2, name: PROFILE }],
+      presentEntityTypeIds: [2],
+    })
+
+    await expect(runResolve(ctx)).resolves.toBeNull()
+  })
+
+  it('keeps the text filter when customers:customer_entity is in the dictionary but this tenant only has profile tokens', async () => {
+    const { ctx, executedSql } = createCompactCtx({
+      entityTypeDictionary: [
+        { id: 1, name: PERSON },
+        { id: 2, name: PROFILE },
+      ],
+      presentEntityTypeIds: [2],
+    })
+
+    await expect(runResolve(ctx)).resolves.toBeNull()
+    expect(
+      executedSql.some(
+        (entry) =>
+          entry.sql.toLowerCase().includes('from "search_tokens"')
+          && entry.sql.toLowerCase().includes('limit $')
+          && entry.parameters[0] === 1,
+      ),
+    ).toBe(true)
+  })
+
+  it('returns an empty list shortcut once customers:customer_entity tokens exist for the tenant', async () => {
+    const { ctx } = createCompactCtx({
+      entityTypeDictionary: [
+        { id: 1, name: PERSON },
+        { id: 2, name: PROFILE },
+      ],
+      presentEntityTypeIds: [1, 2],
+    })
+
+    await expect(runResolve(ctx)).resolves.toEqual([])
   })
 })
 

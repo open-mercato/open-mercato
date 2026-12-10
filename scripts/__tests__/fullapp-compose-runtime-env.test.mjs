@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -84,6 +86,103 @@ for (const relPath of [
       const service = content.split(new RegExp(`^  ${serviceName}:\\n`, 'm'))[1]?.split(/^(?:  \w[\w-]*|\w[\w-]*):/m)[0]
       assert.ok(service, `${relPath} must define the ${serviceName} service`)
       assert.match(service, /^      OM_MCP_MUTATION_MODE: \$\{OM_MCP_MUTATION_MODE:-\}$/m, `${relPath} must forward the mode to ${serviceName}`)
+    }
+  })
+}
+
+const AUDIT_LOGS_ENV_VARS = [
+  'AUDIT_LOGS_CORE_RETENTION_DAYS',
+  'AUDIT_LOGS_NON_CORE_RETENTION_HOURS',
+  'AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA',
+  'AUDIT_LOGS_ROTATE_INTERVAL_MS',
+  'AUDIT_LOGS_MAX_PENDING',
+]
+
+const ALL_FULLAPP_COMPOSE_FILES = [
+  'starters/docker/compose.fullapp.yml',
+  'docker-compose.fullapp.yml',
+  'packages/create-app/template/docker-compose.fullapp.yml',
+  'starters/docker/compose.fullapp.dev.yml',
+  'docker-compose.fullapp.dev.yml',
+  'packages/create-app/template/docker-compose.fullapp.dev.yml',
+]
+
+const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
+
+function renderComposeConfig(relPath, overrides = {}) {
+  const result = spawnSync(
+    'docker',
+    [
+      'compose',
+      '--project-directory',
+      ROOT,
+      '--env-file',
+      '/dev/null',
+      '-f',
+      path.join(ROOT, relPath),
+      '--profile',
+      'agents',
+      'config',
+      '--format',
+      'json',
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        OPENCODE_PASSWORD: randomBytes(16).toString('hex'),
+        JWT_SECRET: randomBytes(16).toString('hex'),
+        APP_URL: 'https://app.example.test',
+        ...overrides,
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  )
+  assert.equal(result.status, 0, `${relPath}: docker compose config failed: ${result.stderr}`)
+  return JSON.parse(result.stdout)
+}
+
+for (const relPath of ALL_FULLAPP_COMPOSE_FILES) {
+  test(`${relPath} defines x-audit-logs-environment and merges it into app and mcp`, () => {
+    const content = fs.readFileSync(path.resolve(ROOT, relPath), 'utf8')
+    const anchorBlock = content.match(/^x-audit-logs-environment: &audit-logs-environment\n(?:  .*\n)+/m)?.[0]
+    assert.ok(anchorBlock, `${relPath} must define x-audit-logs-environment: &audit-logs-environment`)
+
+    for (const variable of AUDIT_LOGS_ENV_VARS) {
+      assert.match(
+        anchorBlock,
+        new RegExp(`^  ${variable}: \\$\\{${variable}:-\\}$`, 'm'),
+        `${relPath} must forward ${variable} with a blank default in x-audit-logs-environment`,
+      )
+    }
+
+    for (const serviceName of ['app', 'mcp']) {
+      const service = content.split(new RegExp(`^  ${serviceName}:\\n`, 'm'))[1]?.split(/^(?:  \w[\w-]*|\w[\w-]*):/m)[0]
+      assert.ok(service, `${relPath} must define the ${serviceName} service`)
+      assert.match(
+        service,
+        /^\s+<<: \[[^\]]*\*audit-logs-environment[^\]]*\]$/m,
+        `${relPath} must merge *audit-logs-environment into ${serviceName}`,
+      )
+    }
+  })
+
+  test(`${relPath} resolves identical AUDIT_LOGS_* env vars for app and mcp in rendered Compose config`, { skip: !dockerAvailable }, () => {
+    const overrides = {
+      AUDIT_LOGS_CORE_RETENTION_DAYS: '14',
+      AUDIT_LOGS_NON_CORE_RETENTION_HOURS: '24',
+      AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA: 'sales.order,catalog.product',
+      AUDIT_LOGS_ROTATE_INTERVAL_MS: '120000',
+      AUDIT_LOGS_MAX_PENDING: '512',
+    }
+    const configured = renderComposeConfig(relPath, overrides)
+    const defaults = renderComposeConfig(relPath)
+
+    for (const variable of AUDIT_LOGS_ENV_VARS) {
+      assert.equal(configured.services.app.environment[variable], overrides[variable], `${relPath}: app must receive ${variable}`)
+      assert.equal(configured.services.mcp.environment[variable], overrides[variable], `${relPath}: mcp must receive ${variable}`)
+      assert.equal(defaults.services.app.environment[variable], '', `${relPath}: app ${variable} must default to empty string`)
+      assert.equal(defaults.services.mcp.environment[variable], '', `${relPath}: mcp ${variable} must default to empty string`)
     }
   })
 }
