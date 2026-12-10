@@ -1,5 +1,12 @@
 # Upgrade Notes
 
+## Telemetry SQL statement list collapsing and length bound (#12178)
+
+**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
+
+- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
+- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
+
 ## Custom-handler authorized organization (#12014)
 
 No database migration. [Scope specification](.ai/specs/implemented/2026-05-29-org-scope-fail-open-authorization-hardening.md#custom-handler-authorized-organization-follow-up-12014-2026-12-09).
@@ -21,13 +28,6 @@ use `resolveAuthorizedOrganizationIdForRequest({ container, auth, request })` an
 through record lookups, owner checks, mutation guards and service calls. The exported integrations
 read-UMES helpers accept an optional `organizationId`; old callers may omit it and retain their
 previous auth-derived context, while new handlers should pass the authorized organization explicitly.
-
-## Telemetry SQL statement list collapsing and length bound (#12178)
-
-**Additive (`@open-mercato/telemetry`).** `sanitizeSqlStatement()` adds `collapseLists?: boolean` (collapsing `IN (...)`, `ARRAY[...]`, and multi-row `VALUES (...), (...)`) and `maxScanBytes?: number` (token-boundary truncation appending ` /* truncated */` without triggering fail-closed `[redacted]`). Spec: `.ai/specs/2026-12-10-sanitize-sql-collapse-lists-and-length-bound.md`.
-
-- **Deprecation (`collapseInLists`, `earliest-removal=0.12.0`):** `SanitizeSqlOptions.collapseInLists` is deprecated in favor of `collapseLists`. The deprecated option still collapses IN lists when `collapseLists` is omitted. Set `collapseLists: true` to also collapse `ARRAY[...]` and multi-row `VALUES`.
-- **OTLP `pg` spans:** `PG_INSTRUMENTATION_OPTIONS.requestHook` now passes `{ collapseLists: true, maxScanBytes: 65536 }`, producing lower-cardinality, bounded `db.query.text` / `db.statement` attributes. `enhancedDatabaseReporting: false` and fail-closed redaction are unchanged.
 
 ## Customer portal second-factor sign-in branch
 
