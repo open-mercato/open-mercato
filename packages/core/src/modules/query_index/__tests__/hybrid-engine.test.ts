@@ -5,6 +5,9 @@ import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBas
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { SortDir, type Filter } from '@open-mercato/shared/lib/query/types'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
+import { resolveEntitySearchFieldPolicy } from '@open-mercato/shared/lib/search/fieldPolicy'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import { DECRYPT_REFUSAL_LOG_MESSAGE } from '@open-mercato/shared/lib/encryption/decryptScope'
 import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -22,9 +25,15 @@ import phoneCallsSearchConfig from '../../phone_calls/search'
 // clearing them, probe-count assertions would observe hits from earlier tests in this file.
 beforeEach(() => {
   clearSearchTokenPresenceCache()
+  clearSearchTokenDictionaryCache()
+  setSearchTokenStorageModeForTests('legacy_v1')
   clearSearchFieldPolicyCache()
   clearBaseTableExistsCache()
   clearBaseColumnsCache()
+})
+
+afterAll(() => {
+  setSearchTokenStorageModeForTests(null)
 })
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -3992,5 +4001,347 @@ describe('HybridQueryEngine process-wide metadata caches (#2967)', () => {
     expect(Array.from(first.entries())).toEqual([['priority', 'integer']])
     expect(Array.from(second.entries())).toEqual([['priority', 'integer']])
     expect(chainCount(db, 'custom_field_defs')).toBe(1)
+  })
+
+  test('normalizes custom_field_defs updated_at values and rejects malformed cached updatedAt entries', async () => {
+    const dbDate = new Date('2026-03-01T00:00:00.000Z')
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: false,
+      baseCount: 0,
+      indexCount: 0,
+      customFieldDefs: [
+        { entity_id: 'example:todo', key: 'as_date', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: dbDate },
+        { entity_id: 'example:todo', key: 'as_string', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: '2026-03-02T00:00:00.000Z' },
+        { entity_id: 'example:todo', key: 'as_number', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: 1700000000000 },
+        { entity_id: 'example:todo', key: 'as_null', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: null },
+        { entity_id: 'example:todo', key: 'as_object', kind: 'text', organization_id: null, tenant_id: 't1', config_json: {}, updated_at: { invalid: true } },
+      ],
+    })
+    const cache = createMemoryStrategy()
+    await cache.set('query_index:cf-defs:t1|example:todo', [
+      {
+        entityId: 'example:todo',
+        key: 'stale',
+        kind: 'text',
+        organizationId: null,
+        tenantId: 't1',
+        configJson: {},
+        updatedAt: { bad: true },
+      },
+    ])
+
+    const defs = await newEngine(db, cache).resolveCustomFieldDefs(['example:todo'], 't1')
+
+    expect(chainCount(db, 'custom_field_defs')).toBe(1)
+    expect(defs.map((def: { key: string; updatedAt: unknown }) => [def.key, def.updatedAt])).toEqual([
+      ['as_date', dbDate],
+      ['as_string', '2026-03-02T00:00:00.000Z'],
+      ['as_number', 1700000000000],
+      ['as_null', null],
+      ['as_object', null],
+    ])
+  })
+})
+
+describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
+  const originalSearchEnabled = process.env.OM_SEARCH_ENABLED
+  const originalInstanceKey = process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+
+  beforeEach(() => {
+    process.env.OM_SEARCH_ENABLED = 'true'
+    process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    clearSearchTokenPresenceCache()
+    clearSearchTokenDictionaryCache()
+    clearBaseTableExistsCache()
+    clearBaseColumnsCache()
+  })
+
+  afterAll(() => {
+    setSearchTokenStorageModeForTests(null)
+    if (originalSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+    else process.env.OM_SEARCH_ENABLED = originalSearchEnabled
+    if (originalInstanceKey === undefined) delete process.env.OM_SEARCH_TOKEN_INSTANCE_KEY
+    else process.env.OM_SEARCH_TOKEN_INSTANCE_KEY = originalInstanceKey
+  })
+
+  function createSearchMismatchDb(onTodosExecute: (attempt: number) => Promise<Array<Record<string, unknown>>>) {
+    let todoExecutions = 0
+    const db = createFakeKysely({
+      baseTable: 'todos',
+      hasIndexAny: true,
+      baseCount: 1,
+      indexCount: 1,
+      rows: {
+        search_tokens: [{ one: 1 }],
+        search_token_entity_types: [{ id: 1, name: 'example:todo' }],
+        search_token_fields: [{ id: 1, name: 'title' }],
+      },
+      columns: [
+        { table_name: 'todos', column_name: 'id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'title', data_type: 'text' },
+        { table_name: 'todos', column_name: 'tenant_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'organization_id', data_type: 'uuid' },
+        { table_name: 'todos', column_name: 'deleted_at', data_type: 'timestamp' },
+      ],
+    }) as any
+
+    const originalSelectFrom = db.selectFrom.bind(db)
+    db.selectFrom = (rawTable: unknown) => {
+      const chain = originalSelectFrom(rawTable)
+      const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+      if (table === 'search_tokens') {
+        chain.executeTakeFirst = async () => ({ one: 1 })
+      }
+      if (table === 'todos') {
+        const originalExecute = chain.execute.bind(chain)
+        chain.execute = async () => {
+          const isCountQuery = chain._log.selects.some((sel: unknown) => typeof sel !== 'string')
+          if (isCountQuery) return originalExecute()
+          todoExecutions += 1
+          return onTodosExecute(todoExecutions)
+        }
+      }
+      return chain
+    }
+    return { db, getTodoExecutions: () => todoExecutions }
+  }
+
+  test('passes cachedMode into isSearchTokenSchemaMismatchError and retries when mode changes (42P01 during legacy_v1_with_shadow -> compact_v2)', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async (attempt) => {
+      if (attempt === 1) {
+        // Simulate concurrent search-tokens:swap flipping storage mode to compact_v2
+        setSearchTokenStorageModeForTests('compact_v2')
+        throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+      }
+      return [{ id: '33333333-3333-4333-8333-333333333333', title: 'alpha widget' }]
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    const result = await engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })
+
+    expect(getTodoExecutions()).toBe(2)
+    expect(result.items).toHaveLength(1)
+  })
+
+  test('does not retry when re-detected storage mode equals cachedMode (unrelated 22P02 error)', async () => {
+    setSearchTokenStorageModeForTests('compact_v2')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('invalid input syntax for type uuid: "bad"'), { code: '22P02' })
+    })
+
+    const em = { getKysely: () => db } as unknown as EntityManager
+    const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+    await expect(engine.query('example:todo', {
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      fields: ['id', 'title'],
+      filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+    })).rejects.toThrow(/invalid input syntax/)
+
+    expect(getTodoExecutions()).toBe(1)
+  })
+
+  test('M6a: invalidates all search-token schema caches before rethrowing schema mismatch in an active transaction', async () => {
+    setSearchTokenStorageModeForTests('legacy_v1_with_shadow')
+    const { db, getTodoExecutions } = createSearchMismatchDb(async () => {
+      throw Object.assign(new Error('relation "search_tokens_v2" does not exist'), { code: '42P01' })
+    })
+    db.isTransaction = true
+
+    const storageModeModule = await import('@open-mercato/shared/lib/search/storageMode')
+    const invalidateSpy = jest.spyOn(storageModeModule, 'invalidateAllSearchTokenSchemaCaches')
+    try {
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      await expect(engine.query('example:todo', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'title'],
+        filters: [{ field: 'title', op: 'ilike', value: '%alpha%' }],
+      })).rejects.toThrow(/search_tokens_v2/)
+
+      expect(getTodoExecutions()).toBe(1)
+      expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      invalidateSpy.mockRestore()
+    }
+  })
+
+  test('M3: plaintext custom-field policy bypass still falls back to ILIKE when useIlikeForNonEncryptedFields is true', () => {
+    const engine = new HybridQueryEngine({} as any, { query: jest.fn() } as any)
+    const tokensSpy = jest.spyOn(engine as any, 'buildSearchTokensPredicate').mockReturnValue({ __sub: true } as any)
+    const wheres: any[] = []
+    const q: any = {
+      where: (...args: any[]) => {
+        wheres.push(args)
+        return q
+      },
+    }
+    const baseConfig = {
+      enabled: true,
+      minTokenLength: 3,
+      enablePartials: true,
+      hashAlgorithm: 'sha256' as const,
+      storeRawTokens: false,
+      blocklistedFields: [],
+      useIlikeForNonEncryptedFields: true,
+    }
+    registerSearchModuleConfigs([{
+      entities: [{
+        entityId: 'example:policy_cf',
+        fieldPolicy: { enumFields: ['cf:status_code'] },
+      }],
+    }])
+    try {
+      const searchRuntime = {
+        enabled: true,
+        config: baseConfig,
+        fieldPolicy: resolveEntitySearchFieldPolicy('example:policy_cf', baseConfig),
+        tenantId: 't1',
+        organizationScope: null,
+        mintAlias: () => 'st_0',
+        encryptedCustomFieldKeys: new Set<string>(),
+      }
+      ;(engine as any).applyCfFilterFromAlias(q, 'ce', 'example:policy_cf', 'cf:status_code', 'ilike', '%open%', searchRuntime)
+      expect(tokensSpy).not.toHaveBeenCalled()
+      expect(wheres).toHaveLength(1)
+      expect(JSON.stringify(wheres[0][0].toOperationNode())).toContain('ilike')
+    } finally {
+      registerSearchModuleConfigs([])
+    }
+  })
+
+  test('M4: queryCustomEntity populates searchRuntime.multilineCustomFieldKeys for cf: ilike token queries', async () => {
+    const prevPartials = process.env.OM_SEARCH_ENABLE_PARTIAL
+    const prevLongText = process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'false'
+    setSearchTokenStorageModeForTests('legacy_v1')
+    try {
+      const db = createFakeKysely({
+        baseTable: 'custom_entities_storage',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+        customFieldDefs: [
+          {
+            entity_id: 'custom:note',
+            key: 'body',
+            kind: 'multiline',
+            config_json: {},
+            organization_id: null,
+            tenant_id: '11111111-1111-4111-8111-111111111111',
+            is_active: true,
+            deleted_at: null,
+            updated_at: null,
+          },
+        ],
+        rows: {
+          custom_entities: [{ id: 'reg-1' }],
+          custom_entities_storage: [],
+          search_tokens: [{ one: 1 }],
+        },
+      }) as any
+      const originalSelectFrom = db.selectFrom.bind(db)
+      db.selectFrom = (rawTable: unknown) => {
+        const chain = originalSelectFrom(rawTable)
+        const table = typeof rawTable === 'string' ? rawTable.split(/\s+as\s+/i)[0].trim() : ''
+        if (table === 'search_tokens') {
+          chain.executeTakeFirst = async () => ({ one: 1 })
+        }
+        return chain
+      }
+      const em = { getKysely: () => db } as unknown as EntityManager
+      const engine = new HybridQueryEngine(em, new BasicQueryEngine(em))
+      const spy = jest.spyOn(engine as any, 'applyCfFilterFromAlias')
+
+      await engine.query('custom:note', {
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        organizationId: '22222222-2222-4222-8222-222222222222',
+        fields: ['id', 'cf:body'],
+        filters: [{ field: 'cf:body', op: 'ilike', value: '%longword%' }],
+      })
+
+      expect(spy).toHaveBeenCalled()
+      const passedSearchRuntime = spy.mock.calls[0]?.[6] as { multilineCustomFieldKeys?: Set<string> } | undefined
+      expect(passedSearchRuntime?.multilineCustomFieldKeys).toEqual(new Set(['body']))
+    } finally {
+      if (prevPartials === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartials
+      if (prevLongText === undefined) delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+      else process.env.OM_SEARCH_LONG_TEXT_PARTIALS = prevLongText
+    }
+  })
+
+  test('Major-5: resolveCustomFieldDefs filters deleted_at IS NULL and resolveCustomFieldSearchMeta scopes encrypted/multiline keys to orgScope', async () => {
+    const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const db = createFakeKysely({
+        baseTable: 'todos',
+        hasIndexAny: false,
+        baseCount: 0,
+        indexCount: 0,
+      }) as any
+      const engine = new HybridQueryEngine({ getKysely: () => db } as unknown as EntityManager, new BasicQueryEngine({ getKysely: () => db } as unknown as EntityManager))
+
+      await (engine as any).resolveCustomFieldDefs(['example:todo'], 't1')
+      const cfDefsChain = db._chains.find((c: ChainLog) => c.table === 'custom_field_defs')
+      expect(cfDefsChain).toBeDefined()
+      expect(cfDefsChain!.wheres).toContainEqual(['deleted_at', 'is', null])
+
+      ;(engine as any).resolveCustomFieldDefs = jest.fn().mockResolvedValue([
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'text',
+          organizationId: 'org-a',
+          tenantId: 't1',
+          configJson: { encrypted: false },
+          updatedAt: null,
+        },
+        {
+          entityId: 'example:todo',
+          key: 'tier',
+          kind: 'multiline',
+          organizationId: 'org-b',
+          tenantId: 't1',
+          configJson: { encrypted: true },
+          updatedAt: null,
+        },
+      ])
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-a'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(),
+        multilineKeys: new Set(),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', { ids: ['org-b'], includeNull: false }),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+
+      expect(
+        await (engine as any).resolveCustomFieldSearchMeta(['example:todo'], 't1', null),
+      ).toEqual({
+        encryptedKeys: new Set(['tier']),
+        multilineKeys: new Set(['tier']),
+      })
+    } finally {
+      if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+    }
   })
 })

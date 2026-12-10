@@ -30,14 +30,16 @@ import { manifestSchema, type Manifest } from './engine/schemas'
 import type { BackupSource, NativeOptions, ProgressEvent } from './engine/types'
 import { backupEntityLabels } from './labels'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
-import { backupTargetFingerprint } from './storageTarget'
+import { backupTargetFingerprint, getBackupTargetProviderId, isRemoteBackupTarget } from './storageTarget'
 import { reserveBackupVerification } from './verifyAttempt'
 import {
   BackupStorageError,
   createBackupArtifactStorage,
+  isRemoteBackupStorage,
   listLocalArtifactFiles,
   type BackupArtifactStorage,
 } from './storage'
+import { BUILTIN_DIRECTORY_PROVIDER_ID, BUILTIN_S3_PROVIDER_ID } from './storageHost'
 
 const logger = createLogger('backups').child({ component: 'runService' })
 
@@ -168,7 +170,7 @@ export function resolveEngineOutputDir(config: ResolvedBackupConfig): string {
   if (!config.target || !config.workspaceDir) {
     throw new BackupError('BACKUP_NOT_CONFIGURED', 3)
   }
-  if (config.target.kind === 'directory') {
+  if (config.target.kind === 'directory' && 'outputDir' in config.target) {
     return config.target.outputDir
   }
   return join(config.workspaceDir, 'staging')
@@ -223,7 +225,7 @@ export async function hasLocalWorkspaceForRun(
   if (partialInfo?.isDirectory() && identityInfo?.isFile()) {
     return { available: true, mode: 'partial' }
   }
-  if (config.target.kind === 's3') {
+  if (isRemoteBackupTarget(config.target)) {
     const sealedManifest = join(outputDir, run.engineBackupId, 'manifest.json')
     const sealedInfo = await lstat(sealedManifest).catch(ignoreMissingWorkspacePath)
     if (sealedInfo?.isFile()) {
@@ -815,10 +817,12 @@ export async function executeBackupRun(
     }).catch(reportBackupSideEffect('failed_event_failed', runId))
     return { status: failure.status, runId }
   }
+  const providerId = getBackupTargetProviderId(config.target)
   if (workspaceId) {
     const id = workspaceId
     const reserved = await mutateOwnedRun((owned) => {
       owned.storageTargetFingerprint = fingerprint
+      owned.storageProviderId ??= providerId
       owned.recoveryWorkspace = { id, mode: resumeWorkspace?.mode === 'upload-only' ? 'upload-only' : 'partial' }
       return true
     })
@@ -826,6 +830,7 @@ export async function executeBackupRun(
   }
 
   const storage = overrides.storage ?? createBackupArtifactStorage(config.target)
+  const isRemote = isRemoteBackupStorage(storage)
   const engineOutputDir = resolveEngineOutputDir(config)
 
   await emitBackupEvent('backups.run.started', {
@@ -875,7 +880,7 @@ export async function executeBackupRun(
     await mkdir(engineOutputDir, { recursive: true, mode: 0o700 })
     await mkdir(config.workspaceDir, { recursive: true, mode: 0o700 })
     const isResume = Boolean(payload.resume && run.engineBackupId)
-    if (storage.kind === 's3' && isResume && run.engineBackupId) {
+    if (isRemote && isResume && run.engineBackupId) {
       releaseSealed = await acquireSealedBackupLock(config.workspaceDir, run.engineBackupId)
       await mutateOwnedRun((owned) => { owned.lastHeartbeatAt = new Date() })
       signal.throwIfAborted()
@@ -887,7 +892,7 @@ export async function executeBackupRun(
     const publishedPath = isResume && run.engineBackupId ? join(engineOutputDir, run.engineBackupId) : null
     const hasSealedCheckpoint = publishedPath &&
       (await lstat(join(publishedPath, 'seal.age')).catch(ignoreMissingWorkspacePath))?.isFile()
-    const uploadOnlyResume = storage.kind === 's3' && publishedPath && !hasSealedCheckpoint &&
+    const uploadOnlyResume = isRemote && publishedPath && !hasSealedCheckpoint &&
       (await lstat(join(publishedPath, 'manifest.json')).catch(ignoreMissingWorkspacePath))?.isFile()
 
     if (uploadOnlyResume && run.engineBackupId) {
@@ -932,13 +937,13 @@ export async function executeBackupRun(
         },
         identities,
         signal,
-        chunkStorage: storage.kind === 's3' ? {
+        chunkStorage: isRemote ? {
           upload: async (backupId, chunk, localPath) => {
             await storage.uploadFile(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, localPath, signal)
             recordCheckpoint(chunk.path)
           },
           verify: async (backupId, chunk) => {
-            if (!storage.verifyUploadedChunk) throw new BackupStorageError('download_failed', 'S3 checkpoint verification is unavailable')
+            if (!storage.verifyUploadedChunk) throw new BackupStorageError('download_failed', 'Remote checkpoint verification is unavailable')
             const verified = await storage.verifyUploadedChunk(storagePrefix ?? storage.storagePrefixForBackup(backupId), chunk.path, chunk, signal)
             if (verified) recordCheckpoint(chunk.path)
             return verified
@@ -986,8 +991,8 @@ export async function executeBackupRun(
     }
     manifestSha256 = localManifestSha256
 
-    // Stage B: Upload sealed artifact to remote target if S3
-    if (storage.kind === 's3' && storagePrefix && artifactPath) {
+    // Stage B: Upload sealed artifact to remote target
+    if (isRemote && storagePrefix && artifactPath) {
       releaseSealed ??= await acquireSealedBackupLock(config.workspaceDir, manifest.backupId)
       await mutateOwnedRun((owned) => { owned.lastHeartbeatAt = new Date() })
       signal.throwIfAborted()
@@ -1025,7 +1030,7 @@ export async function executeBackupRun(
     if (!completion) return { status: 'skipped', runId }
     const { completedRow, verificationAttempt } = completion
 
-    if (storage.kind === 's3' && artifactPath) {
+    if (isRemote && artifactPath) {
       await rm(artifactPath, { recursive: true, force: true })
         .catch(reportBackupSideEffect('workspace_cleanup_failed', runId))
       if (engineBackupId) {
@@ -1185,6 +1190,8 @@ export interface SerializedBackupRun {
   verifiedAt: string | null
   retentionExpiresAt: string | null
   errorCode: string | null
+  storageProviderId: string | null
+  matchesActiveTarget?: boolean
   isNewestCompleted: boolean
   createdAt: string
   updatedAt: string
@@ -1192,11 +1199,33 @@ export interface SerializedBackupRun {
 
 export function serializeBackupRun(
   run: BackupRun,
-  options: { canResume?: boolean; isNewestCompleted?: boolean } = {},
+  options: {
+    canResume?: boolean
+    isNewestCompleted?: boolean
+    activeTargetFingerprint?: string | null
+    activeProviderId?: string | null
+  } = {},
 ): SerializedBackupRun {
   const canResume = Boolean(options.canResume && run.resumable && !run.deletionClaim)
   const durationMs =
     run.startedAt && run.finishedAt ? Math.max(0, run.finishedAt.getTime() - run.startedAt.getTime()) : null
+  const matchesActiveTarget =
+    options.activeTargetFingerprint !== undefined
+      ? Boolean(
+          options.activeTargetFingerprint &&
+            run.storageTargetFingerprint &&
+            run.storageTargetFingerprint === options.activeTargetFingerprint,
+        )
+      : undefined
+  let storageProviderId: string | null = run.storageProviderId ?? null
+  if (
+    !storageProviderId &&
+    matchesActiveTarget === true &&
+    (options.activeProviderId === BUILTIN_S3_PROVIDER_ID ||
+      options.activeProviderId === BUILTIN_DIRECTORY_PROVIDER_ID)
+  ) {
+    storageProviderId = options.activeProviderId
+  }
   return {
     id: run.id,
     status: run.status,
@@ -1225,6 +1254,8 @@ export function serializeBackupRun(
     verifiedAt: run.verifiedAt ? run.verifiedAt.toISOString() : null,
     retentionExpiresAt: run.retentionExpiresAt ? run.retentionExpiresAt.toISOString() : null,
     errorCode: run.errorCode ?? null,
+    storageProviderId,
+    ...(matchesActiveTarget !== undefined ? { matchesActiveTarget } : {}),
     isNewestCompleted: Boolean(options.isNewestCompleted),
     createdAt: run.createdAt.toISOString(),
     updatedAt: run.updatedAt.toISOString(),
