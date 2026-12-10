@@ -4,10 +4,7 @@ import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
 import type { CacheStrategy } from '@open-mercato/cache'
-import {
-  AiModelFactoryError,
-  createModelFactory,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { resolveDashboardAiModel } from './dashboardAiModel'
 import { z } from 'zod'
 import { resolveEntityFeatureAccess } from './widgetDataBatch'
 import { analyzeKpiSeries, buildSeriesBuckets, resolveSeriesWindow } from './kpiSignal'
@@ -110,7 +107,7 @@ export type ComputeInsightsDeps = {
   now?: () => Date
   container?: AwilixContainer
   createContainer?: typeof createContainer
-  createModelFactory?: typeof createModelFactory
+  createModelFactory?: Parameters<typeof resolveDashboardAiModel>[1]
   generateObject?: typeof generateObject
   timeoutMs?: number
   locale?: string
@@ -155,10 +152,6 @@ const METRIC_PROMPT_LABELS: Record<KpiKey, string> = {
 
 export const INSIGHTS_DIGEST_SYSTEM_PROMPT =
   'You are a business analyst writing concise, insightful dashboard bullets for a store operator. The user-provided JSON is the only source of truth. Do not calculate or invent figures. Only mention numbers that appear in the JSON. Explain what changed and what it may indicate in plain language. Write in the language requested in the prompt. Return JSON that matches the schema.'
-
-function asAiModel(model: unknown): AiModel {
-  return model as AiModel
-}
 
 function roundTo(value: number, decimals: number): number {
   const multiplier = 10 ** decimals
@@ -305,13 +298,9 @@ async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, timeoutM
 
 function resolveDigestModel(deps: ComputeInsightsDeps): AiModel | null {
   try {
-    const factoryBuilder = deps.createModelFactory ?? createModelFactory
     const container = deps.container ?? (deps.createContainer ?? createContainer)()
-    const factory = factoryBuilder(container as AwilixContainer)
-    const resolution = factory.resolveModel({ moduleId: 'dashboards' })
-    return asAiModel(resolution.model)
-  } catch (err) {
-    if (err instanceof AiModelFactoryError && err.code === 'no_provider_configured') return null
+    return resolveDashboardAiModel(container, deps.createModelFactory)
+  } catch {
     return null
   }
 }
@@ -528,7 +517,7 @@ export async function computeInsights(
     key,
     valueRequest: buildKpiRequest(key, range),
     seriesRequest: buildKpiSeriesRequest(key, range),
-  }))
+  })).filter(({ valueRequest }) => deps.analyticsRegistry.getRequiredFeatures(valueRequest.entityType) !== null)
   const access = await resolveEntityFeatureAccess(
     requests.map(({ valueRequest }) => valueRequest.entityType),
     (entityType) => deps.analyticsRegistry.getRequiredFeatures(entityType),

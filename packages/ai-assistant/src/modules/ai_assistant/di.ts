@@ -3,6 +3,7 @@ import { asFunction, asValue } from 'awilix'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { toolRegistry } from './lib/tool-registry'
+import { createModelFactory } from './lib/model-factory'
 import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { createOpenCodeClient } from './lib/opencode-client'
@@ -10,6 +11,7 @@ import { createAgentRunReader } from './lib/agent-run-reader'
 
 export function register(container: AwilixContainer): void {
   container.register({
+    aiModelFactory: asScopedService((scope) => createModelFactory(scope)),
     mcpToolRegistry: asValue(toolRegistry),
     // Input pre-moderation service (OpenAI /v1/moderations). Singleton +
     // overridable by downstream apps via the module overrides DI seam.

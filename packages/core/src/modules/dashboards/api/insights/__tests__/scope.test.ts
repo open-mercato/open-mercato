@@ -2,16 +2,19 @@ const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-a' }
 const selectedScope = { selectedId: 'org-b', filterIds: ['org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 'tenant-1' }
 const em = { fork: jest.fn() }
 const rbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(async () => []) }
+const salesOrdersConfig = {
+  entityId: 'sales:orders',
+  requiredFeatures: ['sales.orders.view'],
+  entityConfig: { dateField: 'createdAt' },
+  fieldMappings: { createdAt: { dbColumn: 'created_at', type: 'timestamp' } },
+}
 const registry = {
-  getAllEntityConfigs: () => [{
-    entityId: 'sales:orders',
-    requiredFeatures: ['sales.orders.view'],
-    entityConfig: { dateField: 'createdAt' },
-    fieldMappings: { createdAt: { dbColumn: 'created_at', type: 'timestamp' } },
-  }],
+  getAllEntityConfigs: () => [salesOrdersConfig],
+  getEntityConfig: (entityType: string) => (entityType === salesOrdersConfig.entityId ? salesOrdersConfig : null),
 }
 const cache = {}
-const services: Record<string, unknown> = { em, rbacService: rbac, analyticsRegistry: registry, cache }
+const baseCurrencyService = { resolveBaseCurrency: jest.fn() }
+const services: Record<string, unknown> = { em, rbacService: rbac, analyticsRegistry: registry, cache, baseCurrencyService }
 const container = {
   resolve: (name: string) => services[name],
 }
@@ -23,10 +26,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => selectedScope),
-}))
-jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory', () => ({
-  AiModelFactoryError: class extends Error {},
-  createModelFactory: () => ({ resolveModel: () => { throw new Error('[internal] no provider') } }),
 }))
 jest.mock('../../../lib/insights', () => ({ computeInsights: jest.fn() }))
 jest.mock('../../../services/widgetDataService', () => ({
@@ -61,7 +60,7 @@ describe('dashboard analytics request organization scope', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ aiAvailable: false })
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, cache, undefined)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: ['org-b'] }, registry, cache, baseCurrencyService)
   })
 
   test('catalog excludes entities granted only in the token organization', async () => {
@@ -81,12 +80,30 @@ describe('dashboard analytics request organization scope', () => {
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', ['sales.orders.view'], { tenantId: 'tenant-1', organizationId: 'org-b' })
   })
 
+  test.each([
+    ['AI Assistant is absent', undefined],
+    ['the configured factory has no provider', { resolveModel: () => { throw new Error('[internal] No provider') } }],
+  ])('AI configuration falls back to the keyword draft when %s', async (_label, factory) => {
+    services.aiModelFactory = factory
+    rbac.userHasAllFeatures.mockResolvedValue(true)
+    const response = await generateMetric(new Request('http://localhost/api/dashboards/analytics/custom-metric/ai', {
+      method: 'POST',
+      body: JSON.stringify({ prompt: 'Orders per day' }),
+    }))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.aiAvailable).toBe(false)
+    expect(body.config).toEqual(expect.objectContaining({ entityType: 'sales:orders', aggregate: 'count' }))
+    delete services.aiModelFactory
+  })
+
   test('insights preserves a denied empty organization scope in queries and cache identity', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({ ...selectedScope, selectedId: null, filterIds: [], allowedIds: [] })
 
     await insights(new Request('http://localhost/api/dashboards/insights?from=2026-06-01&to=2026-06-30'))
 
-    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: [] }, registry, cache, undefined)
+    expect(createWidgetDataService).toHaveBeenCalledWith(em, { tenantId: 'tenant-1', organizationIds: [] }, registry, cache, baseCurrencyService)
     expect(computeInsights).toHaveBeenCalledWith(expect.anything(), {
       tenantId: 'tenant-1', organizationIds: [], effectiveOrgScope: [],
     }, expect.anything())

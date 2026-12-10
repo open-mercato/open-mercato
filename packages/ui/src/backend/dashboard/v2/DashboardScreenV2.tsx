@@ -5,7 +5,7 @@ import { Plus, Sparkles } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { FancyButton } from '@open-mercato/ui/primitives/fancy-button'
@@ -248,6 +248,7 @@ export function DashboardScreenV2() {
 
   const loadOwnSharesRef = React.useRef<() => Promise<void>>(async () => {})
   const queueLayoutSave = React.useCallback((items: DashboardLayoutItem[], range = dateRangeRef.current, presetList = presetsRef.current, activeId = activePresetIdRef.current, home = homeDefaultRef.current) => {
+    if (!canConfigure) return
     if (!loadedRef.current) {
       logger.warn('Skipped a dashboard layout save requested before the layout finished loading')
       return
@@ -276,7 +277,7 @@ export function DashboardScreenV2() {
         setError(t('dashboard.v2.saveFailed'))
       }
     })
-  }, [retryLastMutation, runMutation, t])
+  }, [canConfigure, retryLastMutation, runMutation, t])
 
   const load = React.useCallback(async () => {
     // Only the first load swaps the grid for the skeleton. A reload of a layout that is already
@@ -437,16 +438,30 @@ export function DashboardScreenV2() {
     setLayout(next)
   }, [queueLayoutSave])
 
+  const pendingAddRef = React.useRef<DashboardWidgetCatalogItem | null>(null)
   const handleAddWidget = React.useCallback((meta: DashboardWidgetCatalogItem) => {
-    const mod = modules[meta.loaderKey]?.module
-    if (mod?.SetupWizard) {
+    const state = modules[meta.loaderKey]
+    const mod = state?.module
+    if (!mod) {
+      if (state?.error) {
+        pendingAddRef.current = null
+        setError(t('dashboard.v2.widgetLoadFailed'))
+        return
+      }
+      // A widget with a setup wizard must not land as an empty card, so the add waits for its module.
+      pendingAddRef.current = meta
+      loadModule(meta)
+      return
+    }
+    pendingAddRef.current = null
+    if (mod.SetupWizard) {
       setAddOpen(false)
       try {
         const initial = mod.hydrateSettings ? mod.hydrateSettings(meta.defaultSettings ?? null) : (meta.defaultSettings ?? null)
         setWizard({ widgetId: meta.id, itemId: null, initialSettings: initial })
       } catch (err) {
         logger.warn('Failed to open dashboard widget setup', { err })
-        getTelemetryRuntime()?.reportError(err, { module: 'dashboards', code: 'dashboards.widget_setup_failed' })
+        reportTelemetryError(err, { module: 'dashboards', code: 'dashboards.widget_setup_failed' })
         setError(t('dashboard.v2.widgetLoadFailed'))
       }
       return
@@ -455,7 +470,14 @@ export function DashboardScreenV2() {
     updateLayout((prev) => [...prev, { id: newId, widgetId: meta.id, order: prev.length, priority: prev.length, size: meta.defaultSize ?? DEFAULT_SIZE, settings: meta.defaultSettings ?? null }])
     // The drawer stays open so several widgets can be added in one pass.
     setPendingScrollId(newId)
-  }, [modules, t, updateLayout])
+  }, [loadModule, modules, t, updateLayout])
+
+  React.useEffect(() => {
+    const pending = pendingAddRef.current
+    if (!pending) return
+    const state = modules[pending.loaderKey]
+    if (state?.module || state?.error) handleAddWidget(pending)
+  }, [handleAddWidget, modules])
 
   const handleCreateCustom = React.useCallback((kind: VisualizationKind) => {
     const meta = metaById.get(CUSTOM_METRIC_WIDGET_ID)
@@ -1146,7 +1168,7 @@ export function DashboardScreenV2() {
                   setWizard({ widgetId: item.widgetId, itemId: item.id, initialSettings })
                 } catch (err) {
                   logger.warn('Failed to open dashboard widget settings', { err })
-                  getTelemetryRuntime()?.reportError(err, { module: 'dashboards', code: 'dashboards.widget_settings_failed' })
+                  reportTelemetryError(err, { module: 'dashboards', code: 'dashboards.widget_settings_failed' })
                   setError(t('dashboard.v2.widgetLoadFailed'))
                 }
               } : undefined} onEdit={canConfigure && !viewingShared ? () => { handleStartEditing(); setSettingsId(item.id) } : undefined} editorNote={composed?.items.find((entry) => entry.layout.id === item.id)?.rationale ?? null} />

@@ -1,13 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { streamText } from 'ai'
-import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { AiModelFactoryError, createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { resolveDashboardAiModel } from '../../lib/dashboardAiModel'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
@@ -49,16 +48,6 @@ export const metadata = {
 }
 
 const EMBED_EXCLUDED: ReadonlySet<string> = new Set(['dashboards.analytics.customMetric', 'dashboards.layout.sectionHeader', 'dashboards.brief', 'dashboards.generated'])
-
-function resolveAiModel(container: AwilixContainer): AiModel | null {
-  try {
-    const factory = createModelFactory(container)
-    return factory.resolveModel({ moduleId: 'dashboards' }).model as AiModel
-  } catch (err) {
-    if (err instanceof AiModelFactoryError && err.code === 'no_provider_configured') return null
-    return null
-  }
-}
 
 const FIRST_CHUNK_TIMEOUT_MS = 20_000
 
@@ -161,7 +150,7 @@ export async function POST(req: Request) {
     ? sanitizeGenerativeSpec(parsed.data.spec, { entities: analyticsCatalog.entities, allowedWidgetIds: allowedIds }).spec
     : null
 
-  const model = resolveAiModel(container)
+  const model: AiModel | null = resolveDashboardAiModel(container)
   if (model) {
     try {
       let streamError: unknown = null

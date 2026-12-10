@@ -1,13 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { generateObject } from 'ai'
-import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { AiModelFactoryError, createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { resolveDashboardAiModel } from '../../lib/dashboardAiModel'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
@@ -72,16 +71,6 @@ const composeResponseSchema = z.object({
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['dashboards.configure'] },
-}
-
-function resolveAiModel(container: AwilixContainer): AiModel | null {
-  try {
-    const factory = createModelFactory(container)
-    return factory.resolveModel({ moduleId: 'dashboards' }).model as AiModel
-  } catch (err) {
-    if (err instanceof AiModelFactoryError && err.code === 'no_provider_configured') return null
-    return null
-  }
 }
 
 async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -157,7 +146,7 @@ export async function POST(req: Request) {
   )
   const sanitizeSettings = buildSettingsSanitizer(analyticsCatalog)
 
-  const model = resolveAiModel(container)
+  const model: AiModel | null = resolveDashboardAiModel(container)
   let proposal = null as z.infer<typeof composedViewSchema> | null
   let source: 'model' | 'heuristic' = 'heuristic'
   if (model) {

@@ -260,7 +260,7 @@
   "dashboard.v2.accent.brand": "Violeta",
   "dashboard.v2.accent.error": "Rojo",
   "dashboard.v2.accent.info": "Azul",
-  "dashboard.v2.accent.label": "Color",
+  "dashboard.v2.accent.label": "Color de acento",
   "dashboard.v2.accent.neutral": "Gris",
   "dashboard.v2.accent.none": "Sin color",
   "dashboard.v2.accent.success": "Verde",

@@ -154,7 +154,13 @@ export async function GET(req: Request) {
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
   const cache = container.resolve<CacheStrategy>('cache')
-  const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache, resolveOptionalBaseCurrencyResolver(container))
+  const widgetDataService = createWidgetDataService(
+    em,
+    { tenantId, organizationIds },
+    analyticsRegistry,
+    cache,
+    resolveOptionalBaseCurrencyResolver(container),
+  )
   const { locale, translate } = await resolveTranslations()
 
   try {

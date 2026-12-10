@@ -71,6 +71,7 @@ const dict = {
   'dashboard.v2.widgetLoadFailed': 'Widget failed',
   'dashboard.v2.presets.delete': 'Delete view',
   'dashboard.v2.dateRange.preset.last_30_days': 'Last 30 days',
+  'dashboard.v2.dateRange.apply': 'Apply',
   'dashboard.widgets.foo.title': 'Widget Foo',
   'dashboard.widget.refresh': 'Refresh widget',
   'dashboard.v2.edit.draft': 'Draft',
@@ -362,6 +363,56 @@ describe('DashboardScreenV2', () => {
     expect(mounts).toBe(1)
     expect(screen.getByText('Draft')).toBeInTheDocument()
     expect(screen.getByTestId('widget-body')).toBeInTheDocument()
+  })
+
+  it('applies a viewer’s date range locally without saving the layout', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, status: 200, result: { ...layoutResponse, canConfigure: false } })
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
+      metadata: { id: 'foo', title: 'Widget Foo' },
+      Widget: ({ context }: DashboardWidgetComponentProps) => <div>{context.dateRange?.preset}</div>,
+    })
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    await screen.findByText('custom')
+    fireEvent.click(screen.getByTitle('2026-06-01 - 2026-06-30'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Last 30 days' })) })
+
+    expect(await screen.findByText('last_30_days')).toBeInTheDocument()
+    expect((apiCall as jest.Mock).mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+  })
+
+  it('waits for a widget module before adding it, so a setup wizard still opens', async () => {
+    const wizardWidget = { ...layoutResponse.widgets[0], id: 'bar', title: 'Widget Bar', loaderKey: 'bar.loader' }
+    let finishLoad!: (module: DashboardWidgetModule) => void
+    const pendingModule = new Promise<DashboardWidgetModule>((resolve) => { finishLoad = resolve })
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { ...layoutResponse, widgets: [...layoutResponse.widgets, wizardWidget], allowedWidgetIds: ['foo', 'bar'] },
+    })
+    ;(loadDashboardWidgetModule as jest.Mock).mockImplementation((loaderKey: string) => (
+      loaderKey === wizardWidget.loaderKey
+        ? pendingModule
+        : Promise.resolve({ metadata: { id: 'foo', title: 'Widget Foo' }, Widget: () => <div>Ready widget</div> })
+    ))
+
+    renderWithProviders(<DashboardScreenV2 />, { dict })
+    await screen.findByText('Ready widget')
+    fireEvent.click(screen.getByRole('button', { name: 'Add widget' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Add widget' })
+    fireEvent.click(within(drawer).getByRole('button', { name: /Widget Bar/ }))
+    expect(screen.queryByRole('dialog', { name: 'Bar setup' })).not.toBeInTheDocument()
+
+    await act(async () => {
+      finishLoad({
+        metadata: { id: 'bar', title: 'Widget Bar' },
+        Widget: () => null,
+        SetupWizard: () => <div role="dialog" aria-label="Bar setup" />,
+      })
+    })
+
+    expect(await screen.findByRole('dialog', { name: 'Bar setup' })).toBeInTheDocument()
+    expect((apiCall as jest.Mock).mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
 
   it('preserves an open wizard draft throughout a background layout reload', async () => {
