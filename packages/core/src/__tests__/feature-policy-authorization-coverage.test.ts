@@ -34,6 +34,7 @@ const lowLevelMatcherAllowlist = new Set([
   // the same shape as `auth/lib/grantChecks.ts` above: none of these gates a
   // live subject, they compute what MAY be granted or what is still missing.
   'packages/core/src/modules/customer_accounts/lib/customerRoleAclSync.ts',
+  'packages/core/src/modules/auth/lib/moduleRoleFeatureLedger.ts',
   'packages/core/src/modules/workflows/lib/definition-grant.ts',
   'packages/core/src/modules/workflows/api/grantable-features/route.ts',
   'packages/core/src/modules/workflows/ai-tools/types.ts',
