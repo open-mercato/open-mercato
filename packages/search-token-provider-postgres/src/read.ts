@@ -768,6 +768,7 @@ export function createPostgresReadService(
 
     const ids = await deps.withStorageModeRetry(db as unknown as SearchTokenProbeExecutor, async (mode) => {
       if (mode !== 'compact_v2') {
+        if (!legacyHashes.length) return []
         const branches: RawBuilder<unknown>[] = normalizedSources.map((source) => {
           const predicates: RawBuilder<boolean>[] = [
             sql<boolean>`st.entity_type = ${source.entityType}`,

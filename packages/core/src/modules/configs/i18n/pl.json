@@ -37,6 +37,7 @@
   "configs.moduleTelemetry.clear.error": "Nie udało się wyczyścić telemetrii modułów.",
   "configs.moduleTelemetry.clear.success": "Dane telemetryczne modułów zostały wyczyszczone.",
   "configs.moduleTelemetry.description": "Podgląd atrybucji zasobów na poziomie modułów zebranej w tym procesie.",
+  "configs.moduleTelemetry.forbidden": "Do przeglądania telemetrii modułów wymagane są uprawnienia superadministratora instalacji.",
   "configs.moduleTelemetry.generatedAt": "Raport wygenerowany {{timestamp}}",
   "configs.moduleTelemetry.loadError": "Nie udało się załadować telemetrii modułów.",
   "configs.moduleTelemetry.loading": "Ładowanie telemetrii modułów…",
