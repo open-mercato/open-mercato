@@ -211,6 +211,16 @@ test.describe('TC-ONB-002: multi-tenant onboarding parallel login', () => {
         expect(response.status(), 'status polling should not exhaust the app DB pool').toBe(200);
       }
 
+      const crossTenantResponses = await Promise.all(
+        browserSessions.map(({ context }, index) =>
+          pollOnboardingStatus(context.request, browserSessions[(index + 1) % browserSessions.length].tenantId),
+        ),
+      );
+      for (const response of crossTenantResponses) {
+        expect(response.status(), 'a verified context must not poll another tenant').toBe(403);
+        expect(await response.json()).toMatchObject({ ok: false });
+      }
+
       await Promise.all(tenants.map((tenant, index) => waitForPreparationComplete(browserSessions[index].context.request, tenant)));
       await Promise.all(
         tenants.map((tenant, index) => loginAndAssertBackend(browserSessions[index], tenant)),
