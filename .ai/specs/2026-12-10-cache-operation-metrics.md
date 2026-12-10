@@ -52,14 +52,14 @@ Instead, invert the dependency via an injected observer:
    - When `createCacheService({ observer })` throws a non-provider synchronous initialization error and `bootstrap.ts` falls back to `createCacheService({ strategy: 'memory', observer: fallbackObserver })`:
      - Derive the originally configured strategy defensively via `typeof describeCacheSelection === 'function' ? describeCacheSelection() : undefined` inside `try/catch` (keeping partial `@open-mercato/cache` mocks in `cache-bootstrap-fallback.test.ts` and `process-root-bootstrap.test.ts` working without requiring extra stubs).
      - When `configuredStrategy` is resolved and is not `'memory'`, pass a wrapped `fallbackObserver` that suppresses the memory fallback instance's initial `onFallbackChange({ active: false })`, emits `onFallbackChange({ strategy: configuredStrategy, active: true })` once, and rewrites `onOperation` events' `strategy` to `configuredStrategy` — so `om.cache.operations`, `om.cache.duration`, and `om.cache.fallback_active` stay on the configured strategy series with no spurious `strategy="memory", active=0` point.
-   - **Gauge collection continuity**: `onFallbackChange` immediately records `om.cache.fallback_active` via `recordTelemetryMetric` (so console telemetry, immediate transitions, and direct unit tests see the value immediately) AND updates a single process-wide state slot registered once via `registerTelemetryMetricCollector(...)` on `globalThis` (mirroring `om.db.pool.*` in `packages/shared/src/lib/db/mikro.ts`) for the shared singleton. This guarantees the gauge survives pre-telemetry bootstrap ordering and periodic/delta OTLP collection intervals without leaking collectors when `OM_CACHE_SINGLETON=off`.
+   - **Gauge collection continuity**: Maintain one process-wide fallback value for the configured strategy. Seed the value at `0` on its first baseline notification. On the first fallback notification, latch it at `1` for the process lifetime. The shared cache has no recovery transition, and a fresh request-local cache cannot clear an earlier fallback. With `OM_CACHE_SINGLETON=off`, `1` means at least one request-local cache has fallen back in this process. Update the stored value before recording it immediately via `recordTelemetryMetric`. Use a single `globalThis`-backed `registerTelemetryMetricCollector(...)` registration for both modes so periodic collection reports the stored value after pre-telemetry bootstrap and across OTLP collection intervals. Repeated construction emits no duplicate baseline and allocates no additional collectors.
    - Map observer events to `recordTelemetryMetric` from `@open-mercato/shared/lib/telemetry/runtime`:
 
 | Metric | Kind | Unit | Labels | Notes |
 |---|---|---|---|---|
 | `om.cache.operations` | counter | `{operation}` | `op`, `outcome`, `strategy` | `op` in `get\|set\|delete\|delete_by_tags`; `outcome` is `hit\|miss\|error` for `get` and `ok\|error` for writes/deletes |
 | `om.cache.duration` | histogram | `s` | `op`, `strategy` | `Math.max(0, durationMs) / 1_000` so `OtlpProvider`'s `SECONDS_HISTOGRAM_BUCKETS` applies |
-| `om.cache.fallback_active` | gauge | `1` | `strategy` | `0` at construction; `1` once fallback activates; `strategy` stays the configured backend |
+| `om.cache.fallback_active` | gauge | `1` | `strategy` | `0` on first baseline; `1` after the process observes fallback; `strategy` stays the configured backend |
 
    - `isEnabled: () => Boolean(getTelemetryRuntime()?.recordMetric)` ensures that when `TELEMETRY_BACKEND` is off, each cache operation performs one global lookup and skips `performance.now()` and event allocation.
 
@@ -85,7 +85,7 @@ Instead, invert the dependency via an injected observer:
 - **Requirement: Optional cache operation observer in `@open-mercato/cache`**
   - WHEN `createCacheService(options)` or `new CacheService(options)` is called without `options.observer`
   - THEN the returned strategy is unwrapped and executes no `performance.now()` timing calls.
-  - WHEN `options.observer` is provided and `get`, `set`, `delete`, or `deleteByTags` completes or rejects
+  - WHEN `options.observer` is provided and enabled, and `get`, `set`, `delete`, or `deleteByTags` completes or rejects
   - THEN `observer.onOperation` is called exactly once per caller-level invocation with `{ op, outcome, strategy, durationMs }`, and any error thrown by the observer is swallowed without altering the cache return value or original rejection.
 
 - **Requirement: Single-count accuracy across split layouts and dependency fallbacks**
@@ -145,10 +145,10 @@ Per `BACKWARD_COMPATIBILITY.md`, all type additions are strictly **ADDITIVE-ONLY
 |---|---|
 | Observer throws in `onOperation`, `onFallbackChange`, or `isEnabled` | Caught and swallowed inside `packages/cache/src/service.ts`; cache operation result or original cache error is preserved unchanged. |
 | Underlying cache `get`/`set`/`delete`/`deleteByTags` rejects | `onOperation` is called once with `outcome: 'error'` and elapsed `durationMs`, then the original error is rethrown. |
-| Split-layout `get()` retrieves a stored literal `null` | Treated as `outcome: 'miss'` (known split-layout limitation tracked in #12099; documented in code). |
+| `get()` returns a stored literal `null` | Treated as `outcome: 'miss'` across layouts. The split-layout ambiguity is tracked in #12099. |
 | Concurrent calls hit `CacheDependencyUnavailableError` simultaneously | `withDependencyFallback`'s `ensureFallback` guards notification with a boolean flag so `onFallbackChange({ strategy, active: true })` fires exactly once. |
 | Synchronous `createCacheService` construction throws in `bootstrap.ts` (non-provider error) | `bootstrap.ts` resolves the originally configured strategy defensively (guarding `typeof describeCacheSelection === 'function'`), emits `onFallbackChange({ strategy: configuredStrategy, active: true })` once when non-memory, suppresses the fallback instance's initial `active: false` for `memory`, and rewrites fallback `onOperation` events to `strategy: configuredStrategy` so no series split occurs. |
-| `getCachedCacheService()` runs before `initTelemetry()` or `OM_CACHE_SINGLETON=off` | The process-wide singleton updates one `globalThis` fallback-state slot registered once with `registerTelemetryMetricCollector`, so the gauge is re-emitted on periodic collection even if telemetry initializes later, while `OM_CACHE_SINGLETON=off` never registers per-request collectors. |
+| A cache falls back before `initTelemetry()` or a later request creates a fresh cache with `OM_CACHE_SINGLETON=off` | The process state retains `1`. The next periodic collection emits `1` and the fresh instance baseline leaves the state intact. |
 | Invalid programmatic `options.strategy` string (e.g. `'constructor'`) | Normalized through `isCacheStrategyName` to `'memory'` before labeling, preserving the closed label set. |
 | Pluggable cache provider (`CACHE_PROVIDER=<id>`) | Strategy label is `provider:<id>`; emits `active: false` once at construction; never falls back to memory (provider errors propagate unchanged and record `outcome: 'error'`). |
 | `purgeConfiguredCachePatternsAcrossTenantScopes` called during CLI maintenance | Bypasses the observer wrapper intentionally and stays uninstrumented (noted in JSDoc). |
@@ -180,8 +180,8 @@ Per `BACKWARD_COMPATIBILITY.md`, all type additions are strictly **ADDITIVE-ONLY
 
 ### Phase 2: Core bootstrap telemetry wiring
 
-4. **Step 2.1**: Implement `createCacheTelemetryObserver()` in `packages/core/src/bootstrap.ts` mapping observer events to `om.cache.operations`, `om.cache.duration` (in seconds), and `om.cache.fallback_active` via `recordTelemetryMetric` with `isEnabled: () => Boolean(getTelemetryRuntime()?.recordMetric)`, register one `globalThis`-backed `registerTelemetryMetricCollector` for the shared singleton fallback gauge, and wire it into both `getCachedCacheService()` and `bootstrap()` (wrapping the synchronous-init memory fallback observer to preserve `configuredStrategy` and avoid a spurious `strategy="memory", active=0` point, with defensive `typeof describeCacheSelection === 'function'` guard).
-5. **Step 2.2**: Update `packages/core/src/__tests__/cache-bootstrap-fallback.test.ts` for the observer option and add unit tests in `packages/core/src/__tests__/cache-telemetry.test.ts` verifying exact metric names, kinds, units, labels, second conversion, fallback gauge values (both immediate emission and periodic collector re-emission), synchronous-init fallback strategy preservation, no key/tag leakage, and disabled-telemetry fast path.
+4. **Step 2.1**: Implement `createCacheTelemetryObserver()` in `packages/core/src/bootstrap.ts` mapping observer events to `om.cache.operations`, `om.cache.duration` (in seconds), and `om.cache.fallback_active` via `recordTelemetryMetric` with `isEnabled: () => Boolean(getTelemetryRuntime()?.recordMetric)`, register one `globalThis`-backed `registerTelemetryMetricCollector` for the process fallback gauge in either cache mode, and wire it into both `getCachedCacheService()` and `bootstrap()` (wrapping the synchronous-init memory fallback observer to preserve `configuredStrategy` and avoid a spurious `strategy="memory", active=0` point, with defensive `typeof describeCacheSelection === 'function'` guard).
+5. **Step 2.2**: Update `packages/core/src/__tests__/cache-bootstrap-fallback.test.ts` for the observer option and add unit tests in `packages/core/src/__tests__/cache-telemetry.test.ts` verifying exact metric names, kinds, units, labels, second conversion, fallback gauge values (immediate emission and periodic collection, including pre-telemetry fallback followed by a fresh request-local cache baseline), one collector across repeated request-local construction, synchronous-init fallback strategy preservation, no key/tag leakage, and disabled-telemetry fast path.
 
 ### Phase 3: Documentation and verification
 
@@ -195,3 +195,4 @@ Per `BACKWARD_COMPATIBILITY.md`, all type additions are strictly **ADDITIVE-ONLY
 ## Changelog
 
 - **2026-12-10**: Initial specification authored for issue #12173.
+- **2026-12-10**: Defined the process fallback gauge across request-local cache instances and clarified disabled observers and literal null outcomes.
