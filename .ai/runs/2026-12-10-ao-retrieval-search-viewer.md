@@ -55,6 +55,8 @@ Pass a least-privilege `SearchViewer` from Agent Orchestrator's `ContextResolver
 
 ## Progress
 
+PR: #12214
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Wire `viewer` through retrieval source, context resolver, and native runner
@@ -66,3 +68,4 @@ Pass a least-privilege `SearchViewer` from Agent Orchestrator's `ContextResolver
 ### Phase 2: Tests and documentation
 
 - [x] 2.1 Add unit tests and update search AGENTS.md note — f6d41c27d8
+- [x] Post-review fix: reuse allowlisted `toolAclGrantIntersection`, fix wiring ACL mock, add `reportError` and org-scope guard in `readRetrievalSource` — 559a300641, c6709566d0
