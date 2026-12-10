@@ -1497,6 +1497,16 @@ describe('CommandBus', () => {
       const mutatedNameError = new Error('mutated')
       mutatedNameError.name = 'UserId_12345_Leak'
 
+      const changingNameError = new Error('changing name getter')
+      Object.defineProperty(changingNameError, 'name', {
+        get: jest.fn().mockReturnValueOnce('TypeError').mockReturnValue('UserId_12345_Leak'),
+      })
+
+      const changingCrudStatusError = new CrudHttpError(409, { error: 'conflict' })
+      Object.defineProperty(changingCrudStatusError, 'status', {
+        get: jest.fn().mockReturnValueOnce(409).mockReturnValue(200),
+      })
+
       const throwingNameError = new Error('broken name getter')
       Object.defineProperty(throwingNameError, 'name', {
         get() { throw new Error('name getter threw') },
@@ -1529,6 +1539,8 @@ describe('CommandBus', () => {
         { label: 'int-float', err: new CommandInterceptorError('float', { status: 422.5 }), expected: 'command_interceptor_error' },
         { label: 'int-403', err: new CommandInterceptorError('denied', { status: 403 }), expected: 'http_403' },
         // Custom subclass & mutated error name -> 'Error'
+        { label: 'changing-status', err: changingCrudStatusError, expected: 'http_409' },
+        { label: 'changing-name', err: changingNameError, expected: 'TypeError' },
         { label: 'custom-subclass', err: new CustomDomainError('domain fail'), expected: 'Error' },
         { label: 'mutated-name', err: mutatedNameError, expected: 'Error' },
         // Allowlisted standard JS errors

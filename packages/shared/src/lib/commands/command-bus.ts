@@ -163,8 +163,9 @@ function safeSetSpanAttributes(span: TelemetrySpan | undefined, attributes: Tele
 function classifyCommandErrorType(err: unknown): string {
   try {
     if (isCrudHttpError(err)) {
-      return Number.isInteger(err.status) && err.status >= 400 && err.status <= 599
-        ? `http_${err.status}`
+      const status = err.status
+      return Number.isInteger(status) && status >= 400 && status <= 599
+        ? `http_${status}`
         : 'Error'
     }
     if (isCommandInterceptorError(err)) {
@@ -172,7 +173,8 @@ function classifyCommandErrorType(err: unknown): string {
       return rejection ? `http_${rejection.status}` : 'command_interceptor_error'
     }
     if (err instanceof Error) {
-      return STANDARD_COMMAND_ERROR_TYPES.has(err.name) ? err.name : 'Error'
+      const name = err.name
+      return STANDARD_COMMAND_ERROR_TYPES.has(name) ? name : 'Error'
     }
     return 'unknown_error'
   } catch {
