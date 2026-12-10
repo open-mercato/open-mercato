@@ -48,9 +48,9 @@ Enforce safe security defaults across Agent Orchestrator Tool ACL and MCP server
 
 ### Phase 2: MCP safe defaults & broad transport key warning
 
-- [ ] 2.1 Align `OM_MCP_MUTATION_MODE` default to `approval` unconditionally across all environments and update CLI help/compose tests
-- [ ] 2.2 Add non-blocking startup `logger.warn` for overly broad `MCP_SERVER_API_KEY` (`isSuperAdmin` or `*`) with minimal metadata in `http-server.ts` and pure helper in `mcp-exposure.ts`
-- [ ] 2.3 Update and add `@open-mercato/ai-assistant` unit tests and verify `feature-policy-authorization-coverage.test.ts`
+- [x] 2.1 Align `OM_MCP_MUTATION_MODE` default to `approval` unconditionally across all environments and update CLI help/compose tests — 1d0ea290cd
+- [x] 2.2 Add non-blocking startup `logger.warn` for overly broad `MCP_SERVER_API_KEY` (`isSuperAdmin` or `*`) with minimal metadata in `http-server.ts` and pure helper in `mcp-exposure.ts` — 1d0ea290cd
+- [x] 2.3 Update and add `@open-mercato/ai-assistant` unit tests and verify `feature-policy-authorization-coverage.test.ts` — 1d0ea290cd
 
 ### Phase 3: Documentation, env template sync & full validation
 
