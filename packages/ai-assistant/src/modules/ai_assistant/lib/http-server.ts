@@ -978,6 +978,10 @@ export async function warnIfOverlyBroadMcpServerApiKey(
     return true
   } catch (error) {
     logger.debug('Skipped MCP_SERVER_API_KEY scope check at startup', { err: error })
+    reportTelemetryError(error, {
+      module: 'ai_assistant',
+      code: 'ai_assistant.mcp_server_key_scope_check_failed',
+    })
     return false
   }
 }

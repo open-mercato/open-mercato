@@ -52,7 +52,7 @@ export type RunManifestToolAclInput = {
 
 export type RunManifestToolAcl = {
   mode: 'intersect'
-  effective_mode: 'caller' | 'intersect'
+  effective_mode?: 'caller' | 'intersect'
   fallback_reason?: 'no_principal'
   denied_by_principal: string[]
   denied_count: number

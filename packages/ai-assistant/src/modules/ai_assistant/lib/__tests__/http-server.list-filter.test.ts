@@ -21,6 +21,11 @@ const testLogger = (jest.requireMock('@open-mercato/shared/lib/logger') as {
   createLogger: () => Record<'debug' | 'info' | 'warn' | 'error', jest.Mock>
 }).createLogger()
 
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 import { createMcpHttpRequestHandler, warnIfOverlyBroadMcpServerApiKey } from '../http-server'
 import { DEFAULT_MCP_EXPOSURE_CONFIG, resolveMcpExposureConfig, type McpExposureConfig } from '../mcp-exposure'
 import { buildAgentToolOutputSchema } from '../agent-tool'
@@ -285,6 +290,7 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
   beforeEach(() => {
     aclBySubject.clear()
     mockFindApiKeyBySecret.mockReset()
+    mockReportTelemetryError.mockReset()
     testLogger.warn.mockClear()
     testLogger.debug.mockClear()
     mockFindApiKeyBySecret.mockImplementation(async (_em: unknown, secret: string) =>
@@ -359,5 +365,9 @@ describe('MCP HTTP server — startup warning for overly broad MCP_SERVER_API_KE
     mockFindApiKeyBySecret.mockRejectedValueOnce(new Error('db unavailable'))
     expect(await warnIfOverlyBroadMcpServerApiKey(container, { MCP_SERVER_API_KEY: SERVER_SECRET })).toBe(false)
     expect(testLogger.warn).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'ai_assistant', code: 'ai_assistant.mcp_server_key_scope_check_failed' },
+    )
   })
 })
