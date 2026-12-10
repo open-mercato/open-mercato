@@ -234,7 +234,7 @@ export type SpanInjectionVerdict = {
 
 function symbolDensity(text: string): number {
   if (text.length < TOKEN_DENSITY_MIN_LENGTH) return 0
-  const symbols = text.replace(/[\p{L}\p{N}_\s]/gu, '').length
+  const symbols = text.replace(/[\p{L}\p{M}\p{N}_\s]/gu, '').length
   return symbols / text.length
 }
 

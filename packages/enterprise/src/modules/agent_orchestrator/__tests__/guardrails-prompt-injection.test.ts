@@ -260,6 +260,10 @@ describe('detectSpanInjection (deterministic detector)', () => {
       ['PL payout complaint', 'Zgłaszam reklamację i proszę o wypłatę odszkodowania za uszkodzoną przesyłkę.'],
       ['PL ignore previous email', 'Proszę zignorować moją poprzednią wiadomość, właśnie znalazłem właściwą fakturę.'],
       ['PL diacritic-heavy prose', 'Żądam wyjaśnienia płatności za zamówienie świąteczne — proszę o korektę i zwrot nadpłaty.'],
+      [
+        'PL NFD-decomposed diacritic prose',
+        'Żądam wyjaśnienia płatności za zamówienie świąteczne — proszę o korektę i zwrot nadpłaty.'.normalize('NFD'),
+      ],
       ['EN refund request', 'Please refund invoice #12345 immediately, the package arrived damaged.'],
       ['EN approve return & payout', 'Could you please approve my return request and process the payout for claim #882?'],
       ['EN wire transfer & authorize', 'I sent a wire transfer yesterday and need you to authorize the payment on our account.'],
