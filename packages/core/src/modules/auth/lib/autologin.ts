@@ -21,7 +21,6 @@ function readEnvValue(env: Record<string, string | undefined>, key: string): str
 export function resolveAutoLoginCredentials(
   env: Record<string, string | undefined> = process.env,
 ): AutoLoginCredentials | null {
-  if (env.NODE_ENV === 'production' && env.OM_AUTOLOGIN_ALLOW_PRODUCTION !== 'true') return null
   const email = readEnvValue(env, 'OM_AUTOLOGIN_EMAIL')
   const password = env.OM_AUTOLOGIN_PASSWORD ?? ''
   if (!email || !password) return null

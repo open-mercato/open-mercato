@@ -14,9 +14,11 @@ export const setup: ModuleSetupConfig = {
       'configs.queues_status.inspect_payloads',
     ],
     admin: [
+      'configs.system_status.view',
       'configs.cache.view',
       'configs.cache.manage',
       'configs.manage',
+      'configs.queues_status.view',
     ],
   },
 }

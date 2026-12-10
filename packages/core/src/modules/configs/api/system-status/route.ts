@@ -1,5 +1,3 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
-import { isLiveInstallationSuperAdmin } from '@open-mercato/core/modules/auth/lib/installationSuperAdmin'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -27,12 +25,6 @@ export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const container = await createRequestContainer()
-  if (!(await isLiveInstallationSuperAdmin(container.resolve<EntityManager>('em'), auth))) {
-    const { translate } = await resolveTranslations()
-    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
   }
 
   try {
