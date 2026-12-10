@@ -15,6 +15,7 @@ import type { EmbeddedRuntimeOptions, GuidedTourRuntimeCleanup } from '../../../
 import type { StandaloneRuntimeOptions } from '../../../runtime/standalone/mount'
 import type { StandaloneMutationBridgeProps } from '../../../runtime/standalone/mutation-bridge'
 import type { GuardedRunMutation } from '../../../runtime/standalone/persistence'
+import { createDeferredRunMutation, type DeferredRunMutation } from '../../../runtime/standalone/deferred-mutation'
 import { isFramed } from '../../../runtime/core/framing'
 
 export const GUIDED_TOURS_CONFIG_PATH = '/api/guided_tours/config'
@@ -92,10 +93,11 @@ export default function GuidedToursBootstrapWidget(
   closeLabelRef.current = closeLabel
   const translateRef = React.useRef(t)
   translateRef.current = t
-  const runMutationRef = React.useRef<GuardedRunMutation | null>(null)
+  const deferredRunMutationRef = React.useRef<DeferredRunMutation | null>(null)
+  if (!deferredRunMutationRef.current) deferredRunMutationRef.current = createDeferredRunMutation()
   const [MutationBridge, setMutationBridge] = React.useState<MutationBridgeComponent | null>(null)
   const onBridgeReady = React.useCallback((runMutation: GuardedRunMutation | null) => {
-    runMutationRef.current = runMutation
+    deferredRunMutationRef.current?.provide(runMutation)
   }, [])
 
   React.useEffect(() => {
@@ -109,6 +111,7 @@ export default function GuidedToursBootstrapWidget(
         const driver = resolveGuidedTourDriver(config, isFramed())
         if (!driver) return
         const labels = { close: closeLabelRef.current }
+        const deferredRunMutation = deferredRunMutationRef.current ?? createDeferredRunMutation()
         const navigate = (path: string) => routerRef.current.push(path)
         const mounted = await mountDriver(
           driver,
@@ -123,7 +126,7 @@ export default function GuidedToursBootstrapWidget(
               if (translate) return translate(key, fallbackOrParams, params)
               return typeof fallbackOrParams === 'string' ? fallbackOrParams : key
             },
-            runMutation: (input) => (runMutationRef.current ? runMutationRef.current(input) : input.operation()),
+            runMutation: deferredRunMutation.run,
           },
         )
         if (disposed) {

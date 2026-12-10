@@ -47,7 +47,7 @@ describe('mountStandaloneRuntime', () => {
     framed = true
     const config = makeConfig({ embedded: { enabled: true, allowedOrigins: ['https://academy.example.com'], navAllowlist: [] } })
     expect(shouldMountStandalone(config, true)).toBe(false)
-    const cleanup = mountStandaloneRuntime(config)
+    const cleanup = mountStandaloneRuntime(config, { runMutation: (input) => input.operation() })
     expect(document.querySelector(ROOT_SELECTOR)).toBeNull()
     expect(apiCallMock).not.toHaveBeenCalled()
     cleanup()
@@ -63,7 +63,7 @@ describe('mountStandaloneRuntime', () => {
     const originalPush = window.history.pushState
     const addSpy = jest.spyOn(window, 'addEventListener')
     const removeSpy = jest.spyOn(window, 'removeEventListener')
-    const cleanup = mountStandaloneRuntime(makeConfig(), { navigate: jest.fn() })
+    const cleanup = mountStandaloneRuntime(makeConfig(), { navigate: jest.fn(), runMutation: (input) => input.operation() })
     await flush()
     expect(document.querySelector(ROOT_SELECTOR)).not.toBeNull()
     expect(apiCallMock).toHaveBeenCalledWith('/api/guided_tours/tours', { cache: 'no-store' })

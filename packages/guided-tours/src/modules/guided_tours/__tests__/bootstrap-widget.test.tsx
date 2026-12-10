@@ -135,7 +135,10 @@ describe('GuidedToursBootstrapWidget', () => {
       runMutation: (input: { operation: () => Promise<string>; context: Record<string, unknown> }) => Promise<string>
     }
     expect(options.translate('guided_tours.standalone.next', 'Next')).toBe('Next')
-    await expect(options.runMutation({ operation: async () => 'done', context: {} })).resolves.toBe('done')
+    const operation = jest.fn(async () => 'done')
+    void options.runMutation({ operation, context: {} })
+    await flush()
+    expect(operation).not.toHaveBeenCalled()
     expect(mountEmbeddedRuntime).not.toHaveBeenCalled()
   })
 

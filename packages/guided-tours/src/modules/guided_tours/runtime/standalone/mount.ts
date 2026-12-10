@@ -12,14 +12,14 @@ import { fetchGuidedTours, putTourState } from './api'
 import { createTourEngine } from './engine'
 import { StandaloneTourHost } from './engine-host'
 import { installStandaloneLaunchers } from './launchers'
-import { createTourPersistence, runUnguardedMutation, type GuardedRunMutation } from './persistence'
+import { createTourPersistence, type GuardedRunMutation } from './persistence'
 
 export { StandaloneMutationBridge } from './mutation-bridge'
 
 export type StandaloneRuntimeOptions = Partial<EmbeddedRuntimeOptions> & {
   translate?: TranslateFn
   replace?: (url: string) => void
-  runMutation?: GuardedRunMutation
+  runMutation: GuardedRunMutation
 }
 
 const logger = createLogger('guided_tours').child({ component: 'standalone-runtime' })
@@ -48,7 +48,7 @@ export function shouldMountStandalone(config: GuidedToursConfigResponse, framed:
 
 export function mountStandaloneRuntime(
   config: GuidedToursConfigResponse,
-  options: StandaloneRuntimeOptions = {},
+  options: StandaloneRuntimeOptions,
 ): GuidedTourRuntimeCleanup {
   if (!shouldMountStandalone(config, isFramed())) return () => {}
   const win = window
@@ -67,7 +67,7 @@ export function mountStandaloneRuntime(
     reducedMotion: prefersReducedMotion,
     onError: reportRuntimeError,
     persistence: createTourPersistence({
-      runMutation: (input) => (options.runMutation ?? runUnguardedMutation)(input),
+      runMutation: options.runMutation,
       putState: putTourState,
       fetchTours: fetchGuidedTours,
       steps: (tourId) => {

@@ -13,8 +13,6 @@ export type GuardedRunMutationInput<TResult> = {
 
 export type GuardedRunMutation = <TResult>(input: GuardedRunMutationInput<TResult>) => Promise<TResult>
 
-export const runUnguardedMutation: GuardedRunMutation = (input) => input.operation()
-
 export type PersistOutcome =
   | { kind: 'saved'; state: TourStateResponse }
   | { kind: 'adopt'; state: TourStateResponse | null }
