@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mockup 02 — Interactive Record Drill-Down Drawer & Orders Handoff</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --bg-subtle: #fafafa;
+    --fg: #171717;
+    --muted: #f5f5f5;
+    --muted-fg: #6b7280;
+    --border: #e5e5e5;
+    --primary: #171717;
+    --primary-fg: #fafafa;
+    --accent-indigo: #6366f1;
+    --accent-indigo-bg: rgba(99, 102, 241, 0.06);
+    --chart-blue: #2563eb;
+    --chart-blue-prev: #bfdbfe;
+    --status-success-bg: #f0fdf4;
+    --status-success-text: #14532d;
+    --status-success-border: #bbf7d0;
+    --status-info-bg: #eef2ff;
+    --status-info-text: #312e81;
+    --status-info-border: #c7d2fe;
+    --status-warning-bg: #fffbeb;
+    --status-warning-text: #78350f;
+    --status-warning-border: #fde68a;
+    --status-neutral-bg: #f5f5f5;
+    --status-neutral-text: #404040;
+    --status-neutral-border: #e5e5e5;
+    --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+    --shadow-xl: 0 20px 40px rgba(16, 24, 40, 0.16);
+    --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans); background: #f3f4f6; color: var(--fg); padding: 20px; font-size: 14px; line-height: 1.45; }
+  .doc-header { max-width: 1400px; margin: 0 auto 14px; }
+  .doc-title { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .doc-sub { font-size: 13px; color: var(--muted-fg); margin-top: 2px; }
+  .tag-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .meta-tag { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; background: #fff; border: 1px solid var(--border); color: var(--muted-fg); }
+
+  .browser-frame {
+    max-width: 1400px; margin: 0 auto; background: #fff; border: 1px solid var(--border);
+    border-radius: 12px; overflow: hidden; box-shadow: var(--shadow-md); position: relative;
+  }
+  .browser-bar {
+    height: 36px; background: #f8f9fa; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 14px; gap: 10px;
+  }
+  .dots { display: flex; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #d4d4d8; }
+  .url-pill { background: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; font-family: var(--font-mono); font-size: 11px; color: #52525b; }
+
+  .stage { position: relative; min-height: 860px; display: grid; grid-template-columns: 224px 1fr; }
+  .dimmed-bg { opacity: 0.45; pointer-events: none; filter: saturate(0.8); }
+  .sidebar { background: #fafafa; border-right: 1px solid var(--border); padding: 16px 12px; display: flex; flex-direction: column; gap: 14px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px; font-weight: 700; }
+  .brand-mark { width: 30px; height: 30px; border-radius: 999px; background: #0c0c0c; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .bg-main { padding: 20px 24px; background: #fafafa; display: flex; flex-direction: column; gap: 16px; }
+  .bg-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+
+  .overlay-backdrop {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.20);
+    display: flex; justify-content: flex-end; z-index: 20;
+  }
+  .drawer {
+    width: 640px; max-width: 92%; background: #fff; height: 100%;
+    border-left: 1px solid var(--border); box-shadow: var(--shadow-xl);
+    display: flex; flex-direction: column;
+  }
+  .drawer-header {
+    padding: 18px 22px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  }
+  .drawer-title { font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
+  .drawer-sub { font-size: 12px; color: var(--muted-fg); margin-top: 3px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .close-btn {
+    width: 30px; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+    background: #fff; display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--muted-fg);
+  }
+  .drawer-body { padding: 18px 22px; flex: 1; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+  .scope-bar {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; border-radius: 8px;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+  }
+  .chip {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px;
+    background: #fff; border: 1px solid var(--border); color: #3f3f46;
+  }
+  .chip-indigo { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+    padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+  }
+  .badge-success { background: var(--status-success-bg); color: var(--status-success-text); border-color: var(--status-success-border); }
+  .badge-info { background: var(--status-info-bg); color: var(--status-info-text); border-color: var(--status-info-border); }
+  .badge-warning { background: var(--status-warning-bg); color: var(--status-warning-text); border-color: var(--status-warning-border); }
+  .badge-neutral { background: var(--status-neutral-bg); color: var(--status-neutral-text); border-color: var(--status-neutral-border); }
+  .dot-sm { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+  .orders-table { width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .orders-table th {
+    text-align: left; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--muted-fg); background: var(--bg-subtle); padding: 9px 10px; border-bottom: 1px solid var(--border);
+  }
+  .orders-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .orders-table tr:last-child td { border-bottom: 0; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .order-num { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--fg); }
+  .cust-sub { font-size: 11px; color: var(--muted-fg); }
+  .open-link { font-size: 12px; font-weight: 600; color: var(--accent-indigo); text-decoration: none; white-space: nowrap; }
+
+  .alert-info {
+    background: var(--status-info-bg); border: 1px solid var(--status-info-border);
+    color: var(--status-info-text); border-radius: 10px; padding: 10px 12px; font-size: 12px;
+    display: flex; gap: 8px; align-items: flex-start;
+  }
+  .handoff-preview {
+    border: 1px dashed var(--accent-indigo); background: var(--accent-indigo-bg);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .handoff-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--accent-indigo); margin-bottom: 6px; }
+  .handoff-bar {
+    background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+  }
+
+  .drawer-footer {
+    padding: 14px 22px; border-top: 1px solid var(--border); background: #fff;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .btn {
+    height: 36px; padding: 0 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); background: #fff; color: var(--fg);
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
+
+  .footnotes { max-width: 1400px; margin: 14px auto 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #3f3f46; }
+  .fn { display: flex; align-items: baseline; gap: 8px; }
+  .fn-num { width: 18px; height: 18px; border-radius: 999px; background: #171717; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+</style>
+</head>
+<body>
+  <div class="doc-header">
+    <div class="doc-title">2. Two-Stage Record Drill-Down — Click Bar → Matching Orders Drawer → Full Sales Orders List</div>
+    <div class="doc-sub">Clicking "Anna Nowak" opens a DS &lt;Drawer&gt; backed by POST /api/dashboards/reports/drilldown and hands off into /backend/sales/orders?ids=… where all module bulk/row actions live.</div>
+    <div class="tag-row">
+      <span class="meta-tag">Proposal Mockup</span>
+      <span class="meta-tag">Phase 3 — Insight-to-Action</span>
+      <span class="meta-tag">POST /api/dashboards/reports/drilldown</span>
+      <span class="meta-tag">?ids= Handoff (max 100 URL cap)</span>
+    </div>
+  </div>
+
+  <div class="browser-frame">
+    <div class="browser-bar">
+      <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="url-pill">/backend/dashboards/reports/rpt-de-orders-by-owner?drilldown=anna-nowak</div>
+    </div>
+
+    <div class="stage">
+      <aside class="sidebar dimmed-bg">
+        <div class="brand"><div class="brand-mark">OM</div><span>Open Mercato</span></div>
+        <div style="font-size:12px;color:var(--muted-fg);padding:6px 8px;">📊 Reports (Active)</div>
+        <div style="font-size:12px;color:var(--muted-fg);padding:6px 8px;">📦 Orders</div>
+        <div style="font-size:12px;color:var(--muted-fg);padding:6px 8px;">🏢 Companies</div>
+      </aside>
+
+      <div class="bg-main dimmed-bg">
+        <div class="bg-card">
+          <div style="font-weight:700;font-size:16px;">Order Value by Account Owner — Germany (MoM)</div>
+          <div style="font-size:12px;color:var(--muted-fg);margin-top:4px;">Selected bucket: Anna Nowak (€48,200 — 18 orders)</div>
+        </div>
+        <div class="bg-card" style="height:360px;display:flex;align-items:flex-end;gap:28px;padding:30px;">
+          <div style="width:68px;height:260px;background:#2563eb;border-radius:6px 6px 0 0;outline:3px solid #6366f1;outline-offset:4px;"></div>
+          <div style="width:68px;height:215px;background:#93c5fd;border-radius:6px 6px 0 0;"></div>
+          <div style="width:68px;height:185px;background:#93c5fd;border-radius:6px 6px 0 0;"></div>
+          <div style="width:68px;height:165px;background:#93c5fd;border-radius:6px 6px 0 0;"></div>
+        </div>
+      </div>
+
+      <!-- DS Drawer Overlay -->
+      <div class="overlay-backdrop">
+        <div class="drawer">
+          <div class="drawer-header">
+            <div>
+              <div class="drawer-title">Anna Nowak — Matching Orders</div>
+              <div class="drawer-sub">
+                <span><strong>€48,200</strong> gross total</span>
+                <span>—</span>
+                <span>18 matching orders</span>
+                <span class="badge badge-success">↑ +14.2% vs. Nov (€42,200)</span>
+              </div>
+            </div>
+            <div class="close-btn" aria-label="Close drill-down drawer">×</div>
+          </div>
+
+          <div class="drawer-body">
+            <div class="scope-bar">
+              <span class="chip">Dataset: Sales Orders</span>
+              <span class="chip chip-indigo">Owner = Anna Nowak</span>
+              <span class="chip">Country = DE</span>
+              <span class="chip">Status ≠ cancelled</span>
+              <span class="chip">Placed At: This Month</span>
+            </div>
+
+            <table class="orders-table">
+              <thead>
+                <tr>
+                  <th>Order & Customer</th>
+                  <th>Status</th>
+                  <th>Placed</th>
+                  <th class="num">Gross Total</th>
+                  <th class="num"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
+                    <div class="order-num">ORD-2026-4891</div>
+                    <div class="cust-sub">Müller Maschinenbau GmbH — Munich, DE</div>
+                  </td>
+                  <td><span class="badge badge-info"><span class="dot-sm" style="background:#4f46e5;"></span>Confirmed</span></td>
+                  <td style="font-size:12px;color:var(--muted-fg);">Dec 6, 2026</td>
+                  <td class="num"><strong>€6,420.00</strong></td>
+                  <td class="num"><a class="open-link" href="#">Open →</a></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div class="order-num">ORD-2026-4874</div>
+                    <div class="cust-sub">RheinTech Logistics AG — Düsseldorf, DE</div>
+                  </td>
+                  <td><span class="badge badge-warning"><span class="dot-sm" style="background:#d97706;"></span>Processing</span></td>
+                  <td style="font-size:12px;color:var(--muted-fg);">Dec 5, 2026</td>
+                  <td class="num"><strong>€5,180.00</strong></td>
+                  <td class="num"><a class="open-link" href="#">Open →</a></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div class="order-num">ORD-2026-4862</div>
+                    <div class="cust-sub">NordWerk Systems GmbH — Hamburg, DE</div>
+                  </td>
+                  <td><span class="badge badge-success"><span class="dot-sm" style="background:#16a34a;"></span>Shipped</span></td>
+                  <td style="font-size:12px;color:var(--muted-fg);">Dec 4, 2026</td>
+                  <td class="num"><strong>€4,950.00</strong></td>
+                  <td class="num"><a class="open-link" href="#">Open →</a></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div class="order-num">ORD-2026-4850</div>
+                    <div class="cust-sub">Bavaria Components KG — Nuremberg, DE</div>
+                  </td>
+                  <td><span class="badge badge-success"><span class="dot-sm" style="background:#16a34a;"></span>Delivered</span></td>
+                  <td style="font-size:12px;color:var(--muted-fg);">Dec 3, 2026</td>
+                  <td class="num"><strong>€3,890.00</strong></td>
+                  <td class="num"><a class="open-link" href="#">Open →</a></td>
+                </tr>
+                <tr>
+                  <td>
+                    <div class="order-num">ORD-2026-4839</div>
+                    <div class="cust-sub">Hanseatic Parts GmbH — Bremen, DE</div>
+                  </td>
+                  <td><span class="badge badge-neutral"><span class="dot-sm" style="background:#737373;"></span>Pending</span></td>
+                  <td style="font-size:12px;color:var(--muted-fg);">Dec 2, 2026</td>
+                  <td class="num"><strong>€3,410.00</strong></td>
+                  <td class="num"><a class="open-link" href="#">Open →</a></td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted-fg);">
+              <span>Showing 1–5 of 18 matching orders (page 1 of 4)</span>
+              <div style="display:flex;gap:6px;">
+                <span class="chip">‹ Prev</span>
+                <span class="chip chip-indigo">1</span>
+                <span class="chip">2</span>
+                <span class="chip">Next ›</span>
+              </div>
+            </div>
+
+            <div class="alert-info">
+              <span>ℹ️</span>
+              <div><strong>Need bulk actions, status changes, shipments, or CSV export?</strong> Open these 18 records in the Sales Orders table — all module row actions and bulk operations remain owned by the Sales module.</div>
+            </div>
+
+            <div class="handoff-preview">
+              <div class="handoff-title">Target handoff preview: /backend/sales/orders?ids=…</div>
+              <div class="handoff-bar">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="badge badge-info">Report drill-down: 18 orders ×</span>
+                  <span style="color:var(--muted-fg);">Bulk actions: Update status, Export CSV, Create shipments</span>
+                </div>
+                <span style="font-weight:600;color:var(--accent-indigo);">Clear filter</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer-footer">
+            <div class="btn">Close <span style="font-family:var(--font-mono);font-size:10px;color:var(--muted-fg);">Esc</span></div>
+            <div class="btn btn-primary">Open in Sales Orders (18) ↗</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnotes">
+    <div class="fn"><span class="fn-num">1</span><span><strong>Exact aggregation parity:</strong> <code>ReportDrillDownService</code> executes the identical allowlisted relation join and encrypted filter predicate as <code>WidgetDataService</code>, so the 18 orders in the drawer always sum to €48,200.</span></div>
+    <div class="fn"><span class="fn-num">2</span><span><strong>Bounded <code>?ids=</code> handoff:</strong> Passes up to <code>MAX_DRILLDOWN_URL_IDS = 100</code> UUIDs (~3.7 KB, safely below 8 KB HTTP request-line limits) to <code>/backend/sales/orders</code> (with an explicit truncation notice when <code>total &gt; 100</code>), reusing <code>parseIdsParam</code> / <code>mergeIdFilter</code> without duplicating Sales actions in <code>dashboards</code>.</span></div>
+  </div>
+</body>
+</html>
