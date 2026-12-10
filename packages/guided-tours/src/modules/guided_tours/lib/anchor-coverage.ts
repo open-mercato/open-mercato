@@ -12,6 +12,7 @@ export type CoverageTourStep = {
   route?: string
   titleKey: string
   bodyKey?: string
+  advanceOn?: { type: string; event?: string }
 }
 
 export type CoverageTour = {
@@ -31,6 +32,7 @@ export type CoverageModule = {
 export type CoverageInput = {
   modules: CoverageModule[]
   backendRoutes: Set<string>
+  clientBroadcastEvents?: Set<string>
 }
 
 export type CoverageRule = (input: CoverageInput) => string[]
@@ -160,15 +162,45 @@ export const tourLocaleKeyRule: CoverageRule = ({ modules }) => {
   return violations
 }
 
+export const tourEventBroadcastRule: CoverageRule = ({ modules, clientBroadcastEvents = new Set<string>() }) => {
+  const violations: string[] = []
+  for (const mod of modules) {
+    for (const tour of mod.tours) {
+      for (const step of tour.steps) {
+        if (step.advanceOn?.type !== 'event') continue
+        const event = step.advanceOn.event ?? ''
+        if (!clientBroadcastEvents.has(event)) {
+          violations.push(`[${mod.moduleId}] tour "${tour.id}" advances on event "${event}" which is not declared with clientBroadcast: true`)
+        }
+      }
+    }
+  }
+  return violations
+}
+
 export const coverageRules: CoverageRule[] = [
   anchorIdRule,
   anchorLiteralRule,
   tourAnchorAndRouteRule,
   tourLocaleKeyRule,
+  tourEventBroadcastRule,
 ]
 
 export function runCoverageRules(input: CoverageInput, rules: CoverageRule[] = coverageRules): string[] {
   return rules.flatMap((rule) => rule(input))
+}
+
+const EVENT_LITERAL_PATTERN = /\{[^{}]*\}/g
+const EVENT_ID_PATTERN = /\bid:\s*["']([^"']+)["']/
+const CLIENT_BROADCAST_PATTERN = /\bclientBroadcast:\s*true\b/
+
+export function parseClientBroadcastEvents(eventsSource: string): string[] {
+  const ids: string[] = []
+  for (const literal of eventsSource.match(EVENT_LITERAL_PATTERN) ?? []) {
+    const id = EVENT_ID_PATTERN.exec(literal)?.[1]
+    if (id && CLIENT_BROADCAST_PATTERN.test(literal)) ids.push(id)
+  }
+  return ids
 }
 
 export function collectModuleSourceTexts(moduleRoot: string): string[] {

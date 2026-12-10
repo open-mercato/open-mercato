@@ -7,8 +7,10 @@ import {
   collectModuleSourceTexts,
   flattenLocaleKeys,
   hasAnchorLiteral,
+  parseClientBroadcastEvents,
   runCoverageRules,
   tourAnchorAndRouteRule,
+  tourEventBroadcastRule,
   tourLocaleKeyRule,
   type CoverageAnchor,
   type CoverageInput,
@@ -52,8 +54,13 @@ function loadExport<T>(file: string, exportName: string): T[] {
 function loadRepoInput(): CoverageInput {
   const modules: CoverageModule[] = []
   const backendRoutes = new Set<string>()
+  const clientBroadcastEvents = new Set<string>()
   for (const { moduleId, moduleRoot } of discoverModuleRoots()) {
     for (const route of collectBackendRoutes(moduleRoot, moduleId)) backendRoutes.add(route)
+    const eventsFile = path.join(moduleRoot, 'events.ts')
+    if (fs.existsSync(eventsFile)) {
+      for (const id of parseClientBroadcastEvents(fs.readFileSync(eventsFile, 'utf8'))) clientBroadcastEvents.add(id)
+    }
     const anchors = loadExport<CoverageAnchor>(path.join(moduleRoot, 'tour-anchors.ts'), 'tourAnchors')
     const tours = loadExport<CoverageTour>(path.join(moduleRoot, 'guided-tours.ts'), 'guidedTours')
     if (anchors.length === 0 && tours.length === 0) continue
@@ -65,7 +72,7 @@ function loadRepoInput(): CoverageInput {
       localeKeys: loadLocaleKeys(moduleRoot),
     })
   }
-  return { modules, backendRoutes }
+  return { modules, backendRoutes, clientBroadcastEvents }
 }
 
 function syntheticInput(overrides: Partial<CoverageModule> = {}, routes: string[] = ['/backend/demo/items/:id']): CoverageInput {
@@ -90,12 +97,28 @@ function syntheticInput(overrides: Partial<CoverageModule> = {}, routes: string[
   }
 }
 
+function eventTours(event: string): CoverageTour[] {
+  return [
+    {
+      id: 'demo.first-run',
+      titleKey: 'demo.tour.title',
+      steps: [{ anchor: 'demo.items.row', titleKey: 'demo.tour.step', advanceOn: { type: 'event', event } }],
+    },
+  ]
+}
+
 describe('anchor coverage gate (repository)', () => {
   const input = loadRepoInput()
 
   it('discovers the anchored modules', () => {
     const ids = input.modules.map((mod) => mod.moduleId)
     expect(ids).toEqual(expect.arrayContaining(['planner', 'workflows', 'customers']))
+  })
+
+  it('declares the workflows first-run tour with a broadcast event step', () => {
+    const workflows = input.modules.find((mod) => mod.moduleId === 'workflows')
+    expect(workflows?.tours.map((tour) => tour.id)).toContain('workflows.first-run')
+    expect(input.clientBroadcastEvents?.has('workflows.instance.started')).toBe(true)
   })
 
   it('satisfies every coverage rule', () => {
@@ -158,6 +181,26 @@ describe('anchor coverage gate (helper)', () => {
   it('fails when a tour key is missing from the en locale', () => {
     const violations = tourLocaleKeyRule(syntheticInput({ localeKeys: new Set(['demo.tour.title']) }))
     expect(violations).toHaveLength(2)
+  })
+
+  it('accepts an event step bound to a clientBroadcast event', () => {
+    const tours = eventTours('demo.thing.created')
+    const input = { ...syntheticInput({ tours }), clientBroadcastEvents: new Set(['demo.thing.created']) }
+    expect(tourEventBroadcastRule(input)).toEqual([])
+  })
+
+  it('fails when the event step references an unknown event', () => {
+    const input = { ...syntheticInput({ tours: eventTours('demo.thing.created') }), clientBroadcastEvents: new Set<string>() }
+    expect(tourEventBroadcastRule(input)).toEqual([expect.stringContaining('demo.thing.created')])
+  })
+
+  it('fails when the event is declared without clientBroadcast', () => {
+    const declared = parseClientBroadcastEvents(
+      "export const events = [{ id: 'demo.thing.created', label: 'Created' }, { id: 'demo.thing.seen', label: 'Seen', clientBroadcast: true }]",
+    )
+    expect(declared).toEqual(['demo.thing.seen'])
+    const input = { ...syntheticInput({ tours: eventTours('demo.thing.created') }), clientBroadcastEvents: new Set(declared) }
+    expect(tourEventBroadcastRule(input)).toHaveLength(1)
   })
 
   it('flattens nested locale files', () => {

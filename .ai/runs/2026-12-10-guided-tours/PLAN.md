@@ -34,7 +34,7 @@
 | 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | done | e2f28b2cb3 |
 | 3 | 3.4-review-fix | Await guarded mutation bridge instead of unguarded saves | inline | done | fcb372c2ac |
 | 3 | 3.5 | Help menu item and guided tours dialog | dispatch | done | 5c36710e2e |
-| 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | todo | — |
+| 3 | 3.6 | Reference tour workflows.first-run and coverage rule 4 | dispatch | done | see-git-log |
 | 3 | 3.7 | Standalone integration tests | dispatch | todo | — |
 | 3 | 3.8 | Standalone docs, UPGRADE_NOTES and spec changelog | dispatch:cheap | todo | — |
 
