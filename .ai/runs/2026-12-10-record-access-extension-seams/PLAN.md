@@ -18,6 +18,7 @@
 | 4 | 4.1 | Field access validation and projection (S5) | dispatch:capable | done | 87e8b0b49d |
 | 4 | 4.1-review-fix | Staff PUT guard test container tolerates optional access hook keys | inline | done | 17bd793c94 |
 | 5 | 5.1 | Search access terms, unsupported strategies and index field exclusion (S2) | dispatch:capable | done | 749a44e049 |
+| 5 | 5.1-review-fix | search_tokens writer applies excludedIndexFields | dispatch | done | 6eee51ac5d |
 | 6 | 6.1 | Record access facade retrofit in customers (S6) | dispatch | todo | — |
 | 7 | 7.1 | Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6) | dispatch | todo | — |
 | 8 | 8.1 | Request-scope after interceptors (S7) | dispatch | todo | — |

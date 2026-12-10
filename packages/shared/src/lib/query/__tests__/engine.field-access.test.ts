@@ -78,6 +78,16 @@ describe('BasicQueryEngine field access hook', () => {
     expect(capture.statements()).toHaveLength(0)
   })
 
+  test('rejects an $ilike search on a hidden field instead of falling back to a column scan', async () => {
+    const error = await captureError(() => engineFor(fixture.fieldHook).query(WIDGET, baseOptions({
+      filters: { secret: { $ilike: '%x%' } },
+      accessSubject: subject,
+    })))
+    expect(isAccessFieldQueryDeniedError(error)).toBe(true)
+    expect(fixture.validateCalls[0]?.use.search).toEqual(['secret'])
+    expect(capture.statements()).toHaveLength(0)
+  })
+
   test('rejects a sort on a masked field', async () => {
     const error = await captureError(() => engineFor(fixture.fieldHook).query(WIDGET, baseOptions({
       sort: [{ field: 'salary', dir: 'asc' as never }],

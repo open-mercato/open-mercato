@@ -21,7 +21,7 @@ import {
   resolveQueryIndexRecordScope,
   resolveQueryIndexSourceMetadata,
 } from './lib/subscriber-scope'
-import { isSearchDebugEnabled } from './lib/search-tokens'
+import { isSearchDebugEnabled, setSearchTokenAccessExcludedFieldsResolver } from './lib/search-tokens'
 
 const logger = createLogger('query_index').child({ component: 'crud-bridge' })
 const LEGACY_BUS_SETUP_MAX_ATTEMPTS = 50
@@ -133,6 +133,15 @@ async function recordBridgeError(input: {
   })
 }
 
+function registerSearchTokenAccessExcludedFields(container: Pick<AppContainer, 'hasRegistration' | 'resolve'>): void {
+  setSearchTokenAccessExcludedFieldsResolver(async (entityType, tenantId) => {
+    if (!container.hasRegistration(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)) return []
+    const hook = container.resolve<AccessScopeQueryHook>(ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+    if (typeof hook?.excludedIndexFields !== 'function') return []
+    return hook.excludedIndexFields(entityType, tenantId)
+  })
+}
+
 const makeUpsertHandler = (entityType: string) => async (payload: any, ctx: any) => {
   let em: EntityManager | null = null
   let id = ''
@@ -238,6 +247,7 @@ const makeDeleteHandler = (entityType: string) => async (payload: any, ctx: any)
 }
 
 function registerLegacy(container: AppContainer) {
+  registerSearchTokenAccessExcludedFields(container)
   // Override queryEngine with hybrid that prefers JSONB index when available
   try {
     const em = (container.resolve('em') as any)
@@ -408,6 +418,7 @@ export function setupQueryIndexCrudBridge(bus: Pick<EventBus, 'on'>): void {
 }
 
 function registerProcess(container: AppContainer): void {
+  registerSearchTokenAccessExcludedFields(container)
   container.register({
     queryEngine: asScopedService((scope) => {
       const em = scope.resolve<EntityManager>('em')
