@@ -10,6 +10,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { invalidateCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { upsertCustomEntitySchema, upsertCustomFieldDefSchema } from '@open-mercato/core/modules/entities/data/validators'
 import { z } from 'zod'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import Link from 'next/link'
@@ -57,6 +58,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [deletedKeys, setDeletedKeys] = useState<string[]>([])
   const [defErrors, setDefErrors] = useState<Record<number, DefErrors>>({})
   const [fieldsets, setFieldsets] = useState<FieldsetDefinition[]>([])
@@ -132,6 +134,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
     let mounted = true
     async function load() {
       setLoading(true)
+      setLoadError(null)
       try {
         const entJson = await readApiResultOrThrow<EntitiesListResponse>(
           '/api/entities/entities',
@@ -139,6 +142,7 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           { errorMessage: t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'), fallback: { items: [] } },
         )
         const ent = (entJson.items || []).find((x: any) => x.entityId === entityId)
+        if (!ent) throw createCrudFormError(t('entities.userEntities.edit.errors.loadMetadataFailed', 'Failed to load entity metadata'))
         if (mounted) {
           const record = ent as Record<string, unknown> | undefined
           const labelValue =
@@ -191,8 +195,8 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
           })
           setSingleFieldsetPerRecord(json.settings?.singleFieldsetPerRecord !== false)
         }
-      } catch (e: any) {
-        if (mounted) setError(e.message || t('entities.userEntities.edit.errors.loadFailed', 'Failed to load'))
+      } catch (error: unknown) {
+        if (mounted) setLoadError(error instanceof Error && error.message ? error.message : t('entities.userEntities.edit.errors.loadFailed', 'Failed to load'))
       } finally {
         if (mounted) setLoading(false)
       }
@@ -559,6 +563,23 @@ export default function EditDefinitionsPage({ params }: { params?: { entityId?: 
               <AlertDescription>{t('entities.userEntities.edit.errors.invalidEntityDescription', 'The requested entity ID is missing or invalid.')}</AlertDescription>
             </Alert>
           </div>
+        </PageBody>
+      </Page>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <Page>
+        <PageBody>
+          <ErrorMessage
+            label={loadError}
+            action={(
+              <Button type="button" variant="outline" asChild>
+                <Link href="/backend/entities/user">{t('entities.settings.title')}</Link>
+              </Button>
+            )}
+          />
         </PageBody>
       </Page>
     )

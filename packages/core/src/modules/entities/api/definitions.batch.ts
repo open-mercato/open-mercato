@@ -4,6 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
 import { CustomEntity, CustomFieldDef, CustomFieldEntityConfig } from '@open-mercato/core/modules/entities/data/entities'
@@ -12,7 +13,7 @@ import { z } from 'zod'
 import { enforceCommandOptimisticLock, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isOrmBackedSystemEntityId, SYSTEM_ENTITY_RECORDS_BLOCKED_CODE } from '@open-mercato/shared/lib/data/engine'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
 import { invalidateDefinitionsCache } from './definitions.cache'
@@ -29,7 +30,7 @@ import {
   createScopedDefinitionTombstone,
   createVisibleDefinitionWhere,
   markDefinitionTombstoned,
-  resolveDefinitionMutationScope,
+  resolveDefinitionScopeFromOrganizationScope,
   selectVisibleDefinitionWinner,
 } from '../lib/definition-scope'
 import { createVisibleDefinitionScopeClause } from '../lib/definition-scope-where'
@@ -110,7 +111,20 @@ export async function POST(req: Request) {
   const { entityId } = parsed.data
 
   const container = await createRequestContainer()
-  const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
+  const organizationScope = await resolveOrganizationScopeForRequest({ auth, container, request: req })
+  if (
+    organizationScope.selectionRejected
+    || (auth.tenantId && organizationScope.tenantId && organizationScope.tenantId !== auth.tenantId)
+  ) throw forbidden()
+
+  const scope = resolveDefinitionScopeFromOrganizationScope(auth, organizationScope)
+  if (
+    !scope.organizationId
+    || (organizationScope.allowedIds && !organizationScope.allowedIds.includes(scope.organizationId))
+    || (organizationScope.filterIds && !organizationScope.filterIds.includes(scope.organizationId))
+  ) throw forbidden()
+
+  const scopedAuth = { ...auth, tenantId: scope.tenantId, orgId: scope.organizationId }
   const { resolve } = container
   const em = resolve('em') as any
   let cache: CacheStrategy | undefined
@@ -127,7 +141,7 @@ export async function POST(req: Request) {
 
   const guard = await beginEntitiesMutationGuard({
     container,
-    auth,
+    auth: scopedAuth,
     req,
     resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
     resourceId: entityId,
@@ -146,7 +160,7 @@ export async function POST(req: Request) {
   let nextVersion: string | null
   await em.begin()
   try {
-    const metadataScope = { entityId, organizationId: auth.orgId, tenantId: auth.tenantId ?? null }
+    const metadataScope = { entityId, ...scope }
     const entity: CustomEntity | null = entityMetadata
       ? await em.findOne(CustomEntity, metadataScope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
       : null
@@ -175,7 +189,7 @@ export async function POST(req: Request) {
       const input = { entityId, ...metadataInput, accessRestricted: metadataInput.accessRestricted ?? false }
       const metadataGuard = await beginEntitiesMutationGuard({
         container,
-        auth,
+        auth: scopedAuth,
         req: metadataRequest,
         resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
         resourceId: entity?.id ?? entityId,
@@ -321,7 +335,7 @@ export async function POST(req: Request) {
 
   if (afterMetadataSuccess) {
     await afterMetadataSuccess()
-    await invalidateCustomEntityNavigation(container, auth.tenantId)
+    await invalidateCustomEntityNavigation(container, scope.tenantId)
   }
   await guard.runAfterSuccess()
 
