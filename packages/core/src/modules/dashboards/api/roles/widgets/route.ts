@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { DashboardRoleWidgets } from '@open-mercato/core/modules/dashboards/data/entities'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { roleWidgetSettingsSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
 import {
+  type AuthScopeInput,
   resolveWidgetAssignmentReadScope,
   resolveWidgetAssignmentTargetAccess,
 } from '@open-mercato/core/modules/dashboards/lib/widgetAssignmentScope'
@@ -41,6 +46,48 @@ function pickBestRecord(records: DashboardRoleWidgets[], tenantId: string | null
   return best
 }
 
+async function resolveRoleWidgetScope(
+  em: EntityManager,
+  role: Role | null,
+  auth: AuthScopeInput,
+  isSuperAdmin: boolean,
+  requestedTenantId?: string | null,
+  requestedOrganizationId?: string | null,
+) {
+  const roleTenantId = role?.tenantId ?? null
+  const scope = resolveWidgetAssignmentReadScope({
+    auth,
+    isSuperAdmin,
+    queryTenantId: requestedTenantId || roleTenantId,
+    queryOrganizationId: requestedOrganizationId,
+  })
+  const access = resolveWidgetAssignmentTargetAccess({ isSuperAdmin, scopeTenantId: scope.tenantId, target: role })
+  if (access === 'forbidden') return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (access === 'not-found') return NextResponse.json({ error: 'Role not found' }, { status: 404 })
+
+  if (!isSuperAdmin) return scope
+
+  const organizationId = requestedOrganizationId || (
+    scope.tenantId === auth.tenantId ? scope.organizationId : null
+  )
+  if (!organizationId) return { ...scope, organizationId: null }
+
+  const parsedOrganizationId = z.string().uuid().safeParse(organizationId)
+  if (!parsedOrganizationId.success) return invalidPayloadResponse(parsedOrganizationId.error)
+  const organization = roleTenantId
+    ? await findOneWithDecryption(em, Organization, {
+      id: organizationId,
+      tenant: roleTenantId,
+      deletedAt: null,
+    }, undefined, { tenantId: roleTenantId, organizationId })
+    : null
+  if (!organization) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json({ error: t('directory.organizations.form.errors.notFound') }, { status: 404 })
+  }
+  return { ...scope, organizationId }
+}
+
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [FEATURE] },
   PUT: { requireAuth: true, requireFeatures: [FEATURE] },
@@ -65,25 +112,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const { tenantId, organizationId } = resolveWidgetAssignmentReadScope({
-    auth: { tenantId: auth.tenantId ?? null, orgId: auth.orgId ?? null },
-    isSuperAdmin: !!acl.isSuperAdmin,
-    queryTenantId: url.searchParams.get('tenantId'),
-    queryOrganizationId: url.searchParams.get('organizationId'),
-  })
-
-  const role = await em.findOne(Role, { id: roleId, deletedAt: null })
-  const access = resolveWidgetAssignmentTargetAccess({
-    isSuperAdmin: !!acl.isSuperAdmin,
-    scopeTenantId: tenantId,
-    target: role,
-  })
-  if (access === 'forbidden') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-  if (access === 'not-found') {
-    return NextResponse.json({ error: 'Role not found' }, { status: 404 })
-  }
+  const role = await findOneWithDecryption(em, Role, { id: roleId, deletedAt: null })
+  const scope = await resolveRoleWidgetScope(
+    em, role, auth, !!acl.isSuperAdmin,
+    url.searchParams.get('tenantId'), url.searchParams.get('organizationId'),
+  )
+  if (scope instanceof NextResponse) return scope
+  const { tenantId, organizationId } = scope
 
   const records = await em.find(DashboardRoleWidgets, { roleId, deletedAt: null })
   const best = pickBestRecord(records, tenantId, organizationId)
@@ -133,21 +168,10 @@ export async function PUT(req: Request) {
   const validWidgetIds = new Set(widgets.map((w) => w.metadata.id))
   const allowedWidgetIds = parsed.data.widgetIds.filter((id) => validWidgetIds.has(id))
 
-  const tenantId = auth.tenantId ?? null
-  const organizationId = auth.orgId ?? null
-
-  const role = await em.findOne(Role, { id: parsed.data.roleId, deletedAt: null })
-  const access = resolveWidgetAssignmentTargetAccess({
-    isSuperAdmin: !!acl.isSuperAdmin,
-    scopeTenantId: tenantId,
-    target: role,
-  })
-  if (access === 'forbidden') {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
-  if (access === 'not-found') {
-    return NextResponse.json({ error: 'Role not found' }, { status: 404 })
-  }
+  const role = await findOneWithDecryption(em, Role, { id: parsed.data.roleId, deletedAt: null })
+  const scope = await resolveRoleWidgetScope(em, role, auth, !!acl.isSuperAdmin)
+  if (scope instanceof NextResponse) return scope
+  const { tenantId, organizationId } = scope
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -233,7 +257,7 @@ const roleWidgetsPutDoc: OpenApiMethodDoc = {
   requestBody: {
     contentType: 'application/json',
     schema: roleWidgetSettingsSchema,
-    description: 'Role identifier and the widget ids that should remain assigned. Scope is derived from the authenticated session.',
+    description: 'Role identifier and the widget ids that should remain assigned. Superadmin writes use the role tenant and a verified organization selection when it belongs to that tenant. Other callers use their authenticated scope.',
   },
   responses: [
     { status: 200, description: 'Widgets updated successfully.', schema: dashboardRoleWidgetsUpdateResponseSchema },
