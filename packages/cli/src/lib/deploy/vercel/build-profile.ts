@@ -1,0 +1,127 @@
+import { lstat, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { subset, validRange } from 'semver'
+
+const hostedBuild = 'corepack yarn generate && NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
+const pilotBuild = hostedBuild.replace('NODE_OPTIONS=', 'OM_TYPES_VERIFIED=1 NODE_OPTIONS=')
+const settings = {
+  framework: 'nextjs',
+  installCommand: 'corepack yarn install --immutable',
+  buildCommand: hostedBuild,
+  outputDirectory: '.mercato/next',
+}
+const resolverStart = 'export default function resolveNextConfig(phase: string): typeof nextConfig {'
+const resolverRest = `  if (phase !== PHASE_DEVELOPMENT_SERVER) return nextConfig
+  return {
+    ...nextConfig,
+    env: { ...nextConfig.env, OM_DEV_SERVER_LOOPBACK_FRAMING: '1' },
+    headers: async () => buildSecurityHeaders(true),
+  }
+}`
+const hostedNextConfig = `  if (process.env.VERCEL === '1' && phase !== PHASE_DEVELOPMENT_SERVER) {
+    if (nextConfig.distDir !== '.mercato/next') throw new Error('Vercel requires .mercato/next as distDir.')
+    return {
+      ...nextConfig,
+      typescript: { ...nextConfig.typescript, ignoreBuildErrors: process.env.OM_TYPES_VERIFIED === '1' },
+      outputFileTracingIncludes: {
+        ...nextConfig.outputFileTracingIncludes,
+        '/*': [...new Set([
+          ...(nextConfig.outputFileTracingIncludes?.['/*'] ?? []),
+          './node_modules/pdfjs-dist/package.json',
+          './node_modules/pdfjs-dist/legacy/build/*.mjs',
+          './node_modules/pdfjs-dist/cmaps/**/*',
+          './node_modules/pdfjs-dist/standard_fonts/**/*',
+          './node_modules/pdfjs-dist/wasm/**/*',
+        ])],
+      },
+    }
+  }`
+
+function withNextProfile(source: string): string {
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const original = [resolverStart, resolverRest].join('\n').replaceAll('\n', newline)
+  const upgraded = [resolverStart, hostedNextConfig, resolverRest].join('\n').replaceAll('\n', newline)
+  if (!/^\s*distDir:\s*['"]\.mercato\/next['"],?\s*$/m.test(source)) {
+    throw new Error('The Vercel profile requires .mercato/next as the Next.js distDir. Review next.config.ts.')
+  }
+  if (source.trimEnd().endsWith(upgraded)) return source
+  if (!source.trimEnd().endsWith(original)) {
+    throw new Error('This custom next.config.ts does not use the supported standalone config resolver. Merge the Vercel settings into the staged config resolver before deploying.')
+  }
+  return source.slice(0, source.lastIndexOf(original)) + upgraded + source.slice(source.trimEnd().length)
+}
+
+function withVercelSettings(source: string | null): string {
+  const config: unknown = source === null ? {} : JSON.parse(source)
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected an object in vercel.json.')
+  const record = config as Record<string, unknown>
+  if ('builds' in record) throw new Error('Legacy builds in vercel.json override the Next.js build profile.')
+  let updated = false
+  if (!('regions' in record)) {
+    record.regions = ['iad1']
+    updated = true
+  }
+  for (const [name, value] of Object.entries(settings)) {
+    if (record[name] === value) continue
+    if (name in record && !(name === 'buildCommand' && record[name] === pilotBuild)) {
+      throw new Error(`The Vercel profile conflicts with the configured ${name} in vercel.json. Expected: ${value}`)
+    }
+    record[name] = value
+    updated = true
+  }
+  return updated || source === null ? JSON.stringify(record, null, 2) + '\n' : source
+}
+
+function withNodeRuntime(source: string): string {
+  const manifest: unknown = JSON.parse(source)
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Expected an object in package.json.')
+  const record = manifest as Record<string, unknown>
+  const engines = record.engines === undefined ? {} : record.engines
+  if (!engines || typeof engines !== 'object' || Array.isArray(engines)) throw new Error('Expected an engines object in package.json.')
+  const nodeRange = 'node' in engines ? engines.node : undefined
+  if (nodeRange === '24.x') return source
+  if (nodeRange !== undefined && (typeof nodeRange !== 'string' || !validRange(nodeRange) || !subset('24.x', nodeRange))) {
+    throw new Error('The Vercel profile requires an engines.node range that permits Node 24.x.')
+  }
+  record.engines = { ...engines, node: '24.x' }
+  return JSON.stringify(record, null, 2) + '\n'
+}
+
+const ignores = [
+  '.git', '.vercel', '.mercato', '.next', 'node_modules', '.yarn/cache', '.yarn/unplugged', '.yarn/install-state.gz',
+  '*.tsbuildinfo', '*.log', '/storage/', '/data/', '*.pem', '*.key', '.env', '.env.*', '**/.env', '**/.env.*',
+]
+
+function withUploadIgnores(source: string): string {
+  const suffix = ignores.join('\n') + '\n'
+  if (source.endsWith(suffix)) return source
+  return source + (source && !source.endsWith('\n') ? '\n' : '') + suffix
+}
+
+async function readOptionalFile(path: string): Promise<string | null> {
+  const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!stat) return null
+  if (!stat.isFile()) throw new Error(`The Vercel profile requires a regular file at ${path}.`)
+  return readFile(path, 'utf8')
+}
+
+/** Configure the upload source before generation and exact-source verification. */
+export async function prepareVercelBuildProfile(appDir: string): Promise<void> {
+  for (const name of ['vercel.ts', 'vercel.toml', 'next.config.js', 'next.config.mjs', 'next.config.mts', 'next.config.cjs']) {
+    if (await readOptionalFile(join(appDir, name)) !== null) {
+      throw new Error(`The standalone Vercel profile cannot combine ${name} with next.config.ts and vercel.json.`)
+    }
+  }
+  const names = ['next.config.ts', 'vercel.json', '.vercelignore', 'package.json']
+  const [next, vercel, ignore, manifest] = await Promise.all(names.map(name => readOptionalFile(join(appDir, name))))
+  if (next === null) throw new Error('The standalone Vercel profile requires next.config.ts.')
+  if (manifest === null) throw new Error('The standalone Vercel profile requires package.json.')
+  const original = [next, vercel, ignore, manifest]
+  const updated = [withNextProfile(next), withVercelSettings(vercel), withUploadIgnores(ignore ?? ''), withNodeRuntime(manifest)]
+  for (const [index, name] of names.entries()) {
+    if (original[index] !== updated[index]) await writeFile(join(appDir, name), updated[index], { flag: original[index] === null ? 'wx' : 'w' })
+  }
+}
