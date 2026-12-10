@@ -1,5 +1,7 @@
 {
   "entities.customFields.addFirst": "Dodaj pierwszy",
+  "entities.customFields.address.invalidValue": "Wprowadź prawidłową wartość pola adresu.",
+  "entities.customFields.address.unsupportedDefinition": "Ta nazwa lub typ pola nie są dostępne dla adresów.",
   "entities.customFields.defaultFieldset": "Domyślny",
   "entities.customFields.editor.active": "Aktywne",
   "entities.customFields.editor.add": "Dodaj",
@@ -174,6 +176,7 @@
   "entities.encryption.errors.loadEntities": "Nie udało się wczytać encji",
   "entities.encryption.errors.loadMap": "Nie udało się wczytać mapy szyfrowania",
   "entities.encryption.errors.noFields": "Dodaj co najmniej jedno pole do zaszyfrowania",
+  "entities.encryption.errors.organizationRequired": "Wybierz organizację, aby zapisać mapę szyfrowania",
   "entities.encryption.errors.save": "Nie udało się zapisać mapy szyfrowania",
   "entities.encryption.errors.selectEntity": "Wybierz encję przed zapisem",
   "entities.encryption.fields.actions": "Akcje",

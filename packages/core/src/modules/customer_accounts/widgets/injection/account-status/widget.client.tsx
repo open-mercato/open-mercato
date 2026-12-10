@@ -9,6 +9,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -62,6 +63,30 @@ async function fetchPendingInvitation(filter: string): Promise<PendingInvitation
   const json = result.result as Record<string, unknown> | null
   const items = json?.items as PendingInvitationData[] | undefined
   return items?.[0] || null
+}
+
+// A failed request and a confirmed-empty account are different outcomes: the
+// caller must not treat "the lookup failed" as "the account is gone" (#9167).
+type AccountStatusLookup =
+  | { ok: true; account: AccountStatusData | null }
+  | { ok: false }
+
+async function fetchAccountStatus(personEntityId: string): Promise<AccountStatusLookup> {
+  let result: Awaited<ReturnType<typeof apiCall>>
+  try {
+    result = await apiCall(`/api/customer_accounts/admin/users?personEntityId=${encodeURIComponent(personEntityId)}&pageSize=1`)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'customer_accounts',
+      code: 'customer_accounts.invitation_status_verification_failed',
+    })
+    return { ok: false }
+  }
+  if (!result.ok) return { ok: false }
+  const json = result.result as Record<string, unknown> | null
+  if (!json || !Array.isArray(json.items)) return { ok: false }
+  const items = json.items as AccountStatusData[]
+  return { ok: true, account: items[0] || null }
 }
 
 function InviteForm({
@@ -376,7 +401,23 @@ export default function AccountStatusWidget({ context }: AccountStatusProps) {
           if (!call.ok) {
             await raiseCrudError(call.response, t('customer_accounts.widgets.invite.cancel.error', 'Failed to cancel invitation'))
           }
-          flash(t('customer_accounts.widgets.invite.cancel.success', 'Invitation cancelled'), 'success')
+          // The DELETE response stays neutral ({ ok: true }) even when the invitation was
+          // already accepted elsewhere, so the cancellation became a safe no-op (#9035).
+          // Re-check the account the caller already has access to before claiming success.
+          const verification: AccountStatusLookup = personEntityId
+            ? await fetchAccountStatus(personEntityId)
+            : { ok: true, account: null }
+          // A failed or unreadable lookup is not a confirmed empty account — asserting
+          // success here would resurrect the original false-cancellation defect (#9167).
+          if (!verification.ok) {
+            flash(t('customer_accounts.widgets.invite.cancel.unknown', 'Invitation cancellation requested — the account status could not be verified'), 'info')
+          } else if (verification.account?.isActive) {
+            flash(t('customer_accounts.widgets.invite.cancel.alreadyAccepted', 'This invitation was already accepted — the account is active'), 'success')
+          } else {
+            flash(t('customer_accounts.widgets.invite.cancel.success', 'Invitation cancelled'), 'success')
+          }
+          // Refresh regardless of verification outcome — the DELETE itself already
+          // completed, so the widget's cached state must not stay stale on a failed check.
           handleInviteSuccess()
         },
       })
