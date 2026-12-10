@@ -73,10 +73,10 @@ Emit consistent queue execution metrics (`om.queue.wait_time`, `om.queue.job.dur
 
 ### Phase 2: Instrument queue drivers and add per-driver unit tests
 
-- [ ] 2.1 Instrument local queue strategy (`packages/queue-provider-local/src/strategy.ts`)
-- [ ] 2.2 Instrument BullMQ queue strategy (`packages/queue-provider-bullmq/src/strategy.ts`)
-- [ ] 2.3 Add optional `availableAt` to external queue envelope and instrument `packages/queue/src/driver-runtime.ts`
-- [ ] 2.4 Add per-driver unit tests covering success, failure, retry, delay, quarantine/refusal, and telemetry-off
+- [x] 2.1 Instrument local queue strategy (`packages/queue-provider-local/src/strategy.ts`) — 5286216e15
+- [x] 2.2 Instrument BullMQ queue strategy (`packages/queue-provider-bullmq/src/strategy.ts`) — 816003c372
+- [x] 2.3 Add optional `availableAt` to external queue envelope and instrument `packages/queue/src/driver-runtime.ts` — 527783c88d
+- [x] 2.4 Add per-driver unit tests covering success, failure, retry, delay, quarantine/refusal, and telemetry-off — bdbe850399
 
 ### Phase 3: Documentation and verification
 
