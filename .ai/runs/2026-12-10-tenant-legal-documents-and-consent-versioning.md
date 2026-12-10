@@ -36,7 +36,7 @@ Implement all four phases of the Tenant Legal Documents and Consent Versioning s
 
 ### Phase 0: Shared Hostname Extraction
 
-- [ ] 0.1 Move hostname helpers, platformDomains, and forced-host reader to `@open-mercato/shared/lib/hostname` with `customer_accounts` re-exports
+- [x] 0.1 Move hostname helpers, platformDomains, and forced-host reader to `@open-mercato/shared/lib/hostname` with `customer_accounts` re-exports — 4f85bbd9ab
 
 ### Phase 1: Legal Documents as Data & Neutral Defaults
 
