@@ -1,11 +1,10 @@
 "use client"
 
 import * as React from 'react'
-import Link from 'next/link'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { WidgetListRow, WidgetPageSizeField, formatWidgetRowTimestamp } from '@open-mercato/ui/backend/dashboard'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
-import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
@@ -15,6 +14,8 @@ import {
 } from './config'
 import { renderDictionaryColor, renderDictionaryIcon } from '../../../lib/dictionaries'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
+import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
 const logger = createLogger('customers')
 
@@ -83,15 +84,6 @@ function resolveDetailHref(item: NextInteractionItem): string | null {
   return null
 }
 
-function formatAbsolute(value: string | null, locale?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(locale ?? undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  })
-}
 
 const CustomerNextInteractionsWidget: React.FC<DashboardWidgetComponentProps<CustomerNextInteractionsSettings>> = ({
   mode,
@@ -136,23 +128,11 @@ const CustomerNextInteractionsWidget: React.FC<DashboardWidgetComponentProps<Cus
   if (mode === 'settings') {
     return (
       <div className="space-y-4 text-sm">
-        <div className="space-y-1.5">
-          <label htmlFor="customer-next-interactions-page-size" className="text-xs font-semibold uppercase text-muted-foreground">
-            {t('customers.widgets.nextInteractions.settings.pageSize')}
-          </label>
-          <Input
-            id="customer-next-interactions-page-size"
-            type="number"
-            min={1}
-            max={20}
-            className="w-24"
-            value={hydrated.pageSize}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              onSettingsChange({ ...hydrated, pageSize: Number.isFinite(next) ? next : hydrated.pageSize })
-            }}
-          />
-        </div>
+        <WidgetPageSizeField
+          label={t('customers.widgets.nextInteractions.settings.pageSize')}
+          value={hydrated.pageSize}
+          onChange={(pageSize) => onSettingsChange({ ...hydrated, pageSize })}
+        />
         <label className="flex items-center gap-2 text-xs text-muted-foreground">
           <input
             type="checkbox"
@@ -174,47 +154,29 @@ const CustomerNextInteractionsWidget: React.FC<DashboardWidgetComponentProps<Cus
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       ) : data.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('customers.widgets.nextInteractions.empty')}</p>
+        <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-messages" className="size-24" />} title={t('customers.widgets.nextInteractions.empty')} />
       ) : (
-        <ul className="space-y-3">
+        <ul className="space-y-0.5">
           {data.map((item) => {
-            const href = resolveDetailHref(item)
-            const absolute = formatAbsolute(item.nextInteractionAt, locale)
             const relative = formatRelativeTime(item.nextInteractionAt, { locale }) ?? ''
             return (
-              <li key={item.id} className="rounded-md border p-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    {item.nextInteractionIcon ? (
-                      <span className="mt-0.5 inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-card">
-                        {renderDictionaryIcon(item.nextInteractionIcon, 'h-4 w-4')}
-                      </span>
-                    ) : null}
-                    <div>
-                      <p className="text-sm font-medium">{item.displayName ?? t('customers.widgets.common.unknown')}</p>
-                      {item.nextInteractionName ? (
-                        <p className="text-xs text-muted-foreground">{item.nextInteractionName}</p>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 text-right text-xs text-muted-foreground">
-                    <div>
-                      <p>{absolute || t('customers.widgets.common.unknownDate')}</p>
-                      {relative ? <p>{relative}</p> : null}
-                    </div>
-                    {item.nextInteractionColor
-                      ? renderDictionaryColor(item.nextInteractionColor, 'h-3 w-3 rounded-full border border-border')
-                      : null}
-                  </div>
-                </div>
-                {href ? (
-                  <div className="mt-2 text-xs">
-                    <Link className="text-primary hover:underline" href={href}>
-                      {t('customers.widgets.common.viewRecord')}
-                    </Link>
-                  </div>
+              <WidgetListRow
+                key={item.id}
+                href={resolveDetailHref(item)}
+                leading={item.nextInteractionIcon ? (
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded border border-border bg-card">
+                    {renderDictionaryIcon(item.nextInteractionIcon, 'h-4 w-4')}
+                  </span>
                 ) : null}
-              </li>
+                title={item.displayName ?? t('customers.widgets.common.unknown')}
+                subtitle={item.nextInteractionName ?? undefined}
+                timestamp={formatWidgetRowTimestamp(item.nextInteractionAt, locale)}
+                timestampFallback={t('customers.widgets.common.unknownDate')}
+                timeSecondary={relative || undefined}
+                trailingAccessory={item.nextInteractionColor
+                  ? renderDictionaryColor(item.nextInteractionColor, 'h-3 w-3 rounded-full border border-border')
+                  : undefined}
+              />
             )
           })}
         </ul>

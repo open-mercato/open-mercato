@@ -1,4 +1,5 @@
 import { type DateRangePreset, isValidDateRangePreset } from '@open-mercato/ui/backend/date-range'
+import type { DashboardGlobalDateRange } from '@open-mercato/shared/modules/dashboard/widgets'
 import type { WidgetDataRequest } from '@open-mercato/core/modules/dashboards/services/widgetDataService'
 
 // Deal statuses that mean the deal is closed and must stop counting as current pipeline.
@@ -42,11 +43,13 @@ export const PIPELINE_STATUS_SCOPES = ['open', 'all'] as const
 export type PipelineStatusScope = typeof PIPELINE_STATUS_SCOPES[number]
 
 export type PipelineSummarySettings = {
+  dateRangeMode?: 'global' | 'custom'
   dateRange: DateRangePreset
   statusScope: PipelineStatusScope
 }
 
 export const DEFAULT_SETTINGS: PipelineSummarySettings = {
+  dateRangeMode: 'global',
   dateRange: 'this_month',
   statusScope: 'open',
 }
@@ -59,6 +62,7 @@ export function hydrateSettings(raw: unknown): PipelineSummarySettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_SETTINGS }
   const obj = raw as Record<string, unknown>
   return {
+    dateRangeMode: obj.dateRangeMode === 'custom' ? 'custom' : 'global',
     dateRange: isValidDateRangePreset(obj.dateRange) ? obj.dateRange : DEFAULT_SETTINGS.dateRange,
     statusScope: isValidStatusScope(obj.statusScope) ? obj.statusScope : DEFAULT_SETTINGS.statusScope,
   }
@@ -66,12 +70,16 @@ export function hydrateSettings(raw: unknown): PipelineSummarySettings {
 
 export function dehydrateSettings(settings: PipelineSummarySettings): Record<string, unknown> {
   return {
+    dateRangeMode: settings.dateRangeMode ?? DEFAULT_SETTINGS.dateRangeMode,
     dateRange: settings.dateRange,
     statusScope: settings.statusScope,
   }
 }
 
-export function buildPipelineDataRequest(settings: PipelineSummarySettings): WidgetDataRequest {
+export function buildPipelineDataRequest(
+  settings: PipelineSummarySettings,
+  dashboardDateRange?: DashboardGlobalDateRange | null,
+): WidgetDataRequest {
   const request: WidgetDataRequest = {
     entityType: 'customers:deals',
     metric: {
@@ -82,10 +90,9 @@ export function buildPipelineDataRequest(settings: PipelineSummarySettings): Wid
       field: 'pipelineStage',
       resolveLabels: true,
     },
-    dateRange: {
-      field: 'createdAt',
-      preset: settings.dateRange,
-    },
+    dateRange: settings.dateRangeMode === 'global' && dashboardDateRange
+      ? { field: 'createdAt', from: dashboardDateRange.from, to: dashboardDateRange.to }
+      : { field: 'createdAt', preset: settings.dateRange },
   }
 
   if (settings.statusScope === 'open') {

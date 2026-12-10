@@ -533,7 +533,7 @@ const interactionLinkedEntitySchema = z.object({
   // equipment) from the optional resources module (#3552).
   // 'person' links an interaction to a `customer_entities` row with kind='person',
   // a first-class CRM record like a company (#5934).
-  type: z.enum(['company', 'deal', 'offer', 'resource', 'person']),
+  type: z.enum(['company', 'deal', 'offer', 'resource', 'person', 'sales:order']),
   label: z.string().trim().max(500),
 })
 

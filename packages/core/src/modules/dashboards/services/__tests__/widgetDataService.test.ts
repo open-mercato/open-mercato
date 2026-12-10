@@ -5,15 +5,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import type { CacheStrategy } from '@open-mercato/cache'
 import {
   WidgetDataService,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
+  WidgetDataValidationError,
   type WidgetDataRequest,
 } from '../widgetDataService'
 import { createAnalyticsRegistry, type AnalyticsRegistry } from '../analyticsRegistry'
 import type { BaseCurrencyResolver, BaseCurrencyResolution } from '../../lib/optionalBaseCurrency'
 import { analyticsConfig as salesAnalyticsConfig } from '../../../sales/analytics'
+import { analyticsConfig as customersAnalyticsConfig } from '../../../customers/analytics'
 import { buildAggregationQuery } from '../../lib/aggregations'
 
 jest.mock('../../lib/aggregations', () => ({
@@ -172,6 +175,30 @@ describe('WidgetDataService comparison fetching', () => {
     expect(countAggregationCalls(execute)).toBe(1)
     expect(response.value).toBe(42)
     expect(response.comparison).toBeUndefined()
+  })
+})
+
+describe('WidgetDataService encrypted group guard', () => {
+  test('rejects grouping by an encrypted field before running any query', async () => {
+    const execute = jest.fn(async (): Promise<ExecuteResult> => [{ value: 1 }])
+    const em = { getConnection: () => ({ execute }) } as unknown as EntityManager
+    const registry = {
+      ...createRegistry(),
+      getFieldMapping: (_entityType: string, field: string) =>
+        field === 'displayName'
+          ? { dbColumn: 'display_name', type: 'text', encrypted: true }
+          : { dbColumn: 'id', type: 'uuid' },
+    } as unknown as AnalyticsRegistry
+    const service = new WidgetDataService({ em, scope: { tenantId: 'tenant-1' }, registry })
+
+    await expect(
+      service.fetchWidgetData({
+        entityType: 'customers:entities',
+        metric: { field: 'id', aggregate: 'count' },
+        groupBy: { field: 'displayName', resolveLabels: true },
+      }),
+    ).rejects.toThrow(/encrypted/i)
+    expect(execute).not.toHaveBeenCalled()
   })
 })
 
@@ -736,5 +763,111 @@ describe('WidgetDataService encrypted group sources', () => {
     })
 
     expect(response.data).toEqual([{ groupKey: 'Mazowieckie', value: 5 }])
+  })
+})
+
+describe('WidgetDataService declared filters', () => {
+  const declaredRegistry = createAnalyticsRegistry([salesAnalyticsConfig, customersAnalyticsConfig])
+  const OWNER_ID = '11111111-1111-4111-8111-111111111111'
+  const CHANNEL_ID = '22222222-2222-4222-8222-222222222222'
+  const countOrders: WidgetDataRequest = { entityType: 'sales:orders', metric: { field: 'id', aggregate: 'count' } }
+
+  function lastQueryOptions(): Record<string, unknown> {
+    const calls = (buildAggregationQuery as jest.Mock).mock.calls
+    return calls[calls.length - 1][0] as Record<string, unknown>
+  }
+
+  it('passes the resolved conditions to the query and reports the view filters it could not apply', async () => {
+    const service = createService(async () => [{ value: 5 }], { tenantId: 'tenant-1' }, declaredRegistry)
+
+    const response = await service.fetchWidgetData({
+      ...countOrders,
+      viewFilters: [
+        { dimension: 'owner', operator: 'in', values: [OWNER_ID] },
+        { dimension: 'salesChannel', operator: 'in', values: [CHANNEL_ID] },
+      ],
+      fieldFilters: [{ filterId: 'paymentStatus', operator: 'not_in', values: ['paid'] }],
+    })
+
+    expect(response.skippedViewFilters).toEqual(['owner'])
+    expect(lastQueryOptions().declaredConditions).toEqual([
+      { dbColumn: 'payment_status', operator: 'not_in', values: ['paid'], includeEmpty: false },
+      { dbColumn: 'channel_id', operator: 'in', values: [CHANNEL_ID], includeEmpty: false },
+    ])
+  })
+
+  it('leaves skippedViewFilters out when every view filter applies or none is sent', async () => {
+    const service = createService(async () => [{ value: 5 }], { tenantId: 'tenant-1' }, declaredRegistry)
+
+    const narrowed = await service.fetchWidgetData({
+      ...countOrders,
+      viewFilters: [{ dimension: 'salesChannel', operator: 'in', values: [CHANNEL_ID] }],
+    })
+    const plain = await service.fetchWidgetData(countOrders)
+
+    expect(narrowed).not.toHaveProperty('skippedViewFilters')
+    expect(plain).not.toHaveProperty('skippedViewFilters')
+    expect(lastQueryOptions().declaredConditions).toEqual([])
+  })
+
+  it('rejects an unknown block filter as a validation error before any query runs', async () => {
+    const execute = jest.fn(async () => [{ value: 5 }])
+    const service = createService(execute, { tenantId: 'tenant-1' }, declaredRegistry)
+
+    await expect(
+      service.fetchWidgetData({ ...countOrders, fieldFilters: [{ filterId: 'owner', operator: 'in', values: [OWNER_ID] }] }),
+    ).rejects.toBeInstanceOf(WidgetDataValidationError)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('never shares a cache entry between requests that differ only in filters or sort', async () => {
+    const store = new Map<string, unknown>()
+    const cache = {
+      get: async (key: string) => store.get(key) ?? null,
+      set: async (key: string, value: unknown) => {
+        store.set(key, value)
+      },
+    } as unknown as CacheStrategy
+    const execute = jest.fn(async () => [{ group_key: 'open', value: 5 }])
+    const service = new WidgetDataService({
+      em: { getConnection: () => ({ execute }) } as unknown as EntityManager,
+      scope: { tenantId: 'tenant-1' },
+      registry: declaredRegistry,
+      cache,
+    })
+    const grouped: WidgetDataRequest = { ...countOrders, groupBy: { field: 'status' } }
+    const variants: WidgetDataRequest[] = [
+      grouped,
+      { ...grouped, viewFilters: [{ dimension: 'salesChannel', operator: 'in', values: [CHANNEL_ID] }] },
+      { ...grouped, fieldFilters: [{ filterId: 'paymentStatus', operator: 'in', values: ['paid'] }] },
+      { ...grouped, groupBy: { field: 'status', sort: { by: 'value', direction: 'asc' } } },
+    ]
+
+    for (const variant of variants) await service.fetchWidgetData(variant)
+    expect(execute).toHaveBeenCalledTimes(variants.length)
+
+    for (const variant of variants) await service.fetchWidgetData(variant)
+    expect(execute).toHaveBeenCalledTimes(variants.length)
+  })
+
+  it('orders groups by label when asked', async () => {
+    const execute = async () => [
+      { group_key: 'paid', value: 9 },
+      { group_key: 'draft', value: 4 },
+      { group_key: 'open', value: 1 },
+    ]
+    const service = createService(execute, { tenantId: 'tenant-1' }, declaredRegistry)
+
+    const ascending = await service.fetchWidgetData({
+      ...countOrders,
+      groupBy: { field: 'status', resolveLabels: true, sort: { by: 'label', direction: 'asc' } },
+    })
+    const descending = await service.fetchWidgetData({
+      ...countOrders,
+      groupBy: { field: 'status', sort: { by: 'label', direction: 'desc' } },
+    })
+
+    expect(ascending.data.map((item) => item.groupKey)).toEqual(['draft', 'open', 'paid'])
+    expect(descending.data.map((item) => item.groupKey)).toEqual(['paid', 'open', 'draft'])
   })
 })

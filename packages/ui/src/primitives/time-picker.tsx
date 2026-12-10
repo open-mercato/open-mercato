@@ -261,8 +261,8 @@ const durationChipVariants = cva(
     variants: {
       state: {
         default:
-          'bg-background border border-border shadow-xs text-muted-foreground hover:bg-muted/40 cursor-pointer',
-        hover: 'bg-muted/40 border border-border text-muted-foreground cursor-pointer',
+          'bg-background border border-border shadow-xs text-muted-foreground hover:border-muted-foreground/50 cursor-pointer',
+        hover: 'bg-background border border-muted-foreground/50 text-muted-foreground cursor-pointer',
         active: 'bg-status-info-bg text-status-info-text cursor-pointer',
         disabled:
           'bg-background border border-border text-muted-foreground/40 cursor-not-allowed shadow-xs',

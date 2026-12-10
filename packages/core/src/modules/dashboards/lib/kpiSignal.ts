@@ -1,0 +1,193 @@
+import { parseBucketDate } from './bucketDate'
+import type { DateGranularity } from '@open-mercato/shared/modules/analytics'
+import { analyzeProcessBehavior, type ProcessBehaviorResult } from '@open-mercato/shared/lib/analytics/processBehavior'
+import { resolveDateRange } from '@open-mercato/ui/backend/date-range'
+import type { KpiSignal } from '@open-mercato/ui/backend/charts'
+import type { WidgetDataRequest, WidgetDataResponse } from '../services/widgetDataService'
+
+export type KpiSignalMode = 'xmr' | 'delta'
+
+export const KPI_SIGNAL_MODES: readonly KpiSignalMode[] = ['xmr', 'delta']
+
+export function isKpiSignalMode(value: unknown): value is KpiSignalMode {
+  return typeof value === 'string' && (KPI_SIGNAL_MODES as readonly string[]).includes(value)
+}
+
+export type KpiSeriesBuckets = {
+  values: number[]
+  completeCount: number
+}
+
+const DAY_MS = 86_400_000
+
+function toIsoDay(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+
+function parseIsoDay(value: string): Date {
+  return new Date(`${value}T00:00:00.000Z`)
+}
+
+export function startOfBucket(date: Date, granularity: DateGranularity): Date {
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth()
+  switch (granularity) {
+    case 'week': {
+      const weekday = (date.getUTCDay() + 6) % 7
+      return new Date(Date.UTC(year, month, date.getUTCDate() - weekday))
+    }
+    case 'month':
+      return new Date(Date.UTC(year, month, 1))
+    case 'quarter':
+      return new Date(Date.UTC(year, Math.floor(month / 3) * 3, 1))
+    case 'year':
+      return new Date(Date.UTC(year, 0, 1))
+    case 'day':
+    default:
+      return new Date(Date.UTC(year, month, date.getUTCDate()))
+  }
+}
+
+export function nextBucket(date: Date, granularity: DateGranularity): Date {
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth()
+  switch (granularity) {
+    case 'week':
+      return new Date(date.getTime() + 7 * DAY_MS)
+    case 'month':
+      return new Date(Date.UTC(year, month + 1, 1))
+    case 'quarter':
+      return new Date(Date.UTC(year, month + 3, 1))
+    case 'year':
+      return new Date(Date.UTC(year + 1, 0, 1))
+    case 'day':
+    default:
+      return new Date(date.getTime() + DAY_MS)
+  }
+}
+
+export function resolveSeriesWindow(request: WidgetDataRequest): { from: Date; to: Date; granularity: DateGranularity } | null {
+  const granularity = request.groupBy?.granularity
+  const dateRange = request.dateRange
+  if (!granularity || !dateRange) return null
+  if ('preset' in dateRange) {
+    const range = resolveDateRange(dateRange.preset)
+    return {
+      from: parseIsoDay(toIsoDay(range.start)),
+      to: parseIsoDay(toIsoDay(range.end)),
+      granularity,
+    }
+  }
+  return { from: parseIsoDay(dateRange.from), to: parseIsoDay(dateRange.to), granularity }
+}
+
+/**
+ * Lays the grouped series onto every bucket of the requested window so gaps count as zero
+ * (or are skipped for averages), and reports how many leading buckets are complete — the
+ * bucket containing `now` is still filling up and must not be judged against the limits.
+ */
+export function buildSeriesBuckets(
+  response: WidgetDataResponse,
+  window: { from: Date; to: Date; granularity: DateGranularity },
+  options: { fillMissing: boolean; now?: Date },
+): KpiSeriesBuckets {
+  const byBucket = new Map<string, number>()
+  for (const item of response.data) {
+    const date = parseBucketDate(item.groupKey)
+    if (!date) continue
+    const key = toIsoDay(startOfBucket(date, window.granularity))
+    byBucket.set(key, (byBucket.get(key) ?? 0) + (item.value ?? 0))
+  }
+
+  const today = startOfBucket(options.now ?? new Date(), 'day')
+  const values: number[] = []
+  let completeCount = 0
+  let cursor = startOfBucket(window.from, window.granularity)
+  while (cursor <= window.to && cursor <= today) {
+    const next = nextBucket(cursor, window.granularity)
+    const key = toIsoDay(cursor)
+    const value = byBucket.get(key)
+    const isComplete = next <= today && next.getTime() - DAY_MS <= window.to.getTime()
+    if (value !== undefined || options.fillMissing) {
+      values.push(value ?? 0)
+      if (isComplete) completeCount = values.length
+    }
+    cursor = next
+  }
+  return { values, completeCount }
+}
+
+export function analyzeKpiSeries(buckets: KpiSeriesBuckets): ProcessBehaviorResult {
+  return analyzeProcessBehavior(buckets.values.slice(0, buckets.completeCount))
+}
+
+type Translate = (key: string, fallback: string, params?: Record<string, string | number>) => string
+
+export function toKpiSignal(
+  result: ProcessBehaviorResult,
+  buckets: KpiSeriesBuckets,
+  t: Translate,
+  formatValue: (value: number) => string,
+): KpiSignal | undefined {
+  if (result.status === 'insufficient' || result.centre === null || result.lower === null || result.upper === null) {
+    return undefined
+  }
+  const band = { lower: result.lower, upper: result.upper, centre: result.centre }
+  // The tooltip states the measured limits only; the badge label already names what was found.
+  const limits = t(
+    'dashboards.analytics.signal.limits',
+    'Typical range {lower} – {upper}, average {centre}, from {count} complete periods',
+    { lower: formatValue(result.lower), upper: formatValue(result.upper), centre: formatValue(result.centre), count: buckets.completeCount },
+  )
+  const highlightIndexes = Array.from(new Set([...result.outsideIndexes, ...result.signalIndexes])).sort((left, right) => left - right)
+  const base = { band, completeCount: buckets.completeCount, highlightIndexes }
+  if (result.status === 'routine') {
+    return {
+      ...base,
+      variant: 'neutral',
+      label: t('dashboards.analytics.signal.routine', 'Within normal range'),
+      description: limits,
+    }
+  }
+  const up = result.direction === 'up'
+  if (result.status === 'shift') {
+    return {
+      ...base,
+      variant: up ? 'success' : 'warning',
+      kind: up ? 'shift-up' : 'shift-down',
+      label: up
+        ? t('dashboards.analytics.signal.shiftUp', 'Sustained rise')
+        : t('dashboards.analytics.signal.shiftDown', 'Sustained drop'),
+      description: limits,
+    }
+  }
+  return {
+    ...base,
+    variant: up ? 'success' : 'error',
+    kind: up ? 'spike-up' : 'spike-down',
+    label: up
+      ? t('dashboards.analytics.signal.spikeUp', 'Unusual high')
+      : t('dashboards.analytics.signal.spikeDown', 'Unusual low'),
+    description: limits,
+  }
+}
+
+export type ResolvedKpiSignal = {
+  values: number[]
+  signal?: KpiSignal
+}
+
+export function resolveKpiSignal(
+  response: WidgetDataResponse | undefined,
+  request: WidgetDataRequest,
+  options: { fillMissing: boolean; t: Translate; formatValue: (value: number) => string; now?: Date },
+): ResolvedKpiSignal | undefined {
+  if (!response) return undefined
+  const window = resolveSeriesWindow(request)
+  if (!window) return undefined
+  const buckets = buildSeriesBuckets(response, window, { fillMissing: options.fillMissing, now: options.now })
+  return {
+    values: buckets.values,
+    signal: toKpiSignal(analyzeKpiSeries(buckets), buckets, options.t, options.formatValue),
+  }
+}

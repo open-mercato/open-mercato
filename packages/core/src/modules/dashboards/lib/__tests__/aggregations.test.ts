@@ -251,6 +251,7 @@ describe('aggregations', () => {
       })
       expect(result?.sql).toContain("DATE_TRUNC('month', placed_at)")
       expect(result?.sql).toContain('GROUP BY')
+      expect(result?.sql).toContain('ORDER BY group_key ASC')
     })
 
     it('includes LIMIT when groupBy has limit', () => {
@@ -922,4 +923,77 @@ describe('aggregations', () => {
     })
   })
 
+})
+
+describe('declared conditions and group sort', () => {
+  const scope = { tenantId: 'tenant-1', organizationIds: ['org-1'] }
+
+  it('appends declared conditions after the raw filters and keeps the parameter order', () => {
+    const query = buildAggregationQuery({
+      entityType: 'customers:deals',
+      metric: { field: 'valueAmount', aggregate: 'sum' },
+      filters: [{ field: 'status', operator: 'eq', value: 'open' }],
+      declaredConditions: [
+        { dbColumn: 'owner_user_id', operator: 'in', values: ['owner-1', 'owner-2'], includeEmpty: true },
+        { dbColumn: 'pipeline_stage', operator: 'not_in', values: ['lost'], includeEmpty: false },
+      ],
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(query?.sql).toContain(
+      'status = ? AND (owner_user_id IN (?, ?) OR owner_user_id IS NULL) AND (pipeline_stage NOT IN (?) OR pipeline_stage IS NULL)',
+    )
+    expect(query?.params).toEqual(['tenant-1', '{org-1}', 'open', 'owner-1', 'owner-2', 'lost'])
+  })
+
+  it('applies declared conditions to the currency check and the encrypted group scan', () => {
+    const declaredConditions = [{ dbColumn: 'channel_id', operator: 'in' as const, values: ['channel-1'], includeEmpty: false }]
+    const currency = buildDistinctCurrencyQuery({ entityType: 'sales:orders', declaredConditions, scope, registry: testRegistry })
+    const rows = buildGroupSourceRowsQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      declaredConditions,
+      scope,
+      registry: testRegistry,
+      groupColumn: 'customer_snapshot',
+      rowLimit: 10,
+    })
+
+    expect(currency?.sql).toContain('channel_id IN (?)')
+    expect(rows?.sql).toContain('channel_id IN (?)')
+    expect(rows?.params).toEqual(['tenant-1', '{org-1}', 'channel-1'])
+  })
+
+  it('orders groups from the smallest value when asked, so a limit keeps the smallest groups', () => {
+    const query = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      groupBy: { field: 'status', limit: 5, sort: { by: 'value', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(query?.sql).toContain('ORDER BY value ASC NULLS LAST LIMIT 5')
+  })
+
+  it('keeps value descending in SQL for label sort and never reorders a time series', () => {
+    const byLabel = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'id', aggregate: 'count' },
+      groupBy: { field: 'status', sort: { by: 'label', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+    const series = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'id', aggregate: 'count' },
+      groupBy: { field: 'placedAt', granularity: 'day', sort: { by: 'value', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(byLabel?.sql).toContain('ORDER BY value DESC NULLS LAST')
+    expect(series?.sql).toContain('ORDER BY group_key ASC')
+  })
 })

@@ -54,6 +54,7 @@ import { AiDockProvider } from '../ai/AiDock'
 import { AiChatSessionsProvider } from '../ai/AiChatSessions'
 import { AiAssistantLauncher } from '../ai/AiAssistantLauncher'
 import { BackendChromeProvider, useBackendChrome } from './BackendChromeProvider'
+import { APP_SHELL_SUBHEADER_SLOT_ID } from './appShellSlots'
 import {
   BACKEND_LAYOUT_FOOTER_INJECTION_SPOT_ID,
   BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID,
@@ -845,7 +846,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
 
   const asideWidth = effectiveCollapsed ? '80px' : expandedSidebarWidth
   // Use min-h-svh so the border extends with tall content; no overflow so sticky bottom works
-  const asideClassesBase = `border-r bg-background py-4`;
+  const asideClassesBase = `border-r bg-sidebar py-4`;
 
   // Persist collapse state to localStorage and cookie. Both writes can throw in
   // private/incognito mode (storage blocked) or when cookies are disabled —
@@ -932,7 +933,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
           <div className={`mb-2 ${blockPadding}`}>
             <Link
               href="/backend"
-              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
               <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
@@ -1014,8 +1015,8 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
                     href={item.href}
                     className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
                       isActive
-                        ? 'bg-muted text-foreground'
-                        : 'text-muted-foreground hover:bg-muted'
+                        ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs'
+                        : 'text-muted-foreground hover:bg-sidebar-accent/70'
                     }`}
                     style={spacingStyle}
                     title={compact ? label : undefined}
@@ -1083,7 +1084,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
             <div className="mb-2">
               <Link
                 href="/backend"
-                className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+                className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
                 aria-label={t('appShell.goToDashboard')}
               >
                 <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
@@ -1151,7 +1152,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
           <div className={`mb-2 ${blockPadding}`}>
             <Link
               href="/backend"
-              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
               <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
@@ -1262,7 +1263,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
                                     <Link
                                       href={i.href}
                                       className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
-                                        isParentActive ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted'
+                                        isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs' : 'text-muted-foreground hover:bg-sidebar-accent/70'
                                       } ${i.enabled === false ? 'pointer-events-none opacity-50' : ''}`}
                                       aria-disabled={i.enabled === false}
                                       title={compact ? i.title : undefined}
@@ -1296,7 +1297,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
                                               key={c.href}
                                               href={c.href}
                                               className={`relative text-sm font-medium rounded-lg inline-flex items-center ${childBase} ${
-                                                childActive ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted'
+                                                childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs' : 'text-muted-foreground hover:bg-sidebar-accent/70'
                                               } ${c.enabled === false ? 'pointer-events-none opacity-50' : ''}`}
                                               aria-disabled={c.enabled === false}
                                               title={compact ? c.title : undefined}
@@ -1334,7 +1335,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
               )
             })()}
         </div>
-        <div className={`sticky bottom-0 bg-background pb-1 ${injectionWrapper}`} data-sidebar-injection-wrapper="true">
+        <div className={`sticky bottom-0 bg-sidebar pb-1 ${injectionWrapper}`} data-sidebar-injection-wrapper="true">
           {shouldRenderSidebarInjectionSpots ? (
             <InjectionSpot
               spotId={BACKEND_SIDEBAR_NAV_FOOTER_INJECTION_SPOT_ID}
@@ -1534,7 +1535,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
         </aside>
       ) : null}
 
-      <div className="flex min-h-svh flex-col min-w-0">
+      <div className="flex min-h-svh flex-col min-w-0 bg-canvas">
         <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
           <header className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
@@ -1637,6 +1638,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
             )}
           </div>
           </header>
+          <div id={APP_SHELL_SUBHEADER_SLOT_ID} data-slot="app-shell-subheader" className="shrink-0 empty:hidden" />
           <div
             data-testid="appshell-conflict-banner-slot"
             className="pointer-events-none shrink-0 mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
@@ -1687,7 +1689,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions, group
       {mobileOpen && (
         <div className="lg:hidden fixed inset-0 z-modal">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} aria-hidden="true" />
-          <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-background border-r shadow-lg overflow-hidden">
+          <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-sidebar border-r shadow-lg overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b px-4 py-3">
               <Link href="/backend" className="flex items-center gap-2 min-w-0 text-sm font-semibold" onClick={() => setMobileOpen(false)} aria-label={t('appShell.goToDashboard')}>
                 <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} mobile unoptimized={resolvedLogoBypassesOptimization} />

@@ -7,6 +7,7 @@ import {
   type WidgetDataBatchResultEntry,
   type WidgetDataBatchSender,
 } from './widgetDataBatcher'
+import { describeBlockExchange, mergeBlockRequest, useBlockQueryScope } from './blockQuery'
 
 const SINGLE_ENDPOINT = '/api/dashboards/widgets/data'
 const BATCH_ENDPOINT = '/api/dashboards/widgets/data/batch'
@@ -78,7 +79,27 @@ export function WidgetDataBatchProvider({
   return <WidgetDataContext.Provider value={fetcher}>{children}</WidgetDataContext.Provider>
 }
 
-/** Returns the active widget-data fetcher (batched when inside a provider). */
+/**
+ * Returns the active widget-data fetcher (batched when inside a provider). Inside a dashboard block
+ * the fetcher also adds the view filters and the block's own query to each request and reports
+ * what the request and its response revealed.
+ */
 export function useWidgetData(): WidgetDataFetcher {
-  return React.useContext(WidgetDataContext)
+  const base = React.useContext(WidgetDataContext)
+  const scope = useBlockQueryScope()
+
+  React.useEffect(() => {
+    scope?.markUsed()
+  }, [scope])
+
+  return React.useMemo<WidgetDataFetcher>(() => {
+    if (!scope) return base
+    return async <TResponse,>(request: unknown): Promise<TResponse> => {
+      const merged = mergeBlockRequest(request, scope)
+      const response = await base<TResponse>(merged)
+      const exchange = describeBlockExchange(merged, response)
+      if (exchange) scope.observe(exchange)
+      return response
+    }
+  }, [base, scope])
 }

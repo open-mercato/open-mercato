@@ -1,10 +1,20 @@
 import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
 
 export const injectionTable: ModuleInjectionTable = {
-  'schedule:customers.link-types': {
-    widgetId: 'sales.injection.schedule-offer-link',
+  'dashboards.brief:watch': {
+    widgetId: 'sales.injection.order-watch',
     priority: 50,
   },
+  'schedule:customers.link-types': [
+    {
+      widgetId: 'sales.injection.schedule-offer-link',
+      priority: 50,
+    },
+    {
+      widgetId: 'sales.injection.schedule-order-link',
+      priority: 40,
+    },
+  ],
   'sales.document.detail.order:tabs': [
     {
       widgetId: 'sales.injection.document-history',

@@ -1,0 +1,211 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import { streamText } from 'ai'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveDashboardAiModel } from '../../lib/dashboardAiModel'
+import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { loadAllWidgets } from '@open-mercato/core/modules/dashboards/lib/widgets'
+import { resolveAllowedWidgetIds } from '@open-mercato/core/modules/dashboards/lib/access'
+import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
+import { buildAnalyticsCatalogResponse } from '../analytics/catalog/route'
+import { toComposerWidget, isComposableWidgetId } from '../../lib/compose'
+import { buildHeuristicSpec, specToPatchLines } from '../../lib/generative/heuristic'
+import { buildGenerativeSystemPrompt, buildGenerativeUserPrompt, toGenerativeWidgetSummary } from '../../lib/generative/prompt'
+import { sanitizeGenerativeSpec } from '../../lib/generative/validate'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { buildStarterSpec, matchStarter } from '../../lib/generative/starters'
+import { investigationSchema, investigationEntity, investigationOrder, classifyRevenue, buildInvestigationSpec } from '../../lib/briefInvestigation'
+import type { GenerativeSpec } from '../../lib/generative/catalog'
+
+const logger = createLogger('dashboards').child({ component: 'generate-api' })
+
+export const GENERATE_SOURCE_HEADER = 'x-om-generate-source'
+
+const MAX_OUTPUT_TOKENS = 6_000
+
+type AiModel = Parameters<typeof streamText>[0]['model']
+
+const specSchema = z.object({
+  root: z.string(),
+  elements: z.record(z.string(), z.unknown()),
+}).passthrough()
+
+export const generateRequestSchema = z.object({
+  investigation: investigationSchema.optional(),
+  goal: z.string().trim().min(3).max(600),
+  /** The canvas as currently shown, so a follow-up sentence edits it instead of starting over. */
+  spec: specSchema.nullable().optional(),
+})
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['dashboards.configure'] },
+}
+
+const EMBED_EXCLUDED: ReadonlySet<string> = new Set(['dashboards.analytics.customMetric', 'dashboards.layout.sectionHeader', 'dashboards.brief', 'dashboards.generated'])
+
+const FIRST_CHUNK_TIMEOUT_MS = 20_000
+
+/**
+ * Waits for the model's first chunk before committing to the model path. Provider failures
+ * (invalid key, quota, network) surface inside the stream rather than as a thrown error, so a
+ * stream that ends or errors before producing text is treated as unavailable and the caller falls
+ * back to the deterministic canvas instead of answering with an empty body.
+ */
+async function openModelStream(textStream: ReadableStream<string>, getError: () => unknown): Promise<ReadableStream<string> | null> {
+  const reader = textStream.getReader()
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => { timeoutHandle = setTimeout(() => resolve(null), FIRST_CHUNK_TIMEOUT_MS) })
+  const first = await Promise.race([reader.read().catch(() => null), timeout]).finally(() => { if (timeoutHandle) clearTimeout(timeoutHandle) })
+  if (!first || first.done || getError()) {
+    reader.cancel().catch(() => {})
+    return null
+  }
+  return new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue(first.value)
+    },
+    async pull(controller) {
+      const next = await reader.read()
+      if (next.done) controller.close()
+      else controller.enqueue(next.value)
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+}
+
+function textResponse(body: string | ReadableStream<Uint8Array>, source: 'model' | 'heuristic'): Response {
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      [GENERATE_SOURCE_HEADER]: source,
+    },
+  })
+}
+
+export async function POST(req: Request) {
+  const auth = await getAuthFromRequest(req)
+  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = auth.tenantId ?? null
+  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+
+  const body = await req.json().catch(() => null)
+  const parsed = generateRequestSchema.safeParse(body)
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+  }
+
+  const container = await createRequestContainer()
+  const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
+  const rbac = container.resolve('rbacService') as RbacService
+  const userId = String(auth.sub)
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const { rbacOrganizationId: organizationId, organizationIds } = resolveOrganizationScopeFilter(scope, auth)
+  const rbacScope = { tenantId, organizationId }
+
+  if (!(await rbac.userHasAllFeatures(userId, ['dashboards.configure'], rbacScope))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const effectiveFeatures = await rbac.getEffectiveFeatures(userId, rbacScope)
+  const widgets = await loadAllWidgets()
+  if (widgets.length === 0) {
+    return NextResponse.json({ error: 'Widget registry unavailable' }, { status: 503 })
+  }
+  const allowedIds = new Set(await resolveAllowedWidgetIds(
+    em,
+    { userId, tenantId, organizationId, features: effectiveFeatures, isSuperAdmin: false },
+    widgets,
+  ))
+  const { locale, translate } = await resolveTranslations()
+  const composerWidgets = widgets
+    .filter((widget) => allowedIds.has(widget.metadata.id) && !EMBED_EXCLUDED.has(widget.metadata.id) && isComposableWidgetId(widget.metadata.id))
+    .map((widget) => toComposerWidget(widget.metadata, translate))
+
+  const analyticsCatalog = await buildAnalyticsCatalogResponse(
+    container.resolve('analyticsRegistry'),
+    (features) => (features.length === 0 ? Promise.resolve(true) : rbac.userHasAllFeatures(userId, features, rbacScope)),
+    translate,
+  )
+
+  const investigation = parsed.data.investigation
+  if (investigation) {
+    const readable = new Set(analyticsCatalog.entities.map((entity) => entity.entityType))
+    if (organizationIds?.length === 0 || !investigation.facts.every((fact) => readable.has(investigationEntity(fact.key)))
+      || !(await rbac.userHasAllFeatures(userId, ['dashboards.insights.view'], rbacScope))) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+  }
+
+  const currentSpec = parsed.data.spec
+    ? sanitizeGenerativeSpec(parsed.data.spec, { entities: analyticsCatalog.entities, allowedWidgetIds: allowedIds }).spec
+    : null
+
+  const model: AiModel | null = resolveDashboardAiModel(container)
+  if (model) {
+    try {
+      let streamError: unknown = null
+      const result = streamText({
+        model,
+        system: buildGenerativeSystemPrompt({
+          entities: analyticsCatalog.entities,
+          widgets: composerWidgets.map(toGenerativeWidgetSummary),
+          locale,
+        }),
+        prompt: buildGenerativeUserPrompt(investigation
+          ? [parsed.data.goal, 'Snapshot displayed to the requester when they opened this finding:', JSON.stringify(investigation),
+              'Use the dashboard range for all blocks. Present trends in this priority order unless the user explicitly revises the view:',
+              JSON.stringify(investigationOrder(investigation)), investigation.focus === 'revenue' ? 'Computed comparison: ' + classifyRevenue(investigation) : '',
+              'A comparison shows association only. Do not speculate about causes or quote fixed figures in saved blocks.'].join('\n')
+          : parsed.data.goal, currentSpec),
+        temperature: 0.2,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        abortSignal: req.signal,
+        onError: ({ error }) => { streamError = error },
+      })
+      const stream = await openModelStream(result.textStream, () => streamError)
+      if (stream) return textResponse(stream.pipeThrough(new TextEncoderStream()), 'model')
+      logger.error('Canvas generation produced no output; falling back to the heuristic canvas', { err: streamError })
+    } catch (err) {
+      logger.error('Canvas generation failed to start; falling back to the heuristic canvas', { err })
+    }
+  }
+
+  const starter = parsed.data.spec ? null : matchStarter(parsed.data.goal, translate)
+  const fallback: GenerativeSpec = investigation
+    ? buildInvestigationSpec(investigation, (key) => translate(`dashboards.widgets.aiInsights.metrics.${key === 'new_customers' ? 'newCustomers' : key}`))
+    : starter
+      ? buildStarterSpec(starter, translate)
+      : buildHeuristicSpec(parsed.data.goal, composerWidgets)
+  return textResponse(specToPatchLines(fallback), 'heuristic')
+}
+
+const generatePostDoc: OpenApiMethodDoc = {
+  summary: 'Generate a dashboard canvas from a request',
+  description:
+    'Streams a json-render spec (one JSON Patch operation per line) that assembles a canvas from design-system blocks bound to the analytics catalog and to the widgets the caller may place. With a configured AI provider the model writes the stream; without one a deterministic canvas is returned in the same format. The response header x-om-generate-source says which. Nothing is persisted; the client validates every block against the catalog before rendering and the user saves the result as a view explicitly.',
+  tags: [dashboardsTag],
+  requestBody: { contentType: 'application/json', schema: generateRequestSchema },
+  responses: [{ status: 200, description: 'JSONL patch stream (text/plain).', schema: z.string() }],
+  errors: [
+    { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
+    { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
+    { status: 403, description: 'Missing dashboards.configure feature', schema: dashboardsErrorSchema },
+    { status: 503, description: 'Widget registry unavailable', schema: dashboardsErrorSchema },
+  ],
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: dashboardsTag,
+  summary: 'Dashboard canvas generator',
+  methods: { POST: generatePostDoc },
+}

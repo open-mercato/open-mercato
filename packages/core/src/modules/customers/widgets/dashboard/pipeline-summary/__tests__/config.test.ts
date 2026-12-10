@@ -20,6 +20,7 @@ describe('pipeline summary settings', () => {
 
     it('defaults the status scope to open when it is absent', () => {
       expect(hydrateSettings({ dateRange: 'this_year' })).toEqual({
+        dateRangeMode: 'global',
         dateRange: 'this_year',
         statusScope: 'open',
       })
@@ -37,15 +38,22 @@ describe('pipeline summary settings', () => {
   describe('dehydrateSettings', () => {
     it('persists the status scope so a saved widget keeps it', () => {
       expect(dehydrateSettings({ dateRange: 'this_year', statusScope: 'all' })).toEqual({
+        dateRangeMode: 'global',
         dateRange: 'this_year',
         statusScope: 'all',
       })
     })
 
     it('round-trips through hydrateSettings without losing the scope', () => {
-      const saved = dehydrateSettings({ dateRange: 'this_year', statusScope: 'all' })
+      const saved = dehydrateSettings({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'all' })
 
-      expect(hydrateSettings(saved)).toEqual({ dateRange: 'this_year', statusScope: 'all' })
+      expect(hydrateSettings(saved)).toEqual({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'all' })
+    })
+
+    it.each(['global', 'custom'] as const)('preserves %s date ranges together with the status scope', (dateRangeMode) => {
+      const settings = { dateRangeMode, dateRange: 'this_year' as const, statusScope: 'all' as const }
+
+      expect(hydrateSettings(dehydrateSettings(settings))).toEqual(settings)
     })
   })
 
@@ -75,13 +83,13 @@ describe('pipeline summary settings', () => {
 
   describe('buildPipelineDataRequest', () => {
     it.each(['win', 'loose', 'won', 'lost', 'closed'])('excludes deals stored as %s', (status) => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'open' })
 
       expect(request.filters).toContainEqual({ field: 'status', operator: 'neq', value: status })
     })
 
     it('excludes closed deals for the open scope', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'open' })
 
       expect(request.filters).toEqual([
         ...CLOSED_DEAL_STATUSES.map((status) => ({ field: 'status', operator: 'neq', value: status })),
@@ -90,7 +98,7 @@ describe('pipeline summary settings', () => {
     })
 
     it('leaves a tenant-specific active status in the chart', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'open' })
 
       const statusFilters = request.filters?.filter((filter) => filter.field === 'status')
 
@@ -102,7 +110,7 @@ describe('pipeline summary settings', () => {
     // without a status change — and the deals-summary KPI already counts such a deal as won or
     // lost. Without this filter the chart and the KPI cards disagree about the same deal.
     it('excludes a deal closed through closureOutcome alone', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'open' })
 
       expect(request.filters).toContainEqual({ field: 'closureOutcome', operator: 'is_null' })
     })
@@ -112,7 +120,7 @@ describe('pipeline summary settings', () => {
     // a denylist there would empty the chart instead of trimming it. `not_in` (`!= ALL(?)`)
     // fails the same way. Only `is_null` keeps the open deals in.
     it('never tests closureOutcome with an operator that NULL cannot satisfy', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'open' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'open' })
       const closureFilters = request.filters?.filter((filter) => filter.field === 'closureOutcome')
 
       expect(closureFilters).toHaveLength(1)
@@ -127,13 +135,13 @@ describe('pipeline summary settings', () => {
     })
 
     it('drops the closure-outcome filter for the all scope', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'all' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'all' })
 
       expect(request.filters?.some((filter) => filter.field === 'closureOutcome')).toBeFalsy()
     })
 
     it('sends no filters for the all scope', () => {
-      const request = buildPipelineDataRequest({ dateRange: 'this_year', statusScope: 'all' })
+      const request = buildPipelineDataRequest({ dateRangeMode: 'custom', dateRange: 'this_year', statusScope: 'all' })
 
       expect(request.filters).toBeUndefined()
     })

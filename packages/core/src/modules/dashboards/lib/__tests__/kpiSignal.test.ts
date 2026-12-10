@@ -1,0 +1,107 @@
+import { buildSeriesBuckets, resolveKpiSignal, resolveSeriesWindow } from '../kpiSignal'
+import type { WidgetDataRequest, WidgetDataResponse } from '../../services/widgetDataService'
+
+function response(points: Array<[string, number]>): WidgetDataResponse {
+  return {
+    value: null,
+    data: points.map(([groupKey, value]) => ({ groupKey, value })),
+    metadata: { fetchedAt: '2026-10-25T00:00:00.000Z', recordCount: points.length },
+  } as WidgetDataResponse
+}
+
+const t = (_key: string, fallback: string, params?: Record<string, string | number>) =>
+  fallback.replace(/\{(\w+)\}/g, (_match, name: string) => String(params?.[name] ?? ''))
+
+const dailyRequest: WidgetDataRequest = {
+  entityType: 'sales:orders',
+  metric: { field: 'id', aggregate: 'count' },
+  groupBy: { field: 'placedAt', granularity: 'day' },
+  dateRange: { field: 'placedAt', from: '2026-10-01', to: '2026-10-14' },
+}
+
+describe('resolveSeriesWindow', () => {
+  it('reads custom ranges and granularity from the series request', () => {
+    const window = resolveSeriesWindow(dailyRequest)
+    expect(window?.granularity).toBe('day')
+    expect(window?.from.toISOString()).toBe('2026-10-01T00:00:00.000Z')
+    expect(window?.to.toISOString()).toBe('2026-10-14T00:00:00.000Z')
+  })
+
+  it('returns null without a granularity', () => {
+    expect(resolveSeriesWindow({ ...dailyRequest, groupBy: undefined })).toBeNull()
+  })
+})
+
+describe('buildSeriesBuckets', () => {
+  const window = { from: new Date('2026-10-01T00:00:00.000Z'), to: new Date('2026-10-07T00:00:00.000Z'), granularity: 'day' as const }
+
+  it('zero-fills days without data for count and sum metrics', () => {
+    const buckets = buildSeriesBuckets(
+      response([['2026-10-01T00:00:00.000Z', 3], ['2026-10-04T00:00:00.000Z', 5]]),
+      window,
+      { fillMissing: true, now: new Date('2026-10-20T10:00:00.000Z') },
+    )
+    expect(buckets.values).toEqual([3, 0, 0, 5, 0, 0, 0])
+    expect(buckets.completeCount).toBe(7)
+  })
+
+  it('skips empty days for averages instead of counting them as zero', () => {
+    const buckets = buildSeriesBuckets(
+      response([['2026-10-01T00:00:00.000Z', 120], ['2026-10-04T00:00:00.000Z', 80]]),
+      window,
+      { fillMissing: false, now: new Date('2026-10-20T10:00:00.000Z') },
+    )
+    expect(buckets.values).toEqual([120, 80])
+  })
+
+  it('excludes the bucket containing today from the complete count and drops future buckets', () => {
+    const buckets = buildSeriesBuckets(
+      response([['2026-10-04T00:00:00.000Z', 2], ['2026-10-05T00:00:00.000Z', 1]]),
+      window,
+      { fillMissing: true, now: new Date('2026-10-05T09:00:00.000Z') },
+    )
+    expect(buckets.values).toEqual([0, 0, 0, 2, 1])
+    expect(buckets.completeCount).toBe(4)
+  })
+
+  it('aligns weekly buckets to Monday', () => {
+    const buckets = buildSeriesBuckets(
+      response([['2026-10-05T00:00:00.000Z', 4], ['2026-10-12T00:00:00.000Z', 6]]),
+      { from: new Date('2026-10-01T00:00:00.000Z'), to: new Date('2026-10-18T00:00:00.000Z'), granularity: 'week' },
+      { fillMissing: true, now: new Date('2026-10-25T00:00:00.000Z') },
+    )
+    expect(buckets.values).toEqual([0, 4, 6])
+    expect(buckets.completeCount).toBe(3)
+  })
+})
+
+describe('resolveKpiSignal', () => {
+  const format = (value: number) => value.toFixed(0)
+  const now = new Date('2026-10-20T10:00:00.000Z')
+
+  it('labels routine series as within the normal range with a limits band', () => {
+    const days = [10, 12, 9, 11, 10, 13, 9, 11, 12, 10, 11, 9, 10, 12]
+    const points = days.map((value, index): [string, number] => [`2026-10-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`, value])
+    const resolved = resolveKpiSignal(response(points), dailyRequest, { fillMissing: true, t, formatValue: format, now })
+    expect(resolved?.signal?.variant).toBe('neutral')
+    expect(resolved?.signal?.label).toBe('Within normal range')
+    expect(resolved?.signal?.band?.centre).toBeCloseTo(days.reduce((sum, value) => sum + value, 0) / days.length)
+    expect(resolved?.signal?.description).toContain('from 14 complete periods')
+  })
+
+  it('labels an outlier as an unusual high and highlights it', () => {
+    const days = [10, 12, 9, 11, 10, 13, 9, 11, 12, 10, 11, 9, 10, 60]
+    const points = days.map((value, index): [string, number] => [`2026-10-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`, value])
+    const resolved = resolveKpiSignal(response(points), dailyRequest, { fillMissing: true, t, formatValue: format, now })
+    expect(resolved?.signal?.variant).toBe('success')
+    expect(resolved?.signal?.label).toBe('Unusual high')
+    expect(resolved?.signal?.highlightIndexes).toEqual([13])
+  })
+
+  it('returns bucket values without a signal when there are too few complete periods', () => {
+    const shortRequest: WidgetDataRequest = { ...dailyRequest, dateRange: { field: 'placedAt', from: '2026-10-01', to: '2026-10-04' } }
+    const resolved = resolveKpiSignal(response([['2026-10-02T00:00:00.000Z', 1]]), shortRequest, { fillMissing: true, t, formatValue: format, now })
+    expect(resolved?.values).toEqual([0, 1, 0, 0])
+    expect(resolved?.signal).toBeUndefined()
+  })
+})

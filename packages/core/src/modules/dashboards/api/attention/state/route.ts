@@ -1,0 +1,116 @@
+import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
+import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
+import { dashboardAttentionStateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
+import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
+
+const RESOURCE_KIND = 'dashboards.attentionStates'
+
+export const metadata = {
+  POST: { requireAuth: true, requireFeatures: ['dashboards.view'] },
+}
+
+export async function POST(req: Request) {
+  const auth = await getAuthFromRequest(req)
+  if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const tenantId = auth.tenantId ?? null
+  if (!tenantId) return NextResponse.json({ error: 'Tenant context is required' }, { status: 400 })
+
+  const body = await req.json().catch(() => null)
+  const parsed = dashboardAttentionStateSchema.safeParse(body)
+  if (!parsed.success) {
+    return NextResponse.json({ error: 'Invalid request payload', issues: parsed.error.issues }, { status: 400 })
+  }
+
+  const container = await createRequestContainer()
+  const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
+  const userId = String(auth.sub)
+  const organizationId = auth.orgId ?? null
+
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: { tenantId, organizationId, userId },
+    input: {
+      resourceKind: RESOURCE_KIND,
+      resourceId: parsed.data.ruleId,
+      operation: 'update',
+      mutationPayload: parsed.data,
+    },
+  })
+  if (!guardResult.ok) return guardResult.response
+  if (guardResult.modifiedPayload) {
+    const updated = dashboardAttentionStateSchema.safeParse(guardResult.modifiedPayload)
+    if (!updated.success) {
+      return NextResponse.json({ error: 'Invalid request payload', issues: updated.error.issues }, { status: 400 })
+    }
+    parsed.data = updated.data
+  }
+  if (!getAllAnalyticsAttentionRules().some((rule) => rule.id === parsed.data.ruleId)) {
+    return NextResponse.json({ error: 'Unknown attention rule' }, { status: 404 })
+  }
+
+  const existing = await findOneWithDecryption(
+    em,
+    DashboardAttentionState,
+    { userId, ruleId: parsed.data.ruleId, tenantId, organizationId },
+    {},
+    { tenantId, organizationId },
+  )
+
+  if (parsed.data.action === 'restore') {
+    if (existing) em.remove(existing)
+  } else {
+    const row = existing ?? em.create(DashboardAttentionState, {
+      userId,
+      ruleId: parsed.data.ruleId,
+      tenantId,
+      organizationId,
+      state: parsed.data.action === 'snooze' ? 'snoozed' : 'dismissed',
+      countAtState: 0,
+      createdAt: new Date(),
+    })
+    if (parsed.data.action === 'snooze') {
+      row.state = 'snoozed'
+      row.snoozedUntil = new Date(Date.now() + parsed.data.hours * 3_600_000)
+    } else {
+      row.state = 'dismissed'
+      row.snoozedUntil = null
+      row.countAtState = parsed.data.count
+    }
+    em.persist(row)
+  }
+  await em.flush()
+
+  await guardResult.runAfterSuccess()
+
+  return NextResponse.json({ ok: true })
+}
+
+const attentionStatePostDoc: OpenApiMethodDoc = {
+  summary: 'Snooze, dismiss or restore a dashboard attention item',
+  description:
+    'Stores the caller-private state of one attention rule. Snoozed items return after the given hours; dismissed items return when the count grows past the dismissed value.',
+  tags: [dashboardsTag],
+  requestBody: { contentType: 'application/json', schema: dashboardAttentionStateSchema },
+  responses: [{ status: 200, description: 'State stored.', schema: z.object({ ok: z.literal(true) }) }],
+  errors: [
+    { status: 400, description: 'Invalid payload', schema: dashboardsErrorSchema },
+    { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
+    { status: 403, description: 'Missing dashboards.view feature', schema: dashboardsErrorSchema },
+    { status: 404, description: 'Unknown attention rule', schema: dashboardsErrorSchema },
+  ],
+}
+
+export const openApi: OpenApiRouteDoc = {
+  tag: dashboardsTag,
+  summary: 'Dashboard attention item state',
+  methods: { POST: attentionStatePostDoc },
+}

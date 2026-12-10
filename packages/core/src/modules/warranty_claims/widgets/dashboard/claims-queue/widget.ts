@@ -6,6 +6,7 @@ const WarrantyClaimsQueueWidget = lazyDashboardWidget(() => import('./widget.cli
 const widget: DashboardWidgetModule<WarrantyClaimsQueueSettings> = {
   metadata: {
     id: 'warranty_claims.dashboard.claimsQueue',
+    visualization: 'list',
     title: 'Warranty Claims Queue',
     description: 'Shows open warranty claims and overdue counts with quick links into the claims list.',
     features: ['dashboards.view', 'warranty_claims.claim.view'],

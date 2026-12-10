@@ -8452,6 +8452,28 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@json-render/core@npm:0.21.4":
+  version: 0.21.4
+  resolution: "@json-render/core@npm:0.21.4"
+  dependencies:
+    zod: "npm:^4.3.6"
+  peerDependencies:
+    zod: ^4.0.0
+  checksum: 10/e5676b2deb89ef208edfc5180f849daaa601aef18a93dc2f77a4218de6cdec013194a3b499a13606aac359f3c9cf70aadcc780a37e503ec8ef6c44fd2f42272d
+  languageName: node
+  linkType: hard
+
+"@json-render/react@npm:0.21.4":
+  version: 0.21.4
+  resolution: "@json-render/react@npm:0.21.4"
+  dependencies:
+    "@json-render/core": "npm:0.21.4"
+  peerDependencies:
+    react: ^19.2.3
+  checksum: 10/8431c69cfdff569db7d7a1e81f8dbc0740011aac6ef1f7476e59c28604c114ed04fe04dd86b39934517f42717d596accc2b7a53efc56a0b86d38035fd64a2f3a
+  languageName: node
+  linkType: hard
+
 "@jsonjoy.com/base64@npm:17.65.0":
   version: 17.65.0
   resolution: "@jsonjoy.com/base64@npm:17.65.0"
@@ -11094,6 +11116,8 @@ __metadata:
   dependencies:
     "@dagrejs/dagre": "npm:^3.0.0"
     "@dnd-kit/core": "npm:^6.3.1"
+    "@json-render/core": "npm:0.21.4"
+    "@json-render/react": "npm:0.21.4"
     "@mikro-orm/core": "npm:^7.1.14"
     "@mikro-orm/decorators": "npm:^7.1.14"
     "@mikro-orm/postgresql": "npm:^7.1.14"

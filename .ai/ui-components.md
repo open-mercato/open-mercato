@@ -237,7 +237,7 @@ import { FancyButton, type FancyButtonType } from '@open-mercato/ui/primitives/f
 
 Marketing-grade CTA with gradient bg + dual-shadow ring. Use sparingly — landing pages, AI/premium feature CTAs, brand surfaces.
 
-- `intent`: `neutral` (dark sheen) · `basic` (white with subtle shadow) · `primary` (lime → violet brand gradient) · `destructive` (red sheen)
+- `intent`: `neutral` (dark sheen) · `basic` (white with subtle shadow) · `primary` (lime → violet brand gradient) · `ai` (pastel brand gradient pill with dark text, for AI entry points such as "Describe a view"; pair with a leading `Sparkles` icon) · `destructive` (red sheen)
 - `size`: `xs` (h-8) · `sm` (h-9) · `default` (h-10)
 - `htmlType` — passes through to native `type` attribute. Defaults to `button`.
 

@@ -178,6 +178,96 @@
       ],
       "default": "./dist/modules/customers/widgets/dashboard/pipeline-summary/*.js"
     },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/ai-insights/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/ai-insights/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/ai-insights/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/custom-metric/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/custom-metric/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/custom-metric/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/brief/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/brief/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/brief/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/brief/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/brief/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/brief/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/attention/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/attention/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/attention/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/attention/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/attention/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/attention/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/generated-view/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/generated-view/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/generated-view/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/generated-view/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/generated-view/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/generated-view/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*.ts": {
+      "types": "./src/modules/dashboards/widgets/dashboard/section-header/*.ts",
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*.tsx": {
+      "types": "./src/modules/dashboards/widgets/dashboard/section-header/*.tsx",
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
+    },
+    "./modules/dashboards/widgets/dashboard/section-header/*": {
+      "types": [
+        "./src/modules/dashboards/widgets/dashboard/section-header/*.ts",
+        "./src/modules/dashboards/widgets/dashboard/section-header/*.tsx"
+      ],
+      "default": "./dist/modules/dashboards/widgets/dashboard/section-header/*.js"
+    },
     "./modules/dashboards/widgets/dashboard/*.ts": {
       "types": "./src/modules/sales/widgets/dashboard/*.ts",
       "default": "./dist/modules/sales/widgets/dashboard/*.js"
@@ -285,6 +375,8 @@
   "dependencies": {
     "@dagrejs/dagre": "^3.0.0",
     "@dnd-kit/core": "^6.3.1",
+    "@json-render/core": "0.21.4",
+    "@json-render/react": "0.21.4",
     "@mikro-orm/core": "^7.1.14",
     "@mikro-orm/decorators": "^7.1.14",
     "@mikro-orm/postgresql": "^7.1.14",

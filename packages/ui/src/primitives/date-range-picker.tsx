@@ -193,6 +193,7 @@ export function DateRangePicker({
           className={cn(
             'w-full inline-flex items-center gap-2 rounded-md border border-input bg-background shadow-xs transition-colors text-left',
             'focus-visible:outline-none focus-visible:shadow-focus focus-visible:border-foreground',
+            'hover:border-muted-foreground/50',
             'disabled:bg-bg-disabled disabled:border-border-disabled disabled:shadow-none disabled:hover:bg-bg-disabled disabled:cursor-not-allowed',
             'aria-invalid:border-destructive',
             heightClass,

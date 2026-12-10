@@ -1,4 +1,5 @@
 import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
+import { ORDERS_RECORDS_LINK } from './lib/analyticsRecords'
 
 export const analyticsConfig: AnalyticsModuleConfig = {
   exampleData: {
@@ -16,6 +17,7 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         defaultScopeFields: ['tenant_id', 'organization_id'],
         currencyField: 'currencyCode',
       },
+      records: ORDERS_RECORDS_LINK,
       fieldMappings: {
         id: { dbColumn: 'id', type: 'uuid' },
         grandTotalGrossAmount: { dbColumn: 'grand_total_gross_amount', type: 'numeric' },
@@ -38,6 +40,15 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         customerEntityId: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
         channelId: { table: 'sales_channels', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'placedAt', labelKey: 'sales.analytics.dates.orderDate', labelFallback: 'Order date' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.orderStatus', labelFallback: 'Order status' },
+        { id: 'fulfillmentStatus', field: 'fulfillmentStatus', kind: 'option', labelKey: 'sales.analytics.filters.fulfillmentStatus', labelFallback: 'Fulfillment status' },
+        { id: 'paymentStatus', field: 'paymentStatus', kind: 'option', labelKey: 'sales.analytics.filters.paymentStatus', labelFallback: 'Payment status' },
+        { id: 'channel', field: 'channelId', kind: 'reference', dimension: 'salesChannel', labelKey: 'sales.analytics.filters.channel', labelFallback: 'Sales channel' },
+      ],
     },
     {
       entityId: 'sales:order_lines',
@@ -64,6 +75,12 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         productId: { table: 'catalog_products', idColumn: 'id', labelColumn: 'title' },
         productVariantId: { table: 'catalog_product_variants', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'sales.analytics.dates.createdAt', labelFallback: 'Created date' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.lineStatus', labelFallback: 'Line status' },
+      ],
     },
     {
       entityId: 'sales:quotes',
@@ -99,6 +116,36 @@ export const analyticsConfig: AnalyticsModuleConfig = {
         customerEntityId: { table: 'customer_entities', idColumn: 'id', labelColumn: 'display_name' },
         channelId: { table: 'sales_channels', idColumn: 'id', labelColumn: 'name' },
       },
+      dateFields: [
+        { field: 'createdAt', labelKey: 'sales.analytics.dates.createdAt', labelFallback: 'Created date' },
+        { field: 'validUntil', labelKey: 'sales.analytics.dates.validUntil', labelFallback: 'Valid until' },
+      ],
+      filterFields: [
+        { id: 'status', field: 'status', kind: 'option', labelKey: 'sales.analytics.filters.quoteStatus', labelFallback: 'Quote status' },
+        { id: 'channel', field: 'channelId', kind: 'reference', dimension: 'salesChannel', labelKey: 'sales.analytics.filters.channel', labelFallback: 'Sales channel' },
+      ],
+    },
+  ],
+  attention: [
+    {
+      id: 'sales.orders.unpaid',
+      entityId: 'sales:orders',
+      labelKey: 'sales.attention.ordersUnpaid',
+      labelFallback: 'Orders unpaid for more than 3 days: {count}',
+      severity: 'high',
+      filters: [{ field: 'paymentStatus', operator: 'in', value: ['unpaid', 'partial'] }],
+      olderThan: { field: 'placedAt', hours: 72 },
+      href: '/backend/sales/orders',
+    },
+    {
+      id: 'sales.orders.fulfillmentStalled',
+      entityId: 'sales:orders',
+      labelKey: 'sales.attention.ordersFulfillmentStalled',
+      labelFallback: 'Orders waiting for fulfillment for more than 2 days: {count}',
+      severity: 'medium',
+      filters: [{ field: 'fulfillmentStatus', operator: 'in', value: ['pending', 'in_fulfillment'] }],
+      olderThan: { field: 'placedAt', hours: 48 },
+      href: '/backend/sales/orders',
     },
   ],
 }

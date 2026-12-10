@@ -96,7 +96,7 @@ describe('CustomerTodosWidget', () => {
 
     renderWidget()
 
-    const link = await screen.findByText('customers.workPlan.customerTodos.table.actions.openTask')
+    const link = await screen.findByText('Send the proposal')
     expect(link.closest('a')).toHaveAttribute(
       'href',
       '/backend/todos/22222222-2222-4222-8222-222222222222/edit',

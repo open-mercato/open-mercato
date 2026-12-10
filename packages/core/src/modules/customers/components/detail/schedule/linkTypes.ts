@@ -12,8 +12,12 @@ export type ScheduleLinkTypeDefinition = {
   resolveLabel: (item: Record<string, unknown>) => string
 }
 
+export type ScheduleLinkHrefBuilder = (entity: { id: string }) => string
+
 export type ScheduleLinkTypeWidget = InjectionWidgetModule & {
   linkTypes: readonly ScheduleLinkTypeDefinition[]
+  /** Addresses of linked records of the types this module owns, keyed by the linked entity type. */
+  linkHrefs?: Readonly<Record<string, ScheduleLinkHrefBuilder>>
 }
 
 function readLabel(item: Record<string, unknown>, keys: readonly string[]): string {
@@ -66,4 +70,15 @@ export function resolveScheduleLinkTypes(modules: readonly InjectionWidgetModule
     }
   }
   return Array.from(types.values())
+}
+
+export function resolveScheduleLinkHrefs(modules: readonly InjectionWidgetModule[]): Record<string, ScheduleLinkHrefBuilder> {
+  const builders: Record<string, ScheduleLinkHrefBuilder> = {}
+  for (const widgetModule of modules) {
+    if (!('linkHrefs' in widgetModule) || !widgetModule.linkHrefs || typeof widgetModule.linkHrefs !== 'object') continue
+    for (const [type, builder] of Object.entries(widgetModule.linkHrefs)) {
+      if (typeof builder === 'function' && !(type in builders)) builders[type] = builder as ScheduleLinkHrefBuilder
+    }
+  }
+  return builders
 }

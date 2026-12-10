@@ -31,6 +31,7 @@ jest.mock('@open-mercato/ui/backend/date-range', () => ({
   InlineDateRangeSelect: () => null,
   getComparisonLabelKey: () => ({ key: 'comparison', fallback: 'Previous period' }),
   isValidDateRangePreset: () => true,
+  resolveDateRange: () => ({ start: new Date('2026-10-01T00:00:00.000Z'), end: new Date('2026-10-31T23:59:59.999Z') }),
 }))
 
 jest.mock('@open-mercato/ui/backend/charts', () => {

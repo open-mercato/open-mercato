@@ -112,6 +112,8 @@ const listSchema = z
     totalNetMax: z.coerce.number().optional(),
     totalGrossMin: z.coerce.number().optional(),
     totalGrossMax: z.coerce.number().optional(),
+    placedAtFrom: z.string().date().optional(),
+    placedAtTo: z.string().date().optional(),
     dateFrom: z.string().optional(),
     dateTo: z.string().optional(),
     tagIds: z
@@ -187,6 +189,12 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   }
   if (Object.keys(dateRange).length) {
     filters.created_at = dateRange
+  }
+  if (kind === 'order' && (query.placedAtFrom || query.placedAtTo)) {
+    filters.placed_at = {
+      ...(query.placedAtFrom ? { $gte: new Date(query.placedAtFrom + 'T00:00:00.000Z') } : {}),
+      ...(query.placedAtTo ? { $lte: new Date(query.placedAtTo + 'T23:59:59.999Z') } : {}),
+    }
   }
   const tagIds = splitIdListParam(query.tagIds)
   if (parseBooleanToken(query.tagIdsEmpty) === true) {
