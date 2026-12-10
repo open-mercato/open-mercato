@@ -1,4 +1,5 @@
 {
+  "dashboards.optionalRequires.ai_assistant": "AI로 대시보드 요약을 생성하고 지표 구성",
   "dashboards.analytics.chartVariant.donut": "도넛형",
   "dashboards.analytics.chartVariant.pie": "원형",
   "dashboards.analytics.comparison.vsDayBefore": "전날 대비",

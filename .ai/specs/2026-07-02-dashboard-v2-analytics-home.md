@@ -55,7 +55,7 @@ Keep the proven substrate — widget registry & discovery, `DashboardWidgetModul
 | Custom Metric widget reads a new read-only catalog API over `AnalyticsRegistry` | Turns the existing extensibility mechanism into a user-facing feature; future modules get dashboard coverage by registering analytics entities — no dashboard code. |
 | New widget ids live under the `dashboards.analytics.*` namespace: `dashboards.analytics.customMetric`, `dashboards.analytics.aiInsights` | Existing tenants have **non-empty seeded role allowlists** (`DashboardRoleWidgets`), so a brand-new widget id ships invisible. The analytics namespace satisfies `resolveAnalyticsWidgetIds` (`lib/role-widgets.ts`) for new tenants; for existing tenants, `setup.ts` appends the two ids to role allowlists that already contain analytics widgets (idempotent upgrade). |
 | AI digest = deterministic aggregates first, LLM narrates second | Numbers come from `WidgetDataService` (same path as KPI widgets); the LLM never computes. Wrong-number risk ≈ 0; no-provider fallback still ships value. |
-| Digest provider resolution mirrors `inbox_ops/lib/llmProvider.ts` (`createModelFactory`) | Proven core→ai-assistant precedent, instance-level provider/model resolution (env/global config, no per-tenant override), typed `no_provider_configured` failure. |
+| Digest and metric wizard soft-resolve the request-scoped `aiModelFactory` service | AI Assistant registers its existing model factory for instance-level provider selection and runtime overrides. With AI Assistant disabled, dashboards return the existing AI-unavailable response. |
 
 ### Alternatives Considered
 
