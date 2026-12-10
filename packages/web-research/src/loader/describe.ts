@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { AdapterModule } from '../contract/adapter'
 
 export type OptionFieldKind = 'string' | 'number' | 'boolean' | 'enum' | 'stringList'
@@ -8,6 +9,8 @@ export type OptionField = {
   readonly required: boolean
   /** True when the value must never be echoed back to a browser. */
   readonly secret: boolean
+  /** What an unset boolean or enum option resolves to, as declared in the schema. */
+  readonly default?: boolean | string
   readonly choices?: readonly string[]
   readonly format?: string
   readonly min?: number
@@ -81,6 +84,28 @@ function kindOf(inner: ZodInternals): OptionFieldKind | null {
 }
 
 /**
+ * Reads the JSON Schema `default` annotation, which zod emits for `.meta({ default })`
+ * on either side of `.optional()`. A schema zod cannot convert declares none.
+ */
+function declaredDefaultOf(
+  entry: ZodLike,
+  kind: OptionFieldKind,
+  choices: readonly string[],
+): boolean | string | undefined {
+  if (kind !== 'boolean' && kind !== 'enum') return undefined
+  try {
+    const { default: value } = z.toJSONSchema(entry as unknown as z.ZodType, {
+      io: 'input',
+      unrepresentable: 'any',
+    })
+    if (kind === 'boolean') return typeof value === 'boolean' ? value : undefined
+    return typeof value === 'string' && choices.includes(value) ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Describes an adapter's options as renderable fields, so the settings UI can
  * build a form for an adapter it has never heard of — including one published by
  * a third party — without the adapter shipping any UI of its own.
@@ -100,12 +125,15 @@ export function describeOptionsSchema(module: AdapterModule<unknown>): OptionFie
       inner.format ??
       inner.checks?.find((check) => check._zod?.def?.format === 'url')?._zod?.def?.format ??
       inner.checks?.find((check) => check._zod?.def?.format)?._zod?.def?.format
+    const choices = kind === 'enum' && inner.entries ? Object.keys(inner.entries) : []
+    const declaredDefault = declaredDefaultOf(entry, kind, choices)
     fields.push({
       name,
       kind,
       required,
       secret: isSecretName(name),
-      ...(kind === 'enum' && inner.entries ? { choices: Object.keys(inner.entries) } : {}),
+      ...(declaredDefault === undefined ? {} : { default: declaredDefault }),
+      ...(kind === 'enum' && inner.entries ? { choices } : {}),
       ...(format ? { format } : {}),
       ...(bounds.min === undefined ? {} : { min: bounds.min }),
       ...(bounds.max === undefined ? {} : { max: bounds.max }),

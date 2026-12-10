@@ -1,3 +1,4 @@
+import { describeOptionsSchema } from '@open-mercato/web-research'
 import { createStubHttpClient, createTestContext, describeAdapterContract } from '@open-mercato/web-research/testing'
 import { createFirecrawlAdapter, firecrawlAdapterModule } from '../adapter'
 
@@ -118,3 +119,12 @@ describeAdapterContract(
   },
   { describe, it, expect: expect as never },
 )
+
+describe('firecrawl settings defaults', () => {
+  it('declares the default each unset boolean and enum option resolves to', () => {
+    const declared = describeOptionsSchema(firecrawlAdapterModule as never)
+      .filter((field) => field.kind === 'boolean' || field.kind === 'enum')
+      .map((field) => [field.name, field.default])
+    expect(declared).toEqual([['includeContent', true]])
+  })
+})

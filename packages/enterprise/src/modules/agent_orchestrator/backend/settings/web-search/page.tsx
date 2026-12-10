@@ -43,7 +43,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AdapterRow, SECRET_PLACEHOLDER, type AdapterHealth, type InstalledAdapter } from './AdapterRow'
 import { WebSearchPreview } from './WebSearchPreview'
-import { buildSettingsPatch, reconcileSavedAdapterSecrets } from './settingsPatch'
+import { buildSettingsPatch, reconcileSavedAdapterSecrets, sameValue } from './settingsPatch'
 
 const SETTINGS_URL = '/api/agent_orchestrator/web-search/settings'
 const HEALTH_URL = '/api/agent_orchestrator/web-search/health'
@@ -107,10 +107,6 @@ type SectionId = 'all' | 'adapters' | 'tuning' | `adapter:${string}`
 
 /** Top-level keys of the stored document, as the PUT accepts them. */
 type Baseline = Record<string, unknown>
-
-function sameValue(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
-}
 
 /**
  * The list card owns the roster — which adapters run, and in what order. Each
