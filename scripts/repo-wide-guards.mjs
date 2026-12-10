@@ -124,6 +124,17 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
       },
+<<<<<<< HEAD
+=======
+      {
+        path: 'src/__tests__/privacy-table-coverage.test.ts',
+        scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
+      },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
+>>>>>>> cd638dcb2c (fix(tests): isolate pg integration tests in ephemeral schemas (#12038) (#12039))
     ],
   },
   {
