@@ -9,7 +9,7 @@ Every listed surface is a **public contract**. Changes MUST follow the deprecati
 ## Deprecation Protocol
 
 1. **Never remove or rename** a public contract surface in a single release.
-2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and the target removal version.
+2. **Deprecate first**: add `@deprecated` JSDoc with migration guidance and `earliest-removal=X.Y.Z`.
 3. **Provide a bridge**: re-export the old name/path, accept the old signature, or keep the old behavior alongside the new one for at least one minor version.
 4. **Document in UPGRADE_NOTES.md**: every deprecation and every removal must be listed with migration instructions.
 5. **Spec requirement**: any PR that modifies a contract surface MUST reference a spec (in `.ai/specs/`) that includes a "Migration & Backward Compatibility" section.
@@ -119,6 +119,7 @@ Required fields MUST NOT be removed or narrowed. Optional fields may be added fr
 - Money: every public `number` amount stays, filled with a float copy of its optional `<field>Exact` decimal string, except the built-in provider settings schemas (`sales/lib/providers/defaultProviders.ts`), which output decimal strings. Number-only calculation hooks keep working: when a hook changes only a float, `<field>Exact` is re-derived and rounded to the amount precision.
 - `integration_logs` errors reported to telemetry never include `payload`.
 - `KmsService.resolveTenantWriteDek?` never returns the env-derived key; throws on failure; `null` = no key. `VaultKmsErrorCode`: additive-only.
+- `SearchTokenProvider` (contract version `1`) and `SearchTokenPostgresSupport` (`@open-mercato/shared/lib/search/tokenProvider`): additive STABLE logical server contract for runtime search-token operations; `SearchTokenProviderErrorCode` is additive-only. Existing `shared/lib/search/{tokenLookup,availability,dictionary,storageMode}` facades keep all required exports, `<DB = SearchTokenDictionaryDatabase>` generics, and `SearchTokenDictionaryOverflowError` identity.
 
 **STABLE field shape, changed value semantics in 0.6.8:** each entry in `BackendChromePayload.settingsSections` keeps its `id`, `label`, `labelKey`, `order`, and `items` fields, but `id` is now the section's **untranslated group id** (the page's `pageGroupKey`, e.g. `settings.sections.moduleConfigs`) instead of a slug of the rendered group label. The old value was locale-dependent, so it could not be targeted reliably (see [#4843](https://github.com/open-mercato/open-mercato/issues/4843)). Consumers matching a settings section — notably injected `menuItems[].groupId` — MUST use the group id, which is the form the widget-injection documentation already prescribes. `buildSettingsSections`' `sectionOrder` parameter keeps a deprecated fallback lookup on the old label slug for at least one minor release.
 
@@ -183,6 +184,8 @@ Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinR
 ### 4. Import Paths (STABLE)
 
 All documented import paths in the "When You Need an Import" table and in package AGENTS.md files are public API. If a module is moved internally, the old import path MUST be re-exported for backward compatibility with a `@deprecated` annotation.
+
+- `@open-mercato/shared/lib/search/tokenProvider` and `@open-mercato/search-token-provider-postgres` are STABLE additive server-only import paths (`@open-mercato/shared/lib/search/config` remains browser-safe and `@open-mercato/shared/src/index.ts` remains empty).
 
 ### 5. Event IDs (FROZEN)
 
@@ -329,6 +332,7 @@ Files in `apps/mercato/.mercato/generated/` are produced by the CLI generators. 
 - Generated `.ai/guides/module-facts.json` is the v1 compatibility projection. It keeps its existing top-level module record and legacy sections; optional per-module `extensionSurfaces` is ADDITIVE. Its `hosts`, `contributions`, and `unresolved` arrays, correlation-resolution values, exact public IDs, and published classification modes are STABLE.
 - Generated `.ai/guides/module-facts.v2.json` is the additive corrected projection and keeps the same `Record<moduleId, ModuleFactsJsonEntry>` top-level shape. New harness consumers prefer v2 and fall back to v1. Once published, v2 values follow the same generated-facts stability rules; future incompatible corrections require another explicit version boundary.
 - Generated `.ai/guides/framework-extension-points.md` is a sibling framework-owned catalog, not a synthetic module-facts key. Existing module Markdown headings, including `Host extension points`, MUST remain available; additive `UMES hosts`/`UMES contributions` sections may not redefine existing IDs.
+- Generated `.mercato/generated/search-token-providers.generated.ts` exports `searchTokenProviders: ReadonlyArray<SearchTokenProviderRegistration>` from optional `<app root>/src/providers/search-token.ts` (or `[]` when absent); export name and registration shape are STABLE.
 
 ---
 
@@ -379,6 +383,7 @@ These records remain part of this contract: their surfaces, classifications and 
 - [CRUD Enrichers Receive the Record Organization (2026-12-04)](UPGRADE_NOTES.md#crud-enrichers-receive-the-record-organization-2026-12-04)
 - [KMS-Unavailable Policy Phase 2 (2026-12-04)][p2]
 - [KMS-Unavailable Policy Phase 3 (2026-12-06)][p3]
+- [PostgreSQL Search-Token Provider (2026-12-09)](UPGRADE_NOTES.md#postgresql-search-token-provider-2026-12-09)
 
 ---
 
@@ -614,3 +619,19 @@ STABLE credentials service throws for a blob no key opens, not `{}`; a bridge wo
 ## 2026-12-03 — #11603
 
 STABLE: empty audit-log access scope returns no rows. No waiver. [Migration][up].
+
+## Workflow milestone browser event (2026-12-07, #11886)
+
+FROZEN event payload (§5). The browser stream for `workflows.instance.milestone_reached` omits the `data` field. The field can carry private workflow output, and keeping it in the browser payload during a deprecation window would continue disclosing that output. Server subscribers retain the full event.
+
+Browser clients should use the instance identifier and milestone metadata, then fetch any details they are authorized to read from the workflow API. Operators should update custom browser listeners before deploying and review any downstream handling of previously streamed workflow data. No database or configuration changes are required. See the [upgrade notes][up] and the [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of the Emergency Security Exception is pending.
+
+## Search reindex conflict progress (2026-12-07, #11886)
+
+STABLE API response (§7). `POST /api/search/reindex` still returns `409` for an existing fulltext reindex job, but omits the formerly required `lock` object when that job is outside the caller's permitted organization scope. The object contains job action, start time, elapsed time and counts. Continuing to return that same object through a bridge would itself continue disclosing another organization's job progress; this is the narrow surface proposed for the Emergency Security Exception. Progress for a job the caller may see retains its previous shape. No other response field, status or endpoint is removed by this exception.
+
+Clients must treat `lock` as optional and display the generic conflict error when it is absent instead of dereferencing `response.lock.startedAt` or other progress fields. Operators must deploy updated progress consumers first, audit any previously retained foreign-job progress and verify both hidden foreign progress and unchanged authorized progress. A rollback that restores foreign progress reintroduces the disclosure and is not a compatibility bridge. No database migration or configuration flag is required. See the [upgrade notes](UPGRADE_NOTES.md#server-side-authorization-and-execution-checks) and [batch specification](.ai/specs/2026-12-07-server-side-security-boundaries.md#migration--backward-compatibility). Named core-team acknowledgment of this specific API-response exception is pending; documentation and automatic review do not supply that acknowledgment.
+
+## 2026-12-08 — #11831
+
+ADDITIVE-ONLY database schema (§8) `search_tokens` compact keyed HMAC cutover & STABLE CLI (§13) key-less preflight/init exit 78 & server bootstrap fail-closed (`OM_SEARCH_ENABLED=true`). Bridge retains reversible PII hashes. Steps 1–3 [waived by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/11916#issuecomment-7513004276). [Migration][up].

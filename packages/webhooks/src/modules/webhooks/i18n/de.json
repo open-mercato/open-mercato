@@ -1,5 +1,7 @@
 {
   "notifications.categories.webhooks": "Webhooks",
+  "webhook_custom.credentials.notifyOnFailedDelivery.helpText": "Administratoren erhalten eine Benachrichtigung in der Anwendung, wenn die Webhook-Zustellung nach allen Wiederholungsversuchen scheitert.",
+  "webhook_custom.credentials.notifyOnFailedDelivery.label": "Administratoren bei fehlgeschlagener Zustellung benachrichtigen",
   "webhooks.deliveries.actions.retry": "Retry",
   "webhooks.deliveries.actions.viewDetails": "Details anzeigen",
   "webhooks.deliveries.autoRefreshHint": "The delivery log refreshes automatically while this page is open.",

@@ -7,7 +7,8 @@ import { parseEnv } from 'node:util'
 
 const FAILURE = '[setup] Encryption compatibility could not be verified; database writes are blocked. Restore the original TENANT_DATA_ENCRYPTION settings and encryption keys, and check Vault/KMS access (including historical tenant keys and FORMS_ENCRYPTION_MASTER_KEY). Do not regenerate keys or reinstall this database. Confirm DATABASE_URL targets the intended database and matching application packages are installed and built. Inspect permissions and unsupported encrypted stores with your administrator, or select a separate empty database. No preflight database or KMS writes were performed.'
 const BUDGET_FAILURES = {
-  'timed-out': '[setup] Encryption compatibility check timed out or its database query was canceled; database writes are blocked. Check database load and retry setup after resolving the resource bottleneck. No preflight database or KMS writes were performed.',
+  'timed-out': '[setup] Encryption compatibility check timed out or its database query was canceled; database writes are blocked. Check database load and retry setup after resolving the resource bottleneck, or raise OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS for a large database. No preflight database or KMS writes were performed.',
+  'invalid-timeout': '[setup] OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS must be a whole number of milliseconds between 1000 and 3600000; database writes are blocked. Correct or remove the value and retry setup. No preflight database or KMS writes were performed.',
   'limit-exceeded': '[setup] Encryption compatibility check exceeded its sample row or byte limit; database writes are blocked. Ask your administrator to inspect large candidate rows or stores before retrying setup. No preflight database or KMS writes were performed.',
 }
 const MAX_ROWS = 100_000
@@ -15,11 +16,20 @@ const SAMPLE_ROWS_PER_SCOPE = 5
 const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
 const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
-const OPAQUE_BINARY_COLUMNS = new Set(['document_contents.yjs_state', 'document_versions.yjs_snapshot'])
+const OPAQUE_BINARY_COLUMNS = new Set([
+  'document_contents.yjs_state',
+  'document_versions.yjs_snapshot',
+  'enterprise_kms_dek_envelopes.wrapped_dek_blob',
+])
+const SEARCH_TOKEN_TABLES = new Set(['search_tokens', 'search_tokens_v2', 'search_tokens_legacy'])
 const SCALAR_TEXT_TYPES = new Set(['text', 'varchar', 'bpchar'])
 const SCALAR_NON_ENVELOPE_TYPES = new Set(['uuid', 'timestamp', 'timestamptz', 'date', 'int2', 'int4', 'int8', 'bool'])
 const MAX_BYTES = 64 * 1024 * 1024
-const TIMEOUT_MS = 60_000
+const DEFAULT_TIMEOUT_MS = 300_000
+const MIN_TIMEOUT_MS = 1_000
+const MAX_TIMEOUT_MS = 3_600_000
+const CLIENT_TIMEOUT_GRACE_MS = 5_000
+const PROCESS_TIMEOUT_GRACE_MS = 10_000
 
 function requireFrom(projectDir) {
   return createRequire(path.join(projectDir, 'package.json'))
@@ -29,7 +39,7 @@ async function importFrom(projectDir, name) {
   return import(pathToFileURL(requireFrom(projectDir).resolve(name)).href)
 }
 
-const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY']
+const FILE_KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'LOOKUP_HASH_PEPPER']
 
 function settingsFor(projectDir, envFiles, env) {
   const settings = {}
@@ -57,9 +67,18 @@ class EncryptionCompatibilityError extends Error {
   }
 }
 
+export function resolvePreflightTimeoutMs(env) {
+  const raw = (env.OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS ?? '').trim()
+  if (!raw) return DEFAULT_TIMEOUT_MS
+  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+  if (!(value >= MIN_TIMEOUT_MS && value <= MAX_TIMEOUT_MS)) throw new EncryptionCompatibilityError('invalid-timeout')
+  return value
+}
+
 export async function assertEncryptionCompatible({ projectDir = process.cwd(), envFiles = [], env = process.env, runProbe = runIsolatedProbe } = {}) {
   try {
     const settings = settingsFor(projectDir, envFiles, env)
+    resolvePreflightTimeoutMs(settings)
     const status = await runProbe(projectDir, settings)
     if (!['empty', 'plaintext-only', 'verified'].includes(status)) throw new EncryptionCompatibilityError(status)
     return { status, settings }
@@ -81,7 +100,7 @@ function runIsolatedProbe(projectDir, settings) {
     const timer = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
-    }, TIMEOUT_MS)
+    }, resolvePreflightTimeoutMs(settings) + PROCESS_TIMEOUT_GRACE_MS)
     child.on('message', message => { if (typeof message === 'string') status = message })
     child.once('error', () => { clearTimeout(timer); reject(new Error(FAILURE)) })
     child.once('exit', code => {
@@ -109,7 +128,7 @@ function byteBuffer(value) {
   return Buffer.from(value.slice(2), 'hex')
 }
 
-export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, maxRows = MAX_ROWS, maxBytes = MAX_BYTES }) {
+export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   let rowsRead = 0
   let bytesRead = 0
   let ciphertexts = 0
@@ -153,7 +172,7 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
   }
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
   try {
-    await client.query("SET LOCAL statement_timeout = '10s'")
+    await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`)
     await client.query('SET LOCAL row_security = off')
     const { rows: tables } = await client.query(`SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind,
       c.relrowsecurity AS rls, a.attname AS column, COALESCE(base.typname, t.typname) AS type,
@@ -175,9 +194,13 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       if (['bytea', '_bytea'].includes(column.type)) inventory.get(id).binary.push(column.column)
     }
     for (const [table, metadata] of inventory) {
-      const { rows: presence } = await client.query(`SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`)
+      const presenceSql = metadata.name === 'search_token_backfill_state' && metadata.columns.includes('scope_key')
+        ? `SELECT EXISTS(SELECT 1 FROM ${table} WHERE ${quote('scope_key')} <> '__migration__') AS populated`
+        : `SELECT EXISTS(SELECT 1 FROM ${table}) AS populated`
+      const { rows: presence } = await client.query(presenceSql)
       if (!presence[0]?.populated) continue
       if (!metadata.name.startsWith('mikro_orm_migrations')) applicationRows += 1
+      if (SEARCH_TOKEN_TABLES.has(metadata.name)) continue
       if (metadata.columns.includes('tenant_id') && metadata.name !== 'onboarding_requests') {
         const scopesQuery = metadata.types.get('tenant_id') === 'uuid'
           ? `SELECT tenant_id::text AS scope FROM (SELECT DISTINCT tenant_id FROM ${table} WHERE tenant_id IS NOT NULL) AS distinct_scopes`
@@ -235,6 +258,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       }
       await client.query('CLOSE encryption_preflight')
     }
+    if (applicationRows && searchEnabled && typeof assertSearchTokenKeyConfigured === 'function') {
+      assertSearchTokenKeyConfigured(kms)
+    }
     if (applicationRows && encryptionEnabled) {
       for (const scope of scopes) {
         if (!keys.has(scope) && !await kms.getTenantDek(scope)) throw new Error(FAILURE)
@@ -250,7 +276,8 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
 async function probe(projectDir) {
   if (!process.env.DATABASE_URL?.trim()) throw new Error(FAILURE)
   const { Client } = createRequire(requireFrom(projectDir).resolve('@open-mercato/cli'))('pg')
-  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: 15_000 })
+  const timeoutMs = resolvePreflightTimeoutMs(process.env)
+  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: timeoutMs + CLIENT_TIMEOUT_GRACE_MS })
   client.on('error', () => {})
   let closeDriver
   try {
@@ -266,8 +293,13 @@ async function probe(projectDir) {
     const { decryptWithAesGcm } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/aes')
     const { resolveEncryptionKeyId } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/tenantDataEncryptionService')
     const { isTenantDataEncryptionEnabled } = await importFrom(projectDir, '@open-mercato/shared/lib/encryption/toggles')
+    const { parseBooleanWithDefault } = await importFrom(projectDir, '@open-mercato/shared/lib/boolean')
+    const { assertSearchTokenKeyConfigured } = await importFrom(projectDir, '@open-mercato/shared/lib/search/tokenKey')
     return await inspectEncryptionCompatibility({
       encryptionEnabled: isTenantDataEncryptionEnabled(),
+      searchEnabled: parseBooleanWithDefault(process.env.OM_SEARCH_ENABLED, true),
+      assertSearchTokenKeyConfigured,
+      timeoutMs,
       client, kms: createKmsService(), decrypt: decryptWithAesGcm, resolveKeyId: resolveEncryptionKeyId,
       loadForms: async () => {
         const { resolveKmsAdapter, FormsEncryptionService } = await importFrom(projectDir, '@open-mercato/core/modules/forms/services/encryption-service')
@@ -309,9 +341,9 @@ if (isEntryPoint() && process.argv[2] === '--encryption-probe') {
 }
 
 
-export async function runEncryptionGuardedSetupCommand(command, { projectDir = process.cwd(), verify = assertEncryptionCompatible, spawnCommand = spawn } = {}) {
+export async function runEncryptionGuardedSetupCommand(command, { projectDir = process.cwd(), verify = assertEncryptionCompatible, spawnCommand = spawn, loginShell = true } = {}) {
   const compatibility = await verify({ projectDir })
-  const child = spawnCommand('sh', ['-lc', command], { cwd: projectDir, env: compatibility.settings, stdio: 'inherit' })
+  const child = spawnCommand('sh', [loginShell ? '-lc' : '-c', command], { cwd: projectDir, env: compatibility.settings, stdio: 'inherit' })
   const interrupt = () => child.kill('SIGINT')
   const terminate = () => child.kill('SIGTERM')
   process.once('SIGINT', interrupt)
@@ -328,7 +360,10 @@ export async function runEncryptionGuardedSetupCommand(command, { projectDir = p
 }
 
 if (isEntryPoint() && process.argv[2] === '--run-setup-command') {
-  try { process.exit(await runEncryptionGuardedSetupCommand(process.argv[3])) }
+  try {
+    const loginShell = process.argv[4] !== '--non-login-shell'
+    process.exit(await runEncryptionGuardedSetupCommand(process.argv[3], { loginShell }))
+  }
   catch (error) {
     console.error(error instanceof EncryptionCompatibilityError ? error.message : FAILURE)
     process.exit(78)

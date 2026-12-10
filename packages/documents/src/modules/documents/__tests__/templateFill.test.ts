@@ -1,4 +1,9 @@
-import { fillTemplateTokens, renderTemplateTokens, type TemplateFillSlot } from '../lib/templateFill'
+import {
+  fillTemplateTokens,
+  renderTemplateTokens,
+  replaceBracedTemplateTokens,
+  type TemplateFillSlot,
+} from '../lib/templateFill'
 
 const DEAL_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -88,6 +93,27 @@ describe('fillTemplateTokens', () => {
     const now = new Date('2026-01-02T00:30:00+14:00')
 
     expect(fillTemplateTokens('<p>{{date}}</p>', [], { locale: 'en-US', now })).toBe('<p>1/1/2026</p>')
+  })
+
+  it('handles adjacent tokens, whitespace padding and sorted unique unresolved names', () => {
+    const body = '<p>{{\tdate\u00a0}}{{ zeta }} {{ alpha }}{{zeta}}{{  }} ready</p>'
+    const now = new Date('2026-01-02T12:00:00.000Z')
+
+    expect(renderTemplateTokens(body, [], { locale: 'en-US', now })).toEqual({
+      html: '<p>1/2/2026 ready</p>',
+      unresolvedTokens: ['alpha', 'zeta'],
+    })
+  })
+
+  it('visits complete braced tokens in order and leaves unused tokens as written', () => {
+    const tokens: string[] = []
+    const html = replaceBracedTemplateTokens('<p>{{ first }}{{ second }} {{ unfinished</p>', (body) => {
+      tokens.push(body)
+      return body.trim() === 'second' ? 'Second' : undefined
+    })
+
+    expect(html).toBe('<p>{{ first }}Second {{ unfinished</p>')
+    expect(tokens).toEqual([' first ', ' second '])
   })
 
   it.each([

@@ -749,6 +749,7 @@ export class ActionLogService {
   /**
    * @deprecated Use `countScoped(scope, filters)`. Optional `tenantId` / `organizationId`
    * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
    */
   async count(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)
@@ -758,6 +759,7 @@ export class ActionLogService {
   /**
    * @deprecated Use `listScoped(scope, filters)`. Optional `tenantId` / `organizationId`
    * read as "no restriction". Removed no earlier than 0.13.0.
+   * earliest-removal=0.13.0
    */
   async list(query: Partial<ActionLogListQuery>) {
     const parsed = this.parseListQuery(query)

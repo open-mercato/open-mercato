@@ -22,6 +22,7 @@
  * PURE: no ORM, no DI, no React. The caller supplies both definition documents.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { WorkflowInstanceStatus } from '../data/entities'
 
 /**
@@ -225,4 +226,26 @@ export function buildStructuralEditConflictBody(params: {
       endpoint: `/api/workflows/definitions/${params.definitionId}/publish`,
     },
   }
+}
+
+type WorkflowExecutionDefinition = { steps: readonly { stepId: string; _editorPosition?: unknown; metadata?: unknown }[] }
+
+function executionDefinition(definition: WorkflowExecutionDefinition) {
+  return {
+    ...definition,
+    steps: definition.steps.map(({ _editorPosition, metadata, ...step }) => step),
+  }
+}
+
+export function changesWorkflowExecution(previous: WorkflowExecutionDefinition | undefined, next: WorkflowExecutionDefinition): boolean {
+  return !previous || !isDeepStrictEqual(executionDefinition(previous), executionDefinition(next))
+}
+
+function readMinimumEngineVersion(metadata: unknown): number | undefined {
+  const minimum = asRecord(metadata)?.minEngineVersion
+  return typeof minimum === 'number' && Number.isFinite(minimum) ? minimum : undefined
+}
+
+export function changesWorkflowExecutionMetadata(previous: unknown, next: unknown): boolean {
+  return readMinimumEngineVersion(previous) !== readMinimumEngineVersion(next)
 }
