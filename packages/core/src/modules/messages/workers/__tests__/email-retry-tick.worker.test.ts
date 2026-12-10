@@ -1,4 +1,4 @@
-import { runEmailRetryTick } from '../email-retry-tick.worker'
+import { runEmailRetryTick, STUCK_HAND_OFF_AFTER_MS } from '../email-retry-tick.worker'
 import { Message, MessageExternalParticipant } from '../../data/entities'
 
 const findWithDecryptionMock = jest.fn()
@@ -32,10 +32,13 @@ describe('messages email retry tick', () => {
   const enqueueOutbound = jest.fn(async () => undefined)
 
   function makeEm() {
-    return {
+    const em = {
       nativeUpdate: jest.fn(async () => 1),
       count: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => (where.deliveryStatus === 'failed' ? 1 : 0)),
+      fork: () => em,
+      transactional: async (fn: (trx: unknown) => Promise<unknown>) => fn(em),
     }
+    return em
   }
 
   const container = {
@@ -211,6 +214,59 @@ describe('messages email retry tick', () => {
       await runEmailRetryTick(em as never, container, scope, now)
 
       expect(em.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('keeps participants pending on a 5xx refusal and fails on an uncoded 4xx with the real reason', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      const em = makeEm()
+      handOffMock.mockResolvedValue({ ok: false, status: 500, error: 'boom', fieldErrors: {} })
+      await runEmailRetryTick(em as never, container, scope, now)
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+
+      handOffMock.mockResolvedValue({ ok: false, status: 422, error: 'no recipients', fieldErrors: {} })
+      await runEmailRetryTick(em as never, container, scope, now)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        { messageId: 'm-stuck', ...scope, deliveryStatus: 'pending', id: 'p-1' },
+        { deliveryStatus: 'failed', deliveryError: 'no recipients', nextAttemptAt: null },
+      )
+    })
+
+    it('swallows a thrown hand-off and keeps participants pending', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(11 * 60_000)])
+      handOffMock.mockRejectedValue(new Error('network down'))
+      const em = makeEm()
+
+      await expect(runEmailRetryTick(em as never, container, scope, now)).resolves.toEqual({ enqueued: 0, expired: 0 })
+
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+    })
+
+    it('retries exactly at the 10 minute boundary', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(STUCK_HAND_OFF_AFTER_MS)])
+      handOffMock.mockResolvedValue({ ok: true })
+
+      await runEmailRetryTick(makeEm() as never, container, scope, now)
+      expect(handOffMock).toHaveBeenCalledTimes(1)
+
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(STUCK_HAND_OFF_AFTER_MS - 1)])
+      await runEmailRetryTick(makeEm() as never, container, scope, now)
+      expect(handOffMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('expires a stuck message past the delivery window without handing off', async () => {
+      prime([{ id: 'p-1', messageId: 'm-stuck' }], [stuckMessage(25 * 3_600_000)])
+      const em = makeEm()
+
+      const result = await runEmailRetryTick(em as never, container, scope, now)
+
+      expect(result).toEqual({ enqueued: 0, expired: 1 })
+      expect(handOffMock).not.toHaveBeenCalled()
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        MessageExternalParticipant,
+        expect.objectContaining({ id: 'p-1' }),
+        expect.objectContaining({ deliveryStatus: 'failed', deliveryError: 'delivery window exceeded' }),
+      )
     })
 
     it('marks participants failed when the mailbox refuses the hand-off', async () => {

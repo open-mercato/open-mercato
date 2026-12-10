@@ -52,7 +52,7 @@ function tryResolveEnqueueOutbound(container: ContainerLike): EnqueueOutboundDel
 /**
  * Re-runs the mailbox hand-off of a sent draft whose process died between the commit and
  * the hand-off. The hand-off re-checks for an existing link under a row lock, so a
- * concurrent attempt cannot double-send. A transient refusal (no error code) is retried on
+ * concurrent attempt cannot double-send. A transient refusal (no error code, status 5xx) is retried on
  * the next tick until the delivery window expires the participants; a definitive one fails
  * the participants like a scheduled release does.
  */
@@ -61,7 +61,6 @@ async function retryStuckHandOff(
   container: ContainerLike,
   scope: { tenantId: string; organizationId: string | null },
   message: Message,
-  participantIds: string[],
 ): Promise<void> {
   const senderChannelId = message.senderChannelId as string
   try {
@@ -70,17 +69,33 @@ async function retryStuckHandOff(
       { userId: message.senderUserId, ...scope },
       { senderChannelId, messageId: message.id },
     )
-    if (result.ok || !result.code || result.code === 'already_linked') return
+    if (result.ok || result.code === 'already_linked') return
+    if (!result.code && result.status >= 500) {
+      logger.warn('stuck mailbox hand-off refused', { messageId: message.id, status: result.status })
+      return
+    }
     const failureReason = result.code === 'channel_unavailable' ? MAILBOX_UNAVAILABLE_ERROR : result.error
-    await em.nativeUpdate(
-      Message,
-      { id: message.id, ...scope },
-      { sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE, sourceEntityId: senderChannelId },
+    // Same marker as a released scheduled message, so "resend to failed" retries through the mailbox.
+    const marked = await em.fork().transactional(async (trx) => {
+      const updated = await trx.nativeUpdate(
+        Message,
+        { id: message.id, ...scope },
+        { sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE, sourceEntityId: senderChannelId },
+      )
+      return updated > 0
+    })
+    if (!marked) return
+    const pending = await findWithDecryption(
+      em.fork(),
+      MessageExternalParticipant,
+      { messageId: message.id, ...scope, deliveryStatus: 'pending' },
+      undefined,
+      scope,
     )
     await settleExternalParticipants(
-      em,
+      em.fork(),
       { messageId: message.id, ...scope },
-      { failed: participantIds.map((id) => ({ id, error: failureReason })) },
+      { failed: pending.map((participant) => ({ id: participant.id, error: failureReason })) },
       { pendingOnly: true },
     )
   } catch (error) {
@@ -155,7 +170,7 @@ export async function runEmailRetryTick(
       message.senderChannelId
     ) {
       if (now.getTime() - message.sentAt.getTime() >= STUCK_HAND_OFF_AFTER_MS) {
-        await retryStuckHandOff(em, container, scope, message, participants.map((participant) => participant.id))
+        await retryStuckHandOff(em, container, scope, message)
       }
       continue
     }
