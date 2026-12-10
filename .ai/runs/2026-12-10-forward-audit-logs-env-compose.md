@@ -45,5 +45,5 @@ Forward all `AUDIT_LOGS_*` retention and pending-operation environment variables
 
 ### Phase 2: Regression Tests & Validation
 
-- [ ] 2.1 Extend Compose runtime env regression tests
-- [ ] 2.2 Run Compose tests and validation gate
+- [x] 2.1 Extend Compose runtime env regression tests — 528d00bc1b
+- [x] 2.2 Run Compose tests and validation gate — verified via `node --test` and `docker compose config --format json`
