@@ -849,7 +849,7 @@ const rotateEncryptionKey: ModuleCli = {
         previousKey: async id => (await oldKms.getTenantDek(id))?.key,
         targetKey: async id => {
           if (dryRun && !(await hasExistingDek(id))) return undefined
-          return (await encryptionService.getWriteDek(id))?.key
+          return (await encryptionService.requireWriteDek(id, { createIfMissing: !dryRun }))?.key
         },
         providers,
         ownsColumn: (table, scope, column) => resolvedMaps.some(({ map, mapMeta }) =>

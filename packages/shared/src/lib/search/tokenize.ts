@@ -138,6 +138,19 @@ export function tokenizeText(text: string, config?: SearchConfig): TokenizationR
   return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
 }
 
+export function tokenizeIndexField(
+  text: string,
+  config?: SearchConfig,
+  options?: { enablePartials?: boolean },
+): TokenizationResult {
+  const baseCfg = config ?? resolveSearchConfig()
+  const cfg = options?.enablePartials === undefined || options.enablePartials === baseCfg.enablePartials
+    ? baseCfg
+    : { ...baseCfg, enablePartials: options.enablePartials }
+  const tokens = collectIndexTokens(text, cfg)
+  return { tokens, hashes: tokens.map((token) => hashToken(token, cfg)) }
+}
+
 export function tokenizeStrictQuery(text: string, cfg: SearchConfig): TokenizationResult {
   const expanded = collectIndexTokens(text, cfg)
   // Under the legacy prefix budget, the longest selected token may be a truncated word.
@@ -176,4 +189,24 @@ export function tokenizeQuery(
   const tokens = Array.from(new Set(splitTokens(boundedText, cfg.minTokenLength))).slice(0, tokenLimit)
   const hashes = tokens.map((token) => hashToken(token, cfg))
   return { tokens, hashes }
+}
+
+/**
+ * Full-word query tokenization for search-token readers.
+ *
+ * Short/prefix-indexed fields use `tokenizeStrictQuery` (which prunes redundant prefixes
+ * under the legacy prefix budget), whereas long-text / multiline fields use non-prefix-pruning
+ * `tokenizeQuery` so multi-word queries like `"anna annabelle"` keep both `"anna"` and
+ * `"annabelle"` when only whole words are indexed.
+ */
+export function tokenizeQueryForField(
+  text: string,
+  config?: SearchConfig,
+  options?: { isLongText?: boolean; maxTerms?: number },
+): TokenizationResult {
+  const cfg = config ?? resolveSearchConfig()
+  if (options?.isLongText) {
+    return tokenizeQuery(text, cfg, options.maxTerms !== undefined ? { maxTerms: options.maxTerms } : undefined)
+  }
+  return tokenizeStrictQuery(text, cfg)
 }
