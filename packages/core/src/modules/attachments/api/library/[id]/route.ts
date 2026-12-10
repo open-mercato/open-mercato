@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveAttachmentPartition } from '../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { getAttachmentStoragePolicy } from '../../../lib/drivers/storageValidation'
@@ -93,7 +94,8 @@ async function getAttachment(req: NextRequest, ctx: RouteContext) {
     allowAllOrganizations: true,
   })
   if (!organizationId && !auth.isSuperAdmin) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
@@ -173,7 +175,8 @@ async function updateAttachment(req: NextRequest, ctx: RouteContext) {
   const container = await createRequestContainer()
   const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container
@@ -271,7 +274,8 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
   const container = await createRequestContainer()
   const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container

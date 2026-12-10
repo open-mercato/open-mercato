@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -42,7 +43,8 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const guardUserId = resolveGuardUserId(auth)
   const guardResult = await runRouteMutationGuards({

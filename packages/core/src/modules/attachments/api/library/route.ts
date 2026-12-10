@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachmentPartitionVisibility, indexAttachmentPartitions } from '../../lib/partitionScope'
 import { createAttachmentAccessContext } from '../../lib/access-runner'
 import { requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../../lib/access-query'
@@ -82,7 +83,8 @@ async function listAttachments(req: Request) {
     allowAllOrganizations: true,
   })
   if (!organizationId && !auth.isSuperAdmin) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
   const scopedAuth = { ...auth, orgId: organizationId }
   const { resolve } = container

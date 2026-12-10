@@ -79,10 +79,11 @@ export async function POST(req: Request) {
   }
   const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
   if (!organizationId) {
+    const { translate } = await resolveTranslations()
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
-      message: 'Unauthorized',
+      message: translate('api.errors.unauthorized', 'Unauthorized'),
     }), { status: 401 })
   }
 

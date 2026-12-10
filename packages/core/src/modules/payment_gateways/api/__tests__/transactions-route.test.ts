@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET } from '../transactions/route'
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 const mockResolve = jest.fn()
 const mockGetAuth = jest.fn()
@@ -10,6 +11,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string) => key === 'api.errors.unauthorized' ? 'Nieautoryzowany' : fallback ?? key,
+  })),
 }))
 
 type RawWhere = { sql: string; params: unknown[] }
@@ -83,6 +90,22 @@ describe('payment_gateways transactions list route', () => {
 
     expect(response.status).toBe(200)
     expect(rawWheres).toHaveLength(0)
+  })
+
+  it('localizes a missing authorized organization without accessing transaction data', async () => {
+    const resolveOrganization = jest.spyOn(organizationScope, 'resolveAuthorizedOrganizationIdForRequest')
+      .mockResolvedValueOnce(null)
+
+    try {
+      const response = await GET(listRequest('page=1&pageSize=5'))
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Nieautoryzowany' })
+      expect(qb.where).not.toHaveBeenCalled()
+      expect(qb.getResultList).not.toHaveBeenCalled()
+    } finally {
+      resolveOrganization.mockRestore()
+    }
   })
 
   it('breaks createdAt ties by id so offset pages stay stable', async () => {
