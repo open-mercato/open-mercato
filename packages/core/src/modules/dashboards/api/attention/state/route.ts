@@ -7,6 +7,8 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardAttentionStateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { dashboardsErrorSchema, dashboardsTag } from '../../openapi'
@@ -32,7 +34,8 @@ export async function POST(req: Request) {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const userId = String(auth.sub)
-  const organizationId = auth.orgId ?? null
+  const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const organizationId = resolveOrganizationScopeFilter(orgScope, auth).rbacOrganizationId
 
   const guardResult = await runRouteMutationGuards({
     container,

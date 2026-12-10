@@ -110,3 +110,23 @@ describe('evaluateAttention', () => {
     expect(result.hiddenCount).toBe(1)
   })
 })
+
+describe('evaluateAttention authorization', () => {
+  it('counts the authorized request and hides rules the authorization refuses', async () => {
+    const fetchCount = counts({ 'sales:orders': 3, 'customers:deals': 2 })
+    const narrowed = { field: 'id', operator: 'in' as const, value: ['a'] }
+    const result = await evaluateAttention({
+      rules: [unpaid, pastClose],
+      fetchCount,
+      canRead: async () => true,
+      authorize: async (request) => request.entityType === 'customers:deals'
+        ? null
+        : { ...request, filters: [...(request.filters ?? []), narrowed] },
+      states: [],
+      now: NOW,
+    })
+    expect(result.items.map((item) => item.id)).toEqual(['sales.orders.unpaid'])
+    expect(fetchCount).toHaveBeenCalledTimes(1)
+    expect(fetchCount.mock.calls[0][0].filters).toContainEqual(narrowed)
+  })
+})

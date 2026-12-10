@@ -28,6 +28,8 @@ export type AttentionResult = {
 export type EvaluateAttentionDeps = {
   rules: AnalyticsAttentionRule[]
   fetchCount(request: WidgetDataRequest): Promise<WidgetDataResponse>
+  /** Runs the widget-data authorization for one count; null hides the rule, a request narrows it. */
+  authorize?(request: WidgetDataRequest): Promise<WidgetDataRequest | null>
   /** Resolves whether the caller may read the rule (entity features + rule features). */
   canRead(rule: AnalyticsAttentionRule): Promise<boolean>
   states: AttentionStateRecord[]
@@ -69,7 +71,10 @@ export async function evaluateAttention(deps: EvaluateAttentionDeps): Promise<At
   const evaluated = await Promise.all(
     deps.rules.map(async (rule) => {
       if (!(await deps.canRead(rule))) return null
-      const response = await deps.fetchCount(buildAttentionRequest(rule, now))
+      const request = buildAttentionRequest(rule, now)
+      const authorized = deps.authorize ? await deps.authorize(request) : request
+      if (!authorized) return null
+      const response = await deps.fetchCount(authorized)
       const count = Math.max(0, Math.round(Number(response.value ?? 0)))
       if (count === 0) return null
       return { rule, count, suppressed: isSuppressed(statesByRule.get(rule.id), count, now) }

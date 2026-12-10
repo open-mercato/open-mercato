@@ -9,9 +9,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getAllAnalyticsAttentionRules } from '@open-mercato/shared/modules/analytics'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { DashboardAttentionState } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardsErrorSchema, dashboardsTag } from '../openapi'
 import { evaluateAttention } from '../../lib/attention'
+import { runWidgetDataBeforeInterceptors } from '../../lib/widgetDataInterceptors'
 import type { AnalyticsRegistry } from '../../services/analyticsRegistry'
 import { createWidgetDataService } from '../../services/widgetDataService'
 
@@ -27,6 +29,7 @@ type RbacFeatureService = {
     features: string[],
     scope: { tenantId: string; organizationId?: string | null },
   ) => Promise<boolean>
+  getGrantedFeatures: (userId: string, scope: { tenantId: string; organizationId?: string | null }) => Promise<string[]>
 }
 
 const attentionItemSchema = z.object({
@@ -43,14 +46,6 @@ const attentionResponseSchema = z.object({
   hiddenCount: z.number(),
 })
 
-function resolveOrganizationIds(scope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>, authOrgId?: string | null): string[] | undefined {
-  if (scope?.selectedId) return [scope.selectedId]
-  if (Array.isArray(scope?.filterIds) && scope.filterIds.length > 0) return scope.filterIds
-  if (scope?.allowedIds === null) return undefined
-  if (authOrgId) return [authOrgId]
-  return undefined
-}
-
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -62,13 +57,15 @@ export async function GET(req: Request) {
   const rbacService = container.resolve<RbacFeatureService>('rbacService')
   const em = (container.resolve('em') as EntityManager).fork({ clear: true, freshEventManager: true, useContext: true })
   const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationIds = resolveOrganizationIds(orgScope, auth.orgId)
+  const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(orgScope, auth)
   const cache = container.resolve<CacheStrategy>('cache')
   const widgetDataService = createWidgetDataService(em, { tenantId, organizationIds }, analyticsRegistry, cache)
   const userId = String(auth.sub ?? '')
-  const organizationId = auth.orgId ?? null
+  const organizationId = rbacOrganizationId
+  const rbacScope = { tenantId, organizationId }
 
   try {
+    const userFeatures = await rbacService.getGrantedFeatures(auth.sub, rbacScope)
     const states = await findWithDecryption(
       em,
       DashboardAttentionState,
@@ -79,12 +76,25 @@ export async function GET(req: Request) {
     const result = await evaluateAttention({
       rules: getAllAnalyticsAttentionRules(),
       fetchCount: (request) => widgetDataService.fetchWidgetData(request),
+      authorize: async (request) => {
+        const intercepted = await runWidgetDataBeforeInterceptors(req, structuredClone(request), {
+          em,
+          container,
+          userId: auth.sub,
+          tenantId,
+          organizationId: organizationId ?? '',
+          organizationIds: organizationIds ?? null,
+          auth,
+          userFeatures,
+        })
+        return intercepted.ok ? intercepted.request : null
+      },
       canRead: async (rule) => {
         const entityFeatures = analyticsRegistry.getRequiredFeatures(rule.entityId)
         if (entityFeatures === null) return false
         const features = [...entityFeatures, ...(rule.requiredFeatures ?? [])]
         if (features.length === 0) return true
-        return rbacService.userHasAllFeatures(userId, features, { tenantId, organizationId })
+        return rbacService.userHasAllFeatures(userId, features, rbacScope)
       },
       states: states.map((state) => ({
         ruleId: state.ruleId,
