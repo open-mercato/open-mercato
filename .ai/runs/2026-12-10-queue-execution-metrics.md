@@ -68,8 +68,8 @@ Emit consistent queue execution metrics (`om.queue.wait_time`, `om.queue.job.dur
 
 ### Phase 1: Shared metrics helper and seconds histogram buckets
 
-- [ ] 1.1 Add `recordJobExecution` helper and `./metrics` export in `@open-mercato/queue-provider-kit`
-- [ ] 1.2 Extend `SECONDS_HISTOGRAM_BUCKETS` in `@open-mercato/telemetry` and add bucket coverage
+- [x] 1.1 Add `recordJobExecution` helper and `./metrics` export in `@open-mercato/queue-provider-kit` — 075ef2f57e
+- [x] 1.2 Extend `SECONDS_HISTOGRAM_BUCKETS` in `@open-mercato/telemetry` and add bucket coverage — eed3720f5e
 
 ### Phase 2: Instrument queue drivers and add per-driver unit tests
 
