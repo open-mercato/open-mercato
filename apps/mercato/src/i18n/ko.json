@@ -422,6 +422,7 @@
   "dashboard.v2.share.aclInfo": "받는 사람에게 권한이 없는 위젯은 숨겨집니다.",
   "dashboard.v2.share.backToMine": "내 대시보드로 돌아가기",
   "dashboard.v2.share.button": "공유…",
+  "dashboard.v2.share.conflictTitle": "다른 사용자가 이 보기를 볼 수 있는 사람을 변경했습니다",
   "dashboard.v2.share.defaultBadge": "기본",
   "dashboard.v2.share.defaultDescription": "자신의 보기가 없는 받는 사람은 로그인 후 이 보기를 보게 됩니다.",
   "dashboard.v2.share.defaultToggle": "받는 사람의 기본 보기로 설정",

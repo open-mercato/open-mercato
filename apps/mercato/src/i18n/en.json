@@ -422,6 +422,7 @@
   "dashboard.v2.share.aclInfo": "Widgets the recipient has no permission for will be hidden for them.",
   "dashboard.v2.share.backToMine": "Back to my dashboard",
   "dashboard.v2.share.button": "Share…",
+  "dashboard.v2.share.conflictTitle": "Someone changed who sees this view",
   "dashboard.v2.share.defaultBadge": "Default",
   "dashboard.v2.share.defaultDescription": "Recipients without a view of their own will see this view after signing in.",
   "dashboard.v2.share.defaultToggle": "Set as recipients' default view",

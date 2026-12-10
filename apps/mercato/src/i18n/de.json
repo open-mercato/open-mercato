@@ -422,6 +422,7 @@
   "dashboard.v2.share.aclInfo": "Widgets ohne Berechtigung werden beim Empfänger ausgeblendet.",
   "dashboard.v2.share.backToMine": "Zurück zu meinem Dashboard",
   "dashboard.v2.share.button": "Teilen…",
+  "dashboard.v2.share.conflictTitle": "Jemand hat geändert, wer diese Ansicht sieht",
   "dashboard.v2.share.defaultBadge": "Standard",
   "dashboard.v2.share.defaultDescription": "Empfänger ohne eigene Ansicht sehen diese Ansicht nach der Anmeldung.",
   "dashboard.v2.share.defaultToggle": "Als Standardansicht der Empfänger festlegen",

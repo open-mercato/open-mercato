@@ -1,10 +1,13 @@
 import { NextResponse } from 'next/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { DashboardLayout, DashboardViewShare } from '@open-mercato/core/modules/dashboards/data/entities'
 import { dashboardViewShareUpdateSchema } from '@open-mercato/core/modules/dashboards/data/validators'
 import { normalizeLayoutState } from '@open-mercato/core/modules/dashboards/lib/layoutState'
@@ -27,6 +30,17 @@ export const metadata = {
 
 type ShareScope = { tenantId: string | null; organizationId: string | null }
 
+// The version of a view's recipient list is the newest change among its rows. A view with no
+// rows carries the reserved not-yet-saved version, so removing every recipient or sharing for the
+// first time is a change a writer holding an older copy cannot overwrite.
+const NEVER_SHARED_VERSION = OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+
+function resolveShareVersion(rows: DashboardViewShare[]): string {
+  let newest = 0
+  for (const row of rows) newest = Math.max(newest, (row.updatedAt ?? row.createdAt).getTime())
+  return rows.length > 0 ? new Date(newest).toISOString() : NEVER_SHARED_VERSION
+}
+
 async function loadOwnerShareRows(em: EntityManager, ownerUserId: string, presetId: string, scope: ShareScope) {
   return await findWithDecryption(em, DashboardViewShare, {
     ownerUserId,
@@ -36,18 +50,6 @@ async function loadOwnerShareRows(em: EntityManager, ownerUserId: string, preset
     hiddenAt: null,
     deletedAt: null,
   }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
-}
-
-async function ownerHasPreset(em: EntityManager, ownerUserId: string, presetId: string, scope: ShareScope): Promise<boolean> {
-  const layout = await findOneWithDecryption(em, DashboardLayout, {
-    userId: ownerUserId,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    deletedAt: null,
-  }, {}, { tenantId: scope.tenantId, organizationId: scope.organizationId })
-  if (!layout) return false
-  const state = normalizeLayoutState(layout.layoutJson)
-  return (state.presets ?? []).some((preset) => preset.id === presetId)
 }
 
 export async function GET(req: Request) {
@@ -93,6 +95,7 @@ export async function GET(req: Request) {
     roleIds: rows.map((row) => row.recipientRoleId).filter((value): value is string => !!value),
     everyone: rows.some(isOrganizationShare),
     isDefault: rows.some((row) => row.isDefault),
+    version: resolveShareVersion(rows),
     canSetDefault: await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope),
     canShareEveryone: await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope),
   })
@@ -143,79 +146,78 @@ export async function PUT(req: Request) {
     parsed.data = updated.data
   }
 
-  if (!(await ownerHasPreset(em, ownerUserId, parsed.data.presetId, scope))) {
-    return NextResponse.json({ error: 'View not found' }, { status: 404 })
-  }
-
   const canSetDefault = await rbac.userHasAllFeatures(String(auth.sub), [SET_DEFAULT_FEATURE], rbacScope)
   const isDefault = canSetDefault ? parsed.data.isDefault : false
   const canShareEveryone = await rbac.userHasAllFeatures(String(auth.sub), [SHARE_ORGANIZATION_FEATURE], rbacScope)
   const everyone = canShareEveryone ? parsed.data.everyone : false
+  const presetId = parsed.data.presetId
+  const userIds = parsed.data.userIds.filter((id) => id !== ownerUserId)
+  const roleIds = parsed.data.roleIds
+  const expectedVersion = readOptimisticLockExpected(req)
 
-  const existing = await loadOwnerShareRows(em, ownerUserId, parsed.data.presetId, scope)
-  const plan = planViewShares(existing, {
-    userIds: parsed.data.userIds.filter((id) => id !== ownerUserId),
-    roleIds: parsed.data.roleIds,
-    everyone,
-  })
-  for (const row of plan.remove) em.remove(row)
-  for (const row of plan.keep) row.isDefault = isDefault
+  // Replacements of one owner run one at a time on the owner's locked layout row, and each plans
+  // its changes on the rows as they are inside the transaction, so two writers never merge their
+  // recipient lists. A writer that loaded an older version answers 409.
+  let version: string
+  try {
+    const outcome = await em.transactional(async (tem) => {
+      const layout = await findOneWithDecryption(tem, DashboardLayout, {
+        userId: ownerUserId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE }, { tenantId: scope.tenantId, organizationId: scope.organizationId })
+      const hasPreset = !!layout && (normalizeLayoutState(layout.layoutJson).presets ?? []).some((preset) => preset.id === presetId)
+      if (!hasPreset) return null
 
-  if (plan.addEveryone) {
-    em.persist(em.create(DashboardViewShare, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      ownerUserId,
-      presetId: parsed.data.presetId,
-      recipientUserId: null,
-      recipientRoleId: null,
-      isDefault,
-      createdAt: new Date(),
-    }))
+      const existing = await loadOwnerShareRows(tem, ownerUserId, presetId, scope)
+      assertOptimisticLock({
+        resourceKind: RESOURCE_KIND,
+        resourceId: presetId,
+        expected: expectedVersion,
+        current: resolveShareVersion(existing),
+      })
+
+      const plan = planViewShares(existing, { userIds, roleIds, everyone })
+      const now = new Date()
+      for (const row of plan.remove) tem.remove(row)
+      for (const row of plan.keep) {
+        row.isDefault = isDefault
+        row.updatedAt = now
+      }
+      const base = { tenantId: scope.tenantId, organizationId: scope.organizationId, ownerUserId, presetId, isDefault, createdAt: now, updatedAt: now }
+      if (plan.addEveryone) tem.persist(tem.create(DashboardViewShare, { ...base, recipientUserId: null, recipientRoleId: null }))
+      for (const userId of plan.addUserIds) tem.persist(tem.create(DashboardViewShare, { ...base, recipientUserId: userId, recipientRoleId: null }))
+      for (const roleId of plan.addRoleIds) tem.persist(tem.create(DashboardViewShare, { ...base, recipientUserId: null, recipientRoleId: roleId }))
+      await tem.flush()
+      const stored = plan.keep.length + plan.addUserIds.length + plan.addRoleIds.length + (plan.addEveryone ? 1 : 0)
+      return { version: stored > 0 ? now.toISOString() : NEVER_SHARED_VERSION }
+    })
+    if (!outcome) return NextResponse.json({ error: 'View not found' }, { status: 404 })
+    version = outcome.version
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
-  for (const userId of plan.addUserIds) {
-    em.persist(em.create(DashboardViewShare, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      ownerUserId,
-      presetId: parsed.data.presetId,
-      recipientUserId: userId,
-      recipientRoleId: null,
-      isDefault,
-      createdAt: new Date(),
-    }))
-  }
-  for (const roleId of plan.addRoleIds) {
-    em.persist(em.create(DashboardViewShare, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      ownerUserId,
-      presetId: parsed.data.presetId,
-      recipientUserId: null,
-      recipientRoleId: roleId,
-      isDefault,
-      createdAt: new Date(),
-    }))
-  }
-  await em.flush()
 
   await guardResult.runAfterSuccess()
 
   return NextResponse.json({
     ok: true,
-    presetId: parsed.data.presetId,
-    userIds: parsed.data.userIds.filter((id) => id !== ownerUserId),
-    roleIds: parsed.data.roleIds,
+    presetId,
+    userIds,
+    roleIds,
     everyone,
     isDefault,
     canSetDefault,
     canShareEveryone,
+    version,
   })
 }
 
 const sharesGetDoc: OpenApiMethodDoc = {
   summary: 'List recipients of a shared dashboard view',
-  description: 'Returns the users and roles the authenticated owner shared the given view with, and whether it is open to the whole organization. With `all=true` instead of `presetId` it returns `views`, a map of every shared view of the owner to its audience (`organization` or `selected`), and `canShareEveryone`.',
+  description: 'Returns the users and roles the authenticated owner shared the given view with, whether it is open to the whole organization, and `version`, to send back in the optimistic lock header when replacing the recipients. With `all=true` instead of `presetId` it returns `views`, a map of every shared view of the owner to its audience (`organization` or `selected`), and `canShareEveryone`.',
   tags: [dashboardsTag],
   responses: [
     { status: 200, description: 'Current share recipients for the view.' },
@@ -244,6 +246,7 @@ const sharesPutDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to share views', schema: dashboardsErrorSchema },
     { status: 404, description: 'View not found', schema: dashboardsErrorSchema },
+    { status: 409, description: 'The recipients changed since the caller loaded them (version sent in the optimistic lock header)', schema: dashboardsErrorSchema },
   ],
 }
 

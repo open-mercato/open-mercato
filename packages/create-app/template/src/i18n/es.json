@@ -422,6 +422,7 @@
   "dashboard.v2.share.aclInfo": "Los widgets sin permiso quedarán ocultos para el destinatario.",
   "dashboard.v2.share.backToMine": "Volver a mi panel",
   "dashboard.v2.share.button": "Compartir…",
+  "dashboard.v2.share.conflictTitle": "Alguien cambió quién ve esta vista",
   "dashboard.v2.share.defaultBadge": "Predeterminada",
   "dashboard.v2.share.defaultDescription": "Los destinatarios sin una vista propia verán esta vista al iniciar sesión.",
   "dashboard.v2.share.defaultToggle": "Establecer como vista predeterminada de los destinatarios",

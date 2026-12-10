@@ -422,6 +422,7 @@
   "dashboard.v2.share.aclInfo": "Widżety, do których odbiorca nie ma uprawnień, będą u niego ukryte.",
   "dashboard.v2.share.backToMine": "Wróć do mojego pulpitu",
   "dashboard.v2.share.button": "Udostępnij…",
+  "dashboard.v2.share.conflictTitle": "Ktoś zmienił, kto widzi ten widok",
   "dashboard.v2.share.defaultBadge": "Domyślny",
   "dashboard.v2.share.defaultDescription": "Odbiorcy bez własnego widoku zobaczą ten widok po zalogowaniu.",
   "dashboard.v2.share.defaultToggle": "Ustaw jako domyślny widok odbiorców",

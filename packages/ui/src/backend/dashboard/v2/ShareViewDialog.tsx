@@ -8,7 +8,9 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 
@@ -32,6 +34,8 @@ type ShareState = {
   isDefault: boolean
   canSetDefault: boolean
   canShareEveryone?: boolean
+  /** Version of the recipient list, sent back so a save from an older copy answers 409. */
+  version?: string
 }
 
 function RecipientList({ label, options, selected, onToggle }: {
@@ -71,6 +75,8 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
   const [canSetDefault, setCanSetDefault] = React.useState(false)
   const [everyone, setEveryone] = React.useState(false)
   const [canShareEveryone, setCanShareEveryone] = React.useState(false)
+  const [version, setVersion] = React.useState<string | null>(null)
+  const [reloadToken, setReloadToken] = React.useState(0)
 
   React.useEffect(() => {
     if (!open) return
@@ -95,6 +101,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
         setCanSetDefault(!!sharesCall.result.canSetDefault)
         setEveryone(!!sharesCall.result.everyone)
         setCanShareEveryone(!!sharesCall.result.canShareEveryone)
+        setVersion(sharesCall.result.version ?? null)
         setUsers((usersCall.result?.items ?? []).map((user) => ({ id: user.id, label: user.name || user.email, sublabel: user.name ? user.email : null })))
         setRoles((rolesCall.result?.items ?? []).map((role) => ({ id: role.id, label: role.name })))
       } catch (err) {
@@ -106,7 +113,7 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
     }
     void load()
     return () => { cancelled = true }
-  }, [open, presetId, t])
+  }, [open, presetId, reloadToken, t])
 
   const toggleUser = React.useCallback((id: string, next: boolean) => {
     setSelectedUsers((prev) => {
@@ -138,12 +145,12 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
       }
       await runMutation({
         operation: async () => {
-          const call = await apiCall('/api/dashboards/views/shares', {
+          const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(version), () => apiCall<{ version?: string }>('/api/dashboards/views/shares', {
             method: 'PUT',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(payload),
-          })
-          if (!call.ok) throw new Error(`[internal] share failed with status ${call.status}`)
+          }))
+          if (!call.ok) throw Object.assign(new Error(`[internal] share failed with status ${call.status}`), { status: call.status, body: call.result })
           return call
         },
         context: { entityId: 'dashboards.viewShares', operation: 'update', retryLastMutation },
@@ -154,12 +161,13 @@ export function ShareViewDialog({ open, presetId, presetName, onOpenChange, onSh
       onShared?.()
       onOpenChange(false)
     } catch (err) {
+      if (surfaceRecordConflict(err, t, { title: t('dashboard.v2.share.conflictTitle'), onRefresh: () => setReloadToken((value) => value + 1) })) return
       logger.error('Failed to save view shares', { err })
       flash(t('dashboard.v2.share.failed'), 'error')
     } finally {
       setSaving(false)
     }
-  }, [canSetDefault, canShareEveryone, everyone, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t])
+  }, [canSetDefault, canShareEveryone, everyone, isDefault, onOpenChange, onShared, presetId, presetName, retryLastMutation, runMutation, selectedRoles, selectedUsers, t, version])
 
   const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
