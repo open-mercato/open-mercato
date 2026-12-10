@@ -23,7 +23,7 @@ const rootOrgId = randomUUID()
 const siblingOrgId = randomUUID()
 const scope = { tenantId, organizationId }
 const auth = { tenantId, orgId: organizationId, sub: randomUUID() }
-const orm = { find: jest.fn(), findOne: jest.fn(), fork: jest.fn() }
+const orm = { execute: jest.fn(), find: jest.fn(), findOne: jest.fn(), fork: jest.fn() }
 const em = orm as unknown as EntityManager
 const cache = { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn() }
 const execute = jest.fn()
@@ -118,6 +118,7 @@ describe.each([
       savedSettings.push({ id: settingId, ...input })
       return { result: { settingId, ...input } }
     })
+    orm.execute.mockResolvedValue([{ ids: [], total: 0, hasEntries: false }])
     const before = await listContactPointTypeOptions(em, container, { ...scope, parentKind })
     expect(before.items).toContainEqual(expect.objectContaining({ value: defaultValue, isDefault: true }))
     const path = url + 'kind-settings'
