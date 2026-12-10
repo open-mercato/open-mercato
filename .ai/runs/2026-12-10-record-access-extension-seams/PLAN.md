@@ -1,0 +1,115 @@
+# Execution Plan — record-access-extension-seams
+
+**Source spec:** `.ai/specs/2026-12-10-record-access-extension-seams.md`
+**Branch:** `feat/record-access-extension-seams`
+**Base:** `main`
+**Mode:** Spec-implementation run (one PR, ten ordered commits — decided by the user 2026-12-10)
+
+## Tasks
+
+> Authoritative status table. `Status` is one of `todo` or `done`. On landing a Step, flip `Status` to `done` and fill the `Commit` column with the short SHA. The first row whose `Status` is not `done` is the resume point for `om-auto-continue-pr-loop`. Step ids and `Exec` cells are immutable once the plan is committed — per-Step commits touch only `Status` and `Commit`.
+
+| Phase | Step | Title | Exec | Status | Commit |
+|-------|------|-------|------|--------|--------|
+| 1 | 1.1 | Shared access contract, term AST compiler, facade, subject helpers and fixture provider | dispatch:capable | todo | — |
+| 2 | 2.1 | Route feature context (S4) and explicit effective organization (S3) | dispatch:capable | todo | — |
+| 3 | 3.1 | Row access hook in both query engines and both CRUD branches (S1) | dispatch:capable | todo | — |
+| 4 | 4.1 | Field access validation and projection (S5) | dispatch:capable | todo | — |
+| 5 | 5.1 | Search access terms, unsupported strategies and index field exclusion (S2) | dispatch:capable | todo | — |
+| 6 | 6.1 | Record access facade retrofit in customers (S6) | dispatch | todo | — |
+| 7 | 7.1 | Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6) | dispatch | todo | — |
+| 8 | 8.1 | Request-scope after interceptors (S7) | dispatch | todo | — |
+| 9 | 9.1 | Organization switcher handle and generic _access rendering (S8) | dispatch:capable | todo | — |
+| 10 | 10.1 | Background job access subject and activation (S9, role feature ledger, required generator plugins) | dispatch:capable | todo | — |
+
+## Goal
+
+Add inert OSS seams so a module that registers `accessScopeQueryHook` / `accessScopeFieldHook` (and optionally overrides `rbacService.resolveEffectiveOrganization`) enforces row and field access on every platform-owned read path, with no other OSS or app change. Without a provider, behavior is byte-identical.
+
+## Scope
+
+Everything in the spec's § Proposed Solution (S1–S9 and § Activation). The spec is the authority for contracts and file anchors; anchors were verified at `99ce3797ad` and must be re-located on the current base.
+
+## Non-goals
+
+- Any access policy (companies, teams, hierarchy, shares, masking rules) — that is the consumer module's job.
+- Changes to `auth` tables, the enterprise package, or the enterprise access-scopes module.
+- Filtering outbound webhook or notification payloads.
+- Meilisearch / chromadb / qdrant access-term support (they declare no support and drop governed types).
+
+## Risks
+
+- Large PR touching the query engines, the dispatcher and the CRUD factory — mitigated by one commit per step and inert-path tests (snapshot/equality with no provider) in every step.
+- Hybrid engine delegation could apply terms twice — only the SQL-building engine applies the term.
+- Role feature ledger changes `db migrate` behavior — opt-out flag `OM_AUTO_GRANT_MODULE_ROLE_FEATURES`, `UPGRADE_NOTES.md` entry.
+
+## External References
+
+None.
+
+## Implementation Plan
+
+### Phase 1 — Shared contract
+
+#### Step 1.1 — Shared access contract, term AST compiler, facade, subject helpers and fixture provider
+- `packages/shared/src/lib/access/`: `AccessSubject`, `RowAccessDecision`, `RowAccessTerm` AST, `FieldUse`, `AccessScopeQueryHook`, `AccessScopeFieldHook` (spec § Shared contract).
+- Parameterised SQL compiler for the AST (Kysely/knex-neutral helper used by both engines and search providers) plus a MikroORM `where` compiler for non-`exists` terms.
+- `getRecordAccess(container)` facade with `assertReadable`, `filterReadableIds`, `projectRecord`; per-request decision cache; no-op without providers.
+- `buildAccessSubject`, `systemAccessSubject`.
+- Test-only fixture provider under `packages/shared/src/lib/access/__fixtures__/`.
+- `BACKWARD_COMPATIBILITY.md` entries for the new optional DI keys and types. Unit tests.
+
+### Phase 2 — Request context
+
+#### Step 2.1 — Route feature context (S4) and explicit effective organization (S3)
+- Dispatcher binds route metadata to the request; `getRouteFeatureContext(request)`.
+- Optional `rbacService.resolveEffectiveOrganization`; `resolveFeatureCheckContext` delegates when present; 409 `ORGANIZATION_SELECTION_ADJUSTED` / header `x-om-organization-adjusted` only when a provider adjusts.
+- Backend page renderer passes page `requireFeatures`; request-scope interceptors get the effective organization.
+- `apiFetch` module-registrable header provider + `PageAccessContext` in `packages/ui` sending `x-om-effective-organization`.
+- App and create-app template edits mirrored (`yarn template:sync:fix`). Unit tests incl. "no provider → unchanged".
+
+### Phase 3 — Rows
+
+#### Step 3.1 — Row access hook in both query engines and both CRUD branches (S1)
+- `QueryOptions.accessSubject`; hook resolved via constructor resolver; term applied at every scoping site of both engines (spec § S1); hybrid delegates without double-applying.
+- `makeCrudRoute`: subject from `ctx.auth` + method `requireFeatures` + effective org; engine branch, export loop, ORM fallback branch (switch to engine when the term has `exists`); cache fingerprint.
+- UMES `reapplyScopeGuards` keeps `accessSubject`.
+- Tests: inert SQL equality, fixture hook scoping incl. `$or: []`, joins, export full, fallback branch, governed-without-subject raises; inert-path micro-benchmark.
+
+### Phase 4 — Fields
+
+#### Step 4.1 — Field access validation and projection (S5)
+- `validateQuery` before execution (filter/sort/group/aggregate) → 403 `ACCESS_FIELD_QUERY_DENIED`; `projectRows` after `transformItem` in list, detail, export and fallback branch; enrichers before projection; masked value round-trip ignored on write. Tests.
+
+### Phase 5 — Search
+
+#### Step 5.1 — Search access terms, unsupported strategies and index field exclusion (S2)
+- `SearchOptions.accessSubject`, `SearchStrategy.supportsAccessTerms`; token provider and pgvector compile the term as `EXISTS` on the base table; service drops governed types for unsupported strategies; presenter payload projected; callers pass subjects (merchandising pack, storefront search as system); indexer excludes `excludedIndexFields`. Tests.
+
+### Phase 6 — Direct reads, customers
+
+#### Step 6.1 — Record access facade retrofit in customers (S6)
+- People / companies / deals detail routes, aggregate / counts / stats routes, 4 dashboard widget routes, AI tool packs reading through `em`. Tests per route family.
+
+### Phase 7 — Direct reads, rest
+
+#### Step 7.1 — Record access facade retrofit in sales, catalog, dashboards plus coverage test (S6)
+- Sales returns detail, document history, widgets via `makeDashboardWidgetRoute`, public quote (system subject); catalog price history, product media, AI shared loaders, stats pack; `WidgetDataService` compiles terms. OSS coverage test with exemption list.
+
+### Phase 8 — Safety net
+
+#### Step 8.1 — Request-scope after interceptors (S7)
+- Dispatcher `after` phase for request-scope interceptors (JSON bodies only; 404 replacement). Tests.
+
+### Phase 9 — UI
+
+#### Step 9.1 — Organization switcher handle and generic _access rendering (S8)
+- `section:backend.organization-switcher` handle in `BackendHeaderChrome`; template mirrored.
+- `CrudForm` / `DataTable` `_access` rendering per spec; `useRecordAccess(record)` applied to CRM person/company/deal detail pages; i18n keys; DS tokens. Tests.
+
+### Phase 10 — Background and activation
+
+#### Step 10.1 — Background job access subject and activation (S9, role feature ledger, required generator plugins)
+- `withAccessSubject` / `readAccessSubject`; reindex, data_sync export, CRUD export, bulk deals retrofit.
+- Role feature ledger in `module_configs` on `db migrate` with baseline rule and opt-out flag; `UPGRADE_NOTES.md`.
+- Generator plugins with `required: true` fail generation. Tests.
