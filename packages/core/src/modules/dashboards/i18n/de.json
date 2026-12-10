@@ -1,5 +1,4 @@
 {
-  "dashboards.optionalRequires.ai_assistant": "Dashboard-Auswertungen generieren und Kennzahlen mit KI konfigurieren",
   "dashboards.analytics.chartVariant.donut": "Ring",
   "dashboards.analytics.chartVariant.pie": "Kreis",
   "dashboards.analytics.comparison.vsDayBefore": "vs vorgestern",
