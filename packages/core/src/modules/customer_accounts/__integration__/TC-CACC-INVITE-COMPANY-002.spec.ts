@@ -36,9 +36,11 @@ test('a valid company invitation retains all scope and roles through workers, an
 test('a credentialed unverified release signup cannot be replaced by an invitation and preserves all records', async ({ page, request, invitationCompany: fixture }) => {
   const signup = await request.post('/api/customer_accounts/signup', { data: { email: fixture.email, password: fixture.password, displayName: 'Unverified signup', tenantId: fixture.tenantId, organizationId: fixture.organizationId } })
   expect(signup.status()).toBe(202)
+  await drainIntegrationQueue('events')
   const registered = await accountSnapshot(fixture)
   expect(registered.users).toHaveLength(1)
   expect(registered.users[0].email_verified_at).toBeNull()
+  expect(registered.users[0]).toMatchObject({ customer_entity_id: fixture.companyId, person_entity_id: fixture.personId })
   const invitationId = await fixture.invite({ customerEntityId: fixture.companyId, personEntityId: fixture.personId })
   const invitation = await invitationSnapshot(invitationId)
   await openInvitation(page, fixture)
