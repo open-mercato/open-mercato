@@ -157,6 +157,11 @@ export async function recordDatabaseUsageAccess(params: {
       path,
       principalKind: result.principalKind,
     })
+    reportTelemetryError(new Error('Database usage access log service is unavailable'), {
+      module: 'database_usage',
+      code: 'database_usage.access_log_unavailable',
+      attributes: { path, principalKind: result.principalKind, resourceKind: target.resourceKind },
+    })
     return
   }
 

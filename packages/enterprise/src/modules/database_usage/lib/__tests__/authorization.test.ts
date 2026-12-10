@@ -474,7 +474,10 @@ describe('authorizeDatabaseUsageRequest — accessLogService auditing', () => {
       ['database_usage.view'],
     )
     expect(result.ok).toBe(true)
-    expect(mockedReportTelemetryError).not.toHaveBeenCalled()
+    expect(mockedReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ code: 'database_usage.access_log_unavailable' }),
+    )
   })
 
   it('degrades cleanly and reports telemetry when accessLogService.log fails', async () => {
