@@ -64,6 +64,16 @@ export function previewReleaseEnvironment(options: VercelPreviewReleaseOptions):
 export const releaseFailureSchema = z.enum(['connection', 'lock', 'state', 'credentials', 'preflight', 'init', 'migration'])
 export type ReleaseStage = z.infer<typeof releaseFailureSchema>
 
+const stageMessage: Record<ReleaseStage, string> = {
+  connection: 'Connecting to the Preview database…',
+  lock: 'Acquiring the Preview database release lock…',
+  state: 'Checking the Preview database installation…',
+  credentials: 'Checking initialization credentials…',
+  preflight: 'Checking encryption compatibility…',
+  init: 'Initializing the Preview database…',
+  migration: 'Applying Preview database migrations…',
+}
+
 const failureMessage: Record<ReleaseStage, string> = {
   connection: 'Could not connect to the confirmed direct Preview database.',
   lock: 'Could not acquire or retain the Preview database release lock. Retry after the active release finishes.',
@@ -86,14 +96,32 @@ export async function runVercelPreviewRelease(options: VercelPreviewReleaseOptio
       cwd: options.cwd, env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     })
     let stage: ReleaseStage = 'connection'
-    child.on('message', (message) => {
+    console.log(stageMessage[stage])
+    let heartbeat: NodeJS.Timeout | undefined
+    const onMessage = (message: unknown) => {
       const result = releaseFailureSchema.safeParse(message)
-      if (result.success) stage = result.data
-    })
-    child.once('error', () => reject(new Error(failureMessage[stage])))
-    child.once('exit', (code) => {
+      if (!result.success || result.data === stage) return
+      clearInterval(heartbeat)
+      stage = result.data
+      console.log(stageMessage[stage])
+      if (stage === 'init' || stage === 'migration') {
+        const operation = stage === 'init' ? 'Preview database initialization' : 'Preview database migration'
+        const startedAt = performance.now()
+        heartbeat = setInterval(() => {
+          const minutes = Math.round((performance.now() - startedAt) / 60_000)
+          console.log(`${operation} is still running (${minutes} min elapsed).`)
+        }, 60_000)
+        heartbeat.unref()
+      }
+    }
+    const finish = (code: number | null) => {
+      clearInterval(heartbeat)
+      child.off('message', onMessage)
       if (code === 0 && (stage === 'init' || stage === 'migration')) resolve()
       else reject(new Error(failureMessage[stage]))
-    })
+    }
+    child.on('message', onMessage)
+    child.once('error', () => finish(null))
+    child.once('exit', finish)
   })
 }
