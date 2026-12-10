@@ -53,7 +53,7 @@ A contracts-owned injection widget, `clm.injection.crm-contracts`, registered in
 ## User Stories / Use Cases
 
 - **An account executive** opens a company, filters to "In force", and sees its active contracts with owners and Expiration Dates.
-- **The same user** clicks "New contract" on a deal tab; the create page opens with the deal, company and person prefilled, our default legal entity preselected, and the record type to choose.
+- **The same user** clicks "New contract" on a deal tab; the create page opens with the deal prefilled, plus the deal's company when exactly one is linked and its primary (or only) person (spec 1 A16), our default legal entity preselected, and the record type to choose.
 - **A user without contract access** sees no Contracts tab.
 
 ## Architecture
@@ -81,13 +81,13 @@ Adds under `clm.*` in all locales: `clm.crmTab.title` ("Contracts"), column labe
 
 ## UI/UX
 
-Registered as `kind: 'tab'`, `groupId: 'contracts'` (a descriptive tab slug like `documents`' `related-documents`, not a module id), `groupLabel: 'clm.crmTab.title'`, icon `file-signature`, negative priority (after the host's built-in tabs), feature-gated by `clm.view`. The tab shows the D3 segmented filter and a compact table: record number and title linking to `/backend/clm/records/<id>`, record type, `StatusBadge` with the spec 1 tokens plus the spec 2 chips, owner, Expiration Date. "View all" links to `/backend/clm/records` with the matching CRM filter and state group; "New contract" (`clm.manage`) links to `/backend/clm/records/create` with the CRM id as a query parameter (spec 1 prefill; a deal also prefills its company and person). Empty, loading and error states use `EmptyState`, `LoadingMessage`, `ErrorMessage`. No writes, so no lock headers.
+`widget.ts` declares the metadata (`id: 'clm.injection.crm-contracts'`, `features: ['clm.view']`, `requiredModules: ['clm', 'customers']`) and loads `widget.client.tsx` with `next/dynamic`; `context.ts` reads the host record id and kind (person, company or deal) from the injection context, as `packages/documents/src/modules/documents/widgets/injection/related-documents/{widget,context}.ts` do. Registered as `kind: 'tab'`, `groupId: 'contracts'` (a descriptive tab slug like `documents`' `related-documents`, not a module id), `groupLabel: 'clm.crmTab.title'`, icon `file-signature`, negative priority (after the host's built-in tabs), feature-gated by `clm.view`. The tab shows the D3 segmented filter and a compact table: record number and title linking to `/backend/clm/records/<id>`, record type, `StatusBadge` with the spec 1 tokens plus the spec 2 chips, owner, Expiration Date. "View all" links to `/backend/clm/records` with the matching CRM filter and state group; "New contract" (`clm.manage`) links to `/backend/clm/records/create` with the CRM id as a query parameter (spec 1 prefill; a deal also prefills its company when exactly one is linked and its primary or only person, spec 1 A16). Empty, loading and error states use `EmptyState`, `LoadingMessage`, `ErrorMessage`. No writes, so no lock headers.
 
 ### Frontend Architecture Contract
 
 | Route / surface | Server root | Client islands | Data owner |
 |-----------------|-------------|----------------|------------|
-| CRM tab on person, company, deal | host page | `widgets/injection/crm-contracts/widget.client.tsx` | `GET /api/clm/records` |
+| CRM tab on person, company, deal | host page | `widgets/injection/crm-contracts/widget.client.tsx` (metadata in `widget.ts`, host id in `context.ts`) | `GET /api/clm/records` |
 
 `"use client"` ledger: `widget.client.tsx` (filter state and data fetching in the host tab), under 300 lines, no heavy libraries. Budgets as in spec 1.
 

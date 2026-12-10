@@ -18,7 +18,7 @@ Slice 1 delivers:
 
 - A contract record linked by FK id to a CRM company or person (the counterparty; no separate counterparty entity) and optionally to a deal. Core metadata: title, contract type, owner, value with any active currency from the `currencies` dictionary, effective date, expiration date, notice period, contract state.
 - A contract state lifecycle separate from the signature status of documents, with documents and versions kept inside the record.
-- Amendments as linked records with their own documents, signature and Effective Date, which update the parent on that date. Termination is a special amendment with a Termination Letter. Signed commercial terms are never edited in place.
+- Amendments as linked records with their own documents, signature and Effective Date, which update the parent on that date. Termination is a special amendment with a Termination Letter; an extension option used by one party is an amendment confirmed without signature. Signed commercial terms are never edited in place by a new agreement; data recorded wrongly is fixed by an admin Data Correction with a reason, which is not an amendment.
 - A contract list with filters, sorting and free-text search (search over metadata and extracted document text).
 - Import of existing contracts from PDF and DOCX: the file is stored, its text is extracted with the existing attachments OCR and document-structure extraction, and the user fills or confirms the metadata. No AI extraction of metadata.
 - Manual signature: download the contract, upload the signed file.
@@ -29,7 +29,7 @@ Later slices, each with its own brief, spec and PR, in this order:
 
 1. **Templates and editor.** Template list with filters, sorting and free-text search; a built-in editor on TipTap with a contract-specific UI owned by the CLM module (not the Documents UI); placeholders filled from CRM data; creating a contract from a template; importing templates and contracts into the editor (DOCX/PDF to editor) and exporting to DOCX and PDF; locking a contract while one user edits it.
 2. **DocuSign.** A dedicated provider package per the repository's integration rules: send a contract for signature, signer notification, status and signed file back into the contract.
-3. **Procurement.** Purchase contracts, a procurement role, and further items from the domain expert's functional spec (approvals by contract value tied to the document version and data they cover, renewal reminders and auto-renewal, Contract Request intake form, obligations, dashboard).
+3. **Procurement.** Purchase contracts, a procurement role, and further items from the domain expert's functional spec (approvals by contract value as independent, parallel flows on the record, a document version, internal documentation, a delegation or another aspect of the process, each with the data it covers, renewal reminders and auto-renewal, Contract Request intake form, obligations, dashboard).
 
 Rejected: extending the `documents` module (another team's module whose stated non-goals, approval workflows, task assignment and external access, are core to CLM); building an editor from scratch; reusing Documents as the editing layer underneath (its UI was judged unsuitable for contract work); customer-portal co-editing in the MVP; one spec for the whole MVP (it bundles independently shippable capabilities). Build nothing was rejected because Open Mercato has no place for contracts today and a module is the goal.
 
