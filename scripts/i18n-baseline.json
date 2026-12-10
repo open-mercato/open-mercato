@@ -1037,10 +1037,8 @@
         "empty": []
       },
       "integrations": {
-        "count": 8,
+        "count": 6,
         "identical": [
-          "integrations.detail.health.details",
-          "integrations.detail.health.lastResult",
           "integrations.detail.logs.details.fields",
           "integrations.detail.logs.details.noPayload",
           "integrations.detail.logs.details.payload",
@@ -3838,7 +3836,7 @@
         "empty": []
       },
       "integrations": {
-        "count": 17,
+        "count": 15,
         "identical": [
           "integrations.detail.credentials.validation.boolean",
           "integrations.detail.credentials.validation.option",
@@ -3846,8 +3844,6 @@
           "integrations.detail.credentials.validation.text",
           "integrations.detail.credentials.validation.tooLong",
           "integrations.detail.credentials.validation.url",
-          "integrations.detail.health.details",
-          "integrations.detail.health.lastResult",
           "integrations.detail.logs.details.fields",
           "integrations.detail.logs.details.noPayload",
           "integrations.detail.logs.details.payload",
@@ -8350,7 +8346,7 @@
         "empty": []
       },
       "integrations": {
-        "count": 18,
+        "count": 17,
         "identical": [
           "integrations.detail.credentials.validation.boolean",
           "integrations.detail.credentials.validation.option",
@@ -8359,7 +8355,6 @@
           "integrations.detail.credentials.validation.tooLong",
           "integrations.detail.credentials.validation.url",
           "integrations.detail.health.details",
-          "integrations.detail.health.lastResult",
           "integrations.detail.logs.details.fields",
           "integrations.detail.logs.details.noPayload",
           "integrations.detail.logs.details.payload",

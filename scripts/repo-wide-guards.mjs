@@ -97,6 +97,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'server runtime roots across packages and app templates — low-level ACL authorization bypasses',
       },
       {
+        path: 'src/__tests__/declared-feature-guards.test.ts',
+        scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },
@@ -358,6 +362,14 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/api-bootstrap-ui-boundary.test.ts',
         scans: 'every packages/*/src message-object contributor reached from the generated manifest — runtime imports of the @open-mercato/ui barrel on the API bootstrap path',
+      },
+      {
+        path: 'src/modules/example/lib/__tests__/calendarEventTypeContract.test.ts',
+        scans: 'packages/core customers calendar event type contract and packages/shared widget types — compiles the example module\'s local copy of the contract against the owner types',
+      },
+      {
+        path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
+        scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
       },
     ],
   },

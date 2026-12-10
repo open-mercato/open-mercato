@@ -13,12 +13,14 @@ import { enforceCommandOptimisticLock, enforceCommandOptimisticLockWithGuards } 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isOrmBackedSystemEntityId, SYSTEM_ENTITY_RECORDS_BLOCKED_CODE } from '@open-mercato/shared/lib/data/engine'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
 import { invalidateDefinitionsCache } from './definitions.cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { mergeEntityFieldsetConfig, normalizeEntityFieldsetConfig } from '../lib/fieldsets'
 import { resolveEntityDefinitionsVersion } from '../lib/definitions-version'
+import { isAddressCustomFieldHost, isSupportedAddressCustomField } from '../lib/addressCustomFieldPolicy'
 import {
   beginEntitiesMutationGuard,
   ENTITY_DEFINITION_RESOURCE_KIND,
@@ -140,6 +142,13 @@ export async function POST(req: Request) {
     : parsed
   if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
   const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = guarded.data
+
+  if (isAddressCustomFieldHost(entityId) && definitions.some(
+    (definition) => definition.isActive !== false && !isSupportedAddressCustomField(definition.key, definition.kind),
+  )) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('entities.customFields.address.unsupportedDefinition', 'This field name or type is unavailable for addresses.') }, { status: 400 })
+  }
 
   let afterMetadataSuccess: (() => Promise<void>) | undefined
   let metadataVersion: string | undefined

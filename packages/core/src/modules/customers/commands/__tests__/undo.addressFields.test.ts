@@ -10,6 +10,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import '@open-mercato/core/modules/customers/commands'
 import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { asValue, createContainer } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import {
@@ -29,7 +31,9 @@ import {
 import { encryptWithAesGcm, decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import * as encryptionServices from '@open-mercato/shared/lib/encryption/customFieldValues'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { createDerivedKeyKmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { sealCustomerAddressCustomValues } from '../../lib/addressCustomValues'
 import { defaultEncryptionMaps } from '../../encryption'
 
 type Kind = 'person' | 'company'
@@ -58,6 +62,31 @@ const ADDRESS_FIELDS = {
   longitude: 21.01,
   isPrimary: true,
 }
+
+it('reseals decrypted JSON text from a historical address snapshot with the tenant key', async () => {
+  const previous = process.env.TENANT_DATA_ENCRYPTION
+  process.env.TENANT_DATA_ENCRYPTION = 'true'
+  try {
+    const scope = { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }
+    const entityId = 'customers:customer_address'
+    const em = { execute: jest.fn().mockResolvedValue([{
+      entity_id: entityId, tenant_id: TENANT_ID, organization_id: ORGANIZATION_ID,
+      fields_json: defaultEncryptionMaps.find((entry) => entry.entityId === entityId)?.fields,
+    }]) } as unknown as EntityManager
+    const service = new TenantDataEncryptionService(em, {
+      kms: createDerivedKeyKmsService('address-snapshot-test'), isolatedKeyCache: true,
+    })
+    const container = createContainer().register({ tenantEncryptionService: asValue(service) })
+    const text = JSON.stringify({ delivery_note: 'Reception' })
+    const sealed = await sealCustomerAddressCustomValues(container, scope, text, em)
+    expect(sealed).not.toEqual(text)
+    const reopened = await service.decryptEntityPayload(entityId, { customValues: sealed }, TENANT_ID, ORGANIZATION_ID)
+    expect(reopened.customValues).toBe(text)
+  } finally {
+    if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = previous
+  }
+})
 
 function createManager(kind: Kind, populated: boolean, encrypted = false) {
   const entity: RecordValues = {
@@ -368,6 +397,41 @@ describe.each<Kind>(['person', 'company'])('customers %s delete undo preserves a
     expect(manager.findOne).toHaveBeenCalledWith(CustomerEntity, { id: ENTITY_ID, deletedAt: null, ...scope }, {
       lockMode: LockMode.PESSIMISTIC_WRITE,
     })
+  })
+
+  it('only captures address custom values for parent deletion and decodes the decrypted JSON', async () => {
+    const { manager, state } = createManager(kind, true)
+    state.addresses[0].customValues = JSON.stringify({ delivery_note: 'Reception' })
+    const ctx = createContext(manager)
+    const commands = kind === 'person' ? 'customers.people' : 'customers.companies'
+    const update = commandRegistry.get(`${commands}.update`) as CommandHandler
+    const remove = commandRegistry.get(`${commands}.delete`) as CommandHandler
+    const updateSnapshot = (await update.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    const deleteSnapshot = (await remove.prepare!({ id: ENTITY_ID }, ctx))?.before as Snapshot
+    expect(updateSnapshot.addresses[0]).not.toHaveProperty('addressCustomValues')
+    expect(deleteSnapshot.addresses[0].addressCustomValues).toEqual({ delivery_note: 'Reception' })
+  })
+
+  it('takes the child snapshot under the parent delete transaction before removing addresses', async () => {
+    const { manager, state } = createManager(kind, true)
+    const ctx = createContext(manager)
+    const command = commandRegistry.get(`customers.${kind === 'person' ? 'people' : 'companies'}.delete`) as CommandHandler
+    const input = { id: ENTITY_ID }
+    let before: unknown
+    ctx.beforeTransactionalWrite = async (transactionalEm) => {
+      state.addresses[0].customValues = { delivery_note: 'Latest' }
+      before = (await command.prepare!(input, { ...ctx, transactionalEm }))?.before
+    }
+
+    expect(command.prepareSnapshotInsideTransaction).toBe(true)
+    const result = await command.execute(input, ctx)
+    const log = await command.buildLog!({ input, ctx, result, snapshots: { before } })
+    expect(log?.payload).toMatchObject({ undo: { before: { addresses: [{ addressCustomValues: { delivery_note: 'Latest' } }] } } })
+    expect(manager.find).toHaveBeenCalledWith(
+      CustomerAddress, expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORGANIZATION_ID }),
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
+    expect(state.addresses).toEqual([])
   })
 
   it('restores plaintext addresses from an encrypted delete snapshot without an ORM subscriber (#2115)', async () => {

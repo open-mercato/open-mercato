@@ -1,4 +1,4 @@
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getStaffAuthForServerRender } from '@open-mercato/shared/lib/auth/server-render'
 import { redirect } from 'next/navigation'
 import { DashboardScreen } from '@open-mercato/ui/backend/dashboard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -11,7 +11,7 @@ export default async function BackendIndex() {
 }
 
 async function renderBackendIndex() {
-  const auth = await getAuthFromCookies()
+  const auth = await getStaffAuthForServerRender()
   if (!auth) redirect('/api/auth/session/refresh?redirect=/backend')
   let container: Awaited<ReturnType<typeof createRequestContainer>> | null = null
   const ensureContainer = async () => {

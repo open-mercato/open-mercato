@@ -23,6 +23,10 @@ const paramsSchema = z.object({
   salesOrderId: z.string().uuid(),
 })
 
+function validationErrorResponse(error: z.ZodError) {
+  return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+}
+
 const assignmentResponseSchema = z.object({
   assignment: z
     .object({
@@ -103,21 +107,27 @@ export async function GET(
       return NextResponse.json(error.body, { status: error.status })
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return validationErrorResponse(error)
     }
     logger.error('GET warehouse-assignment failed', { err: error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
-async function executeAssignMutation(request: Request, salesOrderId: string) {
+async function executeAssignMutation(request: Request, params: { salesOrderId: string }) {
+  const parsedParams = paramsSchema.safeParse(params)
+  if (!parsedParams.success) return validationErrorResponse(parsedParams.error)
+
   const body = await readJsonSafe<Record<string, unknown>>(request, {})
-  const parsedBody = salesOrderWarehouseAssignBodySchema.parse(body)
+  const parsedBody = salesOrderWarehouseAssignBodySchema.safeParse(body)
+  if (!parsedBody.success) return validationErrorResponse(parsedBody.error)
+
+  const { salesOrderId } = parsedParams.data
   const scopedRequest = new Request(request.url, {
     method: 'POST',
     headers: request.headers,
     body: JSON.stringify({
-      ...parsedBody,
+      ...parsedBody.data,
       salesOrderId,
     }),
   })
@@ -149,16 +159,14 @@ export async function PUT(
   request: Request,
   routeContext: { params: { salesOrderId: string } },
 ) {
-  const parsedParams = paramsSchema.parse(routeContext.params)
-  return executeAssignMutation(request, parsedParams.salesOrderId)
+  return executeAssignMutation(request, routeContext.params)
 }
 
 export async function PATCH(
   request: Request,
   routeContext: { params: { salesOrderId: string } },
 ) {
-  const parsedParams = paramsSchema.parse(routeContext.params)
-  return executeAssignMutation(request, parsedParams.salesOrderId)
+  return executeAssignMutation(request, routeContext.params)
 }
 
 export async function DELETE(
@@ -241,7 +249,7 @@ export async function DELETE(
       return NextResponse.json(error.body, { status: error.status })
     }
     if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: 'Validation failed', details: error.issues }, { status: 400 })
+      return validationErrorResponse(error)
     }
     logger.error('DELETE warehouse-assignment failed', { err: error })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

@@ -286,7 +286,7 @@ Every `tools/call` handled by any MCP server, and every `POST /api/ai_assistant/
 - **Correlation vocabulary** (shared by all 2026-10-21 agent-platform specs; see the roadmap): `correlationId` = one inbound request at a door; `aiAgentRunId` = `ai_agent_runs.id` (OSS run, called `runId` inside ai-assistant APIs); `agentRunId` = the dispatcher's run id (`agent_runs.id` for AO); `channel` = the ai-assistant door (`chat | playground | run-object | mcp | tools-api | internal`); `entryPoint` = AO's door enum (identity spec), never written by ai-assistant.
 - **Refused calls (#9648 B-2):** `mcp:serve-http` and `mcp:dev` also audit the calls the SDK `McpServer` refuses before the tool callback runs: an unknown or hidden tool (`denied` / `NOT_FOUND`, the same as on stdio) and arguments failing the input schema (`invalid_input` / `VALIDATION_ERROR`). The SDK's refusal result is kept and gets `_meta.correlationId`. The row is attributed to the request's verified principal, never to a `_sessionToken` argument. `NOT_FOUND` therefore covers both unknown names and tools hidden by exposure, mutation mode or ACL. `argKeys` is capped at 64 names of at most 128 characters.
 - **Retention:** `access_logs` rows outside `CORE_RESOURCE_KINDS` (`auth.user`, `auth.role`) are deleted after `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` (default 8 h). This spec adds an additive env `AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA` (comma list, appended to the frozen default set) to `audit_logs`, and documents `ai_assistant.mcp_tool_call` as a recommended entry. Core retention defaults to 7 days (`AUDIT_LOGS_CORE_RETENTION_DAYS`). Deployments needing longer retention ship logs to their SIEM. The default is unchanged to avoid growing every tenant's table.
-- Writes through MCP keep producing their own `action_logs` rows via the command path (actor `api_key:<id>`). Writes caused by an AO run reached through the dispatcher carry `correlationId` via the identity spec's `CommandRuntimeContext.auditCorrelation`. Linking raw MCP tool writes (no agent run) to the MCP `correlationId` needs request-context propagation in the command bus and is Future Work; it should reuse the same `auditCorrelation` key.
+- Writes through MCP keep producing their own `action_logs` rows via the command path (actor `api_key:<id>`, or the approving user in `approval` mode). Writes caused by an AO run reached through the dispatcher carry `correlationId` via the identity spec's `CommandRuntimeContext.auditCorrelation`. In-process raw MCP / `/tools/execute` writes (`executeTool`) and pending-action confirmations (`executePendingActionConfirm`) propagate non-empty `correlationId`, `apiKeyId`, `pendingActionId`, `requestedByUserId`, and `channel` into `action_logs.context_json.correlation` (and `correlation_keys`) via `withAuditCorrelation` without overwriting explicit `ctx.auditCorrelation`. Cross-process HTTP callbacks (such as Code Mode `api.request()` from a separate `mcp:serve-http` process) remain outside the in-process `AsyncLocalStorage` scope.
 
 ### Design Decisions
 
@@ -473,7 +473,7 @@ New `resource_kind` value `ai_assistant.mcp_tool_call`; schema unchanged; `conte
 
 ### CLI (`mercato ai_assistant ...`)
 
-- `mcp:serve-http`, `mcp:serve`: new optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Existing flags unchanged.
+- `mcp:serve-http`, `mcp:serve`, `mcp:dev`: optional flags `--tools <csv>`, `--exclude-tools <csv>`, `--mutation-mode direct|deny|approval`, `--no-agent-tools`. Each supplied flag takes precedence over its corresponding environment setting. An invalid or missing value for `--mutation-mode` prevents startup.
 - `mcp:list-tools`: new `--as-api-key <secret>` and `--effective` to print the exposure-filtered list for a principal (debugging aid).
 
 ## Internationalization (i18n)
@@ -825,3 +825,7 @@ MCP Code Mode execution requires an explicit direct setting. Discovery and typed
 - Fixed two approval gaps in the agent runtime (`lib/agent-tools.ts`). In `approval` mode a `destructive-confirm-required` agent on `mcp` / `tools-api` ran its non-destructive writes directly; every write is now queued (§3.1 "Agent tools in `approval` mode"). The policy ranking is unchanged.
 - Tools called by an agent now receive the run's `channel`, `mutationMode`, `apiKeyId` and `correlationId` in `McpToolContext`. A nested agent tool follows the channel rule instead of falling back to `agent`, and its run shares the outer correlation id. Tools that derive a principal from `apiKeyId` (`search.*`, document sections) now run as the API key inside an agent run, matching a direct call.
 - The runtime mutation-policy prompt lists every write as requiring approval on non-agent channels and no longer mentions the inline approval card there.
+
+### 2026-12-08
+
+- Fixed #11964 by passing the development command's exposure flags to the existing resolver. The default and environment-only paths retain their existing behavior.

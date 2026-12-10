@@ -171,6 +171,7 @@ function buildMonthCaption(
 function MonthGrid({
   initialYear,
   selectedMonth,
+  today,
   locale,
   onSelectMonth,
   onClose,
@@ -178,6 +179,7 @@ function MonthGrid({
 }: {
   initialYear: number
   selectedMonth: Date
+  today: Date
   locale?: Locale
   onSelectMonth: (month: Date) => void
   onClose: () => void
@@ -217,7 +219,6 @@ function MonthGrid({
       firstButton?.focus()
     }
   }
-  const today = new Date()
   const monthLabels = React.useMemo(
     () =>
       Array.from({ length: 12 }, (_, monthIndex) =>
@@ -309,13 +310,15 @@ export function Calendar({
   defaultMonth,
   onMonthChange,
   labels,
+  today,
   ...props
 }: CalendarProps) {
+  const referenceToday = today ?? new Date()
   // The month/year grid (fast navigation) is only meaningful for single-month
   // calendars; multi-month layouts (range pickers) keep the static caption.
   const monthGridEnabled = numberOfMonths === 1
   const [displayMonth, setDisplayMonth] = React.useState<Date>(
-    () => month ?? defaultMonth ?? new Date(),
+    () => month ?? defaultMonth ?? referenceToday,
   )
   const [showMonthGrid, setShowMonthGrid] = React.useState(false)
   const monthGridTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -437,6 +440,7 @@ export function Calendar({
               MonthCaption: monthCaption,
               ...components,
             }}
+            today={today}
             {...props}
           />
         </div>
@@ -444,6 +448,7 @@ export function Calendar({
           <MonthGrid
             initialYear={displayMonth.getFullYear()}
             selectedMonth={displayMonth}
+            today={referenceToday}
             locale={locale as Locale | undefined}
             onSelectMonth={handleSelectMonth}
             onClose={() => setShowMonthGrid(false)}

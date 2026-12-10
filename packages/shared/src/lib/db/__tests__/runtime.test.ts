@@ -3,7 +3,9 @@ import {
   beginDatabaseInitialization,
   beforeDatabaseMigrate,
   configureDatabasePool,
+  currentDatabaseReadVisibilityKey,
   registerDatabaseExecutionContextResolver,
+  registerDatabasePoolExecutor,
   registerDatabaseRuntimeAdapter,
   resolveDatabaseConnectionUrl,
   resolveDatabaseExecutionContext,
@@ -84,6 +86,34 @@ it('configures a physical pool once and rejects identity confusion', async () =>
   first.dispose()
   expect(dispose).toHaveBeenCalledTimes(1)
   await expect(first.ready()).rejects.toThrow('disposed')
+})
+
+it('shares reads only for known runtime pool executors with an available visibility key', () => {
+  const executor = {}
+  const runtimePool = {}
+  const maintenancePool = {}
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
+  expect(() => registerDatabasePoolExecutor(runtimePool, executor)).toThrow('configured pool')
+
+  const runtime = configureDatabasePool(runtimePool, descriptor)
+  configureDatabasePool(maintenancePool, { ...descriptor, purpose: 'maintenance' })
+  registerDatabasePoolExecutor(runtimePool, executor)
+  expect(currentDatabaseReadVisibilityKey(executor)).toBe('')
+  expect(() => registerDatabasePoolExecutor(maintenancePool, executor)).toThrow('conflicting pools')
+  const maintenanceExecutor = {}
+  registerDatabasePoolExecutor(maintenancePool, maintenanceExecutor)
+  expect(currentDatabaseReadVisibilityKey(maintenanceExecutor)).toBeUndefined()
+  runtime.dispose()
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
+})
+
+it('keeps a known executor independent when an adapter does not supply a visibility key', () => {
+  registerDatabaseRuntimeAdapter(adapter({ currentContext: () => ({ kind: 'tenant', tenantId: 'tenant-a', source: 'api' }) }))
+  const pool = {}
+  const executor = {}
+  configureDatabasePool(pool, descriptor)
+  registerDatabasePoolExecutor(pool, executor)
+  expect(currentDatabaseReadVisibilityKey(executor)).toBeUndefined()
 })
 
 it('propagates readiness failure rather than allowing an unvalidated pool', async () => {

@@ -147,6 +147,33 @@ describe('createAiApiOperationRunner', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
+  it('accepts a legacy tool declaration only on the method that declares the complete alternative', async () => {
+    const handler = jest.fn(async () => Response.json({ items: [] }))
+    const apiRoutes = [makeManifestEntry({
+      path: '/customers/todos',
+      methods: ['GET', 'POST'],
+      load: async () => ({
+        GET: handler,
+        POST: handler,
+        openApi: { methods: { GET: {}, POST: {} } },
+        metadata: {
+          GET: { requireFeatures: ['customers.interactions.view'], legacyRequireFeatures: [['customers.view', 'customers.people.view']] },
+          POST: { requireFeatures: ['customers.interactions.manage'] },
+        },
+      }),
+    })]
+    const run = (requiredFeatures: string[], method: 'GET' | 'POST') => createAiApiOperationRunner(
+      makeCtx(makeTool({ name: 'customers.list_todos', requiredFeatures })),
+      { apiRoutes },
+    ).run({ method, path: '/customers/todos' })
+
+    await expect(run(['customers.view', 'customers.people.view'], 'GET')).resolves.toMatchObject({ statusCode: 200 })
+    await expect(run(['customers.interactions.view'], 'GET')).resolves.toMatchObject({ statusCode: 200 })
+    await expect(run(['customers.view'], 'GET')).resolves.toMatchObject({ statusCode: 403 })
+    await expect(run(['customers.view', 'customers.people.view'], 'POST')).resolves.toMatchObject({ statusCode: 403 })
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
+
   it('rejects when the manifest entry does not declare the requested method', async () => {
     const handler = jest.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const apiRoutes: ApiRouteManifestEntry[] = [

@@ -16,23 +16,26 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(async () => headerStore),
 }))
 
-jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromCookies: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', features: [] })),
+jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
+  getStaffAuthForServerRender: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', features: [] })),
 }))
 
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
   AppShell: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
 }))
 
-const resolveSupportedLocalesForRequest = jest.fn(async () => ['en', 'pl', 'de'])
+const resolveSupportedLocalesForServerRender = jest.fn(async () => ['en', 'pl', 'de'])
 const resolveTranslations = jest.fn(async () => ({
   translate: (_key: string, fallback?: string) => fallback ?? '',
   locale: 'pl',
   dict: {},
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server-render', () => ({
+  resolveSupportedLocalesForServerRender: () => resolveSupportedLocalesForServerRender(),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveSupportedLocalesForRequest: (...args: unknown[]) => resolveSupportedLocalesForRequest(...args),
   resolveTranslations: (...args: unknown[]) => resolveTranslations(...(args as [])),
 }))
 
@@ -74,7 +77,7 @@ jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () =
  */
 describe('Backend layout served locale set', () => {
   beforeEach(() => {
-    resolveSupportedLocalesForRequest.mockClear()
+    resolveSupportedLocalesForServerRender.mockClear()
     resolveTranslations.mockClear()
   })
 
@@ -82,7 +85,7 @@ describe('Backend layout served locale set', () => {
     const layout = await import('../layout')
     await layout.default({ children: null, params: Promise.resolve({}) })
 
-    expect(resolveSupportedLocalesForRequest).toHaveBeenCalledTimes(1)
+    expect(resolveSupportedLocalesForServerRender).toHaveBeenCalledTimes(1)
     expect(resolveTranslations).toHaveBeenCalledWith({ supportedLocales: ['en', 'pl', 'de'] })
   })
 

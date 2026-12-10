@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import { getEnabledModuleIds, hasEnabledModulesRegistry } from '@open-mercato/shared/security/enabledModulesRegistry'
-import type { CalendarEventTypeBehavior } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypeBehavior } from './calendarEventTypeContract'
 import { resolveVisitService, visitAvailabilityInputSchema, type VisitAvailabilityInput } from './visitAvailability'
 
 export type VisitRow = Record<string, unknown>

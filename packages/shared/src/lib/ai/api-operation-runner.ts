@@ -20,6 +20,7 @@ import {
   type RouteMatchParams,
 } from '../../modules/registry'
 import { hasAllFeatures } from '../../security/features'
+import { checkFeatureSetsWithLegacy, readLegacyFeatureSets } from '../../security/featurePolicy'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '../crud/optimistic-lock-headers'
 import { normalizeIsoToken } from '../crud/optimistic-lock'
 import type { AiToolDefinition, McpToolContext } from './tool-types'
@@ -75,6 +76,8 @@ type LoadedRouteModule = Record<string, unknown>
 type MethodMetadata = {
   requireAuth?: boolean
   requireFeatures?: string[]
+  /** @deprecated Scoped alternatives for migrating to requireFeatures. earliest-removal=0.13.0 */
+  legacyRequireFeatures?: string[][]
 }
 
 function normalizeMethod(method: string): AiApiHttpMethod {
@@ -176,6 +179,9 @@ function extractMethodMetadata(metadata: unknown, method: AiApiHttpMethod): Meth
   if (Array.isArray(source.requireFeatures)) {
     const features = source.requireFeatures.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
     if (features.length > 0) result.requireFeatures = features
+  }
+  if (Object.hasOwn(source, 'legacyRequireFeatures')) {
+    result.legacyRequireFeatures = readLegacyFeatureSets(source.legacyRequireFeatures)
   }
   return result
 }
@@ -332,7 +338,11 @@ export function createAiApiOperationRunner(
       }
 
       const toolFeatures = ctx.tool.requiredFeatures ?? []
-      if (routeFeatures.length > 0 && !hasAllFeatures(toolFeatures, routeFeatures)) {
+      if (routeFeatures.length > 0 && !await checkFeatureSetsWithLegacy(
+        routeFeatures,
+        methodMetadata?.legacyRequireFeatures,
+        (features) => hasAllFeatures(toolFeatures, features),
+      )) {
         return failure(
           403,
           `AI tool "${ctx.tool.name}" requiredFeatures do not cover route ${method} ${path} requiredFeatures`,

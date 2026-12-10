@@ -1,5 +1,7 @@
 {
   "entities.customFields.addFirst": "Agregar el primero",
+  "entities.customFields.address.invalidValue": "Introduce un valor válido para el campo de dirección.",
+  "entities.customFields.address.unsupportedDefinition": "Este nombre o tipo de campo no está disponible para las direcciones.",
   "entities.customFields.defaultFieldset": "Predeterminado",
   "entities.customFields.editor.active": "Activo",
   "entities.customFields.editor.add": "Agregar",
@@ -174,6 +176,7 @@
   "entities.encryption.errors.loadEntities": "No se pudieron cargar las entidades",
   "entities.encryption.errors.loadMap": "No se pudo cargar el mapa de cifrado",
   "entities.encryption.errors.noFields": "Añade al menos un campo para cifrar",
+  "entities.encryption.errors.organizationRequired": "Selecciona una organización para guardar el mapa de cifrado",
   "entities.encryption.errors.save": "No se pudo guardar el mapa de cifrado",
   "entities.encryption.errors.selectEntity": "Selecciona una entidad antes de guardar",
   "entities.encryption.fields.actions": "Acciones",

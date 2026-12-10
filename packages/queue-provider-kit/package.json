@@ -30,6 +30,10 @@
       "types": "./src/introspection.ts",
       "default": "./dist/introspection.js"
     },
+    "./payload-encryption": {
+      "types": "./src/payload-encryption.ts",
+      "default": "./dist/payload-encryption.js"
+    },
     "./default-provider": {
       "types": "./src/default-provider.ts",
       "default": "./dist/default-provider.js"

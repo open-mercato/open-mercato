@@ -28,6 +28,12 @@ import {
 } from '@open-mercato/queue-provider-kit/introspection'
 import { publishWithTimeout, validateEnqueueOptions } from '@open-mercato/queue-provider-kit/publication'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS,
+  QueuePayloadOpenError,
+  createQueuePayloadCodec,
+  type StoredQueueJob,
+} from '@open-mercato/queue-provider-kit/payload-encryption'
 
 const packageLogger = createLogger('queue')
 
@@ -96,11 +102,19 @@ interface BullWorkerInterface {
   close: () => Promise<void>
 }
 
+type BullProcessingJob<T> = {
+  id?: string
+  data: T
+  attemptsMade: number
+  moveToDelayed: (timestamp: number, token?: string) => Promise<void>
+}
+
 interface BullMQModule {
   Queue: new <T>(name: string, opts: { connection: ConnectionOptions; telemetry?: unknown }) => BullQueueInterface<T>
+  DelayedError: new () => Error
   Worker: new <T>(
     name: string,
-    processor: (job: { id?: string; data: T; attemptsMade: number }) => Promise<void>,
+    processor: (job: BullProcessingJob<T>, token?: string) => Promise<void>,
     opts: {
       connection: ConnectionOptions
       concurrency: number
@@ -248,6 +262,7 @@ export function createAsyncQueue<T = unknown>(
   name: string,
   options?: AsyncQueueOptions<T>
 ): Queue<T> {
+  const payloadCodec = createQueuePayloadCodec<T>()
   const connection = resolveBullMQConnection(options?.connection)
   const concurrency = options?.concurrency ?? 1
   const attempts = options?.attempts ?? 3
@@ -281,8 +296,8 @@ export function createAsyncQueue<T = unknown>(
     }
   }
 
-  let bullQueue: BullQueueInterface<QueuedJob<T>> | null = null
-  let bullQueuePromise: Promise<BullQueueInterface<QueuedJob<T>>> | null = null
+  let bullQueue: BullQueueInterface<StoredQueueJob<T>> | null = null
+  let bullQueuePromise: Promise<BullQueueInterface<StoredQueueJob<T>>> | null = null
   let bullWorker: BullWorkerInterface | null = null
   let bullmqModule: BullMQModule | null = null
   let abandonedSweepTimer: ReturnType<typeof setInterval> | null = null
@@ -296,8 +311,8 @@ export function createAsyncQueue<T = unknown>(
 
   type AbandonedJobRecord = {
     id?: string
-    data?: QueuedJob<T>
-    updateData?: (data: QueuedJob<T>) => Promise<void>
+    data?: StoredQueueJob<T>
+    updateData?: (data: StoredQueueJob<T>) => Promise<void>
   }
 
   /** What BullMQ hands the `failed` handler, beyond the abandonment fields. */
@@ -318,7 +333,10 @@ export function createAsyncQueue<T = unknown>(
   async function scrubCompletedJob(job: AbandonedJobRecord): Promise<void> {
     if (!job.data || typeof job.updateData !== 'function') return
     try {
-      await job.updateData(buildCompletedRetentionEnvelope(job.data) as QueuedJob<T>)
+      const retentionInput = job.data.sealedPayload === undefined
+        ? job.data
+        : { ...job.data, payload: undefined }
+      await job.updateData(buildCompletedRetentionEnvelope(retentionInput) as QueuedJob<T>)
     } catch (scrubError) {
       logger.warn('Failed to scrub a completed job payload', { jobId: job.id, err: scrubError as Error })
       reportQueueError(scrubError as Error, 'queue.completed_scrub_failed', { jobId: job.id })
@@ -349,8 +367,13 @@ export function createAsyncQueue<T = unknown>(
     logger.warn('Job abandoned by the queue without running its handler', { jobId, reason })
     const report = (async () => {
       try {
-        await onJobAbandoned(payload, { jobId, reason })
+        await onJobAbandoned(payloadCodec.open(payload), { jobId, reason })
       } catch (hookError) {
+        if (hookError instanceof QueuePayloadOpenError) {
+          logger.error('Cannot open sealed job, keeping its abandonment report unacknowledged', { jobId, err: hookError })
+          reportQueueError(hookError, 'queue.payload_open_failed', { jobId: jobId ?? undefined })
+          return
+        }
         logger.error('onJobAbandoned handler threw; the report stays unacknowledged and the sweep will retry it', {
           jobId,
           err: hookError as Error,
@@ -452,13 +475,13 @@ export function createAsyncQueue<T = unknown>(
     return telemetryPromise
   }
 
-  async function getQueue(): Promise<BullQueueInterface<QueuedJob<T>>> {
+  async function getQueue(): Promise<BullQueueInterface<StoredQueueJob<T>>> {
     if (bullQueue) return bullQueue
     if (!bullQueuePromise) {
       bullQueuePromise = (async () => {
         const { Queue: BullQueueClass } = await getBullMQ()
         const telemetry = await getQueueTelemetry()
-        bullQueue = new BullQueueClass<QueuedJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
+        bullQueue = new BullQueueClass<StoredQueueJob<T>>(name, { connection, ...(telemetry ? { telemetry } : {}) })
         return bullQueue
       })().catch((error: unknown) => {
         bullQueuePromise = null
@@ -479,6 +502,7 @@ export function createAsyncQueue<T = unknown>(
 
   async function publish(data: T, options?: EnqueueOptions): Promise<string> {
     const coalesceKey = resolveCoalesceKey(data, options, coalesceBy)
+    const storedPayload = payloadCodec.store(data)
     const queue = await getQueue()
     // When bullmq-otel handles propagation, don't also attach our carrier.
     const telemetry = await getQueueTelemetry()
@@ -487,9 +511,9 @@ export function createAsyncQueue<T = unknown>(
     // The BullMQ job *name* stays the random job id (existing contract), so it cannot carry this.
     const jobType = resolveJobType({ payload: data, metadata: { jobType: options?.jobType } })
     const metadata = jobType ? { ...(traceMetadata ?? {}), jobType } : traceMetadata
-    const jobData: QueuedJob<T> = {
+    const jobData: StoredQueueJob<T> = {
       id: options?.jobId ?? crypto.randomUUID(),
-      payload: data,
+      ...storedPayload,
       createdAt: new Date().toISOString(),
       ...(metadata ? { metadata } : {}),
     }
@@ -519,14 +543,23 @@ export function createAsyncQueue<T = unknown>(
   }
 
   async function process(handler: JobHandler<T>): Promise<ProcessResult> {
-    const { Worker } = await getBullMQ()
+    const { Worker, DelayedError } = await getBullMQ()
     const telemetry = await getQueueTelemetry()
 
     // Create worker that processes jobs
-    bullWorker = new Worker<QueuedJob<T>>(
+    bullWorker = new Worker<StoredQueueJob<T>>(
       name,
-      async (job) => {
-        const jobData = job.data
+      async (job, token) => {
+        let jobData: ReturnType<typeof payloadCodec.open>
+        try {
+          jobData = payloadCodec.open(job.data)
+        } catch (error) {
+          if (!(error instanceof QueuePayloadOpenError)) throw error
+          logger.error('Cannot open sealed job, keeping it queued', { jobId: job.id, err: error })
+          reportQueueError(error, 'queue.payload_open_failed', { jobId: job.id })
+          await job.moveToDelayed(Date.now() + QUEUE_PAYLOAD_OPEN_RETRY_DELAY_MS, token)
+          throw new DelayedError()
+        }
         const ctx = {
           jobId: job.id ?? jobData.id,
           attemptNumber: job.attemptsMade + 1,
@@ -746,7 +779,7 @@ export function createAsyncQueue<T = unknown>(
   const MAX_IN_FLIGHT_LIMIT = 50
   const DEFAULT_IN_FLIGHT_LIMIT = 20
 
-  type IntrospectedJob = BullJobIntrospectionFields<QueuedJob<T>>
+  type IntrospectedJob = BullJobIntrospectionFields<StoredQueueJob<T>>
 
   function matchesType(job: IntrospectedJob, type: string | undefined): boolean {
     return !type || resolveJobType(job.data) === type
@@ -881,6 +914,7 @@ export function createAsyncQueue<T = unknown>(
    * Tier 2 (privileged) ONLY. Unwraps this package's own `QueuedJob<T>` envelope
    * so `data` carries the caller's actual payload (what an operator means by
    * "the job's payload"), not the `{id, payload, createdAt, metadata}` wrapper.
+   * Sealed jobs keep their payload and partial ownership metadata out of the inspector.
    * `failedReason` stays raw here — the caller redacts it behind the tenant filter.
    */
   function toRecentJob(job: IntrospectedJob, state: string | undefined): RecentJob {
@@ -894,7 +928,7 @@ export function createAsyncQueue<T = unknown>(
       processedOn: job.processedOn,
       finishedOn: job.finishedOn,
       failedReason: job.failedReason?.slice(0, MAX_RAW_FAILED_REASON_LENGTH),
-      data: job.data?.payload,
+      data: job.data?.sealedPayload === undefined ? job.data?.payload : undefined,
     }
   }
 

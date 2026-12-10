@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -353,7 +354,9 @@ function buildMergeOutcome(
     const matched = targetByKey.get(key)
 
     if (!matched) {
+      const targetLineId = randomUUID()
       const newLine = em.create(CartLine, {
+        id: targetLineId,
         organizationId: survivorCart.organizationId,
         tenantId: survivorCart.tenantId,
         cartId: survivorCart.id,
@@ -390,7 +393,7 @@ function buildMergeOutcome(
       })
       nextLineNumber += 1
       newLines.push(newLine)
-      outcome.push({ sourceLineId: sourceLine.id, targetLineId: null, disposition: 'merged' })
+      outcome.push({ sourceLineId: sourceLine.id, targetLineId, disposition: 'merged' })
       continue
     }
 

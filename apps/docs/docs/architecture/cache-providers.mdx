@@ -23,6 +23,8 @@ The stock implementations ship as separate npm packages. They are installed with
 | `redis` | `@open-mercato/cache-provider-redis-legacy` |
 | `jsonfile` | `@open-mercato/cache-provider-jsonfile` |
 
+The `jsonfile` strategy serializes mutations to a shared file on a local filesystem and replaces each snapshot atomically. Give the app and workers write access to the cache directory. If a writer exits, the next writer can recover immediately when the original process is verifiably gone, or after the lock expires at 30 seconds. When upgrading from a version without locking, stop all processes that use the file before starting the updated app and workers.
+
 Use the steps below to add an optional npm provider alongside the stock choices.
 
 ## Enterprise managed cloud cache providers

@@ -23,6 +23,10 @@ jest.mock('../commands/shared', () => ({
   ensureDictionaryEntry: jest.fn(async () => null),
 }))
 
+jest.mock('../lib/dealTypes', () => ({
+  seedDealTypes: jest.fn(async () => ({ outcome: 'present', organizationIds: [] })),
+}))
+
 type Row = Record<string, unknown> & { id: string }
 type SeedDefaultsContext = Parameters<NonNullable<ModuleSetupConfig['seedDefaults']>>[0]
 
@@ -48,6 +52,9 @@ function createFakeEntityManager() {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
   }
   return { em: em as unknown as EntityManager, rows }
 }

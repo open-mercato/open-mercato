@@ -891,6 +891,8 @@ type DocumentRecord = {
   customerSnapshot?: Record<string, unknown> | null
   billingAddressSnapshot?: Record<string, unknown> | null
   shippingAddressSnapshot?: Record<string, unknown> | null
+  billingAddressCustomValues?: Record<string, unknown> | null
+  shippingAddressCustomValues?: Record<string, unknown> | null
   shippingMethodId?: string | null
   shippingMethodCode?: string | null
   shippingMethodSnapshot?: Record<string, unknown> | null
@@ -1957,15 +1959,23 @@ function StatusInlineEditor({
   )
 }
 
-export default function SalesDocumentDetailPage({
-  params,
-  initialKind,
-  includeAmountInMessageMetadata,
-}: {
+type SalesDocumentDetailPageProps = {
   params: { id: string }
   initialKind?: 'order' | 'quote'
   includeAmountInMessageMetadata?: boolean
-}) {
+}
+
+export default function SalesDocumentDetailPage(props: SalesDocumentDetailPageProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedSalesDocumentDetail key={`${scopeVersion}:${props.initialKind ?? ''}:${props.params.id}`} {...props} scopeVersion={scopeVersion} />
+}
+
+function ScopedSalesDocumentDetail({
+  params,
+  initialKind,
+  includeAmountInMessageMetadata,
+  scopeVersion,
+}: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
@@ -2077,7 +2087,6 @@ export default function SalesDocumentDetailPage({
   )
   const clearCustomerError = React.useCallback(() => setCustomerError(null), [])
   const { data: currencyDictionary } = useCurrencyDictionary()
-  const scopeVersion = useOrganizationScopeVersion()
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canSendQuote = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, 'sales.quotes.manage')
   const parseNumber = React.useCallback((value: unknown): number => {
@@ -3603,6 +3612,8 @@ export default function SalesDocumentDetailPage({
                 billingAddressId: changedCustomer ? null : prev.billingAddressId ?? null,
                 shippingAddressSnapshot: changedCustomer ? null : prev.shippingAddressSnapshot ?? null,
                 billingAddressSnapshot: changedCustomer ? null : prev.billingAddressSnapshot ?? null,
+                shippingAddressCustomValues: changedCustomer ? null : prev.shippingAddressCustomValues,
+                billingAddressCustomValues: changedCustomer ? null : prev.billingAddressCustomValues,
               }
             : prev
         )
@@ -4385,10 +4396,13 @@ export default function SalesDocumentDetailPage({
           billingAddressId={record.billingAddressId ?? null}
           shippingAddressSnapshot={shippingSnapshot ?? null}
           billingAddressSnapshot={billingSnapshot ?? null}
+          shippingAddressCustomValues={record.shippingAddressCustomValues}
+          billingAddressCustomValues={record.billingAddressCustomValues}
+          updatedAt={record.updatedAt}
           lockedReason={addressGuardMessage}
           documentUpdatedAt={record.updatedAt ?? null}
           onUpdated={(patch) => setRecord((prev) => (prev ? { ...prev, ...patch } : prev))}
-          onReload={() => setReloadKey((prev) => prev + 1)}
+          onReload={() => setReloadKey((previous) => previous + 1)}
         />
       )
     }

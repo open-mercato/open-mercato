@@ -996,6 +996,7 @@
   "design_system.gallery.landingAnnouncements.types.rating": "App Store 평점",
   "design_system.gallery.landingAnnouncements.types.update": "제품 업데이트",
   "design_system.gallery.loadFailed": "이 가족을 로드할 수 없습니다.",
+  "design_system.gallery.loading": "디자인 시스템 갤러리를 불러오는 중…",
   "design_system.gallery.navigation.allComponents": "모든 컴포넌트",
   "design_system.gallery.navigation.browse": "라이브러리 탐색",
   "design_system.gallery.navigation.collapse": "{category} 접기",

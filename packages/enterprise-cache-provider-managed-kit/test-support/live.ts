@@ -6,7 +6,7 @@ import { createCacheProviderHostContext, isCacheProviderError, resolveCacheProvi
 import type { CacheProviderEnv, CacheProviderLogger, CacheProviderRegistration, ResolvedCacheProvider } from '@open-mercato/cache/provider'
 import { createCacheService } from '@open-mercato/cache/service'
 import { defineCacheProviderConformance, randomNamespace } from '@open-mercato/cache/testing/conformance'
-import { isManagedCredentialUnavailableError } from '../src/credentials'
+import { findModuleLoaderErrorCode, isManagedCredentialUnavailableError, isModuleLoaderErrorCode } from '../src/credentials'
 import type { EnterpriseCacheProviderRegistrationOptions } from '../src/enterprise'
 
 export const LIVE_PROFILE_ENV = 'OM_CACHE_LIVE_PROFILE'
@@ -176,7 +176,13 @@ export function classifyLiveProbeFailure(error: unknown, connectionErrors: unkno
   const reported = connectionErrors.flatMap((entry) => errorChain(entry))
   for (const entry of chain) {
     if (isCacheProviderError(entry) && entry.code === 'invalid_settings') return { status: 'failed', reason: 'cache-provider:invalid_settings' }
+    if (isCacheProviderError(entry) && entry.code === 'load_failed') {
+      const loaderCode = findModuleLoaderErrorCode(entry)
+      return { status: 'failed', reason: loaderCode ? `error:${loaderCode}` : 'cache-provider:load_failed' }
+    }
   }
+  const loaderCode = findModuleLoaderErrorCode(error)
+  if (loaderCode) return { status: 'failed', reason: `error:${loaderCode}` }
   const auth = authFailure([...chain, ...reported])
   if (auth) return { status: 'failed', reason: auth }
   if (chain.some((entry) => isManagedCredentialUnavailableError(entry))) return { status: 'blocked', reason: 'credentials:unavailable' }
@@ -331,11 +337,16 @@ export function defineLiveProviderHarness(options: LiveProviderHarnessOptions): 
     return resolved
   }
 
+  const isLoaderFailureReason = (reason: string): boolean => reason === 'cache-provider:load_failed'
+    || (reason.startsWith('error:') && isModuleLoaderErrorCode(reason.slice('error:'.length)))
+
   const probeFailure = (outcome: LiveProbeOutcome): Error => new Error(
     `[cache-live] live profile ${profile.id} ${outcome.status} in the readiness probe (${outcome.reason}); `
       + (outcome.status === 'blocked'
         ? 'the environment could not reach the service, so the profile stays unverified (see RUNBOOK.md)'
-        : 'the service rejected the configuration or credentials'),
+        : isLoaderFailureReason(outcome.reason)
+          ? 'the runtime failed to load a required module (for Jest ESM dynamic imports, run with --experimental-vm-modules)'
+          : 'the service rejected the configuration or credentials'),
   )
 
   describe(`${label}: ${profile.id}`, () => {

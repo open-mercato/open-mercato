@@ -1,11 +1,5 @@
 /** @jest-environment node */
 
-const mockFetchScopedStuckDealIds = jest.fn()
-
-jest.mock('../../../lib/stuckDeals', () => ({
-  fetchScopedStuckDealIds: (...args: unknown[]) => mockFetchScopedStuckDealIds(...args),
-}))
-
 import { z } from 'zod'
 import { GET, buildDealListFilters, dealListQuerySchema, findDealListQueryContradiction, openApi } from '../route'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
@@ -45,11 +39,6 @@ function extractTreeWhere(calledFilters: Record<string, unknown>): Record<string
 }
 
 describe('customers deals list filters', () => {
-  beforeEach(() => {
-    mockFetchScopedStuckDealIds.mockReset()
-    mockFetchScopedStuckDealIds.mockResolvedValue([])
-  })
-
   it('parses explicit false booleans without applying stuck or overdue filters', async () => {
     const parsed = dealListQuerySchema.parse({
       isStuck: 'false',
@@ -334,13 +323,16 @@ describe('customers deals list filters', () => {
     ctx.selectedOrganizationId = null
     ctx.organizationIds = null
     ctx.organizationScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
-    mockFetchScopedStuckDealIds.mockResolvedValue([stuckDeal])
+    execute.mockResolvedValueOnce([{ id: stuckDeal }])
 
     const filters = await buildDealListFilters(dealListQuerySchema.parse({ isStuck: 'true' }), ctx)
 
     expect(filters.id).toEqual({ $in: [stuckDeal] })
-    expect(execute).not.toHaveBeenCalled()
-    expect(mockFetchScopedStuckDealIds).toHaveBeenCalledWith(expect.anything(), null, tenantId)
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('GROUP BY deal_id, organization_id'),
+      [tenantId, tenantId, expect.any(String)],
+    )
+    expect(execute.mock.calls[0][0]).not.toContain('organization_id IN')
   })
 
   it('intersects attention and association matches within the allowed organizations', async () => {
@@ -365,14 +357,11 @@ describe('customers deals list filters', () => {
     expect(filters.id).toEqual({ $in: [attentionDeal] })
     expect(execute).toHaveBeenCalledTimes(2)
     expect(execute).toHaveBeenNthCalledWith(1, expect.stringContaining('expected_close_at < CURRENT_DATE'), [
-      organizationId, otherOrganizationId, tenantId,
+      tenantId, organizationId, otherOrganizationId, expect.any(String),
     ])
     expect(execute).toHaveBeenNthCalledWith(2, expect.stringContaining('customer_deal_companies'), [
       organizationId, otherOrganizationId, tenantId, personId, companyId,
     ])
-    expect(mockFetchScopedStuckDealIds).toHaveBeenCalledWith(
-      expect.anything(), [organizationId, otherOrganizationId], tenantId,
-    )
   })
 
   it('matches no deals when organization access is empty', async () => {
@@ -383,34 +372,51 @@ describe('customers deals list filters', () => {
 
     expect(filters.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
     expect(execute).not.toHaveBeenCalled()
-    expect(mockFetchScopedStuckDealIds).not.toHaveBeenCalled()
   })
 
-  it('needsAttention=true unions overdue open deals with open stuck deals before pagination', async () => {
+  it('does one timing lookup and gives needsAttention precedence over stuck and overdue', async () => {
     const overdueDeal = '66666666-6666-4666-8666-666666666666'
     const openStuckDeal = '77777777-7777-4777-8777-777777777777'
-    const closedStuckDeal = '88888888-8888-4888-8888-888888888888'
-    const { ctx, execute } = createDealFilterContext([])
-    execute
-      .mockResolvedValueOnce([{ id: overdueDeal }])
-      .mockResolvedValueOnce([{ id: openStuckDeal }])
-    mockFetchScopedStuckDealIds.mockResolvedValue([openStuckDeal, closedStuckDeal])
+    const { ctx, execute } = createDealFilterContext([{ id: overdueDeal }, { id: openStuckDeal }])
 
-    const parsed = dealListQuerySchema.parse({ needsAttention: 'true' })
+    const parsed = dealListQuerySchema.parse({ needsAttention: 'true', isStuck: 'true', isOverdue: 'true' })
     const filters = await buildDealListFilters(parsed, ctx)
 
     expect(filters.id).toEqual({ $in: [overdueDeal, openStuckDeal] })
-    expect(execute).toHaveBeenCalledTimes(2)
-    expect(execute.mock.calls[0]?.[0]).toContain('expected_close_at < CURRENT_DATE')
-    expect(execute.mock.calls[1]?.[0]).toContain('status IN (?,?)')
-    expect(execute.mock.calls[1]?.[1]).toEqual([
-      organizationId,
-      tenantId,
-      'open',
-      'in_progress',
-      openStuckDeal,
-      closedStuckDeal,
-    ])
+    expect(filters.status).toBeUndefined()
+    expect(filters.expected_close_at).toBeUndefined()
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [sql, values] = execute.mock.calls[0]
+    expect(sql).toContain('expected_close_at < CURRENT_DATE')
+    expect(sql).toContain("status IN ('open', 'in_progress')")
+    expect(sql).toContain('MAX(transitioned_at)')
+    expect(sql).not.toContain('closure_outcome')
+    expect(values).toEqual([tenantId, organizationId, expect.any(String)])
+  })
+
+  it('narrows stuck candidates to the requested pipeline, unassigned lane, and owner', async () => {
+    const dealId = '66666666-6666-4666-8666-666666666666'
+    const pipelineId = '77777777-7777-4777-8777-777777777777'
+    const ownerUserId = '88888888-8888-4888-8888-888888888888'
+    const { ctx, execute } = createDealFilterContext([{ id: dealId }])
+
+    const filters = await buildDealListFilters(dealListQuerySchema.parse({
+      isStuck: true, pipelineId, pipelineStageId: '__unassigned', ownerUserId,
+    }), ctx)
+
+    expect(filters).toEqual({
+      id: { $in: [dealId] },
+      pipeline_id: { $eq: pipelineId },
+      pipeline_stage_id: { $eq: null },
+      owner_user_id: { $eq: ownerUserId },
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+    const [sql, values] = execute.mock.calls[0]
+    expect(sql).toContain('pipeline_id IN (?)')
+    expect(sql).toContain('pipeline_stage_id IS NULL')
+    expect(sql).toContain('owner_user_id IN (?)')
+    expect(sql).toContain('timing_transition.deal_id = customer_deals.id')
+    expect(values).toEqual([tenantId, organizationId, pipelineId, ownerUserId, expect.any(String)])
   })
 
   it('narrows canonical personId/companyId filters before pagination', async () => {
@@ -476,11 +482,6 @@ describe('customers deals list filters', () => {
 })
 
 describe('customers deals list hasExpectedCloseAt filter', () => {
-  beforeEach(() => {
-    mockFetchScopedStuckDealIds.mockReset()
-    mockFetchScopedStuckDealIds.mockResolvedValue([])
-  })
-
   it('maps true to not-null, false to null and leaves absent untouched', async () => {
     expect((await buildDealListFilters(dealListQuerySchema.parse({ hasExpectedCloseAt: 'true' }))).expected_close_at)
       .toEqual({ $ne: null })

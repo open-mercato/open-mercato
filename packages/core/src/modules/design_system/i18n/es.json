@@ -996,6 +996,7 @@
   "design_system.gallery.landingAnnouncements.types.rating": "Valoración en App Store",
   "design_system.gallery.landingAnnouncements.types.update": "Actualización del producto",
   "design_system.gallery.loadFailed": "No se pudo cargar esta familia",
+  "design_system.gallery.loading": "Cargando la galería del sistema de diseño…",
   "design_system.gallery.navigation.allComponents": "Todos los componentes",
   "design_system.gallery.navigation.browse": "Explorar biblioteca",
   "design_system.gallery.navigation.collapse": "Contraer {category}",

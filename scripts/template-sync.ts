@@ -29,9 +29,18 @@ const APP_SRC_ROOT = path.join(ROOT, 'apps', 'mercato', 'src')
 const TEMPLATE_SRC_ROOT = path.join(ROOT, 'packages', 'create-app', 'template', 'src')
 const APP_PACKAGE_FILE = path.join(ROOT, 'apps', 'mercato', 'package.json')
 const TEMPLATE_PACKAGE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', 'package.json.template')
+const TEMPLATE_ENV_EXAMPLE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', '.env.example')
+const COMMUNICATION_CHANNELS_ENV_HEADER = '# --- Email / Communication Channels (per-user email integration) ---'
+const SYSTEM_EMAIL_PROVIDERS_ENV_HEADER = '# --- Outbound system email provider examples ---'
+const STANDALONE_ENV_OPTION_KEYS = new Set(['OPENCODE_URL'])
 export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules', 'providers'] as const
 const SYNC_ROOT_FILES = ['bootstrap.ts', 'modules.ts', 'official-modules.generated.ts'] as const
 const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
+  {
+    sourceFile: path.join(ROOT, 'apps', 'mercato', '.env.example'),
+    templateFile: TEMPLATE_ENV_EXAMPLE_FILE,
+    rel: '.env.example',
+  },
   {
     sourceFile: path.join(ROOT, 'scripts', 'dev.mjs'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev.mjs'),
@@ -630,7 +639,117 @@ function collectTemplateFiles(): string[] {
   return [...folderFiles, ...rootFiles].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-function getExpectedTemplateContent(rel: string, source: Buffer): Buffer {
+function syncCommentOnlyEnvExampleSection(
+  source: string,
+  template: string,
+  header: string,
+  name: string,
+  required = true,
+): string {
+  const sectionBoundary = /(?=^# (?:--- |={4,}))/m
+  const hasHeader = (section: string) => section.split(/\r?\n/, 1)[0] === header
+  const sourceSection = source.split(sectionBoundary).find(hasHeader)
+  if (!sourceSection) {
+    if (required) failTemplateTransform('.env.example', `could not find the source ${name} section`)
+    return template
+  }
+
+  const templateSections = template.split(sectionBoundary)
+  const templateIndex = templateSections.findIndex(hasHeader)
+  const currentSection = templateSections[templateIndex] ?? ''
+  if ([sourceSection, currentSection].some((section) => /^[ \t]*[^\r\n# \t]/m.test(section))) {
+    failTemplateTransform('.env.example', `the shared ${name} section must contain only comments`)
+  }
+  const newline = template.includes('\r\n') ? '\r\n' : '\n'
+  const expectedSection = sourceSection.trimEnd().replace(/\r?\n/g, newline)
+  if (templateIndex === -1) {
+    const separator = template.endsWith(newline) ? newline : newline + newline
+    return `${template}${separator}${expectedSection}${newline}`
+  }
+  const trailingSpace = currentSection.slice(currentSection.trimEnd().length)
+  templateSections[templateIndex] = expectedSection + trailingSpace
+  return templateSections.join('')
+}
+
+export function syncCommunicationChannelsEnvExample(source: string, template: string): string {
+  return syncCommentOnlyEnvExampleSection(source, template, COMMUNICATION_CHANNELS_ENV_HEADER, 'Communication Channels')
+}
+
+type CommentedEnvOption = { key: string; start: number; end: number; lines: string[] }
+
+function commentedEnvOptions(lines: string[]): CommentedEnvOption[] {
+  const options: CommentedEnvOption[] = []
+  let start = 0
+  let inSystemEmailProviders = false
+  for (const [index, line] of lines.entries()) {
+    if (/^# (?:--- |={4,})/.test(line)) {
+      inSystemEmailProviders = line === SYSTEM_EMAIL_PROVIDERS_ENV_HEADER
+      start = index + 1
+      continue
+    }
+    if (inSystemEmailProviders) continue
+    const assignment = /^#\s*([A-Z][A-Z0-9_]*)=/.exec(line)
+    if (assignment) {
+      const key = assignment[1]
+      if (!STANDALONE_ENV_OPTION_KEYS.has(key)) {
+        options.push({ key, start, end: index + 1, lines: lines.slice(start, index + 1) })
+      }
+      start = index + 1
+    } else if (!line.startsWith('#')) {
+      start = index + 1
+    }
+  }
+  return options
+}
+
+export function syncSharedEnvExample(source: string, template: string): string {
+  const channels = syncCommunicationChannelsEnvExample(source, template)
+  const synchronized = syncCommentOnlyEnvExampleSection(
+    source, channels, SYSTEM_EMAIL_PROVIDERS_ENV_HEADER, 'outbound system email provider examples', false,
+  )
+  const newline = synchronized.includes('\r\n') ? '\r\n' : '\n'
+  const sourceOptions = commentedEnvOptions(source.split(/\r?\n/))
+  const optionsByKey = new Map<string, CommentedEnvOption[]>()
+  for (const option of sourceOptions) {
+    const candidates = optionsByKey.get(option.key) ?? []
+    candidates.push(option)
+    optionsByKey.set(option.key, candidates)
+  }
+  const templateLines = synchronized.split(/\r?\n/)
+  const templateOptions = commentedEnvOptions(templateLines)
+  const activeKeys = new Set<string>()
+  for (const line of templateLines) {
+    const assignment = /^([A-Z][A-Z0-9_]*)=/.exec(line)
+    if (assignment) activeKeys.add(assignment[1])
+  }
+  const usedOptions = new Set<CommentedEnvOption>()
+  const replacements: Array<{ current: CommentedEnvOption; expected: CommentedEnvOption }> = []
+  const declaration = (option: CommentedEnvOption) => option.lines.at(-1)?.replace(/^#\s*/, '')
+  for (const option of templateOptions) {
+    const candidates = optionsByKey.get(option.key) ?? []
+    const expected = candidates.length === 1 ? candidates[0] : candidates.find((candidate) =>
+      !usedOptions.has(candidate) && declaration(candidate) === declaration(option),
+    )
+    if (expected) {
+      usedOptions.add(expected)
+      replacements.push({ current: option, expected })
+    }
+  }
+  for (const { current, expected } of replacements.reverse()) {
+    templateLines.splice(current.start, current.end - current.start, ...expected.lines)
+  }
+  const missing = sourceOptions.filter((option) => !activeKeys.has(option.key) && !usedOptions.has(option))
+  const result = templateLines.join(newline)
+  if (!missing.length) return result
+  return result.trimEnd() + newline + newline
+    + missing.map((option) => option.lines.join(newline)).join(newline + newline) + newline
+}
+
+function getExpectedTemplateContent(rel: string, source: Buffer, template?: Buffer | null): Buffer {
+  if (rel === '.env.example') {
+    if (!template) failTemplateTransform(rel, 'the standalone environment example is missing')
+    return Buffer.from(syncSharedEnvExample(source.toString('utf8'), template.toString('utf8')))
+  }
   const transform = TEMPLATE_CONTENT_TRANSFORMS[rel]
   if (!transform) return source
   const sourceText = source.toString('utf8')
@@ -694,7 +813,7 @@ function computeDrift(): Drift[] {
 
     const source = fs.readFileSync(mapping.sourceFile)
     const template = fs.readFileSync(mapping.templateFile)
-    const expectedTemplate = getExpectedTemplateContent(mapping.rel, source)
+    const expectedTemplate = getExpectedTemplateContent(mapping.rel, source, template)
     if (!expectedTemplate.equals(template)) {
       drifts.push({
         kind: 'content_mismatch',
@@ -768,7 +887,7 @@ function computePackageDrift(): PackageDrift[] {
 
 function printDrift(drifts: Drift[]): void {
   if (drifts.length === 0) {
-    console.log(green('Template sync check passed: app and template are in sync for synced src folders/root files.'))
+    console.log(green('Template sync check passed for shared app and template files.'))
     return
   }
 
@@ -838,8 +957,8 @@ function applyFullSync(): number {
 
   for (const mapping of EXPLICIT_TEMPLATE_FILE_MAPPINGS) {
     const source = fs.readFileSync(mapping.sourceFile)
-    const expectedTemplate = getExpectedTemplateContent(mapping.rel, source)
     const current = fs.existsSync(mapping.templateFile) ? fs.readFileSync(mapping.templateFile) : null
+    const expectedTemplate = getExpectedTemplateContent(mapping.rel, source, current)
     if (current && current.equals(expectedTemplate)) continue
     fs.mkdirSync(path.dirname(mapping.templateFile), { recursive: true })
     fs.writeFileSync(mapping.templateFile, expectedTemplate)
@@ -859,7 +978,8 @@ function applySync(drifts: Drift[]): number {
     }
     fs.mkdirSync(path.dirname(drift.templateFile), { recursive: true })
     const source = fs.readFileSync(drift.sourceFile)
-    const expectedTemplate = getExpectedTemplateContent(drift.rel, source)
+    const current = fs.existsSync(drift.templateFile) ? fs.readFileSync(drift.templateFile) : null
+    const expectedTemplate = getExpectedTemplateContent(drift.rel, source, current)
     fs.writeFileSync(drift.templateFile, expectedTemplate)
     updated++
   }
@@ -894,8 +1014,12 @@ async function main() {
     console.log(red('Required source/template paths were not found.'))
     process.exit(2)
   }
+  if (!fs.existsSync(TEMPLATE_ENV_EXAMPLE_FILE)) {
+    console.log(red('Restore the standalone .env.example before syncing its shared Communication Channels section.'))
+    process.exit(2)
+  }
 
-  console.log(cyan('[template-sync] Checking template parity for synced src folders, mirrored dev scripts/assets, root files, and package dependencies...'))
+  console.log(cyan('[template-sync] Checking template parity for synced src folders, mirrored dev scripts/assets, root files, shared .env.example optional settings and the Communication Channels section, and package dependencies...'))
   const drifts = computeDrift()
   const packageDrifts = computePackageDrift()
   printDrift(drifts)

@@ -1,8 +1,8 @@
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import { calendarInteractionPayloadSchema } from '@open-mercato/core/modules/customers/components/calendar/types'
-import { mapInteractionToCalendarItem } from '@open-mercato/core/modules/customers/lib/calendar/mapItem'
-import { expandOccurrences, parseRecurrenceRule } from '@open-mercato/core/modules/customers/lib/calendar/recurrence'
-import { isCalendarTimezone } from '@open-mercato/core/modules/customers/lib/calendar/timezone'
+import { calendarInteractionPayloadSchema } from '@open-mercato/core/helpers/calendar/interactionPayload'
+import { projectCalendarInteractionTiming } from '@open-mercato/core/helpers/calendar/interactionTiming'
+import { expandOccurrencesWithLimit, parseRecurrenceRule } from '@open-mercato/core/helpers/calendar/recurrence'
+import { isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import type { VisitAvailabilityInput, VisitAvailabilitySubject } from './visitAvailability'
 
 type Row = Record<string, unknown>
@@ -100,10 +100,10 @@ export async function bookedVisitSubjects(args: {
         if (!recurrence || (recurrence.freq === 'DAILY' && recurrence.byDay !== null)) throw new Error('[internal] Unsupported booking recurrence')
       }
       if (payload.recurrenceEnd && Number.isNaN(new Date(payload.recurrenceEnd).getTime())) throw new Error('[internal] Invalid booking recurrence end')
-      const item = mapInteractionToCalendarItem(payload, {})
-      if (!item || item.end < item.start) throw new Error('[internal] Invalid booking interval')
-      if (payload.recurrenceRule && (end.getTime() - item.start.getTime()) / 86400000 > MAX_SERIES_DAYS) throw new Error('[internal] Booking recurrence limit')
-      const occurrences = expandOccurrences(item, { from: start, to: end })
+      const timing = projectCalendarInteractionTiming(payload)
+      if (!timing || timing.end < timing.start) throw new Error('[internal] Invalid booking interval')
+      if (payload.recurrenceRule && (end.getTime() - timing.start.getTime()) / 86400000 > MAX_SERIES_DAYS) throw new Error('[internal] Booking recurrence limit')
+      const occurrences = expandOccurrencesWithLimit({ id: payload.id, ...timing, raw: payload }, { from: start, to: end }).items
       if (occurrences.some((occurrence) => occurrence.start < end && occurrence.end > start)) {
         assigned.forEach((subject) => booked.add(`${subject.type}:${subject.id}`))
       } else if (occurrences.length >= 100) throw new Error('[internal] Booking occurrence limit')
