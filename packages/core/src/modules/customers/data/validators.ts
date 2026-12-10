@@ -740,6 +740,18 @@ export const customerDictionarySortModesUpsertSchema = scopedSchema.extend({
   dictionarySortModes: customerDictionarySortModesSchema,
 })
 
+const freeMailDomainListSchema = z.array(z.string().max(253)).max(500)
+
+export const customerFreeMailDomainsRequestSchema = z.object({
+  additional: freeMailDomainListSchema,
+  excluded: freeMailDomainListSchema,
+}).strict()
+
+export const customerFreeMailDomainsUpsertSchema = scopedSchema.extend({
+  additional: freeMailDomainListSchema,
+  excluded: freeMailDomainListSchema,
+})
+
 export type PersonCreateInput = z.infer<typeof personCreateSchema>
 export type PersonUpdateInput = z.infer<typeof personUpdateSchema>
 export type CompanyCreateInput = z.infer<typeof companyCreateSchema>
@@ -760,6 +772,8 @@ export type TodoLinkWithTodoCreateInput = z.infer<typeof todoLinkWithTodoCreateS
 export type CustomerSettingsUpsertInput = z.infer<typeof customerSettingsUpsertSchema>
 export type CustomerStuckThresholdUpsertInput = z.infer<typeof customerStuckThresholdUpsertSchema>
 export type CustomerDictionarySortModesUpsertInput = z.infer<typeof customerDictionarySortModesUpsertSchema>
+export type CustomerFreeMailDomainsRequestInput = z.infer<typeof customerFreeMailDomainsRequestSchema>
+export type CustomerFreeMailDomainsUpsertInput = z.infer<typeof customerFreeMailDomainsUpsertSchema>
 export type CustomerAddressFormatInput = z.infer<typeof customerAddressFormatSchema>
 export type InteractionCompleteInput = z.infer<typeof interactionCompleteSchema>
 export type InteractionCancelInput = z.infer<typeof interactionCancelSchema>

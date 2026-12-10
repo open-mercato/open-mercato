@@ -931,7 +931,7 @@ export class CustomerAddress {
 @Entity({ tableName: 'customer_settings' })
 @Unique({ name: 'customer_settings_scope_unique', properties: ['organizationId', 'tenantId'] })
 export class CustomerSettings {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'addressFormat' | 'stuckThresholdDays' | 'dictionarySortModes'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'addressFormat' | 'stuckThresholdDays' | 'dictionarySortModes' | 'freeMailDomainOverrides'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -950,6 +950,9 @@ export class CustomerSettings {
 
   @Property({ name: 'dictionary_sort_modes', type: 'jsonb', nullable: true })
   dictionarySortModes?: Record<string, DictionaryEntrySortMode> | null
+
+  @Property({ name: 'free_mail_domain_overrides', type: 'jsonb', nullable: true })
+  freeMailDomainOverrides?: { additional: string[]; excluded: string[]; updatedAt: string } | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

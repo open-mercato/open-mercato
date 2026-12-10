@@ -48,6 +48,7 @@ export async function findPeopleByAddresses(
   addresses: string[],
   tenantId: string,
   organizationId: string | null = null,
+  options?: { fallback?: 'scan' | 'skip' },
 ): Promise<MatchedPerson[]> {
   const values = normalizeAddresses(addresses)
   if (!organizationId || values.length === 0) return []
@@ -74,6 +75,7 @@ export async function findPeopleByAddresses(
       value: (row) => row.primaryEmail,
       normalize: (email) => email.trim().toLowerCase(),
     },
+    { fallback: options?.fallback },
   )
   return rows.map(({ id, value }) => ({ id, email: value }))
 }

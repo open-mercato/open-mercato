@@ -12,6 +12,7 @@ import {
 } from '../findPeopleByAddresses'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
+import { reportFallbackScanOutcome } from '../findBlindIndexMatches'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
@@ -377,5 +378,71 @@ describe('createInboundEmailContactLookup', () => {
 
     await expect(lookup('alice@example.com', scope)).rejects.toThrow('CRM contact email decryption is unavailable')
     expect(encryption.getReadDeks).not.toHaveBeenCalled()
+  })
+})
+
+describe('findPeopleByAddresses fallback option', () => {
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+    warn.mockClear()
+    getEncryptedFieldNames.mockReset()
+    jest.mocked(resolveTenantEncryptionService).mockReturnValue({
+      getEncryptedFieldNames,
+    } as unknown as TenantDataEncryptionService)
+  })
+
+  it('skips the bounded scan when asked and still resolves through the hash arm', async () => {
+    const email = 'skip@example.com'
+    findWithDecryptionMock
+      .mockResolvedValueOnce([{ id: 'hashed', primaryEmail: email }])
+    await expect(findPeopleByAddresses(em, [email], scope.tenantId, scope.organizationId, { fallback: 'skip' }))
+      .resolves.toEqual([{ id: 'hashed', email }])
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after the plaintext arm when the fallback is skipped', async () => {
+    findWithDecryptionMock.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'only-in-scan', primaryEmail: 'skip@example.com' }])
+    await expect(findPeopleByAddresses(em, ['skip@example.com'], scope.tenantId, scope.organizationId, { fallback: 'skip' }))
+      .resolves.toEqual([])
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(2)
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('reportFallbackScanOutcome', () => {
+  const field = { entityId: 'customers:customer_entity', column: 'primary_email' }
+
+  beforeEach(() => {
+    warn.mockClear()
+    getEncryptedFieldNames.mockReset()
+    jest.mocked(resolveTenantEncryptionService).mockReturnValue({
+      getEncryptedFieldNames,
+    } as unknown as TenantDataEncryptionService)
+  })
+
+  it('emits the same rate-limited warnings as the bounded scan when the field is encrypted', async () => {
+    const reportScope = { tenantId: 'tenant-report', organizationId: 'org-report' }
+    getEncryptedFieldNames.mockResolvedValue(['primary_email'])
+    const outcome = { fallbackMatches: 2, exhausted: true, unresolved: 3 }
+    await reportFallbackScanOutcome(em, reportScope, field, outcome)
+    await reportFallbackScanOutcome(em, reportScope, field, outcome)
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('lookup-hashes:backfill'), {
+      ...reportScope, ...field, reason: 'fallbackMatch', count: 2,
+    })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('exhausted'), {
+      ...reportScope, ...field, reason: 'fallbackLimit', count: 3,
+    })
+  })
+
+  it('stays silent for plaintext fields and for scans that matched nothing without exhausting', async () => {
+    const reportScope = { tenantId: 'tenant-quiet', organizationId: 'org-quiet' }
+    getEncryptedFieldNames.mockResolvedValue([])
+    await reportFallbackScanOutcome(em, reportScope, field, { fallbackMatches: 1, exhausted: true, unresolved: 1 })
+    getEncryptedFieldNames.mockResolvedValue(['primary_email'])
+    await reportFallbackScanOutcome(em, reportScope, field, { fallbackMatches: 0, exhausted: false, unresolved: 1 })
+    expect(warn).not.toHaveBeenCalled()
+    expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
   })
 })
