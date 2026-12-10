@@ -425,6 +425,14 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // (scripts/template-sync.ts) as a deliberate divergence, not drift.
   // { id: 'sales_invoices_gl_posting', from: '@open-mercato/core' },`,
   },
+  journal_entry_line_dimensions: {
+    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/core' },`,
+    template: `  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
+  // ledger, so it stays disabled here while ledger is. Tracked in
+  // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
+  // divergence, not drift.
+  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/core' },`,
+  },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,
     template: `  // Autopay hosted-redirect PLN payment gateway. The package ships with the

@@ -23,6 +23,7 @@ export const KERNEL_EXCLUDED_CORE_DIRECTORIES: Readonly<Record<string, string>> 
   widgets: 'Kept in core as an injection library; it has no module index to enable.',
   ledger: 'Unassigned in the modularization spec; pending a maintainer keep/move decision.',
   sales_invoices_gl_posting: 'Sales and ledger integration; its business-module dependencies are not part of the kernel.',
+  journal_entry_line_dimensions: 'Ledger line dimensions; requires ledger, which is not part of the kernel.',
   assisted_selling: 'Unassigned in the modularization spec; pending a maintainer keep/move decision.',
 }
 
