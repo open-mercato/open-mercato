@@ -1,6 +1,6 @@
 # Form-to-Deals — generic Forms→CRM-deal intake bridge (`form_to_deals` module)
 
-> **Status:** Draft — Design decisions for Q1–Q2 proposed; awaiting forms and customers maintainer approval and readiness re-review.
+> **Status:** Draft — Q1–Q3 proposed. Forms and Customers approval and readiness re-review are pending. File projection also requires Attachments approval.
 
 ## TLDR
 
@@ -31,6 +31,7 @@
 
 **Proposed for Forms, Customers and Attachments owner review.** Erasure wins for a submission regardless of delivery order. The bridge upserts an `erasing` map using the trusted anonymization envelope even if no reservation exists. On conflict, lock the scoped row, retain any planned deal ID and advance any active or skipped state to `erasing`. Commit that fence before cleanup. Duplicate erasures resume cleanup or acknowledge `erased`. Retain the identifier-only terminal row for the lifetime of possible replay.
 
+- **Durable erasure intent.** Both the manual route and retention worker call Forms' anonymization service. In the transaction that sets `anonymized_at` and clears Forms data, the service upserts a Forms-owned outbox row uniquely keyed by tenant, organization and submission. Store only persisted scope, submission ID and delivery state. Rollback removes the intent with the data change. A Forms worker leases committed pending rows, enqueues the scoped erasure for the bridge, and marks delivery only after durable queue acknowledgement. Expired leases retry even when the submission is already anonymized. A crash after enqueue can redeliver the same intent. Q3 handles that duplicate. Monitor pending age and failed cleanup jobs, retain them for retry and replay exhausted jobs using the same scoped ID. The manual route's later audit and the retention scan's eligibility filter have no role in this handoff.
 - **Write barrier.** For every Person, deal, mapped field, attachment publication and completion transition, lock the scoped map row with `SELECT … FOR UPDATE` and check its permitted state inside the transaction that commits the write. A prior answer read or pre-command check cannot authorize that transaction. Supply this check as an internal command transaction hook. Record ownership in the same transaction as the affected write, including Person creation before the deal exists. A write that obtains the lock first commits its cleanup identifiers before erasure can proceed. A worker arriving after the fence discards its buffered input. Keep Q2's separate commits and acquire the fence anew in each.
 - **Files.** Before copying bytes, register the private destination key against the submission. Serialize the entire external copy and publication with erasure on that map, including confirmation of the storage write. Require storage to fence late uploads after cancellation or worker loss (for example by revoking and draining a per-copy upload before deletion). Retry deletion of every registered destination, including unpublished copies. Attachments owners must confirm this capability or keep file projection disabled until an equivalent protocol is reviewed.
 - **Person fields.** Reuse an existing Person as a link only. Do not copy answers into that Person. When the bridge creates a Person, Customers records the originating submission and a per-field write version for each copied value in the create transaction. Any independent edit invalidates that field's ownership, including an edit to the same value. Erasure scrubs only still-owned fields through a Customers-owned redaction operation, comparing versions under a Person row lock. Reuse by another submission grants no ownership or retention right over the first submission's fields. Keep the Person ID and other deal links intact. Customers must approve redacting required identity fields on a still-linked Person and define its supported anonymized representation before implementation.
@@ -45,7 +46,7 @@
 
 **Scope (MVP):**
 - A `form_to_deals` module: a form→pipeline **binding** (config + UI), a crash-safe idempotent subscriber on `forms.submission.submitted`, consent gating, person-dedupe-by-email, deal creation in the bound pipeline/stage, file-attachment projection, and **per-channel source attribution** (one form, many open distributions, each tagged on the deal).
-- A GDPR erasure-propagation subscriber on `forms.submission.anonymized`.
+- GDPR erasure propagation via the Forms anonymization transaction and durable cleanup job.
 - en + pl i18n; integration tests; optimistic locking on the binding form.
 
 **Out of scope (deferred):**
@@ -82,7 +83,7 @@ Capturing external form submissions into the CRM funnel today needs external glu
 2. **Distribute it per channel** as multiple **open** distributions of the SAME form — one per channel — each with its own `https://<host>/f/<slug>`. Each channel links to its own slug; the candidate submits via the forms public renderer (anonymous-token principal); files stored as envelope-encrypted `forms_form_attachment`. (Open submissions mint an implicit `FormInvitation` carrying `distributionId` — the attribution key.)
 3. **Bind the form to a pipeline** in the `form_to_deals` admin UI: form (`formId`), target `pipelineId` + `pipelineStageId`, field mapping, consent field, default `source_label`, optional per-distribution `channel_map`, and an optional `deal_label`.
 4. **Project on submit.** The subscriber resolves the binding and channel from scoped Forms metadata, reads its mapped keys under Q1 and gates on consent. It reserves a deal ID in the map under Q2, resolves the Person by email and creates the deal at that ID with the bound pipeline, stage, source, label and custom fields. On replay it reconciles the planned ID before creating anything in Customers.
-5. **Propagate erasure:** a subscriber on `forms.submission.anonymized` fences further writes and cleans up submission-owned CRM values and file copies under Q3.
+5. **Propagate erasure:** the Forms outbox cleanup consumer fences further writes and cleans up submission-owned CRM values and file copies under Q3.
 
 ### Design Decisions
 | Decision | Rationale |
@@ -130,7 +131,7 @@ channel (Webflow / JustJoin.IT / OM) ──link──▶ /f/<slug>  (forms publi
      9. for a live deal with outstanding files: use Q1 for any needed answer read, then readUpload and attach
     10. on first completion of the file step (including no files), emit form_to_deals.deal.created
 
-   form_to_deals erasure subscriber on forms.submission.anonymized { submissionId }
+   form_to_deals cleanup consumer of a scoped Forms outbox job { submissionId }
      → Q3: upsert erasing, clean up owned CRM values and file copies, commit erased
 ```
 
@@ -141,7 +142,7 @@ channel (Webflow / JustJoin.IT / OM) ──link──▶ /f/<slug>  (forms publi
 - **Existing contracts.** `customers.people.create` returns `{ entityId, personId }`. Link deals by `entityId`. `findPeopleByAddresses(em, addresses, tenantId, organizationId)` returns matching entity IDs and emails. `customers.deals.create` accepts title, pipeline, stage, source, person IDs and custom fields and returns `{ dealId }`. Forms owns `AttachmentService.readUpload` and `readFileRefs`.
 - **Proposed Forms contract (Q1).** `formsProjectionReader` provides scoped binding metadata and `readProjectedAnswers` only inside the submitted subscriber's DI scope. The audit hook and logger gain the projection path described in Q1.
 - **Proposed Customers contracts (Q2).** Extend only the internal create input with `id?: UUID`. Add a Customers-owned internal helper, `lookupPlannedDeal({ id, tenantId, organizationId })`, for the scoped live/deleted/missing result. Keep both out of user-facing surfaces.
-- **Consumed events.** Both `forms.submission.submitted` and `forms.submission.anonymized` keep their `{ submissionId }` payload. Submit currently supplies persisted scope as emit options. The submit and anonymize emitters currently omit the queue persistence option. When the enabled-module registry includes the bridge, propose `persistent: true` and `skipPersistentSubscribersInline: true` with row-derived tenant/org in the envelope at submit and both anonymize producers. Ephemeral listeners keep inline delivery. Persistent listeners, including the consent projector, run in the worker for these bridge-enabled emits. Test both enabled and disabled configurations.
+- **Consumed events.** Both `forms.submission.submitted` and `forms.submission.anonymized` keep their `{ submissionId }` payload. Submit currently supplies persisted scope as emit options. The submit and anonymize emitters currently omit the queue persistence option. For submit with projection enabled, propose `persistent: true` and `skipPersistentSubscribersInline: true` with row-derived scope. Preserve the existing submit behavior when projection is disabled. For anonymization, preserve today's public event and its existing listeners. Deliver the bridge's cleanup job exclusively via the Q3 outbox and a dedicated private queue consumer. Do not register a second bridge handler on the public event. Forms keeps writing and dispatching intents in cleanup-only mode. Test the existing consent projector and public listeners in both modes.
 - **New commands:** `form_to_deals.binding.create` / `.update` / `.delete`.
 - **New event (stub):** `form_to_deals.deal.created` `{ dealId, submissionId }`.
 
@@ -193,7 +194,9 @@ CRUD for bindings via `makeCrudRoute` (entity `form_to_deals_bindings`); **every
 
 ## Migration & Backward Compatibility
 
-Under `BACKWARD_COMPATIBILITY.md`, the proposed changes are additive. Q1 adds a scoped DI key (§9), optional audit-event fields (§§2–3) and nullable columns defaulting to NULL on the Forms audit table (§8). Existing audit rows remain valid. Q2 adds an optional command-only input and an internal lookup (§§2–3). Existing callers that omit the ID keep today's create behavior. The public validator, HTTP/OpenAPI input and response (§7), event IDs and payloads (§5) retain their contracts. No Customers schema change, backfill, deprecation or compatibility waiver is required.
+Under `BACKWARD_COMPATIBILITY.md`, the proposed changes are additive. Q1 adds a scoped DI key (§9), optional audit-event fields (§§2–3) and nullable columns defaulting to NULL on the Forms audit table (§8). Existing audit rows remain valid. Q2 adds an optional command-only input and an internal lookup (§§2–3). Existing callers that omit the ID keep today's create behavior. The public validator, HTTP/OpenAPI input and response (§7), event IDs and payloads (§5) retain their contracts. Q2 alone requires no Customers schema change. Q3 adds a Forms-owned outbox, bridge map states/file manifest, and Customers-owned scoped ownership records for projected Person and deal fields. Ship migrations and snapshots before enabling writes. Customers maintains write versions and invalidates ownership on every change to a tracked field, including API, command, import, worker and bulk/direct ORM updates. Require a common database enforcement path, including an explicit write marker for same-value edits, or block activation until uncovered write paths are closed. The version check and redaction run in one transaction. Public Customers DTOs and ordinary create/edit validation retain their contracts. Customers must approve how read surfaces represent an anonymized required identity and test existing consumers.
+
+Existing CRM records have no implied ownership. Never backfill ownership from email or matching values. For upgrades with prior projection, inventory scoped maps and file manifests, reconcile them against Forms' anonymized IDs and enqueue cleanup even for already-anonymized submissions. Backfill ownership only from auditable write provenance. Route ambiguous prior copies to a scoped manual remediation list and require owner disposition before enabling projection. Fresh installations start with empty ownership and outbox tables.
 
 ### Non-Goals / scope-outs
 - **Supersedes** the Webflow inbound-webhook adapter approach (no provider token, no SSRF-guarded fetch).
@@ -210,17 +213,17 @@ Under `BACKWARD_COMPATIBILITY.md`, the proposed changes are additive. Q1 adds a 
 - Hard dependency: the `forms` core module enabled in the SAME OM app as the CRM, via a release that includes it (`apps/mercato/src/modules.ts` already enables `forms` from `@open-mercato/core`). **Placement: this spec stays OSS `.ai/specs/` — NOT enterprise.**
 - **Same-app deployment:** forms + `form_to_deals` + `customers` (Dispatch CRM) in ONE OM instance → in-process writes, no public CRM API / no sync. Confirm the CRM release includes `forms` and it is enabled.
 - `forms` is a hard `requires` dependency (it is core), so the subscriber module is only registered when `forms` is present; confirm `yarn generate` resolves both modules and the generated registries pick up the new module.
-- Migrate the Forms audit table before enabling the reader. Ship the bridge's two new tables, constraints and snapshots before enabling the subscriber. Rollback disables the bridge and retains map rows and audit history so re-enabling preserves correlation.
+- Migrate the Forms audit table before enabling the reader. Ship the bridge's two new tables, constraints and snapshots before enabling the subscriber. Rollback switches off new projection, including queued submit jobs and in-flight writes (drain workers before declaring the cutover complete). Keep the Forms outbox/dispatcher, cleanup consumer, compatible Customers redaction code, storage cleanup and their schemas deployed while any projected copy remains. A full binary rollback below these prerequisites is unsupported while copies exist. On reactivation reconcile scoped maps against Forms anonymization, drain pending intents and failed cleanup jobs, and resolve legacy ownership exceptions before re-enabling submit. Preserve terminal fences.
 - ACL: adding `form_to_deals.view`/`.manage` + `setup.ts` defaultRoleFeatures requires `yarn mercato auth sync-role-acls` for existing tenants.
 
 ## Implementation Plan
 
-Start implementation after Forms, Customers and Attachments approve their respective proposed decisions and the readiness re-review accepts the design.
+Start implementation after Forms and Customers approve Q1–Q3 and readiness re-review accepts the design. Keep file projection disabled until Attachments approves and tests late-upload fencing.
 
 ### Phase 0: Owner-reviewed prerequisite PRs
 
-1. **Forms PR (Q1).** Add the subscriber-only reader, metadata lookup, scoped projection audit branch and nullable audit columns with a migration and snapshot. Set the scoped persistent emit options for bridge-enabled delivery. Land the Q1 boundary and audit tests below, including real queued delivery and the existing consent-projector regression.
-2. **Customers PR (Q2).** Add the trusted command-only input and scoped lookup including deleted deals. Keep HTTP create on the public schema and cover injected IDs, unchanged ID generation, cross-scope collisions and rollback of a failed command transaction. Both PRs can land before enabling the bridge.
+1. **Forms PR (Q1).** Add the subscriber-only reader, metadata lookup, scoped projection audit branch and nullable audit columns with a migration and snapshot. Implement durable Q3 handoff in the common anonymization transaction and ship its dispatcher before enabling projection. Land the Q1 boundary and audit tests below, including real queued delivery and the existing consent-projector regression.
+2. **Customers PR (Q2).** Add the trusted command-only input and scoped lookup including deleted deals. Keep HTTP create on the public schema and cover injected IDs, unchanged ID generation, cross-scope collisions and rollback of a failed command transaction. Add Q3 provenance storage, universal edit invalidation and an approved representation for redacted required fields. Both PRs must land before enabling the bridge.
 
 ### Phase 1: Module skeleton + binding config
 1. Scaffold `form_to_deals` in `packages/core/src/modules/form_to_deals`: `index.ts` (`requires: ['customers', 'forms', 'attachments']`), `acl.ts`, `setup.ts`, `di.ts`, i18n. `yarn generate` + `yarn mercato auth sync-role-acls`. → verify: typecheck.
@@ -233,7 +236,7 @@ Start implementation after Forms, Customers and Attachments approve their respec
 6. For a live linked deal, serialize the outstanding file step on the scoped map row and recheck `cv_attached`. Extract `FileAttachmentRef[]` from the projected file key via `readFileRefs`. For each ref, use `AttachmentService.readUpload` and the private attachment write pattern in `createSyncExcelUploadAttachment`. Check for an existing copy by source ref and deal, and apply `assertAttachmentScopeInvariant` before persisting. Set `cv_attached=true` after all refs (also for an empty list). Only the worker that commits this transition emits `form_to_deals.deal.created`. Verify the Files tab and replay after partial failure.
 
 ### Phase 3: GDPR + hardening + docs
-7. Erasure subscriber on `forms.submission.anonymized`: implement Q3, including durable cleanup for a pending map, partially copied files and Person creation before deal commit. Forms already clears its own inline file bytes. Test erasure without resolving the Q1 reader.
+7. Erasure consumer of the durable Forms intent: implement Q3, including durable cleanup for a pending map, partially copied files and Person creation before deal commit. Forms already clears its own inline file bytes. Test erasure without resolving the Q1 reader.
 8. **Error policy.** Acknowledge an inactive/missing binding or failed consent gate without new CRM writes. Record invalid required fields as a preflight skip. Reject invalid binding config (including a source over 150 characters) at save time. A command validation error ends that attempt without retrying invalid input. Keep the reservation pending so a concurrent successful command or a later repaired input can reconcile it. Rethrow transient audit, storage, database and command failures for queue retry. A scoped miss after the exact PK conflict is an operator-visible collision: retain the reservation and do not link or retry under another ID. Other constraints never count as a successful creation. Document channel setup, flooding mitigations and the recruitment walkthrough.
 
 ### Testing Strategy
@@ -247,6 +250,8 @@ Use self-contained tenant, organization, form, binding and CRM fixtures. Exercis
 | Q1 selection and audit | A submission with mapped and unmapped sensitive fields returns exactly the requested present keys (including consent/file). A successful empty result and a repeat each add one audit row. Check system UUID, submission/organization/revision, surface, purpose and actual key names only. With audit batching on or off, a failed durable insert yields no answers. Verify role-less `getCurrent` still yields `{}` and only the consent projector sets `unsliced: true` and receives signature answers. |
 | Q2 crash | Stop after a real Customers commit and before the map UPDATE. On redelivery assert one deal with the originally reserved ID, intact links and custom fields, the same map now `linked`, and no second create or CRM creation event. |
 | Q2 concurrency | Use two connections and a barrier so both workers see the same planned ID as missing before either inserts. Observe the losing `customer_deals_pkey` violation and fresh scoped read. Both handlers finish with the map `linked` to that ID, one deal and one winning command's creation side effects/event. Inject an unrelated unique violation and verify it is propagated. |
+| Q3 outbox delivery | Exercise the manual route and retention worker separately. Kill after anonymization commit before enqueue (including before manual audit), fail the first enqueue, restart, and verify cleanup finishes without a fresh anonymization or retention scan. Roll back anonymization and verify no intent is visible. Kill after enqueue before marking delivery and verify duplicate cleanup converges. |
+| Q3 rollback and upgrade | Project, disable submit, then anonymize via each producer. Assert the CRM copies are cleaned and new submissions create none. Restart with an undelivered intent, drain it before reopening submit, and replay an old submit against the terminal fence. Cover fresh schema, proven legacy ownership and ambiguous/independently edited CRM data. Exercise same-value updates through supported write paths and existing Customers read clients on a redacted Person. |
 | Q3 erasure ordering | On separate connections, pause after reading answers, finish erasure on an absent map, then resume submit. Repeat before Person, deal and attachment writes. Assert no later write survives. Reverse lock order so erasure waits on an uncommitted write, then assert cleanup sees it. Crash after Person creation, during upload and after fencing. Replay both events and verify no copied PII or bytes remain. |
 | Q3 shared Person | Project two submissions onto a pre-existing CRM Person, erase each in turn, and preserve its fields, unrelated attachments and the other deal. Repeat with a Person created by the first submission, edit one owned field independently, and erase in both orders. Verify version-checked redaction of untouched owned fields, retention of the edit, and no removal of another submission's links or files. |
 | Q2 deletion and collision | Soft-delete a committed planned deal with the map still pending. Redelivery records the historical link and creates no deal, attachment or event. Force the planned ID to exist only in another tenant, then only in another organization. Both produce the opaque collision error, leave the map unlinked, and disclose no foreign row. |
@@ -317,10 +322,10 @@ Use self-contained tenant, organization, form, binding and CRM fixtures. Exercis
 | Risks cover all writes | Pass | Deal/person/attachment/map + erasure |
 | Answer-read boundary ↔ audit | Pending Q1 approval | Forms owns the reader, scoped lookup and durable keys-only audit. |
 | Map ↔ Customers transaction | Pending Q2 approval | Every pending row has its planned ID. Replays and racing workers converge on the same scoped deal. |
-| Consent + erasure addressed | Pass | Consent gate + anonymized subscriber |
+| Erasure delivery, rollback and ownership | Pending Q3 approval | Forms owns durable intent and replay, Customers owns field versions and redaction, and Attachments must approve file fencing. Exercise both producers through rollback. |
 
 ### Verdict
-**Draft.** The author proposes Q1 for Forms maintainer approval and Q2 for Customers maintainer approval. Readiness re-review must confirm both decisions and their acceptance tests before implementation.
+**Draft.** Readiness requires explicit Forms acceptance of Q1 and durable erasure delivery, Customers acceptance of Q2 and Q3 ownership, invalidation and redaction, and a reviewed cleanup-only rollout and upgrade plan. Attachments acceptance of the storage fence gates file projection. Record each owner's decision and corresponding acceptance tests before enabling the affected path.
 
 ## References (verified file:line)
 
