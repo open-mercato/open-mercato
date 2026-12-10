@@ -22,3 +22,7 @@
 - Delegations: 2.1, 2.2 and group A (2.3–2.4) at standard tier; 2.5 at capable tier. All verified clean + pushed.
 - Note: raw `tsc --noEmit` on apps/mercato OOMs at the default heap; `yarn typecheck` in apps/mercato passes.
 - UI screenshots skipped: no runnable browser/dev server.
+
+## 2026-12-10 — step 2.8
+- Embedded Playwright suite (`TC-GUIDED-TOURS-EMBED-001`) added but could not be run locally (no DB/browser); verified only via `--list` and tsc.
+- It self-skips in CI: default integration env has the feature off (`embedded.enabled !== true`), and no existing mechanism sets app env vars for integration runs, so CI config was left untouched.
