@@ -113,6 +113,19 @@ When telemetry is enabled, the shared application cache wired in `@open-mercato/
 
 `strategy` always carries the configured backend from a closed set (`memory`, `redis`, `sqlite`, `jsonfile`, or `provider:<id>`), while `om.cache.fallback_active` carries fallback state. When `TELEMETRY_BACKEND` is off, cache operations skip timing after a single runtime lookup.
 
+## Built-in queue metrics
+
+When telemetry is enabled, every queue driver (local, BullMQ, and external queue drivers routed through `QUEUE_ROUTES`) emits low-cardinality execution metrics labeled by `queue.name`:
+
+| Metric | Kind | Unit | Labels | Notes |
+| --- | --- | --- | --- | --- |
+| `om.queue.wait_time` | histogram | `s` | `queue.name` | Time from a job becoming runnable (after any configured delay) until worker execution starts. Recorded on every attempt for local queues and on first delivery for BullMQ and external drivers (whose brokers do not expose a per-retry ready timestamp). Delayed external jobs use the broker delay granularity when advertised. If the readiness timestamp is missing or invalid, wait is estimated from enqueue time. |
+| `om.queue.job.duration` | histogram | `s` | `queue.name`, `outcome` (`ok` \| `failed`) | Worker handler execution time; excludes quarantined, refused, and payload-open deferred deliveries. |
+| `om.queue.job.retries` | counter | `{job}` | `queue.name` | Incremented on retried executions (`attemptNumber > 1`). |
+| `om.queue.job.stalled` | counter | `{job}` | `queue.name` | BullMQ stalled-job redelivery signal. |
+
+Second-unit OTLP histograms use explicit bucket boundaries from `0.001` s through `300` s (`SECONDS_HISTOGRAM_BUCKETS`) so multi-minute queue waits and background jobs remain bucketed.
+
 ## CommandBus telemetry
 
 When telemetry is enabled, `CommandBus.execute()` (both normal execution and redo via `options.redoLogEntry`) and `CommandBus.undo()` automatically emit:
