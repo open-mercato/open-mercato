@@ -30,3 +30,6 @@
 ## 2026-12-10T13:38:18Z — checkpoint 3 (steps 2.6..2.9, Phase 2 close)
 - Protocol schemas (public @open-mercato/guided-tours/protocol), embedded driver, Playwright spec (self-skipping, not executable here), docs landed; checks green (see checkpoint-3-checks.md).
 - Delegations: group B (2.6–2.7) at capable tier, 2.8 standard, 2.9 cheap. All verified clean + pushed.
+
+## 2026-12-10 — step 3.1
+- Migration `Migration20261210120000_guided_tours` and module snapshot were hand-written: `yarn db:generate` needs a live Postgres, unavailable here. Entity-first, SQL mirrors the entity; regenerate-check when a DB is available.

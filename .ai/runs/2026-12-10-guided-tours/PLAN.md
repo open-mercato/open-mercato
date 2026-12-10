@@ -28,7 +28,7 @@
 | 2 | 2.7 | Embedded postMessage driver | group:B | done | ecfebfacc1 |
 | 2 | 2.8 | Embedded host fixture and Playwright integration tests | dispatch | done | 9f53fb17c0 |
 | 2 | 2.9 | Embedded mode documentation | dispatch:cheap | done | eefdb40c11 |
-| 3 | 3.1 | GuidedTourState entity and migration | dispatch | todo | — |
+| 3 | 3.1 | GuidedTourState entity and migration | dispatch | done | see-git-log |
 | 3 | 3.2 | Tour state command, events, tours/states API and privacy | dispatch:capable | todo | — |
 | 3 | 3.3 | Setup: role features and standalone toggle seed | dispatch:cheap | todo | — |
 | 3 | 3.4 | Standalone tour engine and launchers | dispatch:capable | todo | — |
