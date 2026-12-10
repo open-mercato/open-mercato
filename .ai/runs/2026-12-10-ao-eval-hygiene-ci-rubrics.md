@@ -49,8 +49,8 @@ Close six evaluation hygiene and DX gaps in `@open-mercato/enterprise` (`agent_o
 
 ### Phase 1: Runtime eval-source propagation & YAML serialization fix
 
-- [ ] 1.1 Propagate `source` via `ActiveAgentRunContext` in `delegate_agent`
-- [ ] 1.2 Add `'mocks'` to `CASE_KEY_ORDER` in `evalSetYaml.ts`
+- [x] 1.1 Propagate `source` via `ActiveAgentRunContext` in `delegate_agent` — 7cba4efee6
+- [x] 1.2 Add `'mocks'` to `CASE_KEY_ORDER` in `evalSetYaml.ts` — 579a246050
 
 ### Phase 2: Omitted `fixtures`/`mocks` warnings on import
 
