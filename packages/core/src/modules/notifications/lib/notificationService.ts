@@ -492,7 +492,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const organizationId = ctx.organizationId
       if (organizationId && roleRecipientUserIds.length > 0) {
         if (container) {
-          const rbac = container.resolve<RbacService>('rbacService')
+          const rbac = container.resolve('rbacService') as Pick<RbacService, 'loadAcl'>
           recipientUserIds = []
           for (let offset = 0; offset < roleRecipientUserIds.length; offset += 10) {
             const candidates = roleRecipientUserIds.slice(offset, offset + 10)
