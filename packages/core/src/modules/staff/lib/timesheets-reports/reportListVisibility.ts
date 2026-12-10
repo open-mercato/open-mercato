@@ -28,10 +28,6 @@ function omitMoneyRules(group: FilterGroup): FilterGroup {
 }
 
 export function omitReportMoneyFilters(query: Record<string, unknown>): void {
-  for (const key of Object.keys(query)) {
-    if ((key.startsWith('cf_') || key.startsWith('cf:')) && isReportMoneyField(key)) delete query[key]
-  }
-
   const hasMoneyFilter = Object.entries(query).some(([key, value]) =>
     key.startsWith('filter[') && key.endsWith('[field]') && typeof value === 'string' && isReportMoneyField(value),
   )

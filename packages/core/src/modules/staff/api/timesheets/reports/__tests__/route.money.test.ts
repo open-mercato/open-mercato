@@ -9,7 +9,7 @@ import { enrichers } from '../../../../data/enrichers'
 import { StaffTimeReport } from '../../../../data/entities'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess } from '../../../../lib/time-tracking/access'
 import { RATES_FEATURE } from '../../../../lib/time-tracking/moneyVisibility'
-import { omitReportMoneyFilters } from '../../../../lib/timesheets-reports/reportListVisibility'
+import { isReportMoneyField } from '../../../../lib/timesheets-reports/reportListVisibility'
 import { interceptors } from '../../../interceptors'
 import { GET } from '../route'
 import { POST as closeReport } from '../[id]/close/route'
@@ -170,9 +170,7 @@ describe('time report list money visibility', () => {
     expect(body.items[0]._staff).not.toHaveProperty('currencyCode')
   })
 
-  it.each(['', 'cf_', 'cf:'])('keeps ordinary advanced filters when omitting monetary fields with prefix %j', async (prefix) => {
-    const amountField = `${prefix}total_amount`
-    const currencyField = `${prefix}currency_code`
+  it('keeps ordinary advanced filters when omitting monetary report filters', async () => {
     const params = serializeTree({
       root: {
         id: 'root',
@@ -185,8 +183,8 @@ describe('time report list money visibility', () => {
             type: 'group',
             combinator: 'or',
             children: [
-              { id: 'amount', type: 'rule', field: amountField, operator: 'is_not_empty', value: null },
-              { id: 'currency', type: 'rule', field: currencyField, operator: 'is', value: 'USD' },
+              { id: 'amount', type: 'rule', field: 'total_amount', operator: 'is_not_empty', value: null },
+              { id: 'currency', type: 'rule', field: 'currency_code', operator: 'is', value: 'USD' },
             ],
           },
         ],
@@ -203,8 +201,8 @@ describe('time report list money visibility', () => {
       $and: [
         { tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } },
         { $and: [{ status: { $eq: 'closed' } }, { $or: [
-          expect.objectContaining({ [amountField]: expect.anything() }),
-          { [currencyField]: { $eq: 'USD' } },
+          expect.objectContaining({ total_amount: expect.anything() }),
+          { currency_code: { $eq: 'USD' } },
         ] }] },
       ],
     })
@@ -223,11 +221,11 @@ describe('time report list money visibility', () => {
     expect(query).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['', 'cf_', 'cf:'])('keeps nonfinancial legacy conditions when monetary fields use prefix %j', async (prefix) => {
+  it('keeps nonfinancial conditions in the legacy advanced-filter format', async () => {
     await list(serializeAdvancedFilter({
       logic: 'and',
       conditions: [
-        { id: 'amount', field: `${prefix}total_amount`, operator: 'is_not_empty', value: null },
+        { id: 'amount', field: 'total_amount', operator: 'is_not_empty', value: null },
         { id: 'status', field: 'status', operator: 'is', value: 'closed' },
         { id: 'title', field: 'title', operator: 'is', value: 'Weekly report' },
       ],
@@ -293,7 +291,7 @@ describe('time report list money visibility', () => {
     })
   })
 
-  it.each(['totalAmount', 'cf_total_amount', 'cf:currencyCode'])('keeps the %s sort unavailable if the interceptor is absent', async (field) => {
+  it.each(['totalAmount', 'cf_total_amount', 'cf:currencyCode'])('keeps the %s sort unavailable if the sort interceptor is absent', async (field) => {
     registerApiInterceptors([])
     const url = new URL('http://localhost/api/staff/timesheets/reports')
     url.searchParams.set('sortField', field)
@@ -303,9 +301,31 @@ describe('time report list money visibility', () => {
     expect((await list()).items[0]).toMatchObject({ id: reportId })
   })
 
-  it('omits direct money filter aliases and keeps other fields', () => {
-    const params = { cf_total_amount: '25', 'cf:currencyCode': 'USD', cf_reference: 'weekly', status: 'closed' }
-    omitReportMoneyFilters(params)
-    expect(params).toEqual({ cf_reference: 'weekly', status: 'closed' })
+  it.each(['cf_total_amount', 'cf:total_amount', 'cf_currency_code', 'cf:currencyCode'])('drops the %s custom-field alias from advanced filters', async (field) => {
+    await list({
+      'filter[conditions][0][field]': field,
+      'filter[conditions][0][op]': 'is',
+      'filter[conditions][0][value]': '25',
+    })
+    const filters = query.mock.calls[0]?.[1]?.filters
+    expect(JSON.stringify(filters)).not.toMatch(/total_amount|currency_code|currencyCode|totalAmount/u)
+    expect(filters).toEqual({ tenant_id: tenantId, organization_id: organizationId, id: { $in: [reportId] } })
+  })
+
+  it('refuses the legacy cf_ money filter parameter without querying', async () => {
+    const url = new URL('http://localhost/api/staff/timesheets/reports')
+    url.searchParams.set('cf_total_amount', '25')
+    const response = await GET(new Request(url))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'CRUD_FILTER_FIELD_UNAVAILABLE' })
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it.each(['total_amount', 'cf_total_amount', 'cf:currencyCode', 'l10n:de:cf_total_amount'])('classifies %s as a report money field', (field) => {
+    expect(isReportMoneyField(field)).toBe(true)
+  })
+
+  it.each(['status', 'cf_reference', 'cf:title'])('does not classify %s as a report money field', (field) => {
+    expect(isReportMoneyField(field)).toBe(false)
   })
 })

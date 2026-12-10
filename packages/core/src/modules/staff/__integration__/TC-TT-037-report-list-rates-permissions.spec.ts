@@ -99,7 +99,7 @@ test('TC-TT-037: report lists enforce the rates grant across filters, sort and c
       const amountFilter = {
         ...params,
         'filter[conditions][0][field]': 'total_amount',
-        'filter[conditions][0][op]': 'is',
+        'filter[conditions][0][op]': 'equals',
         'filter[conditions][0][value]': '250',
       }
       for (const hasRates of [false, true]) {
@@ -135,10 +135,7 @@ test('TC-TT-037: report lists enforce the rates grant across filters, sort and c
             expect(sorted.items.map(({ id }) => id)).toEqual(baseline.items.map(({ id }) => id))
             expect(filtered.items.map(({ id }) => id)).toEqual(baseline.items.map(({ id }) => id))
             for (const prefix of ['cf_', 'cf:']) {
-              const sortedByAlias = await listReports(viewerRequest, token, {
-                ...amountSort,
-                sortField: `${prefix}total_amount`,
-              })
+              const sortedByAlias = await listReports(viewerRequest, token, { ...amountSort, sortField: `${prefix}total_amount` })
               const filteredByAlias = await listReports(viewerRequest, token, {
                 ...amountFilter,
                 'filter[conditions][0][field]': `${prefix}total_amount`,
