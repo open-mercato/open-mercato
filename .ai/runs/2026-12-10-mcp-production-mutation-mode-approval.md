@@ -41,6 +41,8 @@ Default `OM_MCP_MUTATION_MODE` to `approval` in production (`NODE_ENV=production
 
 ## Progress
 
+PR: #12135
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Production-safe MCP mutation mode runtime default
@@ -56,4 +58,4 @@ Default `OM_MCP_MUTATION_MODE` to `approval` in production (`NODE_ENV=production
 
 - [x] 3.1 Update MCP docs, spec, upgrade notes, and backward compatibility entry — 2fb02df310
 - [x] 3.2 Run full validation gate and targeted manifest/budget tests — verified locally (all 9 gate commands + 81/81 workspace test tasks + 31 manifest/budget tests passed)
-- [ ] 3.3 Finalize PR, run om-auto-review-pr, and promote draft to ready
+- [x] 3.3 Finalize PR, run om-auto-review-pr, and promote draft to ready — PR #12135 reviewed, labeled, and promoted to ready
