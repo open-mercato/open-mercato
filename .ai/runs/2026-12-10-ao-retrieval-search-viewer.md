@@ -65,4 +65,4 @@ Pass a least-privilege `SearchViewer` from Agent Orchestrator's `ContextResolver
 
 ### Phase 2: Tests and documentation
 
-- [ ] 2.1 Add unit tests and update search AGENTS.md note
+- [x] 2.1 Add unit tests and update search AGENTS.md note — f6d41c27d8
