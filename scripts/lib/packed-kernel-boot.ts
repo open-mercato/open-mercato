@@ -79,6 +79,13 @@ export async function assertKernelRegistration(appDir: string, expected: readonl
   const registry = path.join(appDir, '.mercato', 'generated', 'enabled-module-ids.generated.ts')
   const { enabledModuleIds } = await import(pathToFileURL(registry).href) as { enabledModuleIds: readonly string[] }
   assert.deepEqual([...enabledModuleIds].sort((left, right) => left.localeCompare(right)), [...expected].sort((left, right) => left.localeCompare(right)), 'Generated registry must contain exactly the kernel smoke modules')
+  const searchTokenRegistry = path.join(appDir, '.mercato', 'generated', 'search-token-providers.generated.ts')
+  assert.ok(fs.existsSync(searchTokenRegistry), 'Generated search-token-providers.generated.ts must exist in packed kernel app')
+  const searchTokenContent = fs.readFileSync(searchTokenRegistry, 'utf8')
+  assert.ok(
+    searchTokenContent.includes('../../src/providers/search-token'),
+    'Generated search-token-providers.generated.ts must re-export src/providers/search-token',
+  )
 }
 
 export async function withPackedStandaloneApp(

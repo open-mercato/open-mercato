@@ -271,6 +271,14 @@ test('unknown versions, malformed ciphertext, unknown scope, incomplete scans an
   ]) await assert.rejects(inspectEncryptionCompatibility(input))
 })
 
+test('allows opaque KMS wrapped DEK binary column on enterprise_kms_dek_envelopes', async () => {
+  const input = fixture([{ wrapped_dek_blob: '\\x010203' }], {
+    table: 'enterprise_kms_dek_envelopes',
+    metadata: { column: 'wrapped_dek_blob', type: 'bytea' },
+  })
+  assert.equal(await inspectEncryptionCompatibility(input), 'plaintext-only')
+})
+
 test('wrapper redacts all provider errors and preserves environment bytes on rejection', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-encryption-redaction-'))
   try {

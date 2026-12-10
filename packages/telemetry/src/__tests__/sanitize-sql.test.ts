@@ -84,12 +84,75 @@ describe('sanitizeSqlStatement', () => {
   it.each([
     `select '${SENTINEL}`,
     `select E'${SENTINEL}\\'`,
+    `select U&'${SENTINEL}`,
+    `select u&'${SENTINEL}`,
+    `select U&'d!0061t' UESCAPE '!`,
     'select "unterminated',
     `select $$${SENTINEL}`,
     `select 1 /* ${SENTINEL}`,
     `select 1 /* a /* b */ ${SENTINEL}`,
   ])('fails closed on %s', (text) => {
     expect(sanitizeSqlStatement(text)).toBeUndefined()
+  })
+
+  it('strips PostgreSQL U& Unicode string literals and optional UESCAPE clauses', () => {
+    expect(sanitizeSqlStatement(`select U&'d\\0061t\\+000061', u&'it''s ${SENTINEL}'`)).toBe('select ?, ?')
+    expect(sanitizeSqlStatement(`select U&'d!0061t!+000061' UESCAPE '!'`)).toBe('select ?')
+    expect(sanitizeSqlStatement(`select u&'abc' uescape '#'`)).toBe('select ?')
+    // Backslash does not escape single quotes in U&'...' (standard SQL quoting)
+    expect(sanitizeSqlStatement(`select U&'trailing\\' from t`)).toBe('select ? from t')
+    // Respects identifier boundary before U&'...'
+    expect(sanitizeSqlStatement(`select fooU&'${SENTINEL}' from t`)).toBe('select fooU&? from t')
+  })
+
+  it('collapses IN literal lists only when collapseInLists is enabled', () => {
+    const query = `select * from "users" where "id" in (1, 2, 3, 4) and "tag" not in ('${SENTINEL}', E'b', U&'c')`
+    expect(sanitizeSqlStatement(query)).toBe(
+      'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseInLists: false })).toBe(
+      'select * from "users" where "id" in (?, ?, ?, ?) and "tag" not in (?, ?, ?)',
+    )
+    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe(
+      'select * from "users" where "id" in (?) and "tag" not in (?)',
+    )
+  })
+
+  it('handles collapseInLists edge cases without corrupting subqueries, identifiers, or malformed SQL', () => {
+    expect(
+      sanitizeSqlStatement('select * from t where id in (select id from other where x = 1)', { collapseInLists: true }),
+    ).toBe('select * from t where id in (select id from other where x = ?)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, col_a, 2)', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, col_a, ?)')
+    expect(
+      sanitizeSqlStatement('select "in (1, 2)" from t where id in /* comment */ (1, 2)', { collapseInLists: true }),
+    ).toBe('select "in (1, 2)" from t where id in   (?)')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, )', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, )')
+    expect(
+      sanitizeSqlStatement('select * from t where id in (1, 2', { collapseInLists: true }),
+    ).toBe('select * from t where id in (?, ?')
+    expect(
+      sanitizeSqlStatement(`select * from t where id in ('a', '${SENTINEL}`, { collapseInLists: true }),
+    ).toBeUndefined()
+  })
+
+  it('sanitizes large IN (5000) statements in linear time', () => {
+    const count = 5000
+    const values = Array.from({ length: count }, (_, i) => String(i + 1)).join(', ')
+    const query = `select * from "items" where "id" in (${values})`
+    const expectedDefault = `select * from "items" where "id" in (${Array.from({ length: count }, () => '?').join(', ')})`
+
+    const start = performance.now()
+    const sanitized = sanitizeSqlStatement(query)
+    const elapsedMs = performance.now() - start
+
+    expect(sanitized).toBe(expectedDefault)
+    expect(sanitizeSqlStatement(query, { collapseInLists: true })).toBe('select * from "items" where "id" in (?)')
+    // Generous CI ceiling to prevent flakiness while catching O(n^2) regressions
+    expect(elapsedMs).toBeLessThan(100)
   })
 })
 

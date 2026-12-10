@@ -268,15 +268,15 @@ test('the inventory covers exactly the checked topic registry, in both direction
     assert.equal(record.requirement, topic?.requirement)
   }
   assert.equal(inventory.derived.recordCount, inventory.records.length)
-  assert.equal(inventory.derived.sourceRequiredCount, 143)
-  assert.equal(inventory.records.length, 169)
-  assert.equal(inventory.derived.renderedLinkCount, 145)
+  assert.equal(inventory.derived.sourceRequiredCount, 144)
+  assert.equal(inventory.records.length, 170)
+  assert.equal(inventory.derived.renderedLinkCount, 146)
 })
 
 test('every source-required record resolves to a file a generated app really contains', () => {
   const inventory = checkedInventory()
   const sourceRequired = inventory.records.filter((record) => record.requirement === 'source-required')
-  assert.equal(sourceRequired.length, 143)
+  assert.equal(sourceRequired.length, 144)
   for (const record of sourceRequired) {
     assert.ok(record.href, `${record.topicId} must record the exact rendered href`)
 
@@ -502,6 +502,7 @@ test('capability joins come from the example surface inventory, not from the top
       'src/providers/cache.ts',
       'src/providers/kms.ts',
       'src/providers/queue.example.ts',
+      'src/providers/search-token.ts',
     ],
   )
 })

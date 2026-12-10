@@ -7,6 +7,7 @@ import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryptio
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { WriteKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
 import {
@@ -246,6 +247,9 @@ function validatePartitionIndex(partitionIndex: number | undefined, partitions: 
   return partitionIndex
 }
 
+type BackfillGetEncryptedFieldNamesOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNames']>[3]
+type BackfillGetEncryptedFieldNamesBatchOptions = Parameters<TenantDataEncryptionService['getEncryptedFieldNamesBatch']>[3]
+
 function bindEncryptionServiceToEm(
   service: ReturnType<typeof resolveTenantEncryptionService>,
   batchEm: EntityManager,
@@ -258,7 +262,7 @@ function bindEncryptionServiceToEm(
           entityId: string,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+          options?: BackfillGetEncryptedFieldNamesOptions,
         ) => target.getEncryptedFieldNames(
           entityId,
           tenantId,
@@ -271,7 +275,7 @@ function bindEncryptionServiceToEm(
           entityIds: ReadonlyArray<string>,
           tenantId: string | null | undefined,
           organizationId?: string | null,
-          options?: { ignoreRuntimeHealth?: boolean; em?: EntityManager },
+          options?: BackfillGetEncryptedFieldNamesBatchOptions,
         ) => target.getEncryptedFieldNamesBatch(
           entityIds,
           tenantId,
@@ -826,6 +830,9 @@ export async function loadBackfillDocsForChunk(params: {
   const policy = resolveEntitySearchFieldPolicy(target.entityType)
   const indexGates = resolveSearchTokenIndexGates(target.entityType)
   const encryptedFieldsByTenant = new Map<string, Set<string> | null>(prewarmedEncryptedFields)
+  const trxExecutor = inTransaction || (db as { isTransaction?: boolean }).isTransaction === true
+    ? db
+    : undefined
 
   const prepared: Array<{
     recordId: string
@@ -872,6 +879,7 @@ export async function loadBackfillDocsForChunk(params: {
         tenantId,
         organizationId,
         em: params.em,
+        ...(trxExecutor ? { trx: trxExecutor } : {}),
       })
       if (decrypted && typeof decrypted === 'object') decryptedDoc = decrypted
       guardCiphertext = ciphertextGuard()
@@ -938,6 +946,8 @@ export async function loadBackfillDocsForChunk(params: {
         organizationId,
         encryption,
         policy,
+        em: params.em,
+        ...(trxExecutor ? { trx: trxExecutor } : {}),
       })
       encryptedFieldsByTenant.set(scopeCacheKey, baseEncryptedFields)
     }

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { Client, Pool } from 'pg'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { captureTelemetryTrace, getTelemetryRuntime, type TelemetryTraceCarrier } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { projectClientEventPayload } from './client-event-payload'
 import type { EmitOptions, EventPayload } from './types'
@@ -41,6 +42,7 @@ type BridgeEnvelope = {
   options?: EmitOptions
   originPid: number
   originInstanceId?: string
+  _trace?: TelemetryTraceCarrier
 }
 
 type CrossProcessEventListener = (envelope: BridgeEnvelope) => void | Promise<void>
@@ -108,14 +110,39 @@ async function dispatchEnvelope(envelope: BridgeEnvelope): Promise<void> {
   return dispatchScopedEnvelope(envelope)
 }
 
-async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
-  for (const listener of listeners) {
-    try {
-      await Promise.resolve(listener(envelope))
-    } catch (error) {
-      logger.error('Cross-process listener error', { event: envelope.event, err: error })
+function readTraceCarrier(raw: unknown): TelemetryTraceCarrier | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const carrier: TelemetryTraceCarrier = {}
+  let hasEntry = false
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+    if (typeof value === 'string' && value.length > 0) {
+      carrier[key] = value
+      hasEntry = true
     }
   }
+  return hasEntry ? carrier : undefined
+}
+
+async function dispatchScopedEnvelope(envelope: BridgeEnvelope): Promise<void> {
+  const deliver = async (): Promise<void> => {
+    for (const listener of listeners) {
+      try {
+        await Promise.resolve(listener(envelope))
+      } catch (error) {
+        logger.error('Cross-process listener error', { event: envelope.event, err: error })
+      }
+    }
+  }
+
+  const runtime = getTelemetryRuntime()
+  if (!runtime) return deliver()
+  return runtime.continueTrace(
+    readTraceCarrier(envelope._trace),
+    `events.bridge.${envelope.event}`,
+    deliver,
+    { kind: 'consumer' },
+  )
 }
 
 function clearReconnectTimer(): void {
@@ -235,12 +262,14 @@ export async function publishCrossProcessEvent(
     ])
     : payload
 
+  const traceCarrier = captureTelemetryTrace()
   const envelope: BridgeEnvelope = {
     event,
     payload: bridgePayload,
     options: bridgeOptions,
     originPid: process.pid,
     originInstanceId: CROSS_PROCESS_EVENT_INSTANCE_ID,
+    ...(traceCarrier ? { _trace: traceCarrier } : {}),
   }
 
   const serialized = serializeWithinLimit(envelope)
@@ -257,13 +286,22 @@ function fitsMessageLimit(serialized: string): boolean {
   return Buffer.byteLength(serialized, 'utf8') <= MAX_MESSAGE_BYTES
 }
 
-/** Oversize browser-facing envelopes degrade to a scoped entity ref; private coordination is never reshaped, only dropped. */
-function serializeWithinLimit(envelope: BridgeEnvelope): string | null {
+function serializeWithOptionalTrace(envelope: BridgeEnvelope): string | null {
   const serialized = JSON.stringify(envelope)
   if (fitsMessageLimit(serialized)) return serialized
+  if (!envelope._trace) return null
+
+  const withoutTrace = JSON.stringify({ ...envelope, _trace: undefined })
+  return fitsMessageLimit(withoutTrace) ? withoutTrace : null
+}
+
+/** Oversize browser-facing envelopes degrade to a scoped entity ref; private coordination is never reshaped, only dropped. */
+function serializeWithinLimit(envelope: BridgeEnvelope): string | null {
+  const serialized = serializeWithOptionalTrace(envelope)
+  if (serialized) return serialized
   if (isPrivateCrossProcessBroadcastEvent(envelope.event)) return null
-  const truncated = JSON.stringify({ ...envelope, payload: buildTruncatedPayload(envelope.payload) })
-  if (!fitsMessageLimit(truncated)) return null
+  const truncated = serializeWithOptionalTrace({ ...envelope, payload: buildTruncatedPayload(envelope.payload) })
+  if (!truncated) return null
   logger.warn('Cross-process event truncated: payload exceeds size limit', {
     event: envelope.event,
     maxBytes: MAX_MESSAGE_BYTES,

@@ -38,6 +38,7 @@ bootstrap()
 registerApiRouteManifests(apiRouteFacades)
 
 const logger = createLogger('api')
+const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
 
 const warnedDeprecatedRequireRoles = new Set<string>()
 
@@ -537,6 +538,7 @@ async function dispatchRequest(
       tenantId: null,
       durationMs: Date.now() - startedAt,
     })
+    getTelemetryRuntime()?.recordHttpDuration(method, ADMISSION_REJECTED_ROUTE_LABEL, admission.response.status, startedAt)
     return admission.response
   }
   try {
@@ -648,6 +650,7 @@ async function routeAdmittedRequest(
           tenantId: auth?.tenantId ?? null,
           durationMs: Date.now() - startedAt,
         })
+        getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
         return response
       }
       const response = authResolution.status === 'invalid' && authError.status === 401
@@ -660,6 +663,7 @@ async function routeAdmittedRequest(
         tenantId: auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, response.status, startedAt)
       return response
     }
 
@@ -682,6 +686,7 @@ async function routeAdmittedRequest(
             tenantId: auth?.tenantId ?? null,
             durationMs: Date.now() - startedAt,
           })
+          getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, rateLimitError.status, startedAt)
           return rateLimitError
         }
       }
@@ -806,6 +811,7 @@ async function routeAdmittedRequest(
     )
   } catch (error) {
     if (isInvalidDatabaseExecutionContextError(error)) {
+      getTelemetryRuntime()?.recordHttpDuration(method, match.route.path, 403, startedAt)
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
     throw error

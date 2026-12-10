@@ -16,7 +16,11 @@ const SAMPLE_ROWS_PER_SCOPE = 5
 const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
 const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
-const OPAQUE_BINARY_COLUMNS = new Set(['document_contents.yjs_state', 'document_versions.yjs_snapshot'])
+const OPAQUE_BINARY_COLUMNS = new Set([
+  'document_contents.yjs_state',
+  'document_versions.yjs_snapshot',
+  'enterprise_kms_dek_envelopes.wrapped_dek_blob',
+])
 const SEARCH_TOKEN_TABLES = new Set(['search_tokens', 'search_tokens_v2', 'search_tokens_legacy'])
 const SCALAR_TEXT_TYPES = new Set(['text', 'varchar', 'bpchar'])
 const SCALAR_NON_ENVELOPE_TYPES = new Set(['uuid', 'timestamp', 'timestamptz', 'date', 'int2', 'int4', 'int8', 'bool'])
