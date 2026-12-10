@@ -2173,3 +2173,158 @@ describe('progress service — stale-sweep recovery (GSM-314)', () => {
     )
   })
 })
+
+describe('progress service — browser audience of organization-less jobs (#12019)', () => {
+  const originalInterval = process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+  const starterId = baseCtx.userId
+  const unmatchableRecipientUserId = '00000000-0000-0000-0000-000000000000'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = '0'
+  })
+
+  afterEach(() => {
+    if (originalInterval === undefined) {
+      delete process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS
+    } else {
+      process.env.OM_PROGRESS_BROADCAST_MIN_INTERVAL_MS = originalInterval
+    }
+  })
+
+  const buildJob = (overrides: Partial<ProgressJob> = {}) =>
+    ({
+      id: 'job-1',
+      jobType: 'data_exit.run',
+      name: 'Data exit',
+      status: 'running',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      startedByUserId: starterId,
+      processedCount: 0,
+      totalCount: 10,
+      progressPercent: 0,
+      cancellable: true,
+      startedAt: new Date(Date.now() - 10_000),
+      meta: null,
+      ...overrides,
+    }) as unknown as ProgressJob
+
+  const lastEmittedPayload = (emit: jest.Mock, eventId: string): Record<string, unknown> => {
+    const calls = emit.mock.calls.filter(([emittedEventId]) => emittedEventId === eventId)
+    expect(calls.length).toBeGreaterThan(0)
+    return calls[calls.length - 1][1] as Record<string, unknown>
+  }
+
+  type LifecycleCase = {
+    eventId: string
+    status: ProgressJob['status']
+    run: (service: ReturnType<typeof createProgressService>) => Promise<unknown>
+  }
+
+  const lifecycleCases: Array<[string, LifecycleCase]> = [
+    ['startJob', { eventId: PROGRESS_EVENTS.JOB_STARTED, status: 'pending', run: (service) => service.startJob('job-1', baseCtx) }],
+    ['updateProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.updateProgress('job-1', { processedCount: 4 }, baseCtx) }],
+    ['incrementProgress', { eventId: PROGRESS_EVENTS.JOB_UPDATED, status: 'running', run: (service) => service.incrementProgress('job-1', 1, baseCtx) }],
+    ['completeJob', { eventId: PROGRESS_EVENTS.JOB_COMPLETED, status: 'running', run: (service) => service.completeJob('job-1', { resultSummary: { exported: 10 } }, baseCtx) }],
+    ['failJob', { eventId: PROGRESS_EVENTS.JOB_FAILED, status: 'running', run: (service) => service.failJob('job-1', { errorMessage: 'export failed' }, baseCtx) }],
+    ['cancelJob', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'pending', run: (service) => service.cancelJob('job-1', baseCtx) }],
+    ['markCancelled', { eventId: PROGRESS_EVENTS.JOB_CANCELLED, status: 'running', run: (service) => service.markCancelled('job-1', baseCtx) }],
+  ]
+
+  const runLifecycle = async (lifecycle: LifecycleCase, overrides: Partial<ProgressJob>) => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const job = buildJob({ status: lifecycle.status, ...overrides })
+    em.findOne.mockResolvedValue(job)
+    em.findOneOrFail.mockResolvedValue(job)
+    await lifecycle.run(createProgressService(em as never, eventBus))
+    return lastEmittedPayload(eventBus.emit, lifecycle.eventId)
+  }
+
+  it.each(lifecycleCases)('%s — addresses an organization-less job only to its starter', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, {})
+
+    expect(payload).toEqual(expect.objectContaining({
+      jobId: 'job-1',
+      tenantId: baseCtx.tenantId,
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it.each(lifecycleCases)('%s — an organization-less job nobody started reaches no browser', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { startedByUserId: null })
+
+    expect(payload.recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it.each(lifecycleCases)('%s — keeps the organization audience of an organization-scoped job', async (_method, lifecycle) => {
+    const payload = await runLifecycle(lifecycle, { organizationId: 'org-1' })
+
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('createJob — addresses a new organization-less job to its creator', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob({ jobType: 'data_exit.run', name: 'Data exit', cancellable: false }, baseCtx)
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)).toEqual(expect.objectContaining({
+      organizationId: null,
+      recipientUserId: starterId,
+    }))
+  })
+
+  it('createJob — a new organization-less system job reaches no browser', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'query_index.reindex', name: 'Reindex', cancellable: false },
+      { tenantId: baseCtx.tenantId, organizationId: null, userId: null },
+    )
+
+    expect(lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED).recipientUserId).toBe(unmatchableRecipientUserId)
+  })
+
+  it('createJob — keeps the organization audience of a new organization-scoped job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    em.create.mockImplementation((_entity, data) => ({ id: 'job-1', ...data }))
+
+    await createProgressService(em as never, eventBus).createJob(
+      { jobType: 'import', name: 'Import contacts', cancellable: false },
+      { ...baseCtx, organizationId: 'org-1' },
+    )
+
+    const payload = lastEmittedPayload(eventBus.emit, PROGRESS_EVENTS.JOB_CREATED)
+    expect(payload.organizationId).toBe('org-1')
+    expect(payload).not.toHaveProperty('recipientUserId')
+  })
+
+  it('markStaleJobsFailed — scopes each stale failure broadcast to the swept job', async () => {
+    const em = buildEm()
+    const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }
+    const startedTenantJob = buildJob({ id: 'job-started' })
+    const systemTenantJob = buildJob({ id: 'job-system', startedByUserId: null })
+    const organizationJob = buildJob({ id: 'job-org', organizationId: 'org-1' })
+    em.find.mockResolvedValueOnce([startedTenantJob, systemTenantJob, organizationJob]).mockResolvedValueOnce([])
+
+    await createProgressService(em as never, eventBus).markStaleJobsFailed(baseCtx.tenantId)
+
+    const staleFailures = new Map(
+      eventBus.emit.mock.calls
+        .filter(([eventId]) => eventId === PROGRESS_EVENTS.JOB_FAILED)
+        .map(([, payload]) => [(payload as { jobId: string }).jobId, payload as Record<string, unknown>]),
+    )
+    expect(staleFailures.get('job-started')?.recipientUserId).toBe(starterId)
+    expect(staleFailures.get('job-system')?.recipientUserId).toBe(unmatchableRecipientUserId)
+    expect(staleFailures.get('job-org')).not.toHaveProperty('recipientUserId')
+    expect(staleFailures.get('job-org')?.organizationId).toBe('org-1')
+  })
+})
