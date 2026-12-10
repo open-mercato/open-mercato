@@ -45,3 +45,8 @@
 ## 2026-12-10T15:20:23Z — final gate
 - Resumed after user review (continue; ci-scope unchanged). Steps 3.6, 3.7, 3.8 dispatched; inline review fixes 3.7-review-fix (resume in-progress tour on reload, US-S3) and 2.2-review-fix (create-app CSP test allowlist).
 - Full validation.commands gate: all pass except one environment-only create-app test (missing unzip). Integration suites not executable here. DS lint: 0 errors. See final-gate-checks.md.
+
+## 2026-12-10T15:34:09Z — run complete
+- Merged origin/main (UPGRADE_NOTES conflict, both entries kept); merged tree validated.
+- om-auto-review-pr (independent reviewer): approve, no blockers/majors; minors fixed in 3.8-review-fix (cb7488d26d): CodeQL host fixture, PUT requiredFeatures + malformed id, auto-resume without navigation, deferred mutation timeout, config org resolution, docs.
+- PR #12162 marked ready, labels: merge-queue, feature, needs-qa, priority-medium, risk-high. Lock released.

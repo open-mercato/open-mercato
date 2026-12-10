@@ -1,20 +1,19 @@
 # Handoff — 2026-12-10-guided-tours
 
-**Last updated:** 2026-12-10T15:20:24.090Z
+**Last updated:** 2026-12-10T15:34:09Z
 **Branch:** feat/guided-tours
-**PR:** https://github.com/open-mercato/open-mercato/pull/12162 (draft)
-**Current phase/step:** all Steps done — final gate recorded
-**Last commit:** 6582efaf7f — test(create-app): allow guided tours frame-ancestors import in CSP config test
+**PR:** https://github.com/open-mercato/open-mercato/pull/12162 (ready for review, merge-queue)
+**Current phase/step:** complete — all Tasks rows done
+**Last commit:** cb7488d26d — fix(guided_tours): address code review findings
 
 ## What just happened
-- All Steps incl. 3.6–3.8 and review fixes (3.4, 3.7, 2.2) landed; final gate green except an environment-only create-app ZIP test (no unzip binary).
+- All Steps landed; final gate green (one environment-only create-app ZIP test); merged latest main; om-auto-review-pr verdict approve; review findings fixed in cb7488d26d.
 
 ## Next concrete action
-- PR body refresh + labels, then om-auto-review-pr 12162 --autofix, summary comment, ready flip.
+- Manual QA per the PR's "Manual QA instructions" comment; CI on head cb7488d26d; run `yarn db:generate` parity where a DB exists (migration was hand-written).
 
 ## Blockers / open questions
-- ci-scope.json: user decided no change.
-- Help-menu item cannot be hidden by the async tenant toggle; it is feature-gated and the dialog shows an empty state when the toggle is off.
+- none (Playwright suites authored but not executed here — they need the GUIDED_TOUR_* env enabled in an environment with DB + browser)
 
 ## Environment caveats
 - Dev runtime runnable: no (no Docker access, no Postgres)
