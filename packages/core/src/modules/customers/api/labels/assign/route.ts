@@ -89,7 +89,7 @@ export async function POST(req: Request) {
       throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
     }
     const requiredFeature = resolveRequiredFeature(entityKind)
-    const hasFeature = await rbac.userHasAllFeatures(actorUserId, [requiredFeature], {
+    const hasFeature = await rbac.userHasAllFeatures(auth.sub, [requiredFeature], {
       tenantId: auth.tenantId,
       organizationId,
     })
