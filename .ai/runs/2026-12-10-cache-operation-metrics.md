@@ -37,9 +37,9 @@ Add optional, exception-safe operation and fallback observability to `@open-merc
 
 ### Phase 1: Cache observer contract and instrumentation
 
-- [ ] 1.1 Add CacheOperationObserver types and optional observer option in packages/cache/src/types.ts
-- [ ] 1.2 Wrap outermost cache strategy and wire fallback notifications in packages/cache/src/service.ts
-- [ ] 1.3 Add observer and fallback unit tests in packages/cache/src/__tests__/service.test.ts
+- [x] 1.1 Add CacheOperationObserver types and optional observer option in packages/cache/src/types.ts — 1b80119420
+- [x] 1.2 Wrap outermost cache strategy and wire fallback notifications in packages/cache/src/service.ts — 1b80119420
+- [x] 1.3 Add observer and fallback unit tests in packages/cache/src/__tests__/service.test.ts — 1b80119420
 
 ### Phase 2: Core bootstrap telemetry wiring
 
